@@ -249,6 +249,20 @@ test "DynamoDB describe_table decodes timestamps, numbers and enums" {
     assert sent(w) == ["POST / DynamoDB_20120810.DescribeTable application/x-amz-json-1.0 {\"TableName\":\"users\"}"]
 }
 
+test "DynamoDB sends the idempotency token of a transaction, its caller's or one it makes" {
+    let w = wire(200, "{}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let statements: Vec<aws.dynamodb.ParameterizedStatement> = [aws.dynamodb.ParameterizedStatement { statement: "UPDATE jobs SET done = true WHERE id = 7" }]
+        let _ = aws.dynamodb.DynamoDb.execute_transaction(aws.dynamodb.ExecuteTransactionInput { transact_statements: statements.clone() })?
+        let _ = aws.dynamodb.DynamoDb.execute_transaction(aws.dynamodb.ExecuteTransactionInput { transact_statements: statements, client_request_token: .Some("mine") })?
+    }
+    assert sent(w) == [
+        "POST / DynamoDB_20120810.ExecuteTransaction application/x-amz-json-1.0 {\"TransactStatements\":[{\"Statement\":\"UPDATE jobs SET done = true WHERE id = 7\"}],\"ClientRequestToken\":\"token-1\"}",
+        "POST / DynamoDB_20120810.ExecuteTransaction application/x-amz-json-1.0 {\"TransactStatements\":[{\"Statement\":\"UPDATE jobs SET done = true WHERE id = 7\"}],\"ClientRequestToken\":\"mine\"}",
+    ]
+}
+
 test "a DynamoDB service error is matched by its generated code" {
     let w = wire(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"message\":\"The conditional request failed\"}")
     defer hang_up(move w)

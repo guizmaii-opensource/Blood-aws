@@ -90,6 +90,8 @@ priv fn run(group_arn: str) needs { aws.scheduler.Scheduler, std.sys.Stdio } fai
 }
 
 priv fn with_group() needs { aws.scheduler.Scheduler, std.sys.Stdio } fails { aws.Error } {
+    // `client_token`, the idempotency token of the call, is left unset here and below: the
+    // client makes one, a random UUID that every retry of the call carries.
     let created = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: NAME })?
     examples.say("created ${created.schedule_group_arn}")
 

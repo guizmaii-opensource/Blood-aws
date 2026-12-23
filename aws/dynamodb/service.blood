@@ -233,7 +233,7 @@ pub shareable service DynamoDb {
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`, `TransactionCanceledException`,
     /// `TransactionInProgressException`.
-    @aws.op(name: "ExecuteTransaction")
+    @aws.op(name: "ExecuteTransaction", token: "ClientRequestToken")
     fn execute_transaction(input: ExecuteTransactionInput) -> ExecuteTransactionOutput fails { aws.Error }
 
     /// Exports table data to an S3 bucket. The table must have point in time recovery enabled, and
@@ -242,7 +242,7 @@ pub shareable service DynamoDb {
     /// Errors: `ExportConflictException`, `InternalServerError`, `InvalidExportTimeException`,
     /// `LimitExceededException`, `PointInTimeRecoveryUnavailableException`,
     /// `TableNotFoundException`.
-    @aws.op(name: "ExportTableToPointInTime")
+    @aws.op(name: "ExportTableToPointInTime", token: "ClientToken")
     fn export_table_to_point_in_time(input: ExportTableToPointInTimeInput) -> ExportTableToPointInTimeOutput fails { aws.Error }
 
     /// The GetItem operation returns a set of attributes for the item with the given primary key.
@@ -266,7 +266,7 @@ pub shareable service DynamoDb {
     /// Imports table data from an S3 bucket.
     ///
     /// Errors: `ImportConflictException`, `LimitExceededException`, `ResourceInUseException`.
-    @aws.op(name: "ImportTable")
+    @aws.op(name: "ImportTable", token: "ClientToken")
     fn import_table(input: ImportTableInput) -> ImportTableOutput fails { aws.Error }
 
     /// List DynamoDB backups that are associated with an Amazon Web Services account and weren't
@@ -404,7 +404,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `IdempotentParameterMismatchException`, `InvalidEndpointException`,
     /// `LimitExceededException`, `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "StartBulkPutItems")
+    @aws.op(name: "StartBulkPutItems", token: "ClientToken")
     fn start_bulk_put_items(input: StartBulkPutItemsInput) -> StartBulkPutItemsOutput fails { aws.Error }
 
     /// Associate a set of tags with an Amazon DynamoDB resource. You can then activate these
@@ -439,7 +439,7 @@ pub shareable service DynamoDb {
     /// `InvalidEndpointException`, `ProvisionedThroughputExceededException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionCanceledException`, `TransactionInProgressException`.
-    @aws.op(name: "TransactWriteItems")
+    @aws.op(name: "TransactWriteItems", token: "ClientRequestToken")
     fn transact_write_items(input: TransactWriteItemsInput) -> TransactWriteItemsOutput fails { aws.Error }
 
     /// Removes the association of tags from an Amazon DynamoDB resource. You can call UntagResource

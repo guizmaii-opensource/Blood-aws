@@ -80,6 +80,8 @@ priv struct Member {
     priv timestamp_format: str = ""
     /// `smithy.api#jsonName`: the member's key in a restJson1 body.
     priv json_name: str = ""
+    /// `smithy.api#idempotencyToken`: a client makes the token its caller did not give.
+    priv idempotency_token: bool = false
     /// Where an HTTP binding trait puts the member: `label` (`smithy.api#httpLabel`), `query`
     /// (`httpQuery`), `query_map` (`httpQueryParams`), `header` (`httpHeader`),
     /// `prefix_headers` (`httpPrefixHeaders`), `status` (`httpResponseCode`) or `payload`
@@ -263,6 +265,7 @@ priv fn read_members(node: std.json.DocNode, mut into: Vec<Member>) {
             enum_value: trait_text(traits, "smithy.api#enumValue"),
             timestamp_format: trait_text(traits, "smithy.api#timestampFormat"),
             json_name: trait_text(traits, "smithy.api#jsonName"),
+            idempotency_token: has_trait(traits, "smithy.api#idempotencyToken"),
             host_label: has_trait(traits, "smithy.api#hostLabel"),
             context_param: trait_field(traits, "smithy.rules#contextParam", "name"),
             xml_name: trait_text(traits, "smithy.api#xmlName"),

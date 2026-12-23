@@ -576,3 +576,70 @@ pub const Mode.SLOW: Mode = Mode { value: "slow" }
 test "the summary of a REST service names its protocol" {
     assert summary(rest_plan()) == "aws.shelfstore: service ShelfStore (Shelf Store 2021-01-01), protocol restJson1, 6 operations, 8 structures, 1 enum, 2 errors, 3 skipped (Attach, Listen, Untracked)"
 }
+
+test "a REST input marks its idempotency token, wherever it travels" {
+    // In the body, under its JSON name. The model requires it; the caller may leave it out.
+    let description = "\"Description\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#jsonName\": \"description\"}},"
+    let in_body = "\"Description\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#jsonName\": \"description\", \"smithy.api#required\": {}, \"smithy.api#idempotencyToken\": {}}},"
+    let .Ok(p) = plan_text(rest_with(description, in_body)) else {
+        assert false
+        return
+    }
+    let body = the_field(p, "PutThingRequest", "description")
+    assert body.token && !body.required
+    assert render_field(body, the_struct(p, "PutThingRequest")).ends_with("    @aws.Http(body: \"description\", token: true)\n    pub description: Option<str> = .None\n")
+    // The operation says nothing about it: the member does.
+    assert the_op(p, "PutThing").token == ""
+    assert !render_op(the_op(p, "PutThing")).contains("token")
+    assert !the_field(rest_plan(), "PutThingRequest", "description").token
+
+    // In the query.
+    let version = "\"Version\": {\"target\": \"smithy.api#Integer\", \"traits\": {\"smithy.api#httpQuery\": \"version\"}},"
+    let in_query = "\"Version\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#httpQuery\": \"version\", \"smithy.api#idempotencyToken\": {}}},"
+    let .Ok(q) = plan_text(rest_with(version, in_query)) else {
+        assert false
+        return
+    }
+    let query = the_field(q, "PutThingRequest", "Version")
+    assert query.token
+    assert render_field(query, the_struct(q, "PutThingRequest")).ends_with("    @aws.Http(query: \"version\", token: true)\n    pub version: Option<str> = .None\n")
+
+    // In a header, of a structure that is an input and a member of an output too.
+    let range = "\"Range\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#httpHeader\": \"Range\"}}"
+    let in_header = "\"Range\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#httpHeader\": \"Range\", \"smithy.api#idempotencyToken\": {}}}"
+    let .Ok(r) = plan_text(rest_with(range, in_header)) else {
+        assert false
+        return
+    }
+    assert render_field(the_field(r, "ThingRef", "Range"), the_struct(r, "ThingRef")).contains("    @aws.Http(header: \"Range\", token: true)\n")
+}
+
+test "only a string member of an input, in a place a token can travel, is marked as one" {
+    // A whole payload is not such a place.
+    let text = "\"Text\": {\"target\": \"com.example#Markdown\", \"traits\": {\"smithy.api#httpPayload\": {}}}"
+    let payload = "\"Text\": {\"target\": \"com.example#Markdown\", \"traits\": {\"smithy.api#httpPayload\": {}, \"smithy.api#idempotencyToken\": {}}}"
+    let .Ok(p) = plan_text(rest_with(text, payload)) else {
+        assert false
+        return
+    }
+    assert !the_field(p, "Note", "Text").token
+
+    // An output has no token to make.
+    let etag = "\"ETag\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#httpHeader\": \"ETag\"}},"
+    let in_output = "\"ETag\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#httpHeader\": \"ETag\", \"smithy.api#idempotencyToken\": {}}},"
+    let .Ok(q) = plan_text(rest_with(etag, in_output)) else {
+        assert false
+        return
+    }
+    assert !the_field(q, "PutThingResult", "ETag").token
+    assert !render_struct(the_struct(q, "PutThingResult")).contains("token")
+
+    // Neither has a number.
+    let version = "\"Version\": {\"target\": \"smithy.api#Integer\", \"traits\": {\"smithy.api#httpQuery\": \"version\"}},"
+    let number = "\"Version\": {\"target\": \"smithy.api#Integer\", \"traits\": {\"smithy.api#httpQuery\": \"version\", \"smithy.api#idempotencyToken\": {}}},"
+    let .Ok(r) = plan_text(rest_with(version, number)) else {
+        assert false
+        return
+    }
+    assert !the_field(r, "PutThingRequest", "Version").token
+}

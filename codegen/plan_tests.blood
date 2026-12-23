@@ -525,3 +525,32 @@ test "a structure too wide for the JSON deriver is refused" {
     assert message.starts_with("structure `SendThingRequest` has ")
     assert message.ends_with("on a structure wider than 90")
 }
+
+test "an awsJson operation names the idempotency token of its input, which no caller has to give" {
+    let delay = "\"DelaySeconds\": {\"target\": \"smithy.api#Integer\"},"
+    let token = "\"DelaySeconds\": {\"target\": \"smithy.api#Integer\"}, \"ClientToken\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#required\": {}, \"smithy.api#idempotencyToken\": {}}},"
+    let .Ok(p) = plan_text(sample_with(delay, token)) else {
+        assert false
+        return
+    }
+    let op = the_op(p, "SendThing")
+    assert op.token == "ClientToken"
+    assert render_op(op).contains("    @aws.op(name: \"SendThing\", token: \"ClientToken\")\n")
+    // The model requires the member. The client makes it, so the caller may leave it out.
+    assert field_of(p, "SendThingRequest", "ClientToken") == "?client_token: str"
+    let request = the_struct(p, "SendThingRequest")
+    assert render_struct(request).contains("    @std.Json(rename: \"ClientToken\", omit_empty: true)\n    pub client_token: Option<str> = .None\n")
+    // The member of an awsJson input carries no mark of its own: the operation names it.
+    assert !render_struct(request).contains("token: true")
+    assert the_op(p, "Ping").token == ""
+    assert the_op(sample_plan(), "SendThing").token == ""
+
+    // On a member that is not a string the trait means nothing.
+    let number = "\"DelaySeconds\": {\"target\": \"smithy.api#Integer\", \"traits\": {\"smithy.api#required\": {}, \"smithy.api#idempotencyToken\": {}}},"
+    let .Ok(q) = plan_text(sample_with(delay, number)) else {
+        assert false
+        return
+    }
+    assert the_op(q, "SendThing").token == ""
+    assert field_of(q, "SendThingRequest", "DelaySeconds") == "delay_seconds: i32"
+}

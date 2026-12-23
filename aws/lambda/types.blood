@@ -516,7 +516,7 @@ pub struct CheckpointDurableExecutionRequest {
     /// An optional idempotency token to ensure that duplicate checkpoint requests are handled
     /// correctly. If provided, Lambda uses this token to detect and handle duplicate requests
     /// within a 15-minute window.
-    @aws.Http(body: "ClientToken")
+    @aws.Http(body: "ClientToken", token: true)
     pub client_token: Option<str> = .None
 }
 
@@ -3822,7 +3822,7 @@ pub struct PauseDurableExecutionRequest {
     /// than one time. If you repeat a request with the same client token and parameters within 15
     /// minutes, Lambda doesn't pause the execution again and returns a successful response instead
     /// of an error.
-    @aws.Http(body: "ClientToken")
+    @aws.Http(body: "ClientToken", token: true)
     pub client_token: Option<str> = .None
     /// A description of why you're pausing the execution. Lambda records the reason in the
     /// execution history.
@@ -4227,7 +4227,7 @@ pub struct ResumeDurableExecutionRequest {
     /// than one time. If you repeat a request with the same client token and parameters within 15
     /// minutes, Lambda doesn't resume the execution again and returns a successful response instead
     /// of an error.
-    @aws.Http(body: "ClientToken")
+    @aws.Http(body: "ClientToken", token: true)
     pub client_token: Option<str> = .None
     /// A description of why you're resuming the execution. Lambda records the reason in the
     /// execution history.

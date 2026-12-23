@@ -25,6 +25,9 @@ priv struct Field {
     priv place_name: str = ""
     /// The label of the operation's host prefix the member also fills.
     priv host_label: str = ""
+    /// The member is the idempotency token of the REST operation its structure is the input
+    /// of: the client makes the token a caller leaves unset.
+    priv token: bool = false
     /// The content type of a payload whose shape names one (`smithy.api#mediaType`).
     priv media_type: str = ""
     /// In an XML body, a list inside the member's element: the element of each of its items.
@@ -101,6 +104,9 @@ priv struct OpDef {
     priv bucket: str = ""
     /// The service wants a checksum of the request body.
     priv checksum: bool = false
+    /// The JSON key of the idempotency token in an awsJson operation's input. A REST input
+    /// marks the member instead.
+    priv token: str = ""
 }
 
 priv struct Plan {
@@ -687,18 +693,24 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
                 xml_value = target.element_xml_name.clone()
             }
         }
+        // The client makes the idempotency token a caller leaves unset, so the member is
+        // optional whatever the model says. In a REST input it travels as a label, a query
+        // parameter, a header or a member of the body.
+        let token = is_token(model, m)
+        let token_place = m.http_place.is_empty() || m.http_place == "label" || m.http_place == "query" || m.http_place == "header"
         fields.push(Field {
             name,
             wire,
             ty,
             // The member of a REST input or output is read without `std.Json`'s help, and
             // what stands for a missing one is its default: a document has none.
-            required: m.required && shape.kind == .Structure && !breaks.optional.contains(key) && !(top && document),
+            required: m.required && shape.kind == .Structure && !breaks.optional.contains(key) && !(top && document) && !token,
             document,
             doc: m.doc.clone(),
             place: m.http_place.clone(),
             place_name,
             host_label: if m.host_label { m.name.clone() } else { "" },
+            token: token && role.is_input && token_place && !m.host_label,
             media_type,
             xml_list,
             xml_flattened: role.xml && m.xml_flattened,
@@ -721,6 +733,21 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         xml_root: if !role.xml { "" } else if shape.xml_name.is_empty() { shape.name.clone() } else { shape.xml_name.clone() },
         unwrapped: role.unwrapped,
     }
+}
+
+/// Whether `m` is an idempotency token: `smithy.api#idempotencyToken` on a string.
+priv fn is_token(model: Model, m: Member) -> bool {
+    m.idempotency_token && kind_at(model, m.target) is .Some(.String)
+}
+
+/// The member of the shape `input` that is its idempotency token, by name; empty when it
+/// has none.
+priv fn token_member(model: Model, input: str) -> str {
+    let .Some(shape) = shape_at(model, input) else { return "" }
+    for m in shape.members {
+        if is_token(model, m) { return m.name.clone() }
+    }
+    ""
 }
 
 /// The label of the path pattern `uri` that names the S3 bucket of the operation whose input
@@ -935,6 +962,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             // Only S3 has buckets, and only its endpoints take one in the host name.
             bucket: if rest && traits.sdk_id == "S3" { bucket_label(model, op.input, op.http_uri) } else { "" },
             checksum: rest && op.checksum_required,
+            token: if !rest && reasons[k].is_empty() { token_member(model, op.input) } else { "" },
         })
     }
 

@@ -289,6 +289,19 @@ test "S3 copy_object reads the document that is its one output member" {
     ]
 }
 
+test "S3 rename_object carries an idempotency token in a header" {
+    let w = xml_answer("")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let _ = aws.s3.S3.rename_object(aws.s3.RenameObjectRequest { bucket: "my-bucket--usw2-az1--x-s3", key: "new name", rename_source: "/my-bucket--usw2-az1--x-s3/old name" })?
+        let _ = aws.s3.S3.rename_object(aws.s3.RenameObjectRequest { bucket: "my-bucket--usw2-az1--x-s3", key: "new name", rename_source: "/my-bucket--usw2-az1--x-s3/old name", client_token: .Some("mine") })?
+    }
+    assert rest_sent(w) == [
+        "PUT /new%20name?renameObject [x-amz-rename-source: /my-bucket--usw2-az1--x-s3/old name] [x-amz-client-token: token-1] (bucket my-bucket--usw2-az1--x-s3)",
+        "PUT /new%20name?renameObject [x-amz-rename-source: /my-bucket--usw2-az1--x-s3/old name] [x-amz-client-token: mine] (bucket my-bucket--usw2-az1--x-s3)",
+    ]
+}
+
 test "S3 access control lists carry an attribute and the namespace it comes from" {
     let w = xml_answer("""
         <?xml version="1.0" encoding="UTF-8"?>

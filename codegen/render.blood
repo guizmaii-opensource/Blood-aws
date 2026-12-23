@@ -61,6 +61,7 @@ priv fn render_op(op: OpDef) -> str {
     if !op.host_prefix.is_empty() { how.push(", host_prefix: ${string_literal(op.host_prefix)}") }
     if !op.bucket.is_empty() { how.push(", bucket: ${string_literal(op.bucket)}") }
     if op.checksum { how.push(", checksum: true") }
+    if !op.token.is_empty() { how.push(", token: ${string_literal(op.token)}") }
     out.push("    @aws.op(${how})\n")
     let input = if op.input.is_empty() { "" } else { "input: ${op.input}" }
     let output = if op.output.is_empty() { "" } else { " -> ${op.output}" }
@@ -120,6 +121,7 @@ priv fn http_attr(f: Field, xml: bool) -> str {
     if f.place.is_empty() && f.xml_flattened { what.push(", flattened: true") }
     if !f.media_type.is_empty() { what.push(", media_type: ${string_literal(f.media_type)}") }
     if !f.host_label.is_empty() { what.push(", host_label: ${string_literal(f.host_label)}") }
+    if f.token { what.push(", token: true") }
     "    @aws.Http(${what})\n"
 }
 

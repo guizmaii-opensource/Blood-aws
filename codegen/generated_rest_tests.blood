@@ -59,9 +59,10 @@ test "Scheduler create_schedule puts the name in the path and the rest in a JSON
         })?
         assert out.schedule_arn == "arn:aws:scheduler:eu-west-1:123456789012:schedule/default/nightly"
     }
-    // A timestamp in a JSON body is epoch seconds; unset members are left out.
+    // A timestamp in a JSON body is epoch seconds. Unset members are left out, but for the
+    // idempotency token: the client makes the one its caller did not give.
     assert rest_sent(w) == [
-        "POST /schedules/nightly [content-type: application/json] {\"ScheduleExpression\":\"rate(1 day)\",\"StartDate\":1700000000,\"Target\":{\"Arn\":\"arn:aws:sqs:eu-west-1:123456789012:jobs\",\"RoleArn\":\"arn:aws:iam::123456789012:role/run\",\"Input\":\"{}\"},\"FlexibleTimeWindow\":{\"Mode\":\"OFF\"}}",
+        "POST /schedules/nightly [content-type: application/json] {\"ScheduleExpression\":\"rate(1 day)\",\"StartDate\":1700000000,\"Target\":{\"Arn\":\"arn:aws:sqs:eu-west-1:123456789012:jobs\",\"RoleArn\":\"arn:aws:iam::123456789012:role/run\",\"Input\":\"{}\"},\"FlexibleTimeWindow\":{\"Mode\":\"OFF\"},\"ClientToken\":\"token-1\"}",
     ]
 }
 
@@ -97,7 +98,25 @@ test "Scheduler puts an ARN in a label whole, and a list in one query parameter 
     }
     assert rest_sent(w) == [
         "DELETE /tags/arn%3Aaws%3Ascheduler%3Aeu-west-1%3A123456789012%3Aschedule-group%2Fnight%20shift?TagKeys=team&TagKeys=cost%20centre",
-        "DELETE /schedules/nightly?groupName=default",
+        "DELETE /schedules/nightly?groupName=default&clientToken=token-1",
+    ]
+}
+
+test "Scheduler sends the idempotency token of its caller, and makes the one it is not given" {
+    let w = rest_wire(200, [], "{\"ScheduleGroupArn\":\"arn:aws:scheduler:eu-west-1:123456789012:schedule-group/night-shift\"}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.scheduler.Scheduler.Live } {
+        let made = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: "night-shift" })?
+        assert made.schedule_group_arn == "arn:aws:scheduler:eu-west-1:123456789012:schedule-group/night-shift"
+        let _ = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: "night-shift", client_token: .Some("mine") })?
+        let _ = aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: "night-shift" })?
+        let _ = aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: "night-shift", client_token: .Some("mine too") })?
+    }
+    assert rest_sent(w) == [
+        "POST /schedule-groups/night-shift [content-type: application/json] {\"ClientToken\":\"token-1\"}",
+        "POST /schedule-groups/night-shift [content-type: application/json] {\"ClientToken\":\"mine\"}",
+        "DELETE /schedule-groups/night-shift?clientToken=token-1",
+        "DELETE /schedule-groups/night-shift?clientToken=mine%20too",
     ]
 }
 

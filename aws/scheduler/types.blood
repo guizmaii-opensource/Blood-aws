@@ -50,7 +50,7 @@ pub struct CreateScheduleGroupInput {
     /// Unique, case-sensitive identifier you provide to ensure the idempotency of the request. If
     /// you do not specify a client token, EventBridge Scheduler uses a randomly generated token for
     /// the request to ensure idempotency.
-    @aws.Http(body: "ClientToken")
+    @aws.Http(body: "ClientToken", token: true)
     pub client_token: Option<str> = .None
 }
 
@@ -106,7 +106,7 @@ pub struct CreateScheduleInput {
     /// Unique, case-sensitive identifier you provide to ensure the idempotency of the request. If
     /// you do not specify a client token, EventBridge Scheduler uses a randomly generated token for
     /// the request to ensure idempotency.
-    @aws.Http(body: "ClientToken")
+    @aws.Http(body: "ClientToken", token: true)
     pub client_token: Option<str> = .None
     /// Specifies the action that EventBridge Scheduler applies to the schedule after the schedule
     /// completes invoking the target.
@@ -140,7 +140,7 @@ pub struct DeleteScheduleGroupInput {
     /// Unique, case-sensitive identifier you provide to ensure the idempotency of the request. If
     /// you do not specify a client token, EventBridge Scheduler uses a randomly generated token for
     /// the request to ensure idempotency.
-    @aws.Http(query: "clientToken")
+    @aws.Http(query: "clientToken", token: true)
     pub client_token: Option<str> = .None
 }
 
@@ -159,7 +159,7 @@ pub struct DeleteScheduleInput {
     /// Unique, case-sensitive identifier you provide to ensure the idempotency of the request. If
     /// you do not specify a client token, EventBridge Scheduler uses a randomly generated token for
     /// the request to ensure idempotency.
-    @aws.Http(query: "clientToken")
+    @aws.Http(query: "clientToken", token: true)
     pub client_token: Option<str> = .None
 }
 
@@ -733,7 +733,7 @@ pub struct UpdateScheduleInput {
     /// Unique, case-sensitive identifier you provide to ensure the idempotency of the request. If
     /// you do not specify a client token, EventBridge Scheduler uses a randomly generated token for
     /// the request to ensure idempotency.
-    @aws.Http(body: "ClientToken")
+    @aws.Http(body: "ClientToken", token: true)
     pub client_token: Option<str> = .None
     /// Specifies the action that EventBridge Scheduler applies to the schedule after the schedule
     /// completes invoking the target.
