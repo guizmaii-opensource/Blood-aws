@@ -193,3 +193,10 @@ more than Blood's JSON deriver expands within its step budget.
   0.0.19.
 
 [docs/research.md](docs/research.md) lists what it would take to turn this into an SDK.
+
+## License
+
+[Apache License 2.0](LICENSE). The generated clients derive from AWS's
+[API models](https://github.com/aws/api-models-aws), which are under the same license: see
+[NOTICE](NOTICE). Programs built with `aws.crt` link the AWS Common Runtime, s2n-tls and
+AWS-LC, which carry their own licenses.
