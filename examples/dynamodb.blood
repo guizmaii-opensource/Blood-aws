@@ -1,0 +1,119 @@
+/// A table's life with the generated DynamoDB client: create, put, get, delete.
+///
+///     AWS_REGION=us-east-1 blood run examples.dynamodb.main
+///
+/// It creates and deletes a table named `blood-aws-example`, so point it at an emulator
+/// (`scripts/integration.sh dynamodb`) or at an account where that is fine.
+namespace examples.dynamodb
+
+priv const TABLE: str = "blood-aws-example"
+
+priv fn text(value: str) -> aws.dynamodb.AttributeValue {
+    aws.dynamodb.AttributeValue { s: .Some(value.clone()) }
+}
+
+priv fn number(value: i64) -> aws.dynamodb.AttributeValue {
+    aws.dynamodb.AttributeValue { n: .Some("${value}") }
+}
+
+/// Polls until the table can take writes. Waiters are not generated yet, so this is the
+/// `TableExists` waiter of the model, by hand.
+priv fn wait_until_active() needs { aws.dynamodb.DynamoDb, std.sys.Clock } fails { aws.Error } {
+    loop (tries: u32 = 0) {
+        let described = aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: TABLE })?
+        let status = (described.table ?? aws.dynamodb.TableDescription {}).table_status ?? aws.dynamodb.TableStatus.CREATING
+        if status == aws.dynamodb.TableStatus.ACTIVE { break }
+        if tries >= 60 {
+            fail aws.Error { kind: .Service, code: "TableNotActive", message: "${TABLE} is still ${status.value}" }
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+        continue(tries + 1)
+    }
+}
+
+priv fn run() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    wait_until_active()?
+
+    let item: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    item.insert("pk", text("language#blood"))
+    item.insert("name", text("Blood"))
+    item.insert("year", number(2026))
+    item.insert("tags", aws.dynamodb.AttributeValue { ss: .Some(["effects", "derivers"]) })
+    aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput { table_name: TABLE, item })?
+    examples.say("put one item")
+
+    let key: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    key.insert("pk", text("language#blood"))
+    let got = aws.dynamodb.DynamoDb.get_item(aws.dynamodb.GetItemInput {
+        table_name: TABLE,
+        key,
+        consistent_read: .Some(true),
+    })?
+    let .Some(found) = got.item else {
+        fail aws.Error { kind: .Service, code: "ItemMissing", message: "the item that was just put is not there" }
+    }
+    let name = (found.get("name") ?? text("?")).s ?? "?"
+    let year = (found.get("year") ?? number(0)).n ?? "?"
+    examples.say("got it back: ${name}, ${year}, ${found.len()} attributes")
+
+    // A conditional write that must fail: the item exists.
+    let again: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    again.insert("pk", text("language#blood"))
+    let refused = try aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput {
+        table_name: TABLE,
+        item: again,
+        condition_expression: .Some("attribute_not_exists(pk)"),
+    })
+    match refused {
+        .Ok(_) => examples.say("unexpected: the conditional put went through"),
+        .Err(e) => {
+            if e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION) {
+                examples.say("conditional put refused, as expected: ${e.code}")
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+priv fn with_table() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    aws.dynamodb.DynamoDb.create_table(aws.dynamodb.CreateTableInput {
+        table_name: TABLE,
+        attribute_definitions: .Some([
+            aws.dynamodb.AttributeDefinition { attribute_name: "pk", attribute_type: aws.dynamodb.ScalarAttributeType.S },
+        ]),
+        key_schema: .Some([aws.dynamodb.KeySchemaElement { attribute_name: "pk", key_type: aws.dynamodb.KeyType.HASH }]),
+        billing_mode: .Some(aws.dynamodb.BillingMode.PAY_PER_REQUEST),
+    })?
+    examples.say("created table ${TABLE}")
+
+    // The table goes away whether or not the middle part worked.
+    let outcome = try run()
+    aws.dynamodb.DynamoDb.delete_table(aws.dynamodb.DeleteTableInput { table_name: TABLE })?
+    examples.say("deleted the table")
+    match outcome {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.dynamodb.DynamoDb.Live,
+        } {
+            with_table()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

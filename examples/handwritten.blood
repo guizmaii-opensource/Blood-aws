@@ -1,0 +1,84 @@
+/// A service client without the generator: declare the shapes and the operations, and
+/// `@derive(aws.Client)` writes `Kms.Live` at compile time. The generated packages (`aws.sqs`,
+/// `aws.dynamodb`) are this same shape, written by `aws.codegen` from the Smithy model.
+///
+///     AWS_REGION=us-east-1 blood run examples.handwritten.main
+namespace examples.handwritten
+
+@derive(std.Json, Default)
+pub struct GenerateRandomRequest {
+    @std.Json(rename: "NumberOfBytes", omit_empty: true)
+    pub number_of_bytes: Option<i32> = .None
+}
+
+@derive(std.Json, Default)
+pub struct GenerateRandomResponse {
+    @std.Json(rename: "Plaintext", omit_empty: true)
+    pub plaintext: Option<aws.Blob> = .None
+}
+
+@derive(std.Json, Default)
+pub struct ListKeysRequest {
+    @std.Json(rename: "Limit", omit_empty: true)
+    pub limit: Option<i32> = .None
+}
+
+@derive(std.Json, Default)
+pub struct KeyListEntry {
+    @std.Json(rename: "KeyId", omit_empty: true)
+    pub key_id: Option<str> = .None
+    @std.Json(rename: "KeyArn", omit_empty: true)
+    pub key_arn: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct ListKeysResponse {
+    @std.Json(rename: "Keys", omit_empty: true)
+    pub keys: Option<Vec<KeyListEntry>> = .None
+    @std.Json(rename: "Truncated", omit_empty: true)
+    pub truncated: Option<bool> = .None
+}
+
+/// AWS Key Management Service, as far as this example needs it.
+@derive(aws.Client)
+@aws.api(sdk_id: "KMS", endpoint_prefix: "kms", signing_name: "kms", protocol: "awsJson1_1", target_prefix: "TrentService", version: "2014-11-01")
+pub shareable service Kms {
+    @aws.op(name: "GenerateRandom")
+    fn generate_random(input: GenerateRandomRequest) -> GenerateRandomResponse fails { aws.Error }
+
+    @aws.op(name: "ListKeys")
+    fn list_keys(input: ListKeysRequest) -> ListKeysResponse fails { aws.Error }
+}
+
+priv fn run(region_name: str) needs { Kms, std.sys.Stdio } fails { aws.Error } {
+    let random = Kms.generate_random(GenerateRandomRequest { number_of_bytes: .Some(16) })?
+    let bytes = (random.plaintext ?? aws.Blob { bytes: [] }).bytes
+    examples.say("16 random bytes from KMS: ${std.enc.hex_str(bytes)}")
+
+    let listed = Kms.list_keys(ListKeysRequest { limit: .Some(10) })?
+    let keys = listed.keys ?? []
+    examples.say("${keys.len()} KMS keys in ${region_name}")
+    for key in keys {
+        examples.say("  ${key.key_id ?? "?"}")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            Kms.Live,
+        } {
+            run(config.region_name)?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

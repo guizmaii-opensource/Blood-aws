@@ -1,0 +1,34 @@
+namespace examples.list
+
+/// Stands in for AWS, with no network: three pages of queues and two of tables, picked by the
+/// token in the request.
+priv layer Paged: aws.Call {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let body = std.text.from_utf8_lossy(req.body)
+        let answer = if req.operation == "ListQueues" {
+            if std.text.contains(body, "\"NextToken\":\"page-3\"") {
+                "{\"QueueUrls\":[\"q5\"]}"
+            } else if std.text.contains(body, "\"NextToken\":\"page-2\"") {
+                "{\"QueueUrls\":[\"q3\",\"q4\"],\"NextToken\":\"page-3\"}"
+            } else {
+                "{\"QueueUrls\":[\"q1\",\"q2\"],\"NextToken\":\"page-2\"}"
+            }
+        } else if std.text.contains(body, "\"ExclusiveStartTableName\":\"t2\"") {
+            "{\"TableNames\":[\"t3\"]}"
+        } else {
+            "{\"TableNames\":[\"t1\",\"t2\"],\"LastEvaluatedTableName\":\"t2\"}"
+        }
+        aws.HttpResponse { status: 200, body: std.bytes.of_str(answer) }
+    }
+}
+
+test "the listing follows every page" {
+    provide { Paged, aws.sqs.Sqs.Live, aws.dynamodb.DynamoDb.Live } {
+        let queues = queue_urls()?
+        assert queues.len() == 5
+        assert queues[0] == "q1" && queues[2] == "q3" && queues[4] == "q5"
+        let tables = table_names()?
+        assert tables.len() == 3
+        assert tables[0] == "t1" && tables[2] == "t3"
+    }
+}

@@ -1,0 +1,106 @@
+/// A queue's life with the generated SQS client: create, send, receive, delete.
+///
+///     AWS_REGION=us-east-1 blood run examples.sqs.main
+///
+/// It creates and deletes a queue named `blood-aws-example`, so point it at an emulator
+/// (`scripts/integration.sh sqs`) or at an account where that is fine.
+namespace examples.sqs
+
+priv const QUEUE: str = "blood-aws-example"
+
+/// Everything here needs only the `Sqs` service: which transport, signer and retry policy
+/// stand behind it is decided once, in `main`.
+priv fn run(queue_url: str) needs { aws.sqs.Sqs, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let sent = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
+        queue_url: queue_url.clone(),
+        message_body: "hello from Blood",
+    })?
+    examples.say("sent message ${sent.message_id ?? "?"}")
+
+    // A call holds its worker until AWS answers, so doing several at once is spelled out:
+    // `par_map` runs one send per worker and hands the outcomes back in order.
+    let bodies: Vec<str> = ["one", "two", "three"]
+    let outcomes = std.tasks.par_map(bodies, |body: str| -> Result<aws.sqs.SendMessageResult, aws.Error> {
+        try aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: queue_url.clone(), message_body: body.clone() })
+    })
+    for outcome in outcomes {
+        if outcome is .Err(e) { fail e.clone() }
+    }
+    examples.say("sent ${outcomes.len()} more in parallel")
+
+    let seen: u64 = 0
+    loop {
+        let received = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest {
+            queue_url: queue_url.clone(),
+            max_number_of_messages: .Some(10),
+            wait_time_seconds: .Some(1),
+        })?
+        let messages = received.messages ?? []
+        if messages.is_empty() { break }
+        for message in messages {
+            examples.say("received: ${message.body ?? ""}")
+            aws.sqs.Sqs.delete_message(aws.sqs.DeleteMessageRequest {
+                queue_url: queue_url.clone(),
+                receipt_handle: message.receipt_handle.clone() ?? "",
+            })?
+            seen += 1
+        }
+    }
+    examples.say("received and deleted ${seen} messages")
+
+    // A failure is a value: match it by the error codes the generator took from the model.
+    let missing = try aws.sqs.Sqs.get_queue_url(aws.sqs.GetQueueUrlRequest { queue_name: "blood-aws-no-such-queue" })
+    match missing {
+        .Ok(found) => examples.say("unexpected: ${found.queue_url ?? ""} exists"),
+        .Err(e) => {
+            if e.is(aws.sqs.error.QUEUE_DOES_NOT_EXIST) {
+                examples.say("no such queue, as expected: ${e.code} (HTTP ${e.status})")
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+priv fn with_queue() needs { aws.sqs.Sqs, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let created = aws.sqs.Sqs.create_queue(aws.sqs.CreateQueueRequest { queue_name: QUEUE })?
+    let queue_url = created.queue_url ?? ""
+    examples.say("created ${queue_url}")
+
+    // The queue goes away whether or not the middle part worked.
+    let outcome = try run(queue_url)
+    aws.sqs.Sqs.delete_queue(aws.sqs.DeleteQueueRequest { queue_url })?
+    examples.say("deleted the queue")
+    match outcome {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            // Worker threads for `par_map`.
+            std.tasks.Tasks = std.tasks.PoolTasks,
+            aws.crt.Native,
+            // Transport, signer and the default credential chain, from the AWS Common Runtime.
+            aws.crt.Live(aws.crt.Options.from_env()),
+            // One call: endpoint, headers, signing, error decoding.
+            aws.Call.Live(config),
+            // Wrapping layers, the way zio-aws attaches aspects: every call of every service
+            // below is retried with backoff when the failure is retryable.
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            // The client itself, derived at compile time from the generated declaration.
+            aws.sqs.Sqs.Live,
+        } {
+            with_queue()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

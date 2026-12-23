@@ -1,0 +1,70 @@
+/// Two services behind one runtime: lists the SQS queues and DynamoDB tables of a region.
+/// It only reads, so it is safe to run against a real account.
+///
+///     AWS_REGION=eu-west-1 blood run examples.list.main
+namespace examples.list
+
+/// Follows `NextToken` until the last page: the pagination helper the generator does not
+/// write yet, by hand.
+priv fn queue_urls() -> Vec<str> needs { aws.sqs.Sqs } fails { aws.Error } {
+    let all: Vec<str> = []
+    loop (token: Option<str> = .None) {
+        let page = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { next_token: token.clone(), max_results: .Some(100) })?
+        for url in page.queue_urls ?? [] {
+            all.push(url.clone())
+        }
+        if page.next_token is .None { break }
+        continue(page.next_token)
+    }
+    all
+}
+
+priv fn table_names() -> Vec<str> needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let all: Vec<str> = []
+    loop (start: Option<str> = .None) {
+        let page = aws.dynamodb.DynamoDb.list_tables(aws.dynamodb.ListTablesInput { exclusive_start_table_name: start.clone() })?
+        for name in page.table_names ?? [] {
+            all.push(name.clone())
+        }
+        if page.last_evaluated_table_name is .None { break }
+        continue(page.last_evaluated_table_name)
+    }
+    all
+}
+
+priv fn run(region_name: str) needs { aws.sqs.Sqs, aws.dynamodb.DynamoDb, std.sys.Stdio } fails { aws.Error } {
+    let queues = queue_urls()?
+    examples.say("${queues.len()} SQS queues in ${region_name}")
+    for url in queues {
+        examples.say("  ${url}")
+    }
+
+    let tables = table_names()?
+    examples.say("${tables.len()} DynamoDB tables in ${region_name}")
+    for name in tables {
+        examples.say("  ${name}")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy {}),
+            // Both clients share the runtime above: its connection pools, its credentials.
+            aws.sqs.Sqs.Live,
+            aws.dynamodb.DynamoDb.Live,
+        } {
+            run(config.region_name)?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
