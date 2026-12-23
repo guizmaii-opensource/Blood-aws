@@ -225,6 +225,60 @@ static void s_check_signing(void *rt) {
     blood_aws_result_free(again);
     blood_aws_result_free(signed_req);
 
+    /* Amazon S3 signs the path as it is sent and the hash of the body in a header of its own:
+     * the GET Object and PUT Object examples of the Amazon S3 API reference. */
+    void *s3_get = blood_aws_sign(
+        rt, B("GET"), B("https://examplebucket.s3.amazonaws.com/test.txt"),
+        B("Host\nexamplebucket.s3.amazonaws.com\nRange\nbytes=0-9\n"), NULL, 0, B("us-east-1"), B("s3"),
+        1369353600000ull, B("AKIAIOSFODNN7EXAMPLE"), B("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"), NULL, 0, 0, &code,
+        err, sizeof(err), &err_len);
+    CHECK(s3_get != NULL && code == 0, "s3 get: code %d: %.*s", code, (int)err_len, err);
+    n = blood_aws_result_copy_headers(s3_get, headers, sizeof(headers) - 1);
+    headers[n] = '\0';
+    CHECK(
+        strstr((char *)headers, "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41\n") != NULL,
+        "s3 get signature: %s",
+        headers);
+    CHECK(
+        strstr(
+            (char *)headers,
+            "x-amz-content-sha256\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n") != NULL,
+        "s3 get body hash: %s",
+        headers);
+    blood_aws_result_free(s3_get);
+
+    void *s3_put = blood_aws_sign(
+        rt, B("PUT"), B("https://examplebucket.s3.amazonaws.com/test%24file.text"),
+        B("Host\nexamplebucket.s3.amazonaws.com\nDate\nFri, 24 May 2013 00:00:00 GMT\nx-amz-storage-class\n"
+          "REDUCED_REDUNDANCY\n"),
+        B("Welcome to Amazon S3."), B("us-east-1"), B("s3"), 1369353600000ull, B("AKIAIOSFODNN7EXAMPLE"),
+        B("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"), NULL, 0, 0, &code, err, sizeof(err), &err_len);
+    CHECK(s3_put != NULL && code == 0, "s3 put: code %d: %.*s", code, (int)err_len, err);
+    n = blood_aws_result_copy_headers(s3_put, headers, sizeof(headers) - 1);
+    headers[n] = '\0';
+    CHECK(
+        strstr((char *)headers, "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd\n") != NULL,
+        "s3 put signature: %s",
+        headers);
+    CHECK(
+        strstr(
+            (char *)headers,
+            "x-amz-content-sha256\n44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072\n") != NULL,
+        "s3 put body hash: %s",
+        headers);
+    blood_aws_result_free(s3_put);
+
+    /* A name that only begins like S3's is signed like every other service: no header for the hash. */
+    void *tables = blood_aws_sign(
+        rt, B("GET"), B("https://s3tables.us-east-1.amazonaws.com/buckets"), B("Host\ns3tables.us-east-1.amazonaws.com\n"),
+        NULL, 0, B("us-east-1"), B("s3tables"), 1369353600000ull, B("AKIAIOSFODNN7EXAMPLE"),
+        B("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"), NULL, 0, 0, &code, err, sizeof(err), &err_len);
+    CHECK(tables != NULL && code == 0, "s3tables: code %d: %.*s", code, (int)err_len, err);
+    n = blood_aws_result_copy_headers(tables, headers, sizeof(headers) - 1);
+    headers[n] = '\0';
+    CHECK(strstr((char *)headers, "content-sha256") == NULL, "s3tables is not S3: %s", headers);
+    blood_aws_result_free(tables);
+
     /* Bad input is refused with a message, not signed or crashed on. */
     const char *bad_headers[] = {"x\n", "\nvalue\n", "a\nb\rc\n"};
     for (size_t i = 0; i < 3; ++i) {

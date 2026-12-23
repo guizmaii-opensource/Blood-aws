@@ -46,7 +46,14 @@ priv fn skipped(lower: str) -> bool {
 
 /// Headers a signature writes; a request that already has one is being signed again.
 priv fn written_by_signing(lower: str) -> bool {
-    lower == "authorization" || lower == "x-amz-date" || lower == "x-amz-security-token"
+    lower == "authorization" || lower == "x-amz-date" || lower == "x-amz-security-token" || lower == "x-amz-content-sha256"
+}
+
+/// Whether requests under this signing name are signed the way Amazon S3 wants: the path as
+/// it is sent, neither encoded again nor normalized, and the hash of the body in a header of
+/// its own, `x-amz-content-sha256`.
+pub fn signs_like_s3(signing_name: str) -> bool {
+    signing_name == "s3" || signing_name == "s3express" || signing_name == "s3-outposts" || signing_name == "s3-object-lambda"
 }
 
 priv fn by_key_then_value(a: Pair, b: Pair) -> Ordering {
@@ -65,15 +72,36 @@ priv fn canonical_value(v: str) -> str {
     std.text.join(parts, " ")
 }
 
-/// Each path segment percent-encoded once more, as every service but S3 expects.
-priv fn canonical_path(path: str) -> str {
-    if path.is_empty() { return "/" }
+/// The path of `url` exactly as it is written. `std.url.parse` tidies a path, and an S3 key may
+/// hold `.` and `..` segments and empty ones, which are signed as they are sent.
+priv fn written_path(url: str) -> str {
+    let start: u64 = 0
+    if (try url.find("://")).ok() is .Some(scheme) { start = scheme + 3 }
+    let end = url.len()
+    if (try std.text.find_from(url, "?", start)).ok() is .Some(query) { end = query }
+    if (try std.text.find_from(url, "#", start)).ok() is .Some(fragment) {
+        if fragment < end { end = fragment }
+    }
+    let .Some(slash) = (try std.text.find_from(url, "/", start)).ok() else { return "/" }
+    if slash >= end { return "/" }
+    url[slash..end].clone()
+}
+
+/// The path a signature is computed from. For every service but S3 that is the tidied path,
+/// `.` and `..` resolved and empty segments dropped, with each segment percent-encoded once
+/// more. S3 signs the path it is sent.
+priv fn canonical_path(url: str, tidied: str, s3: bool) -> str {
+    if s3 { return written_path(url) }
     let out = ""
-    let segments = path.split("/")
-    for i in 0..segments.len() {
-        if i > 0 { out.push("/") }
+    let segments = tidied.split("/")
+    for i in 1..segments.len() {
+        // An empty segment is a doubled slash, which signing drops; the last one is the
+        // slash the path ends with.
+        if segments[i].is_empty() && i + 1 < segments.len() { continue }
+        out.push("/")
         std.url.encode_component(mut out, segments[i])
     }
+    if out.is_empty() { return "/" }
     out
 }
 
@@ -138,6 +166,9 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
         if url.port is .Some(p) { host.push(":${p}") }
         headers.push(aws.Header { name: "host", value: host })
     }
+    let s3 = signs_like_s3(signing_name)
+    let payload_hash = std.enc.hex_str(std.crypto.sha256(req.body))
+    if s3 { headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() }) }
     headers.push(aws.Header { name: "x-amz-date", value: amz_date.clone() })
     if !creds.session_token.is_empty() {
         headers.push(aws.Header { name: "x-amz-security-token", value: creds.session_token.clone() })
@@ -168,9 +199,8 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
         i = j
     }
 
-    let payload_hash = std.enc.hex_str(std.crypto.sha256(req.body))
     let query = url.query ?? ""
-    let canonical_request = "${req.method}\n${canonical_path(url.path)}\n${canonical_query(query)?}\n${canonical_headers}\n${signed_headers}\n${payload_hash}"
+    let canonical_request = "${req.method}\n${canonical_path(req.url, url.path, s3)}\n${canonical_query(query)?}\n${canonical_headers}\n${signed_headers}\n${payload_hash}"
     let credential_scope = "${date}/${signing_region}/${signing_name}/aws4_request"
     let string_to_sign = "AWS4-HMAC-SHA256\n${amz_date}\n${credential_scope}\n${std.enc.hex_str(std.crypto.sha256(canonical_request))}"
 
@@ -187,7 +217,7 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
 }
 
 /// `req` with `x-amz-date`, `x-amz-security-token` (for temporary credentials) and
-/// `authorization` added.
+/// `authorization` added, and for Amazon S3 `x-amz-content-sha256`.
 pub fn sign(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp) -> aws.HttpRequest fails { aws.Error } {
     let (signed, _) = sign_traced(req, creds, signing_region, signing_name, now)?
     signed

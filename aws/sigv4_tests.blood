@@ -78,3 +78,83 @@ test "an unsigned header stays out of the signature and signing twice is stable"
     assert twice.headers.len() == 3
     assert (twice.header("authorization") ?? "") == t.authorization
 }
+
+/// The examples of "Signature Calculations for the Authorization Header" in the Amazon S3 API
+/// reference: bucket `examplebucket`, 24 May 2013, and the key pair that page publishes, which
+/// opens nothing.
+priv fn s3_example(method: str, url: str, headers: Vec<aws.Header>, body: str) -> (aws.HttpRequest, Trace) fails { aws.Error, std.Malformed } {
+    let creds = aws.Credentials { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+    let now = std.time.parse_rfc3339("2013-05-24T00:00:00Z")?
+    let req = aws.HttpRequest { method: method.clone(), url: url.clone(), headers: headers.clone(), body: std.bytes.of_str(body) }
+    sign_traced(req, creds, "us-east-1", "s3", now)?
+}
+
+test "S3 example: GET Object, with the hash of the body in a header" {
+    let headers: Vec<aws.Header> = [aws.Header { name: "Range", value: "bytes=0-9" }]
+    let (signed, t) = s3_example("GET", "https://examplebucket.s3.amazonaws.com/test.txt", headers, "")?
+    assert t.canonical_request == "GET\n/test.txt\n\nhost:examplebucket.s3.amazonaws.com\nrange:bytes=0-9\nx-amz-content-sha256:${EMPTY_SHA256}\nx-amz-date:20130524T000000Z\n\nhost;range;x-amz-content-sha256;x-amz-date\n${EMPTY_SHA256}"
+    assert t.string_to_sign == "AWS4-HMAC-SHA256\n20130524T000000Z\n20130524/us-east-1/s3/aws4_request\n7344ae5b7ee6c3e7e6b0fe0640412a37625d1fbfff95c48bbb2dc43964946972"
+    assert t.signature == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+    assert (signed.header("x-amz-content-sha256") ?? "") == EMPTY_SHA256
+    assert t.authorization == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+}
+
+test "S3 example: PUT Object, whose path is signed as it is sent" {
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: "Date", value: "Fri, 24 May 2013 00:00:00 GMT" },
+        aws.Header { name: "x-amz-storage-class", value: "REDUCED_REDUNDANCY" },
+    ]
+    // The object is `test$file.text`: its `$` is `%24` on the wire and in the signature, where
+    // every other service would sign `%2524`.
+    let (signed, t) = s3_example("PUT", "https://examplebucket.s3.amazonaws.com/test%24file.text", headers, "Welcome to Amazon S3.")?
+    assert std.text.starts_with(t.canonical_request, "PUT\n/test%24file.text\n\ndate:Fri, 24 May 2013 00:00:00 GMT\n")
+    assert (signed.header("x-amz-content-sha256") ?? "") == "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072"
+    assert t.signature == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+}
+
+test "S3 examples: GET Bucket Lifecycle and Get Bucket (List Objects)" {
+    let none: Vec<aws.Header> = []
+    let (_, lifecycle) = s3_example("GET", "https://examplebucket.s3.amazonaws.com/?lifecycle", none, "")?
+    assert lifecycle.signature == "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+    let (_, list) = s3_example("GET", "https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J", none, "")?
+    assert list.signature == "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+}
+
+test "an S3 key keeps its dots and its encoding in the signature" {
+    // The signature botocore's S3 signer gives the same request.
+    let none: Vec<aws.Header> = []
+    let (_, t) = s3_example("GET", "https://examplebucket.s3.amazonaws.com/a%20b/c%2Bd/..%2F/e%3Df/%E6%97%A5.txt?versionId=x%2Fy", none, "")?
+    assert std.text.starts_with(t.canonical_request, "GET\n/a%20b/c%2Bd/..%2F/e%3Df/%E6%97%A5.txt\nversionId=x%2Fy\n")
+    assert t.signature == "fe960fcb748754df18f9aa1b42130cd9fd59f15e65151de27e0b2f84ad740c9b"
+}
+
+test "signing an S3 request twice keeps one hash header" {
+    let creds = aws.Credentials { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+    let now = std.time.parse_rfc3339("2013-05-24T00:00:00Z")?
+    let once = sign(aws.HttpRequest { method: "GET", url: "https://examplebucket.s3.amazonaws.com/?lifecycle" }, creds, "us-east-1", "s3", now)?
+    let twice = sign(once, creds, "us-east-1", "s3", now)?
+    assert once.headers.len() == 4
+    assert twice.headers.len() == 4
+    assert (twice.header("authorization") ?? "") == (once.header("authorization") ?? "x")
+    assert signs_like_s3("s3") && signs_like_s3("s3-outposts") && signs_like_s3("s3express") && signs_like_s3("s3-object-lambda")
+    assert !signs_like_s3("s3tables") && !signs_like_s3("sqs") && !signs_like_s3("")
+}
+
+test "an S3 key with dot segments and doubled slashes is signed as it is sent" {
+    let none: Vec<aws.Header> = []
+    let (_, t) = s3_example("GET", "https://examplebucket.s3.amazonaws.com/a/./b/../c//d/?versions", none, "")?
+    assert std.text.starts_with(t.canonical_request, "GET\n/a/./b/../c//d/\nversions=\n")
+    let (_, root) = s3_example("GET", "https://examplebucket.s3.amazonaws.com", none, "")?
+    assert std.text.starts_with(root.canonical_request, "GET\n/\n\n")
+    let (_, bare_query) = s3_example("GET", "http://127.0.0.1:9000?list-type=2", none, "")?
+    assert std.text.starts_with(bare_query.canonical_request, "GET\n/\nlist-type=2\n")
+}
+
+test "every other service signs the tidied path, each segment encoded once more" {
+    let t = suite("GET", "https://example.amazonaws.com/a/./b/../c//d%20e/", [], "")?
+    assert std.text.starts_with(t.canonical_request, "GET\n/a/c/d%2520e/\n\n")
+    // `get-slashes` of the suite's `normalize-path` group.
+    let slashes = suite("GET", "https://example.amazonaws.com//example//", [], "")?
+    assert std.text.starts_with(slashes.canonical_request, "GET\n/example/\n\n")
+    assert slashes.signature == "9a624bd73a37c9a373b5312afbebe7a714a789de108f0bdfe846570885f57e84"
+}

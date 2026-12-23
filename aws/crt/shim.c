@@ -1232,12 +1232,27 @@ static bool s_is_credentials_error(int code) {
     }
 }
 
+/* Whether requests under this signing name are signed the way Amazon S3 wants: the path as it
+ * is sent, neither encoded again nor normalized, and the hash of the body in a header of its
+ * own. Mirrors aws.sigv4.signs_like_s3. */
+static bool s_signs_like_s3(const uint8_t *name, size_t len) {
+    static const char *const names[] = {"s3", "s3express", "s3-outposts", "s3-object-lambda"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strlen(names[i]) == len && memcmp(names[i], name, len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * Signs a request with Signature Version 4 and returns every header of the signed request
  * (blood_aws_result_copy_headers), or NULL with *out_code set.
  *
  * With an empty access key the runtime's default credential chain supplies the credentials and
  * they never leave C. Otherwise the given access key, secret key and optional session token sign.
+ *
+ * A request to Amazon S3 (s_signs_like_s3) also gets the header x-amz-content-sha256.
  */
 void *blood_aws_sign(
     void *runtime,
@@ -1333,9 +1348,10 @@ void *blood_aws_sign(
     config.region = s_cur(signing_region, signing_region_len);
     config.service = s_cur(signing_name, signing_name_len);
     aws_date_time_init_epoch_millis(&config.date, epoch_ms);
-    config.flags.use_double_uri_encode = 1;
-    config.flags.should_normalize_uri_path = 1;
-    config.signed_body_header = AWS_SBHT_NONE;
+    const bool like_s3 = s_signs_like_s3(signing_name, signing_name_len);
+    config.flags.use_double_uri_encode = like_s3 ? 0 : 1;
+    config.flags.should_normalize_uri_path = like_s3 ? 0 : 1;
+    config.signed_body_header = like_s3 ? AWS_SBHT_X_AMZ_CONTENT_SHA256 : AWS_SBHT_NONE;
 
     if (access_key_len > 0) {
         fixed = aws_credentials_new(

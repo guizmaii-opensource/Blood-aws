@@ -191,8 +191,62 @@ test "the CRT signer and the Blood signer agree on requests an SDK sends" {
         let none: Vec<aws.Header> = []
         both_sign(rt, "GET", "https://example.amazonaws.com/a%20b/c%2Fd/caf%C3%A9?b=2&a=1&a=0&space=x%20y&empty=&plus=a%2Bb", none, "", "")?
         both_sign(rt, "PUT", "https://example.amazonaws.com/path/to/key.txt?versionId=3%2FL4kqtJlcpXroDTDmJ%2BrmSpXd3dIbrHY", none, "payload", "")?
+        // Dot segments and doubled slashes are resolved before signing, for every service but S3.
+        both_sign(rt, "GET", "https://example.amazonaws.com/a/./b/../c//d%20e/", none, "", "")?
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com//example//", none, "", "")?) == "9a624bd73a37c9a373b5312afbebe7a714a789de108f0bdfe846570885f57e84"
         let last = both_sign(rt, "DELETE", "https://example.amazonaws.com/a/b/?list-type=2&prefix=photos%2F", none, "", "")?
         assert std.text.contains(last, "SignedHeaders=host;x-amz-date, Signature=")
+    }
+}
+
+/// Signs for Amazon S3 with the CRT and with `aws.sigv4`, checks that they agree on every
+/// header a signature writes and returns the signature.
+priv fn both_sign_s3(rt: Runtime, method: str, url: str, headers: Vec<aws.Header>, body: str) -> str needs { Native } fails { aws.Error } {
+    // The key pair of the examples in the Amazon S3 API reference; it opens nothing.
+    let creds = aws.Credentials { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+    let now = std.time.parse_rfc3339("2013-05-24T00:00:00Z") ?? std.time.Timestamp { ns: 0 }
+    let req = aws.HttpRequest { method: method.clone(), url: url.clone(), headers: headers.clone(), body: std.bytes.of_str(body) }
+    let by_crt = rt.sign(req, "us-east-1", "s3", now, creds)?
+    let by_blood = aws.sigv4.sign(req, creds, "us-east-1", "s3", now)?
+    assert authorization(by_crt) == authorization(by_blood)
+    assert (by_crt.header("x-amz-content-sha256") ?? "crt") == (by_blood.header("x-amz-content-sha256") ?? "blood")
+    assert (by_crt.header("x-amz-date") ?? "") == "20130524T000000Z"
+    signature_of(authorization(by_crt))
+}
+
+test "the CRT signer and the Blood signer agree on the examples of the Amazon S3 reference" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
+        let none: Vec<aws.Header> = []
+        let range: Vec<aws.Header> = [aws.Header { name: "Range", value: "bytes=0-9" }]
+        assert both_sign_s3(rt, "GET", "https://examplebucket.s3.amazonaws.com/test.txt", range, "")? == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        let put: Vec<aws.Header> = [
+            aws.Header { name: "Date", value: "Fri, 24 May 2013 00:00:00 GMT" },
+            aws.Header { name: "x-amz-storage-class", value: "REDUCED_REDUNDANCY" },
+        ]
+        assert both_sign_s3(rt, "PUT", "https://examplebucket.s3.amazonaws.com/test%24file.text", put, "Welcome to Amazon S3.")? == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+        assert both_sign_s3(rt, "GET", "https://examplebucket.s3.amazonaws.com/?lifecycle", none, "")? == "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+        assert both_sign_s3(rt, "GET", "https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J", none, "")? == "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+    }
+}
+
+test "the CRT signer and the Blood signer agree on what an S3 client sends" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
+        let none: Vec<aws.Header> = []
+        // A key with dots, an encoded slash and text beyond ASCII: signed as it is sent.
+        assert both_sign_s3(rt, "GET", "https://examplebucket.s3.amazonaws.com/a%20b/c%2Bd/..%2F/e%3Df/%E6%97%A5.txt?versionId=x%2Fy", none, "")? == "fe960fcb748754df18f9aa1b42130cd9fd59f15e65151de27e0b2f84ad740c9b"
+        let _ = both_sign_s3(rt, "GET", "https://examplebucket.s3.amazonaws.com/a/./b/../c//d/", none, "")?
+        let _ = both_sign_s3(rt, "DELETE", "http://127.0.0.1:9000/bucket/key%20with%20spaces?uploadId=VXBsb2FkIElE", none, "")?
+        let xml: Vec<aws.Header> = [
+            aws.Header { name: "content-type", value: "application/xml" },
+            aws.Header { name: "content-md5", value: "FxRZuyLNLwMBL3RZu5Y2GA==" },
+            aws.Header { name: "x-amz-meta-note", value: "two  spaces" },
+        ]
+        let _ = both_sign_s3(rt, "PUT", "https://examplebucket.s3.eu-west-1.amazonaws.com/?tagging", xml, "<Tagging><TagSet></TagSet></Tagging>")?
+        let _ = both_sign_s3(rt, "POST", "https://examplebucket.s3.amazonaws.com/big.bin?uploads", none, "")?
     }
 }
 

@@ -7,20 +7,26 @@ arrived on the wire: the method, the path, the headers the request says it signe
 body. A request whose signature matches is forwarded to the emulator and the answer relayed.
 Any other request is answered the way AWS answers it, and never reaches the emulator.
 
+Amazon S3 signs differently, and so does botocore for it: the path is signed as it is sent,
+and the SHA-256 of the body travels in a signed header, x-amz-content-sha256. Nothing in
+botocore compares that header with the body, so the proxy does, as S3 would.
+
     sigv4_check_proxy.py --port 5566 --upstream 127.0.0.1:5567 --secret-key testing
 
 Each request is logged to stdout as "signature ok ..." or "signature REFUSED ...".
 """
 
 import argparse
+import hashlib
 import http.client
 import http.server
 import json
 import re
 import sys
 import threading
+from xml.sax.saxutils import escape
 
-from botocore.auth import SigV4Auth
+from botocore.auth import S3SigV4Auth, SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 
@@ -28,6 +34,9 @@ AUTHORIZATION = re.compile(
     r"^AWS4-HMAC-SHA256 Credential=([^/]+)/(\d{8})/([^/]+)/([^/]+)/aws4_request, "
     r"SignedHeaders=([^,]+), Signature=([0-9a-f]{64})$"
 )
+
+# The signing names AWS checks the way it checks Amazon S3.
+S3_NAMES = {"s3", "s3express", "s3-outposts", "s3-object-lambda"}
 
 # Not forwarded: they describe one connection, not the message.
 HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "host"}
@@ -40,8 +49,15 @@ def log(line):
         print(line, flush=True)
 
 
+def signing_name(headers):
+    """The service the request says it is signed for; empty when it does not say."""
+    match = AUTHORIZATION.match(headers.get("authorization", ""))
+    return match.group(4) if match else ""
+
+
 def expected_signature(method, url, headers, body, secret_key, session_token):
-    """The signature botocore computes for this request, or (None, reason) if it is malformed."""
+    """(wanted, got, detail): the signature botocore computes for this request and the one it
+    carries, or (None, None, reason) if the request is malformed."""
     match = AUTHORIZATION.match(headers.get("authorization", ""))
     if not match:
         return None, None, "the Authorization header is not AWS4-HMAC-SHA256"
@@ -61,9 +77,18 @@ def expected_signature(method, url, headers, body, secret_key, session_token):
     if not timestamp.startswith(date):
         return None, None, "x-amz-date and the credential scope disagree"
 
+    # botocore takes a signed x-amz-content-sha256 at its word; AWS does not.
+    like_s3 = service in S3_NAMES
+    declared = signed.get("x-amz-content-sha256")
+    if like_s3 and declared is None:
+        return None, None, "x-amz-content-sha256 is missing or not signed"
+    if declared is not None and declared != hashlib.sha256(body).hexdigest():
+        return None, None, "x-amz-content-sha256 is not the SHA-256 of the body"
+
     request = AWSRequest(method=method, url=url, data=body, headers=signed)
     request.context["timestamp"] = timestamp
-    auth = SigV4Auth(Credentials(access_key, secret_key, session_token or None), service, region)
+    signer = S3SigV4Auth if like_s3 else SigV4Auth
+    auth = signer(Credentials(access_key, secret_key, session_token or None), service, region)
     canonical = auth.canonical_request(request)
     wanted = auth.signature(auth.string_to_sign(request, canonical), request)
     return wanted, signature, f"{service}/{region}"
@@ -75,16 +100,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def answer(self, status, headers, body):
+    def answer(self, status, headers, body, length=None):
+        """Sends a response. `length` is the Content-Length of the answer to a HEAD request,
+        which describes a body that is not sent."""
         self.send_response(status)
         for name, value in headers:
             self.send_header(name, value)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(body)) if length is None else length)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
-    def refuse(self, code, message):
+    def refuse(self, code, s3_code, message):
         log(f"signature REFUSED {self.command} {self.headers.get('x-amz-target', self.path)}: {message}")
+        headers = {name.lower(): value for name, value in self.headers.items()}
+        if signing_name(headers) in S3_NAMES:
+            # Amazon S3 answers in XML.
+            body = f"<Error><Code>{s3_code}</Code><Message>{escape(message)}</Message><RequestId>sigv4-check</RequestId></Error>".encode()
+            return self.answer(403, [("Content-Type", "application/xml"), ("x-amz-request-id", "sigv4-check")], body)
         body = json.dumps({"__type": code, "message": message}).encode()
         self.answer(403, [("Content-Type", "application/x-amz-json-1.0"), ("x-amzn-RequestId", "sigv4-check")], body)
 
@@ -98,10 +131,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.command, url, headers, body, config.secret_key, config.session_token
         )
         if wanted is None:
-            return self.refuse("IncompleteSignatureException", detail)
+            return self.refuse("IncompleteSignatureException", "AuthorizationHeaderMalformed", detail)
         if wanted != got:
             return self.refuse(
                 "InvalidSignatureException",
+                "SignatureDoesNotMatch",
                 "The request signature we calculated does not match the signature you provided.",
             )
         log(f"signature ok {self.command} {headers.get('x-amz-target', self.path)} ({detail})")
@@ -114,7 +148,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             response = upstream.getresponse()
             payload = response.read()
             relayed = [(n, v) for n, v in response.getheaders() if n.lower() not in HOP_BY_HOP]
-            self.answer(response.status, relayed, payload)
+            length = response.getheader("Content-Length") if self.command == "HEAD" else None
+            self.answer(response.status, relayed, payload, length)
         except OSError as error:
             self.answer(502, [("Content-Type", "text/plain")], f"upstream: {error}".encode())
         finally:
