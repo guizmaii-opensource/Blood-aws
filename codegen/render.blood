@@ -56,7 +56,12 @@ priv fn render_op(op: OpDef) -> str {
         if !out.is_empty() { out.push("    ///\n") }
         out.push(doc_lines(errors_line(op.errors), "    "))
     }
-    out.push("    @aws.op(name: ${string_literal(op.wire)})\n")
+    let how = "name: ${string_literal(op.wire)}"
+    if !op.method.is_empty() { how.push(", method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}") }
+    if !op.host_prefix.is_empty() { how.push(", host_prefix: ${string_literal(op.host_prefix)}") }
+    if !op.bucket.is_empty() { how.push(", bucket: ${string_literal(op.bucket)}") }
+    if op.checksum { how.push(", checksum: true") }
+    out.push("    @aws.op(${how})\n")
     let input = if op.input.is_empty() { "" } else { "input: ${op.input}" }
     let output = if op.output.is_empty() { "" } else { " -> ${op.output}" }
     out.push("    fn ${op.name}(${input})${output} fails { aws.Error }\n")
@@ -70,7 +75,12 @@ priv fn render_service(p: Plan) -> str {
     out.push("namespace ${p.package}\n\n")
     out.push(doc_comment(p.doc, ""))
     out.push("@derive(aws.Client)\n")
-    out.push("@aws.api(sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}, target_prefix: ${string_literal(p.target_prefix)}, version: ${string_literal(p.version)})\n")
+    let api = "sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}"
+    // Only an awsJson operation is named in a header, with this in front.
+    if !is_rest(p.protocol) { api.push(", target_prefix: ${string_literal(p.target_prefix)}") }
+    api.push(", version: ${string_literal(p.version)}")
+    if !p.xml_namespace.is_empty() { api.push(", xml_namespace: ${string_literal(p.xml_namespace)}") }
+    out.push("@aws.api(${api})\n")
     if p.ops.is_empty() {
         out.push("pub shareable service ${p.service} {}\n")
         return out
@@ -84,18 +94,44 @@ priv fn render_service(p: Plan) -> str {
     out
 }
 
-priv fn render_field(f: Field) -> str {
+/// `@aws.Http(...)`: where the member travels when its structure is the input or the output
+/// of a REST operation.
+priv fn http_attr(f: Field) -> str {
+    let what = if f.place == "label" {
+        "label: ${string_literal(f.place_name)}"
+    } else if f.place == "query" {
+        "query: ${string_literal(f.place_name)}"
+    } else if f.place == "query_map" {
+        "query_map: true"
+    } else if f.place == "header" {
+        "header: ${string_literal(f.place_name)}"
+    } else if f.place == "prefix_headers" {
+        "prefix_headers: true, prefix: ${string_literal(f.place_name)}"
+    } else if f.place == "status" {
+        "status: true"
+    } else if f.place == "payload" {
+        "payload: ${string_literal(f.place_name)}"
+    } else {
+        "body: ${string_literal(f.wire)}"
+    }
+    if !f.media_type.is_empty() { what.push(", media_type: ${string_literal(f.media_type)}") }
+    if !f.host_label.is_empty() { what.push(", host_label: ${string_literal(f.host_label)}") }
+    "    @aws.Http(${what})\n"
+}
+
+priv fn render_field(f: Field, d: StructDef) -> str {
     let out = doc_comment(f.doc, "    ")
     let key = string_literal(f.wire)
+    if d.is_input || d.is_output { out.push(http_attr(f)) }
     if !f.required {
-        out.push("    @std.Json(rename: ${key}, omit_empty: true)\n")
+        if d.in_body { out.push("    @std.Json(rename: ${key}, omit_empty: true)\n") }
         out.push("    pub ${f.name}: Option<${f.ty}> = .None\n")
     } else if f.document {
         // `std.json.Value` has no `std.Default`; `null` stands in for a missing document.
-        out.push("    @std.Json(rename: ${key})\n")
+        if d.in_body { out.push("    @std.Json(rename: ${key})\n") }
         out.push("    pub ${f.name}: ${f.ty} = .Null\n")
     } else {
-        out.push("    @std.Json(rename: ${key}, default: true)\n")
+        if d.in_body { out.push("    @std.Json(rename: ${key}, default: true)\n") }
         out.push("    pub ${f.name}: ${f.ty}\n")
     }
     out
@@ -107,14 +143,19 @@ priv fn render_struct(d: StructDef) -> str {
         if !out.is_empty() { out.push("///\n") }
         out.push("/// A union: exactly one member is set.\n")
     }
-    out.push("@derive(std.Json, Default)\n")
+    let derives: Vec<str> = []
+    if d.in_body { derives.push("std.Json") }
+    if d.is_input { derives.push("aws.RestInput") }
+    if d.is_output { derives.push("aws.RestOutput") }
+    derives.push("Default")
+    out.push("@derive(${join_names(derives)})\n")
     if d.fields.is_empty() {
         out.push("pub struct ${d.name} {}\n")
         return out
     }
     out.push("pub struct ${d.name} {\n")
     for f in d.fields {
-        out.push(render_field(f))
+        out.push(render_field(f, d))
     }
     out.push("}\n")
     out
@@ -130,9 +171,11 @@ priv fn render_types(p: Plan) -> str {
     out
 }
 
-priv fn render_enum(d: EnumDef) -> str {
+/// In a REST service an enum may be a label, a query parameter or a header: `rest` makes it
+/// travel as text there too.
+priv fn render_enum(d: EnumDef, rest: bool) -> str {
     let out = doc_comment(d.doc, "")
-    out.push("@derive(std.Json, Eq, Default)\n")
+    out.push(if rest { "@derive(std.Json, aws.HttpValue, Eq, Default)\n" } else { "@derive(std.Json, Eq, Default)\n" })
     out.push("@std.Json(transparent: true)\n")
     out.push("pub struct ${d.name} {\n")
     out.push("    pub value: str\n")
@@ -150,7 +193,7 @@ priv fn render_enums(p: Plan) -> str {
     out.push("namespace ${p.package}\n")
     for d in p.enums {
         out.push("\n")
-        out.push(render_enum(d))
+        out.push(render_enum(d, is_rest(p.protocol)))
     }
     out
 }

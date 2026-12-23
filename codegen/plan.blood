@@ -5,7 +5,8 @@ namespace aws.codegen
 priv struct Field {
     /// The field as written: `queue_url`, `r#type`.
     priv name: str
-    /// The Smithy member name, the JSON key.
+    /// The member's key in a JSON body: its Smithy name, or in restJson1 its
+    /// `smithy.api#jsonName`.
     priv wire: str
     /// The member's type as written, without the `Option` of an optional member.
     priv ty: str
@@ -14,6 +15,17 @@ priv struct Field {
     priv document: bool
     /// HTML.
     priv doc: str
+    /// Where the member travels when its structure is the input or the output of a REST
+    /// operation: `label`, `query`, `query_map`, `header`, `prefix_headers`, `status` or
+    /// `payload`. Empty for a member of the body.
+    priv place: str = ""
+    /// The label, the query parameter, the header or the header prefix; for a payload its
+    /// kind: `blob`, `text` or `data`.
+    priv place_name: str = ""
+    /// The label of the operation's host prefix the member also fills.
+    priv host_label: str = ""
+    /// The content type of a payload whose shape names one (`smithy.api#mediaType`).
+    priv media_type: str = ""
 }
 
 priv struct StructDef {
@@ -22,6 +34,12 @@ priv struct StructDef {
     priv doc: str
     priv is_union: bool
     priv fields: Vec<Field>
+    /// It travels inside a body, so it derives the body's format. Every structure of an
+    /// awsJson service does.
+    priv in_body: bool = true
+    /// It is the input, or the output, of a REST operation.
+    priv is_input: bool = false
+    priv is_output: bool = false
 }
 
 /// A string constant: an enum value or an error code.
@@ -54,6 +72,15 @@ priv struct OpDef {
     priv errors: Vec<str>
     /// Why the operation is not generated; empty when it is.
     priv skipped: str
+    /// A REST operation's method and path pattern: `PUT`, `/{Bucket}/{Key+}?x-id=PutObject`.
+    priv method: str = ""
+    priv uri: str = ""
+    /// What goes in front of the endpoint's host name: `data-`, `{AccountId}.`.
+    priv host_prefix: str = ""
+    /// The label of `uri` that names an S3 bucket.
+    priv bucket: str = ""
+    /// The service wants a checksum of the request body.
+    priv checksum: bool = false
 }
 
 priv struct Plan {
@@ -69,10 +96,12 @@ priv struct Plan {
     priv sdk_id: str
     priv endpoint_prefix: str
     priv signing_name: str
-    /// `awsJson1_0` or `awsJson1_1`.
+    /// `awsJson1_0`, `awsJson1_1` or `restJson1`.
     priv protocol: str
     priv target_prefix: str
     priv version: str
+    /// The XML namespace of a restXml service's bodies.
+    priv xml_namespace: str = ""
     /// Sorted by operation name, the skipped ones included.
     priv ops: Vec<OpDef>
     /// Structures and unions, sorted by type name.
@@ -133,11 +162,36 @@ priv fn scalar_type(kind: Kind) -> str {
     }
 }
 
+/// The protocols a client can be generated for, the preferred one first.
+priv const PROTOCOLS: [str; 3] = ["awsJson1_0", "awsJson1_1", "restJson1"]
+
+/// "awsJson1_0, awsJson1_1 and restJson1".
+priv fn supported_protocols() -> str {
+    let out = ""
+    for i in 0..PROTOCOLS.len() {
+        if i > 0 { out.push(if i + 1 == PROTOCOLS.len() { " and " } else { ", " }) }
+        out.push(PROTOCOLS[i])
+    }
+    out
+}
+
+/// Whether the members of an operation's input and output have places in the HTTP message.
+priv fn is_rest(protocol: str) -> bool {
+    protocol == "restJson1" || protocol == "restXml"
+}
+
 /// The Blood type of a timestamp that `by` gives the format `format`
-/// (`smithy.api#timestampFormat`). Without one, the awsJson protocols send epoch seconds.
-priv fn timestamp_type(format: str, by: str) -> str fails { Error } {
-    if format.is_empty() || format == "epoch-seconds" { return "aws.Timestamp" }
+/// (`smithy.api#timestampFormat`).
+///
+/// Without a format it is `aws.Timestamp`, which travels in the form its place has by
+/// default: epoch seconds in a JSON body, an HTTP date in a header, RFC 3339 in a query
+/// parameter or a label. The other types travel in their one form wherever they are. Every
+/// timestamp of an awsJson service is in a JSON body, where `epoch-seconds` is the default.
+priv fn timestamp_type(format: str, by: str, rest: bool) -> str fails { Error } {
+    if format.is_empty() { return "aws.Timestamp" }
     if format == "date-time" { return "aws.DateTime" }
+    if format == "http-date" { return "aws.HttpDate" }
+    if format == "epoch-seconds" { return if rest { "aws.EpochSeconds" } else { "aws.Timestamp" } }
     fail refuse("`${by}` asks for the timestamp format `${format}`, which is not supported")
 }
 
@@ -162,8 +216,9 @@ priv fn missing(id: str, by: str) -> Error {
 }
 
 /// The Blood type for the shape `id`, which `by` refers to. `names` holds the type name of
-/// each generated structure, union and enum, by its place in `model.shapes`.
-priv fn type_ref(model: Model, names: Vec<str>, id: str, by: str, depth: u64) -> str fails { Error } {
+/// each generated structure, union and enum, by its place in `model.shapes`; `rest` says
+/// the service speaks a REST protocol.
+priv fn type_ref(model: Model, names: Vec<str>, rest: bool, id: str, by: str, depth: u64) -> str fails { Error } {
     if depth > 64 { fail refuse("`${by}` nests lists and maps without end") }
     if id == UNIT { return UNIT_TYPE }
     if prelude_kind(id) is .Some(kind) { return scalar_type(kind) }
@@ -172,15 +227,15 @@ priv fn type_ref(model: Model, names: Vec<str>, id: str, by: str, depth: u64) ->
     match shape.kind {
         .Structure | .Union | .Enum => names[at].clone(),
         .List => {
-            let item = type_ref(model, names, shape.element, shape.id, depth + 1)?
+            let item = type_ref(model, names, rest, shape.element, shape.id, depth + 1)?
             if shape.sparse { "Vec<Option<${item}>>" } else { "Vec<${item}>" }
         }
         .Map => {
-            let value = type_ref(model, names, shape.element, shape.id, depth + 1)?
+            let value = type_ref(model, names, rest, shape.element, shape.id, depth + 1)?
             if shape.sparse { "Map<str, Option<${value}>>" } else { "Map<str, ${value}>" }
         }
         .Service | .Resource | .Operation | .Other => fail refuse("`${by}` has a member of shape `${id}`, which is not a data shape"),
-        .Timestamp => timestamp_type(shape.timestamp_format, shape.id)?,
+        .Timestamp => timestamp_type(shape.timestamp_format, shape.id, rest)?,
         _ => scalar_type(shape.kind),
     }
 }
@@ -282,11 +337,106 @@ priv fn role_reason(model: Model, id: str, role: str) -> str {
     stream_reason(model, id, role)
 }
 
-/// Why the operation cannot be generated; empty when it can.
+/// Why the operation of an awsJson service cannot be generated; empty when it can.
 priv fn skip_reason(model: Model, op: Shape) -> str {
+    if (try op.host_prefix.find("{")).ok() is .Some(_) { return "its host prefix `${op.host_prefix}` has labels" }
     let reason = role_reason(model, op.input, "input")
     if !reason.is_empty() { return reason }
     role_reason(model, op.output, "output")
+}
+
+/// Whether a value of the kind travels as one text: in a label, a query parameter or a header.
+priv fn is_text(kind: Kind) -> bool {
+    match kind {
+        .String | .Enum | .IntEnum | .Boolean | .Byte | .Short | .Integer | .Long | .BigInteger | .Float | .Double | .BigDecimal | .Timestamp => true,
+        _ => false,
+    }
+}
+
+/// The shape `id` when the model defines it; a prelude shape is not one of the model's.
+priv fn shape_at(model: Model, id: str) -> Option<Shape> {
+    let .Some(at) = find_shape(model, id) else { return .None }
+    .Some(model.shapes[at].clone())
+}
+
+/// Whether the shape `id` is one text, or a list of them.
+priv fn is_text_or_list(model: Model, id: str) -> bool {
+    let .Some(kind) = kind_at(model, id) else { return false }
+    if is_text(kind) { return true }
+    if kind != .List { return false }
+    let .Some(list) = shape_at(model, id) else { return false }
+    let .Some(item) = kind_at(model, list.element) else { return false }
+    is_text(item)
+}
+
+/// Whether the shape `id` is a map of strings, or when `lists` of lists of strings.
+priv fn is_text_map(model: Model, id: str, lists: bool) -> bool {
+    let .Some(map) = shape_at(model, id) else { return false }
+    if map.kind != .Map { return false }
+    let .Some(value) = kind_at(model, map.element) else { return false }
+    if value == .String || value == .Enum { return true }
+    if !lists || value != .List { return false }
+    let .Some(list) = shape_at(model, map.element) else { return false }
+    let .Some(item) = kind_at(model, list.element) else { return false }
+    item == .String || item == .Enum
+}
+
+/// Why the member `m` of the input or output (`role`) of a REST operation cannot travel
+/// where the model puts it; empty when it can.
+priv fn binding_reason(model: Model, m: Member, role: str) -> str {
+    // A shape the model does not define is reported when its type is asked for.
+    let .Some(kind) = kind_at(model, m.target) else { return "" }
+    let what = "its ${role} member `${m.name}`"
+    let target = shape_at(model, m.target)
+    if target is .Some(shape) && shape.streaming {
+        if kind == .Union { return "${what} is an event stream (`${shape.name}`)" }
+        if m.http_place != "payload" { return "${what} is a stream outside the payload (`${shape.name}`)" }
+    }
+    if m.http_place == "label" {
+        if !is_text(kind) { return "${what} is a label of the path, but not a simple value" }
+    } else if m.http_place == "query" {
+        if !is_text_or_list(model, m.target) { return "${what} is a query parameter, but neither a simple value nor a list of them" }
+    } else if m.http_place == "header" {
+        if !is_text_or_list(model, m.target) { return "${what} is a header, but neither a simple value nor a list of them" }
+        if target is .Some(shape) {
+            if !shape.media_type.is_empty() { return "${what} is a header that carries a document (`${shape.media_type}`)" }
+            // An HTTP date has a comma of its own, so a list of them cannot be told apart.
+            if shape.kind == .List && kind_at(model, shape.element) is .Some(.Timestamp) { return "${what} is a header that lists timestamps" }
+        }
+    } else if m.http_place == "query_map" {
+        if !is_text_map(model, m.target, true) { return "${what} gives the query parameters, but is not a map of strings" }
+    } else if m.http_place == "prefix_headers" {
+        if !is_text_map(model, m.target, false) { return "${what} gives headers, but is not a map of strings" }
+    } else if m.http_place == "status" {
+        if !(kind == .Integer || kind == .Short || kind == .Long || kind == .Byte) { return "${what} is the status code, but not an integer" }
+    } else if m.http_place == "payload" {
+        let ok = kind == .Structure || kind == .Union || kind == .Document || kind == .Blob || kind == .String
+        if !ok { return "${what} is the payload, but neither a structure, a blob nor a string" }
+    }
+    ""
+}
+
+/// Why an operation of a REST service whose input or output (`role`) is the shape `id`
+/// cannot be generated; empty when it can.
+priv fn rest_role_reason(model: Model, id: str, role: str) -> str {
+    if id == UNIT { return "" }
+    let .Some(kind) = kind_at(model, id) else { return "its ${role} `${id}` is not defined" }
+    if kind != .Structure { return "its ${role} `${id}` is not a structure" }
+    let .Some(shape) = shape_at(model, id) else { return "its ${role} `${id}` is not defined" }
+    if shape.streaming { return "its ${role} `${shape.name}` is a stream" }
+    for m in shape.members {
+        let reason = binding_reason(model, m, role)
+        if !reason.is_empty() { return reason }
+    }
+    ""
+}
+
+/// Why the operation of a REST service cannot be generated; empty when it can.
+priv fn rest_skip_reason(model: Model, op: Shape) -> str {
+    if op.http_method.is_empty() || op.http_uri.is_empty() { return "it has no `smithy.api#http` trait: no method and no path" }
+    let reason = rest_role_reason(model, op.input, "input")
+    if !reason.is_empty() { return reason }
+    rest_role_reason(model, op.output, "output")
 }
 
 /// A member of a structure that holds another structure or union directly, not through a
@@ -410,8 +560,31 @@ priv fn break_cycles(model: Model, generated: Vec<bool>) -> Breaks {
     out
 }
 
-priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64) -> StructDef fails { Error } {
+/// What a structure is for, which decides what it derives.
+@derive(Copy)
+priv struct Role {
+    /// The service's protocol: `awsJson1_0`, `restJson1`.
+    priv rest: bool
+    /// Whether member names follow `smithy.api#jsonName`: restJson1 only.
+    priv json_names: bool
+    priv in_body: bool
+    priv is_input: bool
+    priv is_output: bool
+}
+
+/// What kind of payload a member of the shape `id` is: `blob`, `text`, or `data` for one
+/// written in the body's own format.
+priv fn payload_kind(model: Model, id: str) -> str {
+    match kind_at(model, id) {
+        .Some(.Blob) => "blob",
+        .Some(.String) => "text",
+        _ => "data",
+    }
+}
+
+priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role: Role) -> StructDef fails { Error } {
     let shape = model.shapes[at]
+    let top = role.is_input || role.is_output
     let fields: Vec<Field> = []
     let taken: Set<str> = []
     for mi in 0..shape.members.len() {
@@ -419,22 +592,60 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64) -> St
         let name = unique_snake(field_name(m.name), taken)
         let _ = taken.insert(name.clone())
         let key = member_key(at, mi)
-        let ty = type_ref(model, names, m.target, shape.id, 0)?
+        let ty = type_ref(model, names, role.rest, m.target, shape.id, 0)?
         // A format on the member wins over the one on its shape.
         if !m.timestamp_format.is_empty() && kind_at(model, m.target) is .Some(.Timestamp) {
-            ty = timestamp_type(m.timestamp_format, "${shape.id}$$${m.name}")?
+            ty = timestamp_type(m.timestamp_format, "${shape.id}$$${m.name}", role.rest)?
         }
         if breaks.boxed.contains(key) { ty = "aws.Boxed<${ty}>" }
+        let document = kind_at(model, m.target) is .Some(.Document)
+        let place_name = if m.http_place == "label" {
+            m.name.clone()
+        } else if m.http_place == "payload" {
+            payload_kind(model, m.target)
+        } else {
+            m.http_name.clone()
+        }
+        let media_type = ""
+        if m.http_place == "payload" && shape_at(model, m.target) is .Some(target) { media_type = target.media_type.clone() }
         fields.push(Field {
             name,
-            wire: m.name.clone(),
+            wire: if role.json_names && !m.json_name.is_empty() { m.json_name.clone() } else { m.name.clone() },
             ty,
-            required: m.required && shape.kind == .Structure && !breaks.optional.contains(key),
-            document: kind_at(model, m.target) is .Some(.Document),
+            // The member of a REST input or output is read without `std.Json`'s help, and
+            // what stands for a missing one is its default: a document has none.
+            required: m.required && shape.kind == .Structure && !breaks.optional.contains(key) && !(top && document),
+            document,
             doc: m.doc.clone(),
+            place: m.http_place.clone(),
+            place_name,
+            host_label: if m.host_label { m.name.clone() } else { "" },
+            media_type,
         })
     }
-    StructDef { name: names[at].clone(), doc: shape.doc.clone(), is_union: shape.kind == .Union, fields }
+    StructDef {
+        name: names[at].clone(),
+        doc: shape.doc.clone(),
+        is_union: shape.kind == .Union,
+        fields,
+        in_body: role.in_body,
+        is_input: role.is_input,
+        is_output: role.is_output,
+    }
+}
+
+/// The label of the path pattern `uri` that names the S3 bucket of the operation whose input
+/// is the shape `input`: the member the endpoint rules know as `Bucket`, when it is the first
+/// segment of the path. Empty when there is none.
+priv fn bucket_label(model: Model, input: str, uri: str) -> str {
+    let .Some(shape) = shape_at(model, input) else { return "" }
+    for m in shape.members {
+        if m.context_param == "Bucket" && m.http_place == "label" {
+            let first = "/{${m.name}}"
+            if uri == first || uri.starts_with("${first}/") || uri.starts_with("${first}?") { return m.name.clone() }
+        }
+    }
+    ""
 }
 
 priv fn enum_def(model: Model, names: Vec<str>, at: u64) -> EnumDef {
@@ -474,14 +685,15 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let service_shape = model.shapes[service_at]
     let traits = model.service
 
-    let protocol = if traits.protocols.contains("awsJson1_0") {
-        "awsJson1_0"
-    } else if traits.protocols.contains("awsJson1_1") {
-        "awsJson1_1"
-    } else {
-        let declared = if traits.protocols.is_empty() { "no protocol" } else { join_names(traits.protocols) }
-        fail refuse("service `${service_shape.name}` speaks ${declared}; only awsJson1_0 and awsJson1_1 are supported")
+    let protocol = ""
+    for known in PROTOCOLS {
+        if protocol.is_empty() && traits.protocols.contains(known) { protocol = known.clone() }
     }
+    if protocol.is_empty() {
+        let declared = if traits.protocols.is_empty() { "no protocol" } else { join_names(traits.protocols) }
+        fail refuse("service `${service_shape.name}` speaks ${declared}; only ${supported_protocols()} are supported")
+    }
+    let rest = is_rest(protocol)
     if traits.sdk_id.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.api#service` sdkId to name the package after") }
     if traits.signing_name.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.auth#sigv4` name: it is not signed with SigV4") }
     let endpoint_prefix = if !traits.endpoint_prefix.is_empty() {
@@ -502,19 +714,36 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     }
     op_ats = sorted_by_name(model, move op_ats)
 
-    // The shapes the generated operations' inputs and outputs reach.
+    // The shapes the generated operations' inputs and outputs reach. In a REST service the
+    // input and the output are taken apart, so only what their members reach is in a body.
     let reasons: Vec<str> = []
     let roots: Vec<u64> = []
+    let inner_roots: Vec<u64> = []
+    let is_input = falses(model.shapes.len())
+    let is_output = falses(model.shapes.len())
     for at in op_ats {
         let op = model.shapes[at]
-        let reason = skip_reason(model, op)
+        let reason = if rest { rest_skip_reason(model, op) } else { skip_reason(model, op) }
         if reason.is_empty() {
             push_shape(model, op.input, op.id, mut roots)?
             push_shape(model, op.output, op.id, mut roots)?
+            if rest && find_shape(model, op.input) is .Some(input) {
+                is_input[input] = true
+                for m in model.shapes[input].members {
+                    push_shape(model, m.target, op.input, mut inner_roots)?
+                }
+            }
+            if rest && find_shape(model, op.output) is .Some(output) {
+                is_output[output] = true
+                for m in model.shapes[output].members {
+                    push_shape(model, m.target, op.output, mut inner_roots)?
+                }
+            }
         }
         reasons.push(reason)
     }
     let reached = reach(model, roots)?
+    let in_body = if rest { reach(model, inner_roots)? } else { reached.clone() }
 
     // Type names, given out in name order so that the same model always gets the same ones.
     let typed: Vec<u64> = []
@@ -553,7 +782,14 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         if model.shapes[at].kind == .Enum {
             enums.push(enum_def(model, names, at))
         } else {
-            structs.push(struct_def(model, names, breaks, at)?)
+            let role = Role {
+                rest,
+                json_names: protocol == "restJson1",
+                in_body: in_body[at],
+                is_input: is_input[at],
+                is_output: is_output[at],
+            }
+            structs.push(struct_def(model, names, breaks, at, role)?)
         }
     }
     if needs_unit {
@@ -567,7 +803,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for d in structs {
-        if d.fields.len() > MAX_JSON_MEMBERS {
+        if d.in_body && d.fields.len() > MAX_JSON_MEMBERS {
             fail refuse("structure `${d.name}` has ${d.fields.len()} members: `@derive(std.Json)` runs out of steps on a structure wider than ${MAX_JSON_MEMBERS}")
         }
     }
@@ -588,8 +824,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             note_errors(model, op.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
             note_errors(model, service_shape.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
         }
-        let input = if reasons[k].is_empty() && op.input != UNIT { type_ref(model, names, op.input, op.id, 0)? } else { "" }
-        let output = if reasons[k].is_empty() && op.output != UNIT { type_ref(model, names, op.output, op.id, 0)? } else { "" }
+        let input = if reasons[k].is_empty() && op.input != UNIT { type_ref(model, names, rest, op.input, op.id, 0)? } else { "" }
+        let output = if reasons[k].is_empty() && op.output != UNIT { type_ref(model, names, rest, op.output, op.id, 0)? } else { "" }
         ops.push(OpDef {
             name,
             wire: op.name.clone(),
@@ -598,6 +834,12 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             output,
             errors: error_names,
             skipped: reasons[k].clone(),
+            method: if rest { op.http_method.clone() } else { "" },
+            uri: if rest { op.http_uri.clone() } else { "" },
+            host_prefix: op.host_prefix.clone(),
+            // Only S3 has buckets, and only its endpoints take one in the host name.
+            bucket: if rest && traits.sdk_id == "S3" { bucket_label(model, op.input, op.http_uri) } else { "" },
+            checksum: rest && op.checksum_required,
         })
     }
 
@@ -620,8 +862,9 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         sdk_id: traits.sdk_id.clone(),
         endpoint_prefix,
         signing_name: traits.signing_name.clone(),
+        xml_namespace: if protocol == "restXml" { traits.xml_namespace.clone() } else { "" },
         protocol,
-        target_prefix: service_shape.name.clone(),
+        target_prefix: if rest { "" } else { service_shape.name.clone() },
         version: traits.version.clone(),
         ops,
         structs,

@@ -140,6 +140,9 @@ test "a type name stays clear of the names generated code relies on" {
     let _ = taken.insert("OptionShape")
     assert unique_type("Option", taken) == "OptionShape2"
     assert is_reserved_type("Map")
+    // Blood's parser takes these two for another language's string types and refuses them.
+    assert is_reserved_type("String") && is_reserved_type("Substring")
+    assert unique_type("Substring", taken) == "SubstringShape"
     assert !is_reserved_type("Message")
 }
 

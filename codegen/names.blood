@@ -14,13 +14,14 @@ priv const KEYWORDS: [str; 65] = [
 ]
 
 /// Names a generated type must not take: the prelude (which generated code and the derives it
-/// uses spell bare), the scalar types, and the sub-namespace `error` of the package.
-priv const RESERVED_TYPES: [str; 47] = [
+/// uses spell bare), the scalar types, the sub-namespace `error` of the package, and
+/// `String` and `Substring`, which Blood's parser refuses as type names.
+priv const RESERVED_TYPES: [str; 49] = [
     "Option", "Vec", "Map", "Set", "Box", "Result", "Ordering", "Shared", "Mutex", "Atomic",
     "NotFound", "Malformed", "Eq", "Ord", "Hash", "Show", "Default", "Copy", "Clone", "Discard",
     "Storable", "Portable", "Shareable", "Gen", "Arena", "Json", "Self", "str", "bool", "char",
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f16", "f32",
-    "f64", "usize", "isize", "error", "std", "aws", "Boxed",
+    "f64", "usize", "isize", "error", "std", "aws", "Boxed", "String", "Substring",
 ]
 
 priv fn is_keyword(word: str) -> bool {

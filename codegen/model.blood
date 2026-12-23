@@ -78,6 +78,28 @@ priv struct Member {
     priv enum_value: str = ""
     /// `smithy.api#timestampFormat` on the member: `date-time`, `epoch-seconds`, `http-date`.
     priv timestamp_format: str = ""
+    /// `smithy.api#jsonName`: the member's key in a restJson1 body.
+    priv json_name: str = ""
+    /// Where an HTTP binding trait puts the member: `label` (`smithy.api#httpLabel`), `query`
+    /// (`httpQuery`), `query_map` (`httpQueryParams`), `header` (`httpHeader`),
+    /// `prefix_headers` (`httpPrefixHeaders`), `status` (`httpResponseCode`) or `payload`
+    /// (`httpPayload`). Empty for a member no trait binds: it is in the body.
+    priv http_place: str = ""
+    /// The query parameter, the header or the header prefix the binding trait names.
+    priv http_name: str = ""
+    /// `smithy.api#hostLabel`: the member fills a label of the operation's host prefix.
+    priv host_label: bool = false
+    /// The name `smithy.rules#contextParam` gives the member for the endpoint rules: `Bucket`.
+    priv context_param: str = ""
+    /// `smithy.api#xmlName`.
+    priv xml_name: str = ""
+    /// `smithy.api#xmlFlattened`.
+    priv xml_flattened: bool = false
+    /// `smithy.api#xmlAttribute`.
+    priv xml_attribute: bool = false
+    /// `smithy.api#xmlNamespace` on the member.
+    priv xml_ns_prefix: str = ""
+    priv xml_ns_uri: str = ""
 }
 
 priv struct Shape {
@@ -107,6 +129,24 @@ priv struct Shape {
     priv operations: Vec<str> = []
     /// The resources of a service or resource.
     priv resources: Vec<str> = []
+    /// `smithy.api#mediaType` on a string or a blob.
+    priv media_type: str = ""
+    /// `smithy.api#http` on an operation: `PUT` and `/{Bucket}/{Key+}?x-id=PutObject`.
+    priv http_method: str = ""
+    priv http_uri: str = ""
+    /// The `hostPrefix` of `smithy.api#endpoint` on an operation: `{AccountId}.`.
+    priv host_prefix: str = ""
+    /// The service refuses the operation's request without a checksum of its body:
+    /// `smithy.api#httpChecksumRequired`, or `aws.protocols#httpChecksum` saying so.
+    priv checksum_required: bool = false
+    /// `aws.customizations#s3UnwrappedXmlOutput`: the output's members are the response
+    /// body's root element, not its children.
+    priv unwrapped_output: bool = false
+    /// `smithy.api#xmlName` on a structure, and on the `member` of a list or the `value` of a map.
+    priv xml_name: str = ""
+    priv element_xml_name: str = ""
+    /// `smithy.api#xmlName` on the `key` of a map.
+    priv key_xml_name: str = ""
 }
 
 /// What the service shape's traits say.
@@ -121,6 +161,8 @@ priv struct ServiceTraits {
     priv signing_name: str = ""
     /// The names of the protocol traits, without their namespace: `awsJson1_0`, `restJson1`.
     priv protocols: Vec<str> = []
+    /// The `uri` of `smithy.api#xmlNamespace` on the service.
+    priv xml_namespace: str = ""
 }
 
 priv struct Model {
@@ -172,20 +214,68 @@ priv fn trait_text(traits: Option<std.json.DocNode>, name: str) -> str {
     text_at(node, name)
 }
 
+/// The string under `key` of the object trait `name`: the `uri` of `smithy.api#xmlNamespace`.
+priv fn trait_field(traits: Option<std.json.DocNode>, name: str, key: str) -> str {
+    let .Some(node) = traits else { return "" }
+    let .Some(value) = node.get(name) else { return "" }
+    text_at(value, key)
+}
+
+/// Whether the object trait `name` says `key: true`.
+priv fn trait_flag(traits: Option<std.json.DocNode>, name: str, key: str) -> bool {
+    let .Some(node) = traits else { return false }
+    let .Some(value) = node.get(name) else { return false }
+    let .Some(flag) = value.get(key) else { return false }
+    flag.as_bool() ?? false
+}
+
+/// The traits that bind a member to a place of an HTTP message, in the order Smithy checks.
+priv const HTTP_BINDINGS: [(str, str); 7] = [
+    ("smithy.api#httpLabel", "label"),
+    ("smithy.api#httpQuery", "query"),
+    ("smithy.api#httpQueryParams", "query_map"),
+    ("smithy.api#httpHeader", "header"),
+    ("smithy.api#httpPrefixHeaders", "prefix_headers"),
+    ("smithy.api#httpResponseCode", "status"),
+    ("smithy.api#httpPayload", "payload"),
+]
+
 priv fn read_members(node: std.json.DocNode, mut into: Vec<Member>) {
     let .Some(members) = node.get("members") else { return }
     let it = members.fields()
     while it.next(members) is .Some(field) {
         let traits = field.value.get("traits")
-        into.push(Member {
+        let m = Member {
             name: field.key_str(),
             target: text_at(field.value, "target"),
             required: has_trait(traits, "smithy.api#required") && !has_trait(traits, "smithy.api#clientOptional"),
             doc: trait_text(traits, "smithy.api#documentation"),
             enum_value: trait_text(traits, "smithy.api#enumValue"),
             timestamp_format: trait_text(traits, "smithy.api#timestampFormat"),
-        })
+            json_name: trait_text(traits, "smithy.api#jsonName"),
+            host_label: has_trait(traits, "smithy.api#hostLabel"),
+            context_param: trait_field(traits, "smithy.rules#contextParam", "name"),
+            xml_name: trait_text(traits, "smithy.api#xmlName"),
+            xml_flattened: has_trait(traits, "smithy.api#xmlFlattened"),
+            xml_attribute: has_trait(traits, "smithy.api#xmlAttribute"),
+            xml_ns_prefix: trait_field(traits, "smithy.api#xmlNamespace", "prefix"),
+            xml_ns_uri: trait_field(traits, "smithy.api#xmlNamespace", "uri"),
+        }
+        for (name, place) in HTTP_BINDINGS {
+            if m.http_place.is_empty() && has_trait(traits, name) {
+                m.http_place = place.clone()
+                // The label, status and payload traits carry no name.
+                m.http_name = trait_text(traits, name)
+            }
+        }
+        into.push(m)
     }
+}
+
+/// `smithy.api#xmlName` on the member `key` of a list or map shape: `member`, `key`, `value`.
+priv fn member_xml_name(node: std.json.DocNode, key: str) -> str {
+    let .Some(reference) = node.get(key) else { return "" }
+    trait_text(reference.get("traits"), "smithy.api#xmlName")
 }
 
 priv const LIFECYCLE: [str; 6] = ["create", "put", "read", "update", "delete", "list"]
@@ -201,14 +291,19 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         sparse: has_trait(traits, "smithy.api#sparse"),
         streaming: has_trait(traits, "smithy.api#streaming"),
         timestamp_format: trait_text(traits, "smithy.api#timestampFormat"),
+        media_type: trait_text(traits, "smithy.api#mediaType"),
+        xml_name: trait_text(traits, "smithy.api#xmlName"),
     }
     if kind == .Structure || kind == .Union || kind == .Enum {
         read_members(node, mut shape.members)
     } else if kind == .List {
         shape.element = target_at(node, "member")
+        shape.element_xml_name = member_xml_name(node, "member")
     } else if kind == .Map {
         shape.key = target_at(node, "key")
         shape.element = target_at(node, "value")
+        shape.key_xml_name = member_xml_name(node, "key")
+        shape.element_xml_name = member_xml_name(node, "value")
     } else if kind == .Operation {
         // An operation that names no input or no output has the unit shape for it.
         shape.input = target_at(node, "input")
@@ -216,6 +311,11 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.output = target_at(node, "output")
         if shape.output.is_empty() { shape.output = UNIT }
         targets_at(node, "errors", mut shape.errors)
+        shape.http_method = trait_field(traits, "smithy.api#http", "method")
+        shape.http_uri = trait_field(traits, "smithy.api#http", "uri")
+        shape.host_prefix = trait_field(traits, "smithy.api#endpoint", "hostPrefix")
+        shape.checksum_required = has_trait(traits, "smithy.api#httpChecksumRequired") || trait_flag(traits, "aws.protocols#httpChecksum", "requestChecksumRequired")
+        shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
     } else if kind == .Service || kind == .Resource {
         targets_at(node, "operations", mut shape.operations)
         targets_at(node, "collectionOperations", mut shape.operations)
@@ -240,6 +340,9 @@ priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
     }
     if traits.get("aws.auth#sigv4") is .Some(sigv4) {
         out.signing_name = text_at(sigv4, "name")
+    }
+    if traits.get("smithy.api#xmlNamespace") is .Some(declared) {
+        out.xml_namespace = text_at(declared, "uri")
     }
     let it = traits.fields()
     while it.next(traits) is .Some(field) {

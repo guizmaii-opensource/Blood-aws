@@ -349,7 +349,7 @@ namespace aws.tiny.error
 
 test "a model that cannot be generated gives no files" {
     assert generated_text("{}", "empty.json") == "refused: it has no `shapes`: not a Smithy JSON AST model"
-    assert generated_text(std.text.replace(TINY_MODEL, "awsJson1_0", "restJson1"), "tiny.json") == "refused: service `Tiny` speaks restJson1; only awsJson1_0 and awsJson1_1 are supported"
+    assert generated_text(std.text.replace(TINY_MODEL, "awsJson1_0", "awsQuery"), "tiny.json") == "refused: service `Tiny` speaks awsQuery; only awsJson1_0, awsJson1_1 and restJson1 are supported"
 }
 
 test "the header keeps the model's name on one line" {
@@ -394,23 +394,24 @@ test "an operation's doc comment ends with its errors" {
 }
 
 test "a field is required with a default, or optional and left out when unset" {
+    let body = StructDef { name: "Body", doc: "", is_union: false, fields: [] }
     let f = Field { name: "queue_url", wire: "QueueUrl", ty: "str", required: true, document: false, doc: "<p>The URL of the queue.</p>" }
-    assert render_field(f) == r#"    /// The URL of the queue.
+    assert render_field(f, body) == r#"    /// The URL of the queue.
     @std.Json(rename: "QueueUrl", default: true)
     pub queue_url: str
 "#
     f.required = false
     f.doc = ""
-    assert render_field(f) == r#"    @std.Json(rename: "QueueUrl", omit_empty: true)
+    assert render_field(f, body) == r#"    @std.Json(rename: "QueueUrl", omit_empty: true)
     pub queue_url: Option<str> = .None
 "#
     // A required document has no default to ask for; `null` is written out instead.
     let d = Field { name: "policy", wire: "Policy", ty: "std.json.Value", required: true, document: true, doc: "" }
-    assert render_field(d) == r#"    @std.Json(rename: "Policy")
+    assert render_field(d, body) == r#"    @std.Json(rename: "Policy")
     pub policy: std.json.Value = .Null
 "#
     d.required = false
-    assert render_field(d) == r#"    @std.Json(rename: "Policy", omit_empty: true)
+    assert render_field(d, body) == r#"    @std.Json(rename: "Policy", omit_empty: true)
     pub policy: Option<std.json.Value> = .None
 "#
 }

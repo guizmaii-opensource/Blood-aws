@@ -150,8 +150,8 @@ test "members take the type of the shape they target" {
     assert field_of(p, "SampleQueueShape", "Legacy") == "?legacy: str"
 }
 
-priv fn timestamp_type_text(format: str) -> str {
-    try { timestamp_type(format, "x")? } catch {
+priv fn timestamp_type_text(format: str, rest: bool) -> str {
+    try { timestamp_type(format, "x", rest)? } catch {
         Error { message } => message.clone(),
     }
 }
@@ -160,9 +160,16 @@ test "a timestamp takes the format its member or its shape asks for" {
     // Without a format, the awsJson protocols send epoch seconds.
     let p = sample_plan()
     assert field_of(p, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
-    assert timestamp_type_text("") == "aws.Timestamp"
-    assert timestamp_type_text("epoch-seconds") == "aws.Timestamp"
-    assert timestamp_type_text("date-time") == "aws.DateTime"
+    assert timestamp_type_text("", false) == "aws.Timestamp"
+    assert timestamp_type_text("epoch-seconds", false) == "aws.Timestamp"
+    assert timestamp_type_text("date-time", false) == "aws.DateTime"
+    assert timestamp_type_text("http-date", false) == "aws.HttpDate"
+    // In a REST service a timestamp may be in a header or a query parameter, where epoch
+    // seconds are not what an `aws.Timestamp` travels as.
+    assert timestamp_type_text("", true) == "aws.Timestamp"
+    assert timestamp_type_text("epoch-seconds", true) == "aws.EpochSeconds"
+    assert timestamp_type_text("date-time", true) == "aws.DateTime"
+    assert timestamp_type_text("http-date", true) == "aws.HttpDate"
 
     // A format on the shape holds for every member of that shape, and for no other.
     let plain = "\"com.example#Date\": {\"type\": \"timestamp\"}"
@@ -192,10 +199,10 @@ test "a timestamp takes the format its member or its shape asks for" {
     assert field_of(overridden, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
 
     // A format the runtime cannot write is refused, not guessed at.
-    let unknown = sample_with(member, "\"ATimestamp\": {\"target\": \"smithy.api#Timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"http-date\"}}")
-    assert plan_error(unknown) == "`com.example#Numbers$$ATimestamp` asks for the timestamp format `http-date`, which is not supported"
-    let unknown_shape = sample_with(plain, "\"com.example#Date\": {\"type\": \"timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"http-date\"}}")
-    assert plan_error(unknown_shape) == "`com.example#Date` asks for the timestamp format `http-date`, which is not supported"
+    let unknown = sample_with(member, "\"ATimestamp\": {\"target\": \"smithy.api#Timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"week-date\"}}")
+    assert plan_error(unknown) == "`com.example#Numbers$$ATimestamp` asks for the timestamp format `week-date`, which is not supported"
+    let unknown_shape = sample_with(plain, "\"com.example#Date\": {\"type\": \"timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"week-date\"}}")
+    assert plan_error(unknown_shape) == "`com.example#Date` asks for the timestamp format `week-date`, which is not supported"
 }
 
 test "lists and maps become Vec and Map, sparse ones of options" {
@@ -487,10 +494,10 @@ test "awsJson1_0 is chosen when a service speaks several protocols" {
     assert q.protocol == "awsJson1_1"
 }
 
-test "a service that does not speak awsJson is refused" {
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#restJson1\": {},")) == "service `Sample_20200101` speaks restJson1; only awsJson1_0 and awsJson1_1 are supported"
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#restXml\": {}, \"aws.protocols#ec2Query\": {},")) == "service `Sample_20200101` speaks restXml, ec2Query; only awsJson1_0 and awsJson1_1 are supported"
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "")) == "service `Sample_20200101` speaks no protocol; only awsJson1_0 and awsJson1_1 are supported"
+test "a service that speaks no protocol the generator knows is refused" {
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#awsQuery\": {},")) == "service `Sample_20200101` speaks awsQuery; only awsJson1_0, awsJson1_1 and restJson1 are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"smithy.protocols#rpcv2Cbor\": {}, \"aws.protocols#ec2Query\": {},")) == "service `Sample_20200101` speaks rpcv2Cbor, ec2Query; only awsJson1_0, awsJson1_1 and restJson1 are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "")) == "service `Sample_20200101` speaks no protocol; only awsJson1_0, awsJson1_1 and restJson1 are supported"
 }
 
 test "a model that cannot name or sign its service is refused" {
