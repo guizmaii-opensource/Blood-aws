@@ -1,0 +1,80 @@
+/// Vectors from the AWS Signature Version 4 test suite (`aws-sig-v4-test-suite`, as vendored in
+/// aws-c-auth under `tests/aws-signing-test-suite/v4`). The key below is the suite's published
+/// example, not a credential.
+namespace aws.sigv4
+
+priv const EMPTY_SHA256: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+priv fn suite(method: str, url: str, headers: Vec<aws.Header>, token: str) -> Trace fails { aws.Error, std.Malformed } {
+    let creds = aws.Credentials {
+        access_key_id: "AKIDEXAMPLE",
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        session_token: token.clone(),
+    }
+    let now = std.time.parse_rfc3339("2015-08-30T12:36:00Z")?
+    let req = aws.HttpRequest { method: method.clone(), url: url.clone(), headers: headers.clone() }
+    let (_, trace) = sign_traced(req, creds, "us-east-1", "service", now)?
+    trace
+}
+
+test "suite get-vanilla" {
+    let t = suite("GET", "https://example.amazonaws.com/", [], "")?
+    assert t.canonical_request == "GET\n/\n\nhost:example.amazonaws.com\nx-amz-date:20150830T123600Z\n\nhost;x-amz-date\n${EMPTY_SHA256}"
+    assert t.signature == "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+    assert t.authorization == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+}
+
+test "suite get-vanilla-query-order-key-case" {
+    let t = suite("GET", "https://example.amazonaws.com/?Param2=value2&Param1=value1", [], "")?
+    assert t.canonical_request == "GET\n/\nParam1=value1&Param2=value2\nhost:example.amazonaws.com\nx-amz-date:20150830T123600Z\n\nhost;x-amz-date\n${EMPTY_SHA256}"
+    assert t.signature == "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"
+}
+
+test "suite post-vanilla-query" {
+    let t = suite("POST", "https://example.amazonaws.com/?Param1=value1", [], "")?
+    assert t.signature == "28038455d6de14eafc1f9222cf5aa6f1a96197d7deb8263271d420d138af7f11"
+}
+
+test "suite get-header-value-trim" {
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: "My-Header1", value: " value1" },
+        aws.Header { name: "My-Header2", value: " \"a   b   c\"" },
+    ]
+    let t = suite("GET", "https://example.amazonaws.com/", headers, "")?
+    assert t.canonical_request == "GET\n/\n\nhost:example.amazonaws.com\nmy-header1:value1\nmy-header2:\"a b c\"\nx-amz-date:20150830T123600Z\n\nhost;my-header1;my-header2;x-amz-date\n${EMPTY_SHA256}"
+    assert t.signature == "acc3ed3afb60bb290fc8d2dd0098b9911fcaa05412b367055dee359757a9c736"
+}
+
+test "suite get-header-key-duplicate" {
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: "My-Header1", value: "value2" },
+        aws.Header { name: "My-Header1", value: "value2" },
+        aws.Header { name: "My-Header1", value: "value1" },
+    ]
+    let t = suite("GET", "https://example.amazonaws.com/", headers, "")?
+    assert t.signature == "c9d5ea9f3f72853aea855b47ea873832890dbdd183b4468f858259531a5138ea"
+}
+
+test "suite get-vanilla-with-session-token" {
+    let t = suite("GET", "https://example.amazonaws.com/", [], "6e86291e8372ff2a2260956d9b8aae1d763fbf315fa00fa31553b73ebf194267")?
+    assert t.signature == "07ec1639c89043aa0e3e2de82b96708f198cceab042d4a97044c66dd9f74e7f8"
+}
+
+test "suite get-unreserved" {
+    let t = suite("GET", "https://example.amazonaws.com/-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", [], "")?
+    assert t.signature == "07ef7494c76fa4850883e2b006601f940f8a34d404d0cfa977f52a65bbf5f24f"
+}
+
+test "an unsigned header stays out of the signature and signing twice is stable" {
+    let headers: Vec<aws.Header> = [aws.Header { name: "User-Agent", value: "blood-aws" }]
+    let t = suite("GET", "https://example.amazonaws.com/", headers, "")?
+    assert t.signature == "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+
+    let creds = aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+    let now = std.time.parse_rfc3339("2015-08-30T12:36:00Z")?
+    let once = sign(aws.HttpRequest { method: "GET", url: "https://example.amazonaws.com/" }, creds, "us-east-1", "service", now)?
+    let twice = sign(once, creds, "us-east-1", "service", now)?
+    assert once.headers.len() == 3
+    assert twice.headers.len() == 3
+    assert (twice.header("authorization") ?? "") == t.authorization
+}

@@ -1,0 +1,194 @@
+namespace aws
+
+/// Adds AWS authentication to an HTTP request for one region and signing name.
+///
+/// The request must already carry its `host` header. A signer owns its credentials: the CRT
+/// layer in `aws.crt` resolves and uses them in C; `Signer.SigV4` asks `CredentialsProvider`.
+pub shareable service Signer {
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error }
+}
+
+/// Signature Version 4 in pure Blood, over `std.crypto`.
+///
+/// `std.crypto` is unaudited: this layer exists for tests, emulators and as an independent check
+/// of the CRT signer, which is the one to ship.
+pub layer Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock } {
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        let creds = CredentialsProvider.credentials()?
+        aws.sigv4.sign(req, creds, signing_region, signing_name, std.sys.Clock.wall())?
+    }
+}
+
+namespace aws.sigv4
+
+/// What a signature was computed from.
+pub struct Trace {
+    pub canonical_request: str
+    pub string_to_sign: str
+    pub signature: str
+    pub authorization: str
+    pub amz_date: str
+}
+
+priv struct Pair {
+    k: str
+    v: str
+}
+
+priv fn bad(message: str) -> aws.Error {
+    aws.Error { kind: .Signing, code: "InvalidRequest", message: message.clone() }
+}
+
+/// Headers the CRT signer leaves out of the signature; mirrored so both signers agree.
+priv fn skipped(lower: str) -> bool {
+    lower == "x-amzn-trace-id" || lower == "user-agent" || lower == "connection" || lower == "upgrade" || lower == "transfer-encoding" || lower == "sec-websocket-key" || lower == "sec-websocket-protocol" || lower == "sec-websocket-version"
+}
+
+/// Headers a signature writes; a request that already has one is being signed again.
+priv fn written_by_signing(lower: str) -> bool {
+    lower == "authorization" || lower == "x-amz-date" || lower == "x-amz-security-token"
+}
+
+priv fn by_key_then_value(a: Pair, b: Pair) -> Ordering {
+    match std.text.cmp(a.k, b.k) {
+        .Equal => std.text.cmp(a.v, b.v),
+        other => other,
+    }
+}
+
+/// Trims the ends and folds each run of spaces into one.
+priv fn canonical_value(v: str) -> str {
+    let parts: Vec<str> = []
+    for part in v.trim().split(" ") {
+        if !part.is_empty() { parts.push(part.clone()) }
+    }
+    std.text.join(parts, " ")
+}
+
+/// Each path segment percent-encoded once more, as every service but S3 expects.
+priv fn canonical_path(path: str) -> str {
+    if path.is_empty() { return "/" }
+    let out = ""
+    let segments = path.split("/")
+    for i in 0..segments.len() {
+        if i > 0 { out.push("/") }
+        std.url.encode_component(mut out, segments[i])
+    }
+    out
+}
+
+priv fn canonical_query(query: str) -> str fails { aws.Error } {
+    if query.is_empty() { return "" }
+    let pairs: Vec<Pair> = []
+    for part in query.split("&") {
+        if part.is_empty() { continue }
+        let raw_k = part.clone()
+        let raw_v = ""
+        if (try part.find("=")).ok() is .Some(eq) {
+            raw_k = part[0..eq].clone()
+            raw_v = part[eq + 1..].clone()
+        }
+        let k = ""
+        let v = ""
+        try {
+            std.url.decode_component(raw_k, mut k)?
+            std.url.decode_component(raw_v, mut v)?
+        } catch {
+            std.Malformed { .. } => fail bad("the query string has a bad percent escape"),
+        }
+        let ek = ""
+        let ev = ""
+        std.url.encode_component(mut ek, k)
+        std.url.encode_component(mut ev, v)
+        pairs.push(Pair { k: ek, v: ev })
+    }
+    pairs.sort_by { a, b => by_key_then_value(a, b) }
+    let out = ""
+    for i in 0..pairs.len() {
+        if i > 0 { out.push("&") }
+        out.push(pairs[i].k)
+        out.push("=")
+        out.push(pairs[i].v)
+    }
+    out
+}
+
+priv fn hmac(key: [u8], data: str) -> [u8; 32] {
+    std.crypto.hmac_sha256(key, data)
+}
+
+/// Signs `req` and also returns what the signature was computed from.
+pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp) -> (aws.HttpRequest, Trace) fails { aws.Error } {
+    let url = try { std.url.parse(req.url)? } catch {
+        std.Malformed { .. } => fail bad("`${req.url}` is not an absolute URL"),
+    }
+    let amz_date = std.time.format_civil(std.time.utc(now), "%Y%m%dT%H%M%SZ")
+    let date = amz_date[0..8].clone()
+
+    let headers: Vec<aws.Header> = []
+    let has_host = false
+    for h in req.headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if written_by_signing(lower) { continue }
+        if lower == "host" { has_host = true }
+        headers.push(h.clone())
+    }
+    if !has_host {
+        let host = url.host.clone()
+        if url.port is .Some(p) { host.push(":${p}") }
+        headers.push(aws.Header { name: "host", value: host })
+    }
+    headers.push(aws.Header { name: "x-amz-date", value: amz_date.clone() })
+    if !creds.session_token.is_empty() {
+        headers.push(aws.Header { name: "x-amz-security-token", value: creds.session_token.clone() })
+    }
+
+    let signable: Vec<Pair> = []
+    for h in headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if skipped(lower) { continue }
+        signable.push(Pair { k: lower, v: canonical_value(h.value) })
+    }
+    signable.sort_by { a, b => std.text.cmp(a.k, b.k) }
+    let canonical_headers = ""
+    let signed_headers = ""
+    let i: u64 = 0
+    while i < signable.len() {
+        let name = signable[i].k.clone()
+        let value = signable[i].v.clone()
+        let j = i + 1
+        while j < signable.len() && signable[j].k == name {
+            value.push(",")
+            value.push(signable[j].v)
+            j += 1
+        }
+        canonical_headers.push("${name}:${value}\n")
+        if !signed_headers.is_empty() { signed_headers.push(";") }
+        signed_headers.push(name)
+        i = j
+    }
+
+    let payload_hash = std.enc.hex_str(std.crypto.sha256(req.body))
+    let query = url.query ?? ""
+    let canonical_request = "${req.method}\n${canonical_path(url.path)}\n${canonical_query(query)?}\n${canonical_headers}\n${signed_headers}\n${payload_hash}"
+    let credential_scope = "${date}/${signing_region}/${signing_name}/aws4_request"
+    let string_to_sign = "AWS4-HMAC-SHA256\n${amz_date}\n${credential_scope}\n${std.enc.hex_str(std.crypto.sha256(canonical_request))}"
+
+    let k_date = hmac("AWS4${creds.secret_access_key}", date)
+    let k_region = hmac(k_date, signing_region)
+    let k_service = hmac(k_region, signing_name)
+    let k_signing = hmac(k_service, "aws4_request")
+    let signature = std.enc.hex_str(hmac(k_signing, string_to_sign))
+    let authorization = "AWS4-HMAC-SHA256 Credential=${creds.access_key_id}/${credential_scope}, SignedHeaders=${signed_headers}, Signature=${signature}"
+
+    headers.push(aws.Header { name: "authorization", value: authorization.clone() })
+    let signed = aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    (signed, Trace { canonical_request, string_to_sign, signature, authorization, amz_date })
+}
+
+/// `req` with `x-amz-date`, `x-amz-security-token` (for temporary credentials) and
+/// `authorization` added.
+pub fn sign(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp) -> aws.HttpRequest fails { aws.Error } {
+    let (signed, _) = sign_traced(req, creds, signing_region, signing_name, now)?
+    signed
+}

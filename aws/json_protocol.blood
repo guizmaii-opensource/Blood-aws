@@ -1,0 +1,112 @@
+/// The awsJson1.0 and awsJson1.1 protocols: `POST /` with the operation named in `X-Amz-Target`
+/// and one JSON document each way. Generated code calls the `call_json*` functions; nothing here
+/// is meant to be called by hand.
+namespace aws.internal
+
+priv fn json_request(api: aws.Api, operation: str, move body: Vec<u8>) -> aws.Request {
+    let version = if api.protocol == "awsJson1_0" { "1.0" } else { "1.1" }
+    aws.Request {
+        api: api.clone(),
+        operation: operation.clone(),
+        method: "POST",
+        path: "/",
+        headers: [
+            aws.Header { name: "content-type", value: "application/x-amz-json-${version}" },
+            aws.Header { name: "x-amz-target", value: "${api.target_prefix}.${operation}" },
+        ],
+        body,
+    }
+}
+
+priv fn request_id(resp: aws.HttpResponse) -> str {
+    resp.header("x-amzn-requestid") ?? (resp.header("x-amz-request-id") ?? "")
+}
+
+priv fn decode_body<O: std.Json>(resp: aws.HttpResponse) -> O fails { aws.Error } {
+    try {
+        // An empty body stands for an empty structure.
+        if resp.body.is_empty() { std.json.decode<O>("{}")? } else { std.json.decode_bytes<O>(resp.body)? }
+    } catch {
+        std.json.Bad { at, expected, .. } => fail aws.Error {
+            kind: .Serialization,
+            code: "MalformedResponse",
+            message: "the response body is not the JSON the model describes: expected ${expected} at byte ${at}",
+            status: resp.status,
+            request_id: request_id(resp),
+        },
+    }
+}
+
+/// An operation with an input and an output structure.
+pub fn call_json<I: std.Json, O: std.Json>(api: aws.Api, operation: str, input: I) -> O needs { aws.Call } fails { aws.Error } {
+    let body = std.bytes.of_str(std.json.encode(input))
+    let resp = aws.Call.send(json_request(api, operation, move body))?
+    decode_body<O>(resp)?
+}
+
+/// An operation with no output.
+pub fn call_json_unit<I: std.Json>(api: aws.Api, operation: str, input: I) needs { aws.Call } fails { aws.Error } {
+    let body = std.bytes.of_str(std.json.encode(input))
+    let _ = aws.Call.send(json_request(api, operation, move body))?
+}
+
+/// An operation with no input.
+pub fn call_json_empty<O: std.Json>(api: aws.Api, operation: str) -> O needs { aws.Call } fails { aws.Error } {
+    let body = std.bytes.of_str("{}")
+    let resp = aws.Call.send(json_request(api, operation, move body))?
+    decode_body<O>(resp)?
+}
+
+/// An operation with neither input nor output.
+pub fn call_json_bare(api: aws.Api, operation: str) needs { aws.Call } fails { aws.Error } {
+    let body = std.bytes.of_str("{}")
+    let _ = aws.Call.send(json_request(api, operation, move body))?
+}
+
+/// `com.amazonaws.sqs#QueueDoesNotExist:http://internal/...` names `QueueDoesNotExist`.
+priv fn bare_code(raw: str) -> str {
+    let code = raw.trim()
+    if (try code.find("#")).ok() is .Some(hash) { code = code[hash + 1..].clone() }
+    if (try code.find(":")).ok() is .Some(colon) { code = code[0..colon].clone() }
+    code
+}
+
+priv fn throttled(status: u16, code: str) -> bool {
+    status == 429 || code == "Throttling" || code == "ThrottlingException" || code == "ThrottledException" || code == "RequestThrottledException" || code == "RequestThrottled" || code == "TooManyRequestsException" || code == "ProvisionedThroughputExceededException" || code == "RequestLimitExceeded" || code == "BandwidthLimitExceeded" || code == "LimitExceededException" || code == "SlowDown" || code == "PriorRequestNotComplete" || code == "TransactionInProgressException" || code == "EC2ThrottledException"
+}
+
+priv fn transient(status: u16, code: str) -> bool {
+    status == 500 || status == 502 || status == 503 || status == 504 || code == "RequestTimeout" || code == "RequestTimeoutException" || code == "InternalFailure" || code == "ServiceUnavailable"
+}
+
+priv fn body_str(c: std.json.Cursor, key: str) -> str {
+    (c.opt_str(key) ?? .None) ?? ""
+}
+
+/// The error an awsJson or restJson response carries: the code from `x-amzn-errortype` or the
+/// body's `__type`, the message from the body.
+priv fn json_error(resp: aws.HttpResponse) -> aws.Error {
+    let c = std.json.Cursor.new(resp.body)
+    let raw = resp.header("x-amzn-errortype") ?? ""
+    if raw.is_empty() { raw = body_str(c, "__type") }
+    if raw.is_empty() { raw = body_str(c, "code") }
+    if raw.is_empty() { raw = body_str(c, "Code") }
+    let code = bare_code(raw)
+    if code.is_empty() { code = "UnknownError" }
+    let message = body_str(c, "message")
+    if message.is_empty() { message = body_str(c, "Message") }
+    if message.is_empty() { message = body_str(c, "errorMessage") }
+    aws.Error {
+        kind: .Service,
+        code: code.clone(),
+        message,
+        status: resp.status,
+        request_id: request_id(resp),
+        retryable: throttled(resp.status, code) || transient(resp.status, code),
+    }
+}
+
+/// Turns an error response into the failure of its call.
+pub fn error_of(_protocol: str, resp: aws.HttpResponse) -> aws.Error {
+    json_error(resp)
+}

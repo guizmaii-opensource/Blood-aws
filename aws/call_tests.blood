@@ -1,0 +1,420 @@
+namespace aws
+
+priv struct Tape {
+    /// Requests the transport was sent, in order.
+    sent: Vec<HttpRequest>
+    /// What to answer, in order; the last answer repeats.
+    script: Vec<Result<HttpResponse, Error>>
+    signed: u64
+}
+
+priv shareable service TapeCtl {
+    fn sent() -> Vec<HttpRequest>
+    fn signed() -> u64
+}
+
+priv fn tape_answer(mut t: Tape, req: HttpRequest) -> Result<HttpResponse, Error> {
+    let at = t.sent.len()
+    t.sent.push(req.clone())
+    if t.script.is_empty() { return .Ok(HttpResponse { status: 200 }) }
+    let i = if at < t.script.len() { at } else { t.script.len() - 1 }
+    t.script[i].clone()
+}
+
+priv fn new_tape(script: Vec<Result<HttpResponse, Error>>) -> std.sync.Mutex<Tape> {
+    std.sync.Mutex.new(Tape { sent: [], script: script.clone(), signed: 0 })
+}
+
+/// A transport that plays back `script`, and a signer that stamps what it was asked to sign for.
+priv layer Taped(script: Vec<Result<HttpResponse, Error>>): Transport, Signer, TapeCtl {
+    let tape: std.sync.Mutex<Tape> = new_tape(script)
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let answer = tape.with { mut t => tape_answer(mut t, req) }
+        match answer {
+            .Ok(resp) => resp,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        tape.with { mut t => t.signed += 1 }
+        let headers = req.headers.clone()
+        headers.push(Header { name: "x-signed-for", value: "${signing_region}/${signing_name}" })
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+
+    fn sent() -> Vec<HttpRequest> {
+        tape.with { mut t => t.sent.clone() }
+    }
+
+    fn signed() -> u64 {
+        tape.with { mut t => t.signed }
+    }
+}
+
+priv fn reply(status: u16, body: str) -> Result<HttpResponse, Error> {
+    .Ok(HttpResponse {
+        status,
+        headers: [Header { name: "x-amzn-RequestId", value: "req-1" }],
+        body: std.bytes.of_str(body),
+    })
+}
+
+priv fn reply_typed(status: u16, error_type: str, body: str) -> Result<HttpResponse, Error> {
+    .Ok(HttpResponse {
+        status,
+        headers: [Header { name: "X-Amzn-ErrorType", value: error_type.clone() }, Header { name: "x-amz-request-id", value: "req-2" }],
+        body: std.bytes.of_str(body),
+    })
+}
+
+priv fn broken() -> Result<HttpResponse, Error> {
+    .Err(Error { kind: .Transport, code: "ConnectionError", message: "connection reset", retryable: true })
+}
+
+priv fn eu() -> Config {
+    Config { region_name: "eu-west-1", app_id: "tests" }
+}
+
+/// The failure of one `Demo.echo` call against `script`.
+priv fn echo_error(script: Vec<Result<HttpResponse, Error>>) -> Error {
+    provide { Taped(script), Call.Live(eu()), Demo.Live } {
+        let out = try Demo.echo(EchoInput { message: "x" })
+        match out {
+            .Ok(_) => Error { kind: .Config, code: "NoFailure", message: "the call succeeded" },
+            .Err(e) => e,
+        }
+    }
+}
+
+test "Call.Live resolves the regional endpoint, signs and sends" {
+    provide { Taped([reply(200, "{\"Message\":\"pong\"}")]), Call.Live(eu()), Demo.Live } {
+        let out = Demo.echo(EchoInput { message: "ping" })?
+        assert out.message == "pong"
+
+        let sent = TapeCtl.sent()
+        assert sent.len() == 1
+        assert TapeCtl.signed() == 1
+        assert sent[0].method == "POST"
+        assert sent[0].url == "https://demo.eu-west-1.amazonaws.com/"
+        assert (sent[0].header("host") ?? "") == "demo.eu-west-1.amazonaws.com"
+        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.1.0 app/tests"
+        assert (sent[0].header("content-type") ?? "") == "application/x-amz-json-1.0"
+        assert (sent[0].header("x-amz-target") ?? "") == "Demo_20200101.Echo"
+        assert (sent[0].header("x-signed-for") ?? "") == "eu-west-1/demo"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"Message\":\"ping\"}"
+    }
+}
+
+test "Call.Live sends to the endpoint override" {
+    let local = Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566/" }
+    provide { Taped([reply(200, "{}")]), Call.Live(local), Demo.Live } {
+        Demo.reset()?
+        let sent = TapeCtl.sent()
+        assert sent[0].url == "http://127.0.0.1:4566/"
+        assert (sent[0].header("host") ?? "") == "127.0.0.1:4566"
+        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.1.0"
+        assert (sent[0].header("x-signed-for") ?? "") == "us-east-1/demo"
+    }
+}
+
+test "a region that is not a region name never reaches the network" {
+    let evil = Config { region_name: "x.attacker.example/" }
+    provide { Taped([reply(200, "{}")]), Call.Live(evil), Demo.Live } {
+        let out = try Demo.reset()
+        assert out is .Err(e) && e.kind == .Config && e.code == "InvalidRegion"
+        assert TapeCtl.sent().len() == 0
+    }
+}
+
+test "an error response fails with the code and message of the service" {
+    let e = echo_error([reply(400, "{\"__type\":\"com.amazonaws.demo#ResourceNotFoundException\",\"message\":\"no such thing\"}")])
+    assert e.kind == .Service
+    assert e.code == "ResourceNotFoundException"
+    assert e.message == "no such thing"
+    assert e.status == 400
+    assert e.request_id == "req-1"
+    assert !e.retryable
+    assert e.is("ResourceNotFoundException")
+    assert !e.is("ResourceInUseException")
+    assert e.describe() == "service error ResourceNotFoundException (HTTP 400): no such thing [request req-1]"
+}
+
+test "the x-amzn-errortype header names the error" {
+    let e = echo_error([reply_typed(400, "ValidationException:http://internal.amazon.com/coral/com.amazon.coral.validate/", "{\"Message\":\"1 validation error detected\"}")])
+    assert e.code == "ValidationException"
+    assert e.message == "1 validation error detected"
+    assert e.request_id == "req-2"
+    assert !e.retryable
+}
+
+test "throttling and server errors can be retried, client errors cannot" {
+    assert echo_error([reply(400, "{\"__type\":\"ThrottlingException\",\"message\":\"Rate exceeded\"}")]).retryable
+    assert echo_error([reply(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException\"}")]).retryable
+    assert echo_error([reply(429, "{}")]).retryable
+    assert echo_error([reply(500, "{\"__type\":\"InternalServerError\"}")]).retryable
+    assert !echo_error([reply(403, "{\"__type\":\"AccessDeniedException\"}")]).retryable
+
+    // A load balancer's 503 has no JSON body at all.
+    let bare = echo_error([reply(503, "<html>Service Unavailable</html>")])
+    assert bare.kind == .Service && bare.code == "UnknownError" && bare.status == 503 && bare.retryable
+}
+
+test "a success body that is not the modelled JSON is a serialization error" {
+    let e = echo_error([reply(200, "<html>surprise</html>")])
+    assert e.kind == .Serialization
+    assert e.code == "MalformedResponse"
+    assert e.status == 200
+    assert !e.retryable
+}
+
+test "an empty success body decodes as an empty structure" {
+    provide { Taped([reply(200, "")]), Call.Live(eu()), Demo.Live } {
+        let out = Demo.peek()?
+        assert out.message == ""
+        assert out.payload is .None
+    }
+}
+
+test "Call.Retry sends a retryable call again, signing each try afresh" {
+    provide {
+        std.sys.Clock.Test,
+        Taped([reply(503, ""), broken(), reply(200, "{\"Message\":\"third time\"}")]),
+        Call.Live(eu()),
+        Call.Retry(RetryPolicy { max_attempts: 3, base_delay_ms: 100 }),
+        Demo.Live,
+    } {
+        let out = Demo.echo(EchoInput { message: "x" })?
+        assert out.message == "third time"
+        assert TapeCtl.sent().len() == 3
+        assert TapeCtl.signed() == 3
+
+        // Two pauses: 50..100 ms, then 100..200 ms. The test clock sleeps by moving its reading.
+        let waited_ms = std.sys.Clock.Test.reading() / 1_000_000
+        assert waited_ms >= 150 && waited_ms <= 300
+    }
+}
+
+test "Call.Retry gives up at max_attempts and never repeats a client error" {
+    provide {
+        std.sys.Clock.Test,
+        Taped([reply(503, "")]),
+        Call.Live(eu()),
+        Call.Retry(RetryPolicy { max_attempts: 2 }),
+        Demo.Live,
+    } {
+        let out = try Demo.reset()
+        assert out is .Err(e) && e.status == 503
+        assert TapeCtl.sent().len() == 2
+    }
+    provide {
+        std.sys.Clock.Test,
+        Taped([reply(400, "{\"__type\":\"ValidationException\"}")]),
+        Call.Live(eu()),
+        Call.Retry(RetryPolicy { max_attempts: 5 }),
+        Demo.Live,
+    } {
+        let out = try Demo.reset()
+        assert out is .Err(e) && e.code == "ValidationException"
+        assert TapeCtl.sent().len() == 1
+        assert std.sys.Clock.Test.reading() == 0
+    }
+}
+
+test "the retry pause grows, stays jittered within its upper half and is capped" {
+    let policy = RetryPolicy { base_delay_ms: 100, max_delay_ms: 2_000 }
+    assert policy.delay_ms(1, 0) == 50
+    assert policy.delay_ms(1, 50) == 100
+    assert policy.delay_ms(2, 0) == 100
+    assert policy.delay_ms(3, 0) == 200
+    for attempt in 0u32..40u32 {
+        for entropy in [0u64, 1u64, 999u64, 123_456_789u64, std.u64.MAX] {
+            let pause = policy.delay_ms(attempt, entropy)
+            assert pause >= 50 && pause <= 2_000
+        }
+    }
+}
+
+priv struct LogLine {
+    level: std.log.Level
+    msg: str
+    fields: str
+}
+
+priv shareable service LogCtl {
+    fn lines() -> Vec<LogLine>
+}
+
+priv fn fields_text(fields: [std.log.Field]) -> str {
+    let out = ""
+    for f in fields {
+        match f {
+            .Str(k, v) => out.push("${k}=${v} "),
+            .Uint(k, v) => out.push("${k}=${v} "),
+            .Int(k, v) => out.push("${k}=${v} "),
+            .Float(k, _) => out.push("${k}=float "),
+            .Bool(k, v) => out.push("${k}=${v} "),
+        }
+    }
+    out
+}
+
+priv fn new_log_tape() -> std.sync.Mutex<Vec<LogLine>> {
+    std.sync.Mutex.new(Vec.new<LogLine>())
+}
+
+priv layer LogTape: std.Log, LogCtl {
+    let seen: std.sync.Mutex<Vec<LogLine>> = new_log_tape()
+
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let line = LogLine { level, msg: msg.clone(), fields: fields_text(fields) }
+        seen.with { mut v => v.push(line.clone()) }
+    }
+
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+
+    fn lines() -> Vec<LogLine> {
+        seen.with { mut v => v.clone() }
+    }
+}
+
+test "Call.Logged writes one line per call" {
+    provide {
+        std.sys.Clock.Test,
+        LogTape,
+        Taped([reply(200, "{}"), reply(400, "{\"__type\":\"ValidationException\"}")]),
+        Call.Live(eu()),
+        Call.Logged,
+        Demo.Live,
+    } {
+        Demo.reset()?
+        let failed = try Demo.reset()
+        assert failed is .Err(_)
+
+        let lines = LogCtl.lines()
+        assert lines.len() == 2
+        assert lines[0].level == .Info && lines[0].msg == "aws call"
+        assert std.text.starts_with(lines[0].fields, "service=Demo operation=Reset status=200 ")
+        assert lines[1].level == .Warn && lines[1].msg == "aws call failed"
+        assert std.text.starts_with(lines[1].fields, "service=Demo operation=Reset code=ValidationException status=400 ")
+    }
+}
+
+test "the regional endpoint follows the partition of the region" {
+    assert Config { region_name: "us-east-1" }.endpoint("sqs")? == "https://sqs.us-east-1.amazonaws.com"
+    assert Config { region_name: "us-gov-west-1" }.endpoint("dynamodb")? == "https://dynamodb.us-gov-west-1.amazonaws.com"
+    assert Config { region_name: "cn-north-1" }.endpoint("sqs")? == "https://sqs.cn-north-1.amazonaws.com.cn"
+    assert Config { region_name: "eusc-de-east-1" }.endpoint("sqs")? == "https://sqs.eusc-de-east-1.amazonaws.eu"
+    assert Config { region_name: "us-iso-east-1" }.endpoint("sqs")? == "https://sqs.us-iso-east-1.c2s.ic.gov"
+    assert Config { region_name: "us-isob-east-1" }.endpoint("sqs")? == "https://sqs.us-isob-east-1.sc2s.sgov.gov"
+    assert Config { region_name: "eu-west-1", endpoint_url: "http://localhost:4566" }.endpoint("sqs")? == "http://localhost:4566"
+
+    for bad in ["", "us-east-1.evil.example", "us east", "EU-WEST-1", "eu-west-1/", "a@b"] {
+        let out = try Config { region_name: bad.clone() }.endpoint("sqs")
+        assert out is .Err(e) && e.code == "InvalidRegion"
+    }
+}
+
+test "Config.from_env reads the region and the endpoint override" {
+    provide { std.sys.Env.Test } {
+        let none = try Config.from_env()
+        assert none is .Err(e) && e.kind == .Config && e.code == "NoRegion"
+
+        std.sys.Env.Test.set("AWS_DEFAULT_REGION", "ap-southeast-2")
+        assert Config.from_env()?.region_name == "ap-southeast-2"
+
+        std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+        std.sys.Env.Test.set("AWS_ENDPOINT_URL", "http://127.0.0.1:5000")
+        let config = Config.from_env()?
+        assert config.region_name == "eu-west-1"
+        assert config.endpoint_url == "http://127.0.0.1:5000"
+    }
+}
+
+test "Credentials.from_env reads the three standard variables" {
+    provide { std.sys.Env.Test } {
+        let none = try Credentials.from_env()
+        assert none is .Err(e) && e.kind == .Credentials && e.code == "NoCredentials"
+
+        std.sys.Env.Test.set("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+        std.sys.Env.Test.set("AWS_SECRET_ACCESS_KEY", "secret")
+        let long_term = Credentials.from_env()?
+        assert long_term.access_key_id == "AKIDEXAMPLE" && long_term.secret_access_key == "secret" && long_term.session_token == ""
+
+        std.sys.Env.Test.set("AWS_SESSION_TOKEN", "token")
+        assert Credentials.from_env()?.session_token == "token"
+    }
+}
+
+test "Signer.SigV4 signs with the provided credentials at the clock's time" {
+    let creds = Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+    provide { std.sys.Clock.Test, CredentialsProvider.Static(creds), Signer.SigV4 } {
+        let signed = Signer.sign(HttpRequest { method: "POST", url: "https://sqs.eu-west-1.amazonaws.com/" }, "eu-west-1", "sqs")?
+        assert (signed.header("x-amz-date") ?? "") == "19700101T000000Z"
+        assert std.text.starts_with(signed.header("authorization") ?? "", "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/19700101/eu-west-1/sqs/aws4_request, SignedHeaders=host;x-amz-date, Signature=")
+        assert CredentialsProvider.credentials()?.access_key_id == "AKIDEXAMPLE"
+    }
+}
+
+@derive(std.Json, Default)
+priv struct Carrier {
+    @std.Json(rename: "Data", omit_empty: true)
+    data: Option<Blob> = .None
+    @std.Json(rename: "At", omit_empty: true)
+    at: Option<Timestamp> = .None
+}
+
+test "a blob crosses JSON as base64" {
+    let out = std.json.encode(Carrier { data: .Some(Blob.from_text("hello, blood")) })
+    assert out == "{\"Data\":\"aGVsbG8sIGJsb29k\"}"
+    let back = std.json.decode<Carrier>(out)?
+    assert (back.data ?? Blob { bytes: [] }).to_text()? == "hello, blood"
+    assert back.at is .None
+
+    let bad = try std.json.decode<Carrier>("{\"Data\":\"not base64!\"}")
+    assert bad is .Err(_)
+}
+
+@derive(std.Json, Default)
+priv struct Dated {
+    @std.Json(rename: "At", omit_empty: true)
+    priv at: Option<DateTime> = .None
+}
+
+test "a date-time crosses JSON as an RFC 3339 string" {
+    assert std.json.encode(Dated { at: .Some(DateTime.from_epoch_seconds(1_700_000_000)) }) == "{\"At\":\"2023-11-14T22:13:20Z\"}"
+    assert std.json.encode(Dated { at: .Some(DateTime { ns: 1_700_000_000_250_000_000 }) }) == "{\"At\":\"2023-11-14T22:13:20.25Z\"}"
+    // Sent with millisecond precision, like epoch seconds.
+    assert std.json.encode(Dated { at: .Some(DateTime { ns: 1_700_000_000_123_456_789 }) }) == "{\"At\":\"2023-11-14T22:13:20.123Z\"}"
+
+    let text = std.json.decode<Dated>("{\"At\":\"2023-11-14T22:13:20.25Z\"}")?
+    assert (text.at ?? DateTime { ns: 0 }).ns == 1_700_000_000_250_000_000
+    let offset = std.json.decode<Dated>("{\"At\":\"2023-11-15T00:13:20+02:00\"}")?
+    assert (offset.at ?? DateTime { ns: 0 }).epoch_seconds() == 1_700_000_000
+    let number = std.json.decode<Dated>("{\"At\":1700000000}")?
+    assert (number.at ?? DateTime { ns: 0 }).to_timestamp().epoch_seconds() == 1_700_000_000
+    assert DateTime.from_timestamp(Timestamp.from_epoch_seconds(5)).to_time().ns == 5_000_000_000
+
+    let bad = try std.json.decode<Dated>("{\"At\":\"yesterday\"}")
+    assert bad.is_err()
+}
+
+test "a timestamp crosses JSON as epoch seconds" {
+    assert std.json.encode(Carrier { at: .Some(Timestamp.from_epoch_seconds(1_700_000_000)) }) == "{\"At\":1700000000}"
+    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: 1_700_000_000_250_000_000 }) }) == "{\"At\":1700000000.25}"
+
+    let whole = std.json.decode<Carrier>("{\"At\":1700000000}")?
+    assert (whole.at ?? Timestamp { ns: 0 }).epoch_seconds() == 1_700_000_000
+    let fraction = std.json.decode<Carrier>("{\"At\":1.70000000025E9}")?
+    assert (fraction.at ?? Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
+    let text = std.json.decode<Carrier>("{\"At\":\"2023-11-14T22:13:20Z\"}")?
+    assert (text.at ?? Timestamp { ns: 0 }).epoch_seconds() == 1_700_000_000
+    assert (text.at ?? Timestamp { ns: 0 }).to_time().ns == 1_700_000_000_000_000_000
+}

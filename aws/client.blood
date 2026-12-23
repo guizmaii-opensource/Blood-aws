@@ -1,0 +1,150 @@
+namespace aws
+
+/// Service header attribute carrying the Smithy service traits:
+/// `@aws.api(sdk_id: "SQS", endpoint_prefix: "sqs", signing_name: "sqs", protocol: "awsJson1_0",
+/// target_prefix: "AmazonSQS", version: "2012-11-05")`.
+pub trait api {}
+
+/// Operation attribute: `@aws.op(name: "SendMessage")`, the operation's name in the model.
+pub trait op {}
+
+/// `@derive(aws.Client)` on a `service` whose header carries `@aws.api(...)` writes:
+///
+/// - `fn {T}.api() -> aws.Api`, the service's description;
+/// - `layer {T}.Live: {T} needs { aws.Call }`, where each operation encodes its input for the
+///   service's protocol, sends it through `aws.Call` and decodes the answer.
+///
+/// An operation takes no parameter or one input structure, returns `()` or one output
+/// structure, and declares `fails { aws.Error }`. The derive refuses anything else, and any
+/// protocol it cannot speak, at compile time.
+///
+/// Declare the service `pub shareable service`: `Live` needs only `aws.Call`, which is
+/// shareable, and only a shareable service can be called from `std.tasks.par_map` and other
+/// parallel closures.
+@deriver(
+    aws.internal.derive_client,
+    outputs: ["fn {T}.api", "layer {T}.Live"],
+    uses: [
+        aws.api, aws.op, aws.Api, aws.Call,
+        aws.internal.call_json, aws.internal.call_json_unit,
+        aws.internal.call_json_empty, aws.internal.call_json_bare,
+    ],
+)
+pub trait Client {}
+
+namespace aws.internal
+
+priv fn refused(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+priv fn attr_text(owner: str, arg: std.meta.AttrArg) -> str fails { std.meta.Refused } {
+    match arg.value {
+        std.meta.AttrValue.Str { value } => value.clone(),
+        _ => fail refused(owner, "`${arg.key}` must be a string literal"),
+    }
+}
+
+/// The `@aws.api(...)` keys, in `aws.Api` field order.
+priv const API_KEYS: [str; 6] = ["sdk_id", "endpoint_prefix", "signing_name", "protocol", "target_prefix", "version"]
+
+priv fn is_api_key(key: str) -> bool {
+    for known in API_KEYS {
+        if known == key { return true }
+    }
+    false
+}
+
+priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, attrs, .. } = shape else {
+        fail refused("", "`@derive(aws.Client)` can only be applied to a `service`")
+    }
+    let api_attr = std.meta.declared_use(s, "aws.api")?
+    let op_attr = std.meta.declared_use(s, "aws.op")?
+    let api_def = std.meta.declared_use(s, "aws.Api")?
+    let call_svc = std.meta.declared_use(s, "aws.Call")?
+    let call_json = std.meta.declared_use(s, "aws.internal.call_json")?
+    let call_json_unit = std.meta.declared_use(s, "aws.internal.call_json_unit")?
+    let call_json_empty = std.meta.declared_use(s, "aws.internal.call_json_empty")?
+    let call_json_bare = std.meta.declared_use(s, "aws.internal.call_json_bare")?
+
+    // The service description, from `@aws.api(...)`.
+    let values: Map<str, str> = []
+    let described = false
+    for a in attrs {
+        if a.by.id != api_attr.id { continue }
+        described = true
+        for arg in a.args {
+            if !is_api_key(arg.key) { fail refused(name, "unknown `@aws.api` key `${arg.key}`") }
+            values.insert(arg.key.clone(), attr_text(name, arg)?)
+        }
+    }
+    if !described { fail refused(name, "`@derive(aws.Client)` needs `@aws.api(...)` on the service") }
+    for key in API_KEYS {
+        if !values.contains(key) { fail refused(name, "`@aws.api` is missing `${key}`") }
+    }
+    let protocol = values.get_cloned("protocol") ?? ""
+    if protocol != "awsJson1_0" && protocol != "awsJson1_1" {
+        fail refused(name, "protocol `${protocol}` is not supported yet: `aws.Client` speaks awsJson1_0 and awsJson1_1")
+    }
+
+    let b = std.meta.builder(s)
+    let api_ty = std.meta.named_ty(mut b, api_def)
+    let call_ty = std.meta.named_ty(mut b, call_svc)
+
+    // Item 0: `fn {T}.api() -> aws.Api`.
+    let inits: Vec<std.meta.FieldInit> = []
+    for key in API_KEYS {
+        inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.str_lit(mut b, values.get_cloned(key) ?? "") })
+    }
+    let api_body: std.meta.Expr = quote { $api_def { ..$inits } }
+    let api_fn = std.meta.emitted_def(0)
+
+    // Item 1: `layer {T}.Live`, one body per operation.
+    let fns: Vec<std.meta.ImplFn> = []
+    for op in ops {
+        let op_name = op.sig.name.clone()
+        let wire = ""
+        for a in op.attrs {
+            if a.by.id != op_attr.id { continue }
+            for arg in a.args {
+                if arg.key != "name" { fail refused(op_name, "unknown `@aws.op` key `${arg.key}`") }
+                wire = attr_text(op_name, arg)?
+            }
+        }
+        if wire.is_empty() { fail refused(op_name, "the operation needs `@aws.op(name: \"...\")`") }
+        if op.sig.params.len() > 1 { fail refused(op_name, "an operation takes one input structure or nothing") }
+
+        let api_call = std.meta.fn_call(mut b, api_fn, [])
+        let wire_lit = std.meta.str_lit(mut b, wire)
+        let out_ty = op.sig.return_type
+        let returns_unit = std.meta.ty_node(s, out_ty) is std.meta.TyNode.Unit
+        let body: std.meta.Expr = if op.sig.params.len() == 1 {
+            let in_ty = op.sig.params[0].ty
+            let input = std.meta.param(mut b, 0)
+            if returns_unit {
+                quote { $call_json_unit::<$(in_ty)>($api_call, $wire_lit, $input)? }
+            } else {
+                quote { $call_json::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $input)? }
+            }
+        } else if returns_unit {
+            quote { $call_json_bare($api_call, $wire_lit)? }
+        } else {
+            quote { $call_json_empty::<$(out_ty)>($api_call, $wire_lit)? }
+        }
+        fns.push(std.meta.ImplFn { name: op_name, overflow: .Default, body })
+    }
+
+    std.meta.items(b, [
+        std.meta.Item.Fn { name: "${name}.api", params: [], return_type: api_ty, needs: [], overflow: .Default, body: api_body },
+        std.meta.Item.Layer { name: "${name}.Live", params: [], needs: [call_ty], ops: fns, target: .None },
+    ])
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_client(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_client(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}

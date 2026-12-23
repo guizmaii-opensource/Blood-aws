@@ -1,0 +1,168 @@
+namespace aws
+
+/// Binary data. The JSON protocols carry it as standard base64.
+@derive(Eq, Default)
+pub struct Blob {
+    pub bytes: Vec<u8>
+}
+
+pub fn Blob.from_bytes(bytes: [u8]) -> Blob {
+    Blob { bytes: std.slice.to_vec(bytes) }
+}
+
+pub fn Blob.from_text(text: str) -> Blob {
+    Blob { bytes: std.bytes.of_str(text) }
+}
+
+pub fn Blob.to_text(b: Blob) -> str fails { std.Malformed } {
+    std.bytes.to_str(b.bytes)?
+}
+
+impl std.Json for Blob {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put_str(mut out, mut at, std.enc.base64_str(x.bytes, .Standard))
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Blob fails { std.json.Bad } {
+        Blob.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Blob fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let text = std.json.get_str(bytes, mut at)?
+        let decoded = try { std.enc.base64_decode_vec(text, .Standard)? } catch {
+            std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "base64", found: .Str },
+        }
+        Blob { bytes: decoded }
+    }
+
+    fn absent() -> Blob fails { std.json.Bad } {
+        Blob { bytes: [] }
+    }
+}
+
+/// An instant, in nanoseconds since the Unix epoch like `std.time.Timestamp`.
+///
+/// The JSON protocols carry it as epoch seconds with an optional millisecond fraction; an
+/// RFC 3339 string is accepted on input too.
+@derive(Copy, Eq, Default)
+pub struct Timestamp {
+    pub ns: i64
+}
+
+pub fn Timestamp.from_time(t: std.time.Timestamp) -> Timestamp {
+    Timestamp { ns: t.ns }
+}
+
+pub fn Timestamp.to_time(t: Timestamp) -> std.time.Timestamp {
+    std.time.Timestamp { ns: t.ns }
+}
+
+pub fn Timestamp.from_epoch_seconds(seconds: i64) -> Timestamp {
+    Timestamp { ns: seconds * 1_000_000_000 }
+}
+
+pub fn Timestamp.epoch_seconds(t: Timestamp) -> i64 {
+    t.ns / 1_000_000_000
+}
+
+priv fn timestamp_text(t: Timestamp) -> str {
+    let ms = t.ns / 1_000_000
+    let whole = ms / 1000
+    let frac = ms % 1000
+    let s = ""
+    if frac == 0 {
+        std.text.push_i64(mut s, whole)
+        return s
+    }
+    // A fraction needs a float; millisecond precision survives an f64 for any real date.
+    let v: f64 = ms.to_f64() / 1000.0
+    "${v}"
+}
+
+/// Reads an instant in either form a service may send: epoch seconds as a number, or an
+/// RFC 3339 string. Nanoseconds since the Unix epoch.
+priv fn instant_from_json(bytes: [u8], mut at: u64, depth: u64) -> i64 fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start < bytes.len() && bytes[start] == '"' {
+        let text = std.json.get_str(bytes, mut at)?
+        let t = try { std.time.parse_rfc3339(text)? } catch {
+            std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str },
+        }
+        return t.ns
+    }
+    let seconds: f64 = std.Json.from_json_at(bytes, mut at, depth)?
+    let ms: f64 = seconds * 1000.0
+    let rounded: f64 = if ms < 0.0 { ms - 0.5 } else { ms + 0.5 }
+    rounded.to_i64() * 1_000_000
+}
+
+impl std.Json for Timestamp {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, timestamp_text(x))
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Timestamp fails { std.json.Bad } {
+        Timestamp.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Timestamp fails { std.json.Bad } {
+        Timestamp { ns: instant_from_json(bytes, mut at, depth)? }
+    }
+
+    fn absent() -> Timestamp fails { std.json.Bad } {
+        Timestamp { ns: 0 }
+    }
+}
+
+/// An instant that the JSON protocols carry as an RFC 3339 string in UTC, such as
+/// `2023-11-14T22:13:20.25Z`: the type of a member whose model asks for the timestamp format
+/// `date-time`. Like `Timestamp` it counts nanoseconds since the Unix epoch, is sent with
+/// millisecond precision, and accepts either form on input.
+@derive(Copy, Eq, Default)
+pub struct DateTime {
+    pub ns: i64
+}
+
+pub fn DateTime.from_time(t: std.time.Timestamp) -> DateTime {
+    DateTime { ns: t.ns }
+}
+
+pub fn DateTime.to_time(t: DateTime) -> std.time.Timestamp {
+    std.time.Timestamp { ns: t.ns }
+}
+
+pub fn DateTime.from_timestamp(t: Timestamp) -> DateTime {
+    DateTime { ns: t.ns }
+}
+
+pub fn DateTime.to_timestamp(t: DateTime) -> Timestamp {
+    Timestamp { ns: t.ns }
+}
+
+pub fn DateTime.from_epoch_seconds(seconds: i64) -> DateTime {
+    DateTime { ns: seconds * 1_000_000_000 }
+}
+
+pub fn DateTime.epoch_seconds(t: DateTime) -> i64 {
+    t.ns / 1_000_000_000
+}
+
+impl std.Json for DateTime {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let ms = x.ns / 1_000_000
+        std.json.put_str(mut out, mut at, std.time.format_rfc3339(std.time.Timestamp { ns: ms * 1_000_000 }))
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> DateTime fails { std.json.Bad } {
+        DateTime.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DateTime fails { std.json.Bad } {
+        DateTime { ns: instant_from_json(bytes, mut at, depth)? }
+    }
+
+    fn absent() -> DateTime fails { std.json.Bad } {
+        DateTime { ns: 0 }
+    }
+}

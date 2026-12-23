@@ -1,0 +1,56 @@
+namespace aws
+
+/// Client settings shared by every service.
+pub struct Config {
+    /// For example `eu-west-1`.
+    pub region_name: str
+    /// Replaces the computed endpoint, e.g. `http://127.0.0.1:5000` for a local emulator.
+    pub endpoint_url: str = ""
+    /// Appended to the `user-agent` header.
+    pub app_id: str = ""
+}
+
+/// `AWS_REGION`, else `AWS_DEFAULT_REGION`, plus the optional `AWS_ENDPOINT_URL`.
+pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
+    let name = std.sys.Env.var_non_empty("AWS_REGION") ?? (std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") ?? "")
+    if name.is_empty() {
+        fail Error { kind: .Config, code: "NoRegion", message: "set AWS_REGION or AWS_DEFAULT_REGION" }
+    }
+    Config { region_name: name, endpoint_url: std.sys.Env.var_non_empty("AWS_ENDPOINT_URL") ?? "" }
+}
+
+/// The DNS suffix of the partition a region belongs to.
+pub fn dns_suffix(region_name: str) -> str {
+    if region_name.starts_with("cn-") { return "amazonaws.com.cn" }
+    if region_name.starts_with("eusc-") { return "amazonaws.eu" }
+    if region_name.starts_with("us-isob-") { return "sc2s.sgov.gov" }
+    if region_name.starts_with("us-isof-") { return "csp.hci.ic.gov" }
+    if region_name.starts_with("eu-isoe-") { return "cloud.adc-e.uk" }
+    if region_name.starts_with("us-iso-") { return "c2s.ic.gov" }
+    "amazonaws.com"
+}
+
+priv fn region_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Where a service with `endpoint_prefix` lives: `endpoint_url` when set, else the regional
+/// endpoint `https://{prefix}.{region}.{suffix}`.
+///
+/// This is the regional pattern only. The per-service endpoint rule sets in the Smithy models
+/// (FIPS, dual-stack, global services, account-based endpoints) are not evaluated.
+pub fn Config.endpoint(config: Config, endpoint_prefix: str) -> str fails { Error } {
+    if !config.endpoint_url.is_empty() {
+        return std.text.trim_matches(config.endpoint_url, "/")
+    }
+    if !region_ok(config.region_name) {
+        fail Error { kind: .Config, code: "InvalidRegion", message: "`${config.region_name}` is not a region name" }
+    }
+    "https://${endpoint_prefix}.${config.region_name}.${dns_suffix(config.region_name)}"
+}

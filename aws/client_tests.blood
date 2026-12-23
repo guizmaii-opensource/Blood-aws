@@ -1,0 +1,103 @@
+namespace aws
+
+@derive(std.Json, Default)
+pub struct EchoInput {
+    @std.Json(rename: "Message", default: true)
+    pub message: str
+    @std.Json(rename: "Times", omit_empty: true)
+    pub times: Option<i32> = .None
+}
+
+@derive(std.Json, Default)
+pub struct EchoOutput {
+    @std.Json(rename: "Message", default: true)
+    pub message: str
+    @std.Json(rename: "Payload", omit_empty: true)
+    pub payload: Option<Blob> = .None
+    @std.Json(rename: "At", omit_empty: true)
+    pub at: Option<Timestamp> = .None
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "awsJson1_0", target_prefix: "Demo_20200101", version: "2020-01-01")
+pub shareable service Demo {
+    @aws.op(name: "Echo")
+    fn echo(input: EchoInput) -> EchoOutput fails { Error }
+
+    @aws.op(name: "Forget")
+    fn forget(input: EchoInput) fails { Error }
+
+    @aws.op(name: "Peek")
+    fn peek() -> EchoOutput fails { Error }
+
+    @aws.op(name: "Reset")
+    fn reset() fails { Error }
+}
+
+/// Answers every call from the request itself, so a test can see what was sent.
+priv layer Mirror: Call {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        if req.operation == "Reset" || req.operation == "Forget" {
+            return HttpResponse { status: 200 }
+        }
+        if req.operation == "Peek" {
+            let target = find_header(req.headers, "x-amz-target") ?? ""
+            let kind = find_header(req.headers, "content-type") ?? ""
+            let body = "{\"Message\":\"${target} ${kind} ${req.method} ${req.path}\",\"Payload\":\"aGk=\",\"At\":1700000000.25}"
+            return HttpResponse { status: 200, body: std.bytes.of_str(body) }
+        }
+        HttpResponse { status: 200, body: req.body.clone() }
+    }
+}
+
+test "a derived Live layer sends each operation through aws.Call" {
+    provide { Mirror, Demo.Live } {
+        let out = Demo.echo(EchoInput { message: "hi", times: .Some(2) })?
+        assert out.message == "hi"
+        Demo.forget(EchoInput { message: "x" })?
+        Demo.reset()?
+        let seen = Demo.peek()?
+        assert seen.message == "Demo_20200101.Peek application/x-amz-json-1.0 POST /"
+        assert (seen.payload ?? Blob { bytes: [] }).to_text()? == "hi"
+        assert (seen.at ?? Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
+    }
+}
+
+test "the derive describes the service" {
+    let api = Demo.api()
+    assert api.sdk_id == "Demo"
+    assert api.endpoint_prefix == "demo"
+    assert api.signing_name == "demo"
+    assert api.protocol == "awsJson1_0"
+    assert api.target_prefix == "Demo_20200101"
+    assert api.version == "2020-01-01"
+}
+
+test "a derived client can be called from forked tasks" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, Mirror, Demo.Live } {
+        let outcome = scope {
+            let one: std.tasks.Task<EchoOutput, Error> = fork { Demo.echo(EchoInput { message: "one" })? }
+            let two: std.tasks.Task<EchoOutput, Error> = fork { Demo.echo(EchoInput { message: "two" })? }
+            // Both joins happen before either result is looked at: a task handle must be joined.
+            let first = std.tasks.Task.join(move one)
+            let second = std.tasks.Task.join(move two)
+            "${first?.message} ${second?.message}"
+        }
+        assert outcome == "one two"
+    }
+}
+
+test "a derived client can be called from parallel callbacks" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, Mirror, Demo.Live } {
+        let words: Vec<str> = ["a", "b", "c", "d"]
+        let echoed = std.tasks.par_map(words, |word: str| -> str {
+            let out = try Demo.echo(EchoInput { message: word.clone() })
+            match out {
+                .Ok(o) => o.message,
+                .Err(_) => "failed",
+            }
+        })
+        assert echoed.len() == 4
+        assert echoed[0] == "a" && echoed[1] == "b" && echoed[2] == "c" && echoed[3] == "d"
+    }
+}

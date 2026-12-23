@@ -1,0 +1,101 @@
+namespace aws
+
+/// A structure that holds itself, the way generated code writes one.
+@derive(std.Json, Default)
+priv struct Chain {
+    @std.Json(rename: "Name", default: true)
+    pub name: str
+    @std.Json(rename: "Next", omit_empty: true)
+    pub next: Option<Boxed<Chain>> = .None
+    @std.Json(rename: "Others", omit_empty: true)
+    pub others: Option<Vec<Chain>> = .None
+}
+
+/// Two structures that hold each other.
+@derive(std.Json, Default)
+priv struct Ping {
+    @std.Json(rename: "Pong", omit_empty: true)
+    pub pong: Option<Boxed<Pong>> = .None
+}
+
+@derive(std.Json, Default)
+priv struct Pong {
+    @std.Json(rename: "Ping", omit_empty: true)
+    pub ping: Option<Boxed<Ping>> = .None
+    @std.Json(rename: "Count", default: true)
+    pub count: i32
+}
+
+/// A required member behind a box.
+@derive(std.Json, Default)
+priv struct Holder {
+    @std.Json(rename: "Held", default: true)
+    pub held: Boxed<Pong>
+}
+
+test "a boxed value is written and read as the value itself" {
+    let chain = Chain { name: "a", next: .Some(Boxed.new(Chain { name: "b" })) }
+    assert std.json.encode(chain) == "{\"Name\":\"a\",\"Next\":{\"Name\":\"b\"}}"
+    let back = std.json.decode<Chain>("{\"Name\":\"x\",\"Next\":{\"Name\":\"y\",\"Next\":{\"Name\":\"z\"}},\"Others\":[{\"Name\":\"o\"}]}")?
+    assert back.name == "x"
+    let .Some(second) = back.next else {
+        assert false
+        return
+    }
+    assert second.view().name == "y"
+    let .Some(third) = second.view().next else {
+        assert false
+        return
+    }
+    assert third.view().name == "z"
+    assert third.view().next is .None
+    assert third.get().name == "z"
+    assert (back.others ?? []).len() == 1
+    assert std.json.encode(back) == "{\"Name\":\"x\",\"Next\":{\"Name\":\"y\",\"Next\":{\"Name\":\"z\"}},\"Others\":[{\"Name\":\"o\"}]}"
+}
+
+test "structures that hold each other through a box round-trip" {
+    let ping = std.json.decode<Ping>("{\"Pong\":{\"Count\":3,\"Ping\":{}}}")?
+    assert std.json.encode(ping) == "{\"Pong\":{\"Ping\":{},\"Count\":3}}"
+    let .Some(pong) = ping.pong else {
+        assert false
+        return
+    }
+    assert pong.view().count == 3
+    assert pong.view().ping is .Some(_)
+}
+
+test "an absent or null optional box is none" {
+    let chain = std.json.decode<Chain>("{\"Name\":\"a\",\"Next\":null}")?
+    assert chain.next is .None
+    let bare = std.json.decode<Chain>("{}")?
+    assert bare.name == ""
+    assert bare.next is .None
+    assert std.json.encode(bare) == "{\"Name\":\"\"}"
+}
+
+test "a box has the default of its value" {
+    let pong: Boxed<Pong> = std.Default.default()
+    assert pong.view().count == 0
+    assert pong.view().ping is .None
+    let chain: Chain = std.Default.default()
+    assert chain.next is .None
+    // A required boxed member that is missing decodes to that default.
+    let holder = std.json.decode<Holder>("{}")?
+    assert holder.held.view().count == 0
+    assert std.json.encode(holder) == "{\"Held\":{\"Count\":0}}"
+    let given = std.json.decode<Holder>("{\"Held\":{\"Count\":7}}")?
+    assert given.held.view().count == 7
+}
+
+test "a box whose value was taken is written as null" {
+    let boxed = Boxed.new(Pong { count: 1 })
+    let taken = boxed.inner.take()
+    assert taken.count == 1
+    assert std.json.encode(boxed) == "null"
+}
+
+test "a box rejects what its value rejects" {
+    let bad = try std.json.decode<Chain>("{\"Name\":\"a\",\"Next\":{\"Name\":5}}")
+    assert bad.is_err()
+}

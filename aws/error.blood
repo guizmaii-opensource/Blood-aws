@@ -1,0 +1,58 @@
+namespace aws
+
+/// Where a failed call went wrong.
+@derive(Copy, Eq)
+pub enum ErrorKind {
+    /// The service answered with an error response.
+    Service
+    /// No HTTP response was produced: DNS, connect, TLS, reset or timeout.
+    Transport
+    /// No credentials could be resolved.
+    Credentials
+    /// The request could not be signed.
+    Signing
+    /// A request or response body could not be encoded or decoded.
+    Serialization
+    /// The client is misconfigured: region, endpoint.
+    Config
+}
+
+pub fn ErrorKind.name(k: ErrorKind) -> str {
+    match k {
+        .Service => "service",
+        .Transport => "transport",
+        .Credentials => "credentials",
+        .Signing => "signing",
+        .Serialization => "serialization",
+        .Config => "config",
+    }
+}
+
+/// The failure of an AWS call. Every generated operation `fails { aws.Error }`.
+///
+/// `code` is the service's error code with its namespace stripped (`QueueDoesNotExist`,
+/// `ResourceNotFoundException`) or a client-side code (`Timeout`, `NoCredentials`).
+pub struct Error {
+    pub kind: ErrorKind
+    pub code: str
+    pub message: str
+    /// HTTP status of the error response; 0 when there was none.
+    pub status: u16 = 0
+    pub request_id: str = ""
+    /// Whether sending the same request again can succeed.
+    pub retryable: bool = false
+}
+
+/// One line for logs and for `main`'s last `catch`.
+pub fn Error.describe(e: Error) -> str {
+    let s = "${e.kind.name()} error ${e.code}"
+    if e.status != 0 { s.push(" (HTTP ${e.status})") }
+    if !e.message.is_empty() { s.push(": ${e.message}") }
+    if !e.request_id.is_empty() { s.push(" [request ${e.request_id}]") }
+    s
+}
+
+/// Whether `e` is the service error named `code`.
+pub fn Error.is(e: Error, code: str) -> bool {
+    e.kind == .Service && e.code == code
+}

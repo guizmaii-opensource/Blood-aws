@@ -1,0 +1,124 @@
+namespace aws
+
+/// What the Smithy model says about a service; written by the generator as `@aws.api(...)`.
+pub struct Api {
+    /// `SQS`, `DynamoDB`.
+    pub sdk_id: str
+    /// First DNS label of the regional endpoint: `sqs`, `dynamodb`.
+    pub endpoint_prefix: str
+    /// The SigV4 service name: `sqs`, `dynamodb`.
+    pub signing_name: str
+    /// `awsJson1_0` or `awsJson1_1`.
+    pub protocol: str
+    /// The `X-Amz-Target` prefix: `AmazonSQS`, `DynamoDB_20120810`.
+    pub target_prefix: str
+    /// The API version: `2012-11-05`.
+    pub version: str
+}
+
+/// One operation call, before endpoint resolution and signing.
+pub struct Request {
+    pub api: Api
+    /// The operation's name in the model: `SendMessage`.
+    pub operation: str
+    pub method: str
+    pub path: str
+    pub headers: Vec<Header>
+    pub body: Vec<u8>
+}
+
+/// Sends operation calls: the one service every generated `Live` layer needs.
+///
+/// `Call.Live` resolves the endpoint, signs and sends. Wrapping layers add behavior to every
+/// service at once: `provide { .., aws.Call.Live(config), aws.Call.Retry(policy), aws.Call.Logged }`.
+pub shareable service Call {
+    /// The response of a successful call. An error response fails with `kind: .Service`.
+    fn send(req: Request) -> HttpResponse fails { Error }
+}
+
+priv fn host_of(url: str) -> str fails { Error } {
+    let parsed = try { std.url.parse(url)? } catch {
+        std.Malformed { .. } => fail Error { kind: .Config, code: "InvalidEndpoint", message: "`${url}` is not a URL" },
+    }
+    let host = parsed.host.clone()
+    if parsed.port is .Some(p) { host.push(":${p}") }
+    host
+}
+
+priv fn user_agent(config: Config) -> str {
+    let ua = "blood-aws/${VERSION}"
+    if !config.app_id.is_empty() { ua.push(" app/${config.app_id}") }
+    ua
+}
+
+pub layer Call.Live(config: Config): Call needs { Signer, Transport } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        let url = config.endpoint(req.api.endpoint_prefix)?
+        url.push(req.path)
+        let headers = req.headers.clone()
+        headers.push(Header { name: "host", value: host_of(url)? })
+        headers.push(Header { name: "user-agent", value: user_agent(config) })
+        let http = HttpRequest { method: req.method.clone(), url, headers, body: req.body.clone() }
+        let signed = Signer.sign(http, config.region_name, req.api.signing_name)?
+        let resp = Transport.send(signed)?
+        if resp.status >= 200 && resp.status < 300 { return resp }
+        fail aws.internal.error_of(req.api.protocol, resp)
+    }
+}
+
+/// When to send a failed call again.
+@derive(Copy)
+pub struct RetryPolicy {
+    /// Total tries, the first included.
+    pub max_attempts: u32 = 3
+    pub base_delay_ms: u64 = 100
+    pub max_delay_ms: u64 = 20_000
+}
+
+/// The pause before try number `attempt + 1`: exponential, capped, with the upper half jittered
+/// by `entropy`.
+pub fn RetryPolicy.delay_ms(policy: RetryPolicy, attempt: u32, entropy: u64) -> u64 {
+    let shift: u64 = if attempt == 0 { 0 } else if attempt > 20 { 20 } else { attempt.to_u64() - 1 }
+    let raw = policy.base_delay_ms << shift
+    let capped = if raw > policy.max_delay_ms { policy.max_delay_ms } else { raw }
+    let half = capped / 2
+    half + entropy % (half + 1)
+}
+
+/// Sends a call again when its error says a retry can succeed: throttling, 5xx, transport
+/// failures. Each try is signed afresh by the layers beneath.
+pub layer Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        loop (attempt: u32 = 1) {
+            let result = try Call.send(req)
+            match result {
+                .Ok(resp) => { break resp }
+                .Err(e) => {
+                    if !e.retryable || attempt >= policy.max_attempts { fail e }
+                    let pause = policy.delay_ms(attempt, std.sys.Clock.now())
+                    std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+                    continue(attempt + 1)
+                }
+            }
+        }
+    }
+}
+
+/// Logs one line per call through `std.Log`: service, operation, status and duration.
+pub layer Call.Logged: Call needs { Call, std.Log, std.sys.Clock } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        let started = std.sys.Clock.now()
+        let result = try Call.send(req)
+        let ms = (std.sys.Clock.now() - started) / 1_000_000
+        match result {
+            .Ok(resp) => {
+                std.Log.info("aws call", [.Str("service", req.api.sdk_id), .Str("operation", req.operation), .Uint("status", resp.status.to_u64()), .Uint("ms", ms)])
+                resp
+            }
+            .Err(e) => {
+                std.Log.warn("aws call failed", [.Str("service", req.api.sdk_id), .Str("operation", req.operation), .Str("code", e.code), .Uint("status", e.status.to_u64()), .Uint("ms", ms)])
+                fail e
+            }
+        }
+    }
+}

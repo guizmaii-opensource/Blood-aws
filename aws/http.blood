@@ -1,0 +1,48 @@
+namespace aws
+
+@derive(Eq)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+/// An HTTP request with an absolute `url` and a whole in-memory body.
+pub struct HttpRequest {
+    pub method: str
+    pub url: str
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+}
+
+pub struct HttpResponse {
+    pub status: u16
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+}
+
+/// The first header called `name`, ignoring ASCII case.
+pub fn find_header(headers: Vec<Header>, name: str) -> Option<str> {
+    for h in headers {
+        if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+pub fn HttpRequest.header(r: HttpRequest, name: str) -> Option<str> {
+    find_header(r.headers, name)
+}
+
+pub fn HttpResponse.header(r: HttpResponse, name: str) -> Option<str> {
+    find_header(r.headers, name)
+}
+
+/// The body as text; bytes that are not UTF-8 become U+FFFD.
+pub fn HttpResponse.text(r: HttpResponse) -> str {
+    std.text.from_utf8_lossy(r.body)
+}
+
+/// Sends one HTTP request and returns the whole response. A response with an error status is
+/// still a response: only a request that produced none fails, with `kind: .Transport`.
+pub shareable service Transport {
+    fn send(req: HttpRequest) -> HttpResponse fails { Error }
+}
