@@ -5,7 +5,7 @@ namespace aws.codegen
 
 /// What the fake `aws.Call` was sent, and what it answers.
 priv struct RestWire {
-    /// One line per request: method, path, headers and body.
+    /// One line per request: method, path, headers, host prefix, bucket and body.
     priv sent: Vec<str>
     priv answer: aws.HttpResponse
 }
@@ -31,6 +31,7 @@ priv layer RestFake(w: std.sync.Shared<std.sync.Mutex<RestWire>>): aws.Call {
             line.push(" [${h.name}: ${h.value}]")
         }
         if !req.host_prefix.is_empty() { line.push(" (host ${req.host_prefix})") }
+        if !req.bucket.is_empty() { line.push(" (bucket ${req.bucket})") }
         if !req.body.is_empty() { line.push(" ${std.text.from_utf8_lossy(req.body)}") }
         let resp = std.sync.Shared.with_mutex<RestWire, aws.HttpResponse>(w, |mut state: RestWire| -> aws.HttpResponse {
             state.sent.push(line)

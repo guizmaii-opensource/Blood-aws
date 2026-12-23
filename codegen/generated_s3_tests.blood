@@ -1,0 +1,518 @@
+/// The generated `aws.s3` at work, without a network: a restXml client whose calls go through
+/// the derived `Live` layer into the fake `aws.Call` of `generated_rest_tests.blood`. The
+/// requests and the responses are the ones the Amazon S3 API reference shows.
+namespace aws.codegen
+
+priv const S3_XMLNS: str = "xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\""
+
+priv fn xml_answer(body: str) -> std.sync.Shared<std.sync.Mutex<RestWire>> {
+    rest_wire(200, [aws.Header { name: "Content-Type", value: "application/xml" }, aws.Header { name: "x-amz-request-id", value: "656c76696e6727732072657175657374" }], body)
+}
+
+test "S3 put_object sends the object as the body and its bucket apart from the path" {
+    let w = rest_wire(200, [
+        aws.Header { name: "ETag", value: "\"1b2cf535f27731c974343645a3985328\"" },
+        aws.Header { name: "x-amz-version-id", value: "3HL4kqtJlcpXroDTDmJ.rYqe.6k1e2e3" },
+    ], "")
+    defer rest_hang_up(move w)
+    let meta: Map<str, str> = []
+    let _ = meta.insert("author", "me")
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.put_object(aws.s3.PutObjectRequest {
+            bucket: "my-bucket",
+            key: "photos/2024/été à la mer.jpg",
+            body: .Some(aws.Blob.from_text("not really a JPEG")),
+            content_type: .Some("image/jpeg"),
+            // The transport writes the length of the body it is given.
+            content_length: .Some(17),
+            metadata: .Some(meta),
+            storage_class: .Some(aws.s3.StorageClass.STANDARD_IA),
+        })?
+        assert out.e_tag == .Some("\"1b2cf535f27731c974343645a3985328\"")
+        assert out.version_id == .Some("3HL4kqtJlcpXroDTDmJ.rYqe.6k1e2e3")
+        assert out.size == .None
+    }
+    // The slashes of a key stay; everything else in it is percent-encoded.
+    assert rest_sent(w) == [
+        "PUT /photos/2024/%C3%A9t%C3%A9%20%C3%A0%20la%20mer.jpg?x-id=PutObject [Content-Type: image/jpeg] [x-amz-meta-author: me] [x-amz-storage-class: STANDARD_IA] (bucket my-bucket) not really a JPEG",
+    ]
+}
+
+test "S3 get_object reads the object from the body and the rest from the headers" {
+    let w = rest_wire(200, [
+        aws.Header { name: "Last-Modified", value: "Mon, 12 Oct 2009 17:50:00 GMT" },
+        aws.Header { name: "ETag", value: "\"fba9dede5f27731c9771645a39863328\"" },
+        aws.Header { name: "Content-Length", value: "10" },
+        aws.Header { name: "Content-Type", value: "text/plain" },
+        aws.Header { name: "Content-Range", value: "bytes 0-9/443" },
+        aws.Header { name: "x-amz-meta-author", value: "me" },
+        aws.Header { name: "x-amz-meta-reviewed-by", value: "you" },
+        aws.Header { name: "x-amz-delete-marker", value: "false" },
+        aws.Header { name: "x-amz-tagging-count", value: "2" },
+    ], "0123456789")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.get_object(aws.s3.GetObjectRequest {
+            bucket: "my-bucket",
+            key: "notes.txt",
+            range: .Some("bytes=0-9"),
+            version_id: .Some("3/L4kqtJlcpXroDTDmJ+rYqe"),
+            if_modified_since: .Some(aws.Timestamp.from_epoch_seconds(1_255_369_800)),
+        })?
+        assert (out.body ?? aws.Blob { bytes: [] }).to_text()? == "0123456789"
+        assert out.content_length == .Some(10)
+        assert out.content_type == .Some("text/plain")
+        assert out.content_range == .Some("bytes 0-9/443")
+        assert out.e_tag == .Some("\"fba9dede5f27731c9771645a39863328\"")
+        assert (out.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_255_369_800_000_000_000
+        assert out.delete_marker == .Some(false)
+        assert out.tag_count == .Some(2)
+        let meta = out.metadata ?? []
+        assert meta.len() == 2
+        assert meta.get("author")? == "me"
+        assert meta.get("reviewed-by")? == "you"
+    }
+    // A timestamp in a header is an HTTP date.
+    assert rest_sent(w) == [
+        "GET /notes.txt?x-id=GetObject&versionId=3%2FL4kqtJlcpXroDTDmJ%2BrYqe [If-Modified-Since: Mon, 12 Oct 2009 17:50:00 GMT] [Range: bytes=0-9] (bucket my-bucket)",
+    ]
+}
+
+test "S3 list_objects_v2 reads a page whose lists have no element around them" {
+    let w = xml_answer("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+          <Name>my-bucket</Name>
+          <Prefix>photos/</Prefix>
+          <Delimiter>/</Delimiter>
+          <KeyCount>3</KeyCount>
+          <MaxKeys>2</MaxKeys>
+          <IsTruncated>true</IsTruncated>
+          <NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken>
+          <Contents>
+            <Key>photos/a &amp; b.jpg</Key>
+            <LastModified>2009-10-12T17:50:30.000Z</LastModified>
+            <ETag>&quot;fba9dede5f27731c9771645a39863328&quot;</ETag>
+            <Size>434234</Size>
+            <StorageClass>STANDARD</StorageClass>
+          </Contents>
+          <Contents>
+            <Key>photos/c.jpg</Key>
+            <LastModified>2009-10-12T17:50:31Z</LastModified>
+            <ETag>"599bab3ed2c697f1d26842727561fd94"</ETag>
+            <ChecksumAlgorithm>CRC32</ChecksumAlgorithm>
+            <ChecksumAlgorithm>SHA256</ChecksumAlgorithm>
+            <Size>5368709120</Size>
+            <StorageClass>GLACIER</StorageClass>
+          </Contents>
+          <CommonPrefixes>
+            <Prefix>photos/2006/</Prefix>
+          </CommonPrefixes>
+        </ListBucketResult>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let page = aws.s3.S3.list_objects_v2(aws.s3.ListObjectsV2Request {
+            bucket: "my-bucket",
+            prefix: .Some("photos/"),
+            delimiter: .Some("/"),
+            max_keys: .Some(2),
+            fetch_owner: .Some(false),
+        })?
+        assert page.name == .Some("my-bucket")
+        assert page.prefix == .Some("photos/")
+        assert page.key_count == .Some(3)
+        assert page.max_keys == .Some(2)
+        assert page.is_truncated == .Some(true)
+        assert page.next_continuation_token == .Some("1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=")
+        assert page.continuation_token == .None
+        let objects = page.contents ?? []
+        assert objects.len() == 2
+        assert objects[0].key == .Some("photos/a & b.jpg")
+        assert objects[0].e_tag == .Some("\"fba9dede5f27731c9771645a39863328\"")
+        assert objects[0].size == .Some(434234)
+        assert objects[0].storage_class == .Some(aws.s3.ObjectStorageClass.STANDARD)
+        assert (objects[0].last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_255_369_830_000_000_000
+        assert objects[0].checksum_algorithm == .None
+        assert objects[1].size == .Some(5_368_709_120)
+        assert objects[1].checksum_algorithm == .Some([aws.s3.ChecksumAlgorithm.CRC32, aws.s3.ChecksumAlgorithm.SHA256])
+        assert (objects[1].last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_255_369_831_000_000_000
+        let prefixes = page.common_prefixes ?? []
+        assert prefixes.len() == 1
+        assert prefixes[0].prefix == .Some("photos/2006/")
+    }
+    assert rest_sent(w) == ["GET /?list-type=2&delimiter=%2F&max-keys=2&prefix=photos%2F&fetch-owner=false (bucket my-bucket)"]
+}
+
+test "S3 delete_objects sends an XML document with its checksum, and reads what went wrong" {
+    let w = xml_answer("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+          <Deleted>
+            <Key>sample1.txt</Key>
+          </Deleted>
+          <Deleted>
+            <Key>sample3.txt</Key>
+            <VersionId>2</VersionId>
+            <DeleteMarker>true</DeleteMarker>
+            <DeleteMarkerVersionId>rDRaVpQ3yKDcDLSbuUKC4VP2JvL1IzXo</DeleteMarkerVersionId>
+          </Deleted>
+          <Error>
+            <Key>sample2.txt</Key>
+            <Code>AccessDenied</Code>
+            <Message>Access Denied</Message>
+          </Error>
+        </DeleteResult>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.delete_objects(aws.s3.DeleteObjectsRequest {
+            bucket: "my-bucket",
+            delete: aws.s3.Delete {
+                objects: [
+                    aws.s3.ObjectIdentifier { key: "sample1.txt" },
+                    aws.s3.ObjectIdentifier { key: "a<b>&\"c\".txt", version_id: .Some("2") },
+                ],
+                quiet: .Some(false),
+            },
+        })?
+        let deleted = out.deleted ?? []
+        assert deleted.len() == 2
+        assert deleted[0].key == .Some("sample1.txt") && deleted[0].delete_marker == .None
+        assert deleted[1].version_id == .Some("2") && deleted[1].delete_marker == .Some(true)
+        assert deleted[1].delete_marker_version_id == .Some("rDRaVpQ3yKDcDLSbuUKC4VP2JvL1IzXo")
+        let failed = out.errors ?? []
+        assert failed.len() == 1
+        assert failed[0].key == .Some("sample2.txt")
+        assert failed[0].code == .Some("AccessDenied")
+        assert failed[0].message == .Some("Access Denied")
+    }
+    let body = "<Delete ${S3_XMLNS}><Object><Key>sample1.txt</Key></Object><Object><Key>a&lt;b&gt;&amp;\"c\".txt</Key><VersionId>2</VersionId></Object><Quiet>false</Quiet></Delete>"
+    let md5 = std.enc.base64_str(std.crypto.md5(std.bytes.of_str(body)), .Standard)
+    assert rest_sent(w) == ["POST /?delete [content-type: application/xml] [content-md5: ${md5}] (bucket my-bucket) ${body}"]
+}
+
+test "S3 complete_multipart_upload names its document after the member, not the type" {
+    let w = xml_answer("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+         <Location>http://Example-Bucket.s3.eu-west-1.amazonaws.com/Example-Object</Location>
+         <Bucket>Example-Bucket</Bucket>
+         <Key>Example-Object</Key>
+         <ETag>"3858f62230ac3c915f300c664312c11f-9"</ETag>
+        </CompleteMultipartUploadResult>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.complete_multipart_upload(aws.s3.CompleteMultipartUploadRequest {
+            bucket: "example-bucket",
+            key: "Example-Object",
+            upload_id: "AAAsb2FkIElEIGZvciBlbHZpbmcncyWeeS1tb3ZpZS5tMnRzIRRwbG9hZA",
+            multipart_upload: .Some(aws.s3.CompletedMultipartUpload {
+                parts: .Some([
+                    aws.s3.CompletedPart { part_number: .Some(1), e_tag: .Some("\"a54357aff0632cce46d942af68356b38\"") },
+                    aws.s3.CompletedPart { part_number: .Some(2), e_tag: .Some("\"0c78aef83f66abc1fa1e8477f296d394\"") },
+                ]),
+            }),
+        })?
+        assert out.location == .Some("http://Example-Bucket.s3.eu-west-1.amazonaws.com/Example-Object")
+        assert out.bucket == .Some("Example-Bucket")
+        assert out.key == .Some("Example-Object")
+        assert out.e_tag == .Some("\"3858f62230ac3c915f300c664312c11f-9\"")
+        assert out.checksum_crc32 == .None
+    }
+    assert rest_sent(w) == [
+        "POST /Example-Object?uploadId=AAAsb2FkIElEIGZvciBlbHZpbmcncyWeeS1tb3ZpZS5tMnRzIRRwbG9hZA [content-type: application/xml] (bucket example-bucket) <CompleteMultipartUpload ${S3_XMLNS}><Part><ETag>\"a54357aff0632cce46d942af68356b38\"</ETag><PartNumber>1</PartNumber></Part><Part><ETag>\"0c78aef83f66abc1fa1e8477f296d394\"</ETag><PartNumber>2</PartNumber></Part></CompleteMultipartUpload>",
+    ]
+}
+
+test "an error S3 sends after answering 200 fails the call" {
+    let w = xml_answer("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Error>
+         <Code>InternalError</Code>
+         <Message>We encountered an internal error. Please try again.</Message>
+         <RequestId>656c76696e6727732072657175657374</RequestId>
+         <HostId>Uuag1LuByRx9e6j5Onimru9pO4ZVKnJ2Qz7/C1NPcfTWAtRPfTaOFg==</HostId>
+        </Error>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let done = try aws.s3.S3.complete_multipart_upload(aws.s3.CompleteMultipartUploadRequest { bucket: "example-bucket", key: "big.bin", upload_id: "u-1" })
+        let .Err(e) = done else {
+            assert false
+            return
+        }
+        assert e.kind == .Service
+        assert e.code == "InternalError"
+        assert e.message == "We encountered an internal error. Please try again."
+        assert e.status == 200
+        assert e.request_id == "656c76696e6727732072657175657374"
+        // S3 asks for the request to be sent again.
+        assert e.retryable
+
+        let copied = try aws.s3.S3.copy_object(aws.s3.CopyObjectRequest { bucket: "example-bucket", key: "copy.bin", copy_source: "example-bucket/big.bin" })
+        let .Err(c) = copied else {
+            assert false
+            return
+        }
+        assert c.code == "InternalError" && c.retryable
+    }
+    assert rest_sent(w) == [
+        "POST /big.bin?uploadId=u-1 (bucket example-bucket)",
+        "PUT /copy.bin?x-id=CopyObject [x-amz-copy-source: example-bucket/big.bin] (bucket example-bucket)",
+    ]
+}
+
+test "S3 copy_object reads the document that is its one output member" {
+    let w = xml_answer("""
+        <CopyObjectResult>
+           <LastModified>2009-10-12T17:50:30.000Z</LastModified>
+           <ETag>"9b2cf535f27731c974343645a3985328"</ETag>
+        </CopyObjectResult>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.copy_object(aws.s3.CopyObjectRequest {
+            bucket: "example-bucket",
+            key: "my-second-image.jpg",
+            copy_source: "example-bucket/my-image.jpg",
+            metadata_directive: .Some(aws.s3.MetadataDirective.COPY),
+        })?
+        let result = out.copy_object_result ?? aws.s3.CopyObjectResult {}
+        assert result.e_tag == .Some("\"9b2cf535f27731c974343645a3985328\"")
+        assert (result.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_255_369_830_000_000_000
+        assert out.version_id == .None
+    }
+    assert rest_sent(w) == [
+        "PUT /my-second-image.jpg?x-id=CopyObject [x-amz-copy-source: example-bucket/my-image.jpg] [x-amz-metadata-directive: COPY] (bucket example-bucket)",
+    ]
+}
+
+test "S3 access control lists carry an attribute and the namespace it comes from" {
+    let w = xml_answer("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+          <Owner>
+            <ID>75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a</ID>
+            <DisplayName>CustomersName@amazon.com</DisplayName>
+          </Owner>
+          <AccessControlList>
+            <Grant>
+              <Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser">
+                <ID>75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a</ID>
+                <DisplayName>CustomersName@amazon.com</DisplayName>
+              </Grantee>
+              <Permission>FULL_CONTROL</Permission>
+            </Grant>
+            <Grant>
+              <Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group">
+                <URI>http://acs.amazonaws.com/groups/global/AllUsers</URI>
+              </Grantee>
+              <Permission>READ</Permission>
+            </Grant>
+          </AccessControlList>
+        </AccessControlPolicy>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let acl = aws.s3.S3.get_bucket_acl(aws.s3.GetBucketAclRequest { bucket: "my-bucket" })?
+        let owner = acl.owner ?? aws.s3.Owner {}
+        assert owner.id == .Some("75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a")
+        assert owner.display_name == .Some("CustomersName@amazon.com")
+        let grants = acl.grants ?? []
+        assert grants.len() == 2
+        let first = grants[0].grantee ?? aws.s3.Grantee { r#type: aws.s3.Type { value: "" } }
+        assert first.r#type == aws.s3.Type.CANONICAL_USER
+        assert first.id == .Some("75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a")
+        assert grants[0].permission == .Some(aws.s3.Permission.FULL_CONTROL)
+        let second = grants[1].grantee ?? aws.s3.Grantee { r#type: aws.s3.Type { value: "" } }
+        assert second.r#type == aws.s3.Type.GROUP
+        assert second.uri == .Some("http://acs.amazonaws.com/groups/global/AllUsers")
+        assert grants[1].permission == .Some(aws.s3.Permission.READ)
+
+        // And back: what was read is what a client sends to set it.
+        aws.s3.S3.put_bucket_acl(aws.s3.PutBucketAclRequest {
+            bucket: "my-bucket",
+            access_control_policy: .Some(aws.s3.AccessControlPolicy { owner: .Some(owner), grants: .Some([grants[1].clone()]) }),
+        })?
+    }
+    let body = "<AccessControlPolicy ${S3_XMLNS}><AccessControlList><Grant><Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"Group\"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant></AccessControlList><Owner><DisplayName>CustomersName@amazon.com</DisplayName><ID>75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a</ID></Owner></AccessControlPolicy>"
+    let md5 = std.enc.base64_str(std.crypto.md5(std.bytes.of_str(body)), .Standard)
+    assert rest_sent(w) == [
+        "GET /?acl (bucket my-bucket)",
+        "PUT /?acl [content-type: application/xml] [content-md5: ${md5}] (bucket my-bucket) ${body}",
+    ]
+}
+
+test "S3 get_bucket_location reads the one element that is the whole answer" {
+    let w = xml_answer("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<LocationConstraint ${S3_XMLNS}>eu-west-1</LocationConstraint>")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.get_bucket_location(aws.s3.GetBucketLocationRequest { bucket: "my-bucket" })?
+        assert out.location_constraint == .Some(aws.s3.BucketLocationConstraint.EU_WEST_1)
+    }
+    assert rest_sent(w) == ["GET /?location (bucket my-bucket)"]
+
+    // A bucket in us-east-1 has an empty one.
+    let east = xml_answer("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<LocationConstraint ${S3_XMLNS}/>")
+    defer rest_hang_up(move east)
+    provide { RestFake(east), aws.s3.S3.Live } {
+        let out = aws.s3.S3.get_bucket_location(aws.s3.GetBucketLocationRequest { bucket: "my-bucket" })?
+        assert out.location_constraint == .Some(aws.s3.BucketLocationConstraint { value: "" })
+    }
+}
+
+test "S3 create_bucket sends where the bucket goes, and a rule set its rules one after the other" {
+    let w = rest_wire(200, [aws.Header { name: "Location", value: "/my-bucket" }], "")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let made = aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest {
+            bucket: "my-bucket",
+            create_bucket_configuration: .Some(aws.s3.CreateBucketConfiguration { location_constraint: .Some(aws.s3.BucketLocationConstraint.EU_WEST_1) }),
+            object_lock_enabled_for_bucket: .Some(true),
+        })?
+        assert made.location == .Some("/my-bucket")
+        // In us-east-1 there is nothing to say, and so no body.
+        let _ = aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest { bucket: "my-bucket" })?
+        let _ = aws.s3.S3.put_bucket_lifecycle_configuration(aws.s3.PutBucketLifecycleConfigurationRequest {
+            bucket: "my-bucket",
+            lifecycle_configuration: .Some(aws.s3.BucketLifecycleConfiguration {
+                rules: [
+                    aws.s3.LifecycleRule {
+                        id: .Some("expire-tmp"),
+                        filter: .Some(aws.s3.LifecycleRuleFilter { prefix: .Some("tmp/") }),
+                        status: aws.s3.ExpirationStatus.ENABLED,
+                        expiration: .Some(aws.s3.LifecycleExpiration { days: .Some(30) }),
+                    },
+                    aws.s3.LifecycleRule {
+                        id: .Some("archive"),
+                        filter: .Some(aws.s3.LifecycleRuleFilter { tag: .Some(aws.s3.Tag { key: "tier", value: "cold" }) }),
+                        status: aws.s3.ExpirationStatus.DISABLED,
+                        transitions: .Some([aws.s3.Transition { days: .Some(90), storage_class: .Some(aws.s3.TransitionStorageClass.GLACIER) }]),
+                    },
+                ],
+            }),
+        })?
+    }
+    let rules = "<LifecycleConfiguration ${S3_XMLNS}><Rule><Expiration><Days>30</Days></Expiration><ID>expire-tmp</ID><Filter><Prefix>tmp/</Prefix></Filter><Status>Enabled</Status></Rule><Rule><ID>archive</ID><Filter><Tag><Key>tier</Key><Value>cold</Value></Tag></Filter><Status>Disabled</Status><Transition><Days>90</Days><StorageClass>GLACIER</StorageClass></Transition></Rule></LifecycleConfiguration>"
+    let md5 = std.enc.base64_str(std.crypto.md5(std.bytes.of_str(rules)), .Standard)
+    assert rest_sent(w) == [
+        "PUT / [x-amz-bucket-object-lock-enabled: true] [content-type: application/xml] (bucket my-bucket) <CreateBucketConfiguration ${S3_XMLNS}><LocationConstraint>eu-west-1</LocationConstraint></CreateBucketConfiguration>",
+        "PUT / (bucket my-bucket)",
+        "PUT /?lifecycle [content-type: application/xml] [content-md5: ${md5}] (bucket my-bucket) ${rules}",
+    ]
+}
+
+test "S3 tags are a list inside an element of its own" {
+    let w = xml_answer("<Tagging ${S3_XMLNS}><TagSet><Tag><Key>team</Key><Value>storage</Value></Tag><Tag><Key>note</Key><Value/></Tag></TagSet></Tagging>")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: "my-bucket", key: "a/b.txt" })?
+        assert out.tag_set.len() == 2
+        assert out.tag_set[0].key == "team" && out.tag_set[0].value == "storage"
+        assert out.tag_set[1].key == "note" && out.tag_set[1].value == ""
+        let _ = aws.s3.S3.put_object_tagging(aws.s3.PutObjectTaggingRequest {
+            bucket: "my-bucket",
+            key: "a/b.txt",
+            tagging: aws.s3.Tagging { tag_set: [aws.s3.Tag { key: "team", value: "storage & more" }] },
+        })?
+        // No tags at all is still a document: the list's element stays.
+        let _ = aws.s3.S3.put_object_tagging(aws.s3.PutObjectTaggingRequest { bucket: "my-bucket", key: "a/b.txt", tagging: aws.s3.Tagging { tag_set: [] } })?
+    }
+    let one = "<Tagging ${S3_XMLNS}><TagSet><Tag><Key>team</Key><Value>storage &amp; more</Value></Tag></TagSet></Tagging>"
+    let none = "<Tagging ${S3_XMLNS}><TagSet></TagSet></Tagging>"
+    assert rest_sent(w) == [
+        "GET /a/b.txt?tagging (bucket my-bucket)",
+        "PUT /a/b.txt?tagging [content-type: application/xml] [content-md5: ${std.enc.base64_str(std.crypto.md5(std.bytes.of_str(one)), .Standard)}] (bucket my-bucket) ${one}",
+        "PUT /a/b.txt?tagging [content-type: application/xml] [content-md5: ${std.enc.base64_str(std.crypto.md5(std.bytes.of_str(none)), .Standard)}] (bucket my-bucket) ${none}",
+    ]
+}
+
+test "an S3 error is matched by its generated code, and one without a body by its status" {
+    let missing = rest_wire(404, [aws.Header { name: "x-amz-request-id", value: "4442587FB7D0A2F9" }], """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Error>
+          <Code>NoSuchKey</Code>
+          <Message>The specified key does not exist.</Message>
+          <Key>notes.txt</Key>
+          <RequestId>4442587FB7D0A2F9</RequestId>
+          <HostId>Uuag1LuByRx9e6j5Onimru9pO4ZVKnJ2Qz7/C1NPcfTWAtRPfTaOFg==</HostId>
+        </Error>
+        """)
+    defer rest_hang_up(move missing)
+    provide { RestFake(missing), aws.s3.S3.Live } {
+        let got = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "notes.txt" })
+        let .Err(e) = got else {
+            assert false
+            return
+        }
+        assert e.is(aws.s3.error.NO_SUCH_KEY)
+        assert !e.is(aws.s3.error.NO_SUCH_BUCKET)
+        assert e.kind == .Service
+        assert e.status == 404
+        assert e.message == "The specified key does not exist."
+        assert e.request_id == "4442587FB7D0A2F9"
+        assert !e.retryable
+    }
+
+    // The answer to a HEAD request has no body to say what went wrong.
+    let headless = rest_wire(404, [aws.Header { name: "x-amz-request-id", value: "318BC8BC143432E5" }], "")
+    defer rest_hang_up(move headless)
+    provide { RestFake(headless), aws.s3.S3.Live } {
+        let head = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: "my-bucket", key: "notes.txt" })
+        let .Err(e) = head else {
+            assert false
+            return
+        }
+        assert e.is("NotFound")
+        assert e.status == 404
+        assert e.request_id == "318BC8BC143432E5"
+    }
+    assert rest_sent(headless) == ["HEAD /notes.txt (bucket my-bucket)"]
+
+    let slow = rest_wire(503, [], "<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message></Error>")
+    defer rest_hang_up(move slow)
+    provide { RestFake(slow), aws.s3.S3.Live } {
+        let listed = try aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest {})
+        let .Err(e) = listed else {
+            assert false
+            return
+        }
+        assert e.code == "SlowDown" && e.retryable
+    }
+    // No bucket: the request goes to the service's own host.
+    assert rest_sent(slow) == ["GET /?x-id=ListBuckets"]
+}
+
+test "S3 refuses a call without the bucket or the key its address needs" {
+    let w = rest_wire(200, [], "")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let no_bucket = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: "", key: "notes.txt" })
+        let .Err(b) = no_bucket else {
+            assert false
+            return
+        }
+        assert b.kind == .Serialization && b.code == "InvalidInput"
+        assert b.message == "GetObject: `Bucket` must not be empty: it is part of the request's address"
+        let no_key = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "" })
+        let .Err(k) = no_key else {
+            assert false
+            return
+        }
+        assert k.kind == .Serialization && k.code == "InvalidInput"
+        assert k.message == "GetObject: `Key` must not be empty: it is part of the request's address"
+    }
+    assert rest_sent(w).is_empty()
+}
+
+test "the generated S3 service describes itself" {
+    let api = aws.s3.S3.api()
+    assert api.sdk_id == "S3"
+    assert api.endpoint_prefix == "s3"
+    assert api.signing_name == "s3"
+    assert api.protocol == "restXml"
+    assert api.version == "2006-03-01"
+    assert api.xml_namespace == "http://s3.amazonaws.com/doc/2006-03-01/"
+}

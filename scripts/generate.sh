@@ -118,6 +118,7 @@ generate sqs aws/sqs
 generate dynamodb aws/dynamodb
 generate scheduler aws/scheduler
 generate lambda aws/lambda
+generate s3 aws/s3
 
 # The generated packages must type-check together with the runtime.
 (cd "$root" && blood check)
