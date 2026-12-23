@@ -141,6 +141,12 @@ priv fn timestamp_type(format: str, by: str) -> str fails { Error } {
     fail refuse("`${by}` asks for the timestamp format `${format}`, which is not supported")
 }
 
+/// The widest structure `@derive(std.Json)` is asked to expand. Blood's JSON deriver has a
+/// fixed step budget (`@budget(max_steps: 2000000)` in `std/meta/json.blood`) that a structure
+/// of about a hundred members exhausts, sooner when its member names are long; nothing in
+/// generated code can raise it.
+priv const MAX_JSON_MEMBERS: u64 = 90
+
 /// The type a union member without data has: `smithy.api#Unit` as a member target.
 priv const UNIT_TYPE: str = "Unit"
 
@@ -560,6 +566,11 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     }
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for d in structs {
+        if d.fields.len() > MAX_JSON_MEMBERS {
+            fail refuse("structure `${d.name}` has ${d.fields.len()} members: `@derive(std.Json)` runs out of steps on a structure wider than ${MAX_JSON_MEMBERS}")
+        }
+    }
 
     // Operations and the errors of the generated ones.
     let ops: Vec<OpDef> = []

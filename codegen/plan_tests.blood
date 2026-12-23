@@ -508,3 +508,13 @@ test "a reference to a shape the model does not define is refused" {
     // What no operation reaches may dangle: `Unused.Missing` does in the sample itself.
     assert plan_error(SAMPLE_MODEL) == "no error"
 }
+
+test "a structure too wide for the JSON deriver is refused" {
+    let members = "\"Extra\": {\"target\": \"com.example#Json\"}"
+    for i in 0..MAX_JSON_MEMBERS {
+        members.push(", \"Wide${i}\": {\"target\": \"smithy.api#String\"}")
+    }
+    let message = plan_error(sample_with("\"Extra\": {\"target\": \"com.example#Json\"}", members))
+    assert message.starts_with("structure `SendThingRequest` has ")
+    assert message.ends_with("on a structure wider than 90")
+}
