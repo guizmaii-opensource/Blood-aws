@@ -495,9 +495,9 @@ test "awsJson1_0 is chosen when a service speaks several protocols" {
 }
 
 test "a service that speaks no protocol the generator knows is refused" {
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#awsQuery\": {},")) == "service `Sample_20200101` speaks awsQuery; only awsJson1_0, awsJson1_1 and restJson1 are supported"
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"smithy.protocols#rpcv2Cbor\": {}, \"aws.protocols#ec2Query\": {},")) == "service `Sample_20200101` speaks rpcv2Cbor, ec2Query; only awsJson1_0, awsJson1_1 and restJson1 are supported"
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "")) == "service `Sample_20200101` speaks no protocol; only awsJson1_0, awsJson1_1 and restJson1 are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#awsQuery\": {},")) == "service `Sample_20200101` speaks awsQuery; only awsJson1_0, awsJson1_1, restJson1 and restXml are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"smithy.protocols#rpcv2Cbor\": {}, \"aws.protocols#ec2Query\": {},")) == "service `Sample_20200101` speaks rpcv2Cbor, ec2Query; only awsJson1_0, awsJson1_1, restJson1 and restXml are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "")) == "service `Sample_20200101` speaks no protocol; only awsJson1_0, awsJson1_1, restJson1 and restXml are supported"
 }
 
 test "a model that cannot name or sign its service is refused" {

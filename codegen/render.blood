@@ -95,8 +95,8 @@ priv fn render_service(p: Plan) -> str {
 }
 
 /// `@aws.Http(...)`: where the member travels when its structure is the input or the output
-/// of a REST operation.
-priv fn http_attr(f: Field) -> str {
+/// of a REST operation. `xml` says the body is XML.
+priv fn http_attr(f: Field, xml: bool) -> str {
     let what = if f.place == "label" {
         "label: ${string_literal(f.place_name)}"
     } else if f.place == "query" {
@@ -114,27 +114,56 @@ priv fn http_attr(f: Field) -> str {
     } else {
         "body: ${string_literal(f.wire)}"
     }
+    // A structure that is an XML document has a root element to name.
+    if xml && f.place == "payload" && f.place_name == "data" { what.push(", body: ${string_literal(f.wire)}") }
+    if f.place.is_empty() && !f.xml_list.is_empty() { what.push(", list: ${string_literal(f.xml_list)}") }
+    if f.place.is_empty() && f.xml_flattened { what.push(", flattened: true") }
     if !f.media_type.is_empty() { what.push(", media_type: ${string_literal(f.media_type)}") }
     if !f.host_label.is_empty() { what.push(", host_label: ${string_literal(f.host_label)}") }
     "    @aws.Http(${what})\n"
 }
 
+/// `@aws.Xml(...)`: how the member is written inside the element of its structure.
+priv fn xml_attr(f: Field) -> str {
+    let what = "name: ${string_literal(f.wire)}"
+    if f.xml_attribute { what.push(", attribute: true") }
+    if !f.xml_list.is_empty() { what.push(", list: ${string_literal(f.xml_list)}") }
+    if f.xml_flattened { what.push(", flattened: true") }
+    if !f.xml_key.is_empty() { what.push(", key: ${string_literal(f.xml_key)}") }
+    if !f.xml_value.is_empty() { what.push(", value: ${string_literal(f.xml_value)}") }
+    if !f.xml_ns_uri.is_empty() {
+        if !f.xml_ns_prefix.is_empty() { what.push(", ns_prefix: ${string_literal(f.xml_ns_prefix)}") }
+        what.push(", ns_uri: ${string_literal(f.xml_ns_uri)}")
+    }
+    "    @aws.Xml(${what})\n"
+}
+
 priv fn render_field(f: Field, d: StructDef) -> str {
     let out = doc_comment(f.doc, "    ")
     let key = string_literal(f.wire)
-    if d.is_input || d.is_output { out.push(http_attr(f)) }
+    if d.is_input || d.is_output { out.push(http_attr(f, d.xml)) }
+    let json = d.in_body && !d.xml
+    if d.in_body && d.xml { out.push(xml_attr(f)) }
     if !f.required {
-        if d.in_body { out.push("    @std.Json(rename: ${key}, omit_empty: true)\n") }
+        if json { out.push("    @std.Json(rename: ${key}, omit_empty: true)\n") }
         out.push("    pub ${f.name}: Option<${f.ty}> = .None\n")
     } else if f.document {
         // `std.json.Value` has no `std.Default`; `null` stands in for a missing document.
-        if d.in_body { out.push("    @std.Json(rename: ${key})\n") }
+        if json { out.push("    @std.Json(rename: ${key})\n") }
         out.push("    pub ${f.name}: ${f.ty} = .Null\n")
     } else {
-        if d.in_body { out.push("    @std.Json(rename: ${key}, default: true)\n") }
+        if json { out.push("    @std.Json(rename: ${key}, default: true)\n") }
         out.push("    pub ${f.name}: ${f.ty}\n")
     }
     out
+}
+
+/// Whether a member of the structure is in the body its members share.
+priv fn has_body_member(d: StructDef) -> bool {
+    for f in d.fields {
+        if f.place.is_empty() { return true }
+    }
+    false
 }
 
 priv fn render_struct(d: StructDef) -> str {
@@ -144,11 +173,18 @@ priv fn render_struct(d: StructDef) -> str {
         out.push("/// A union: exactly one member is set.\n")
     }
     let derives: Vec<str> = []
-    if d.in_body { derives.push("std.Json") }
+    if d.in_body { derives.push(if d.xml { "aws.Xml" } else { "std.Json" }) }
     if d.is_input { derives.push("aws.RestInput") }
     if d.is_output { derives.push("aws.RestOutput") }
     derives.push("Default")
     out.push("@derive(${join_names(derives)})\n")
+    if d.xml && (d.is_input || d.is_output) {
+        let how = "format: \"xml\""
+        // The members an input sends in the body are the children of a root element.
+        if d.is_input && has_body_member(d) { how.push(", root: ${string_literal(d.xml_root)}") }
+        if d.unwrapped { how.push(", unwrapped: true") }
+        out.push("@aws.Http(${how})\n")
+    }
     if d.fields.is_empty() {
         out.push("pub struct ${d.name} {}\n")
         return out
@@ -171,12 +207,17 @@ priv fn render_types(p: Plan) -> str {
     out
 }
 
-/// In a REST service an enum may be a label, a query parameter or a header: `rest` makes it
-/// travel as text there too.
-priv fn render_enum(d: EnumDef, rest: bool) -> str {
+/// In a REST service an enum may be a label, a query parameter or a header: it travels as
+/// text there too. The protocol says what a body is, and so what an enum derives for it.
+priv fn render_enum(d: EnumDef, protocol: str) -> str {
     let out = doc_comment(d.doc, "")
-    out.push(if rest { "@derive(std.Json, aws.HttpValue, Eq, Default)\n" } else { "@derive(std.Json, Eq, Default)\n" })
-    out.push("@std.Json(transparent: true)\n")
+    if protocol == "restXml" {
+        out.push("@derive(aws.Xml, aws.HttpValue, Eq, Default)\n")
+        out.push("@aws.Xml(text: true)\n")
+    } else {
+        out.push(if is_rest(protocol) { "@derive(std.Json, aws.HttpValue, Eq, Default)\n" } else { "@derive(std.Json, Eq, Default)\n" })
+        out.push("@std.Json(transparent: true)\n")
+    }
     out.push("pub struct ${d.name} {\n")
     out.push("    pub value: str\n")
     out.push("}\n")
@@ -193,7 +234,7 @@ priv fn render_enums(p: Plan) -> str {
     out.push("namespace ${p.package}\n")
     for d in p.enums {
         out.push("\n")
-        out.push(render_enum(d, is_rest(p.protocol)))
+        out.push(render_enum(d, p.protocol))
     }
     out
 }

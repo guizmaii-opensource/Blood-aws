@@ -6,7 +6,8 @@ priv struct Field {
     /// The field as written: `queue_url`, `r#type`.
     priv name: str
     /// The member's key in a JSON body: its Smithy name, or in restJson1 its
-    /// `smithy.api#jsonName`.
+    /// `smithy.api#jsonName`. In an XML body its element or attribute, which
+    /// `smithy.api#xmlName` may name; for a payload that is an XML document, the root element.
     priv wire: str
     /// The member's type as written, without the `Option` of an optional member.
     priv ty: str
@@ -26,6 +27,19 @@ priv struct Field {
     priv host_label: str = ""
     /// The content type of a payload whose shape names one (`smithy.api#mediaType`).
     priv media_type: str = ""
+    /// In an XML body, a list inside the member's element: the element of each of its items.
+    priv xml_list: str = ""
+    /// In an XML body, a list or a map without an element around its items or entries.
+    priv xml_flattened: bool = false
+    /// In an XML body, an attribute of the structure's element.
+    priv xml_attribute: bool = false
+    /// The namespace the member's element declares in an XML body.
+    priv xml_ns_prefix: str = ""
+    priv xml_ns_uri: str = ""
+    /// In an XML body, a map: the elements of an entry's key and value where the model names
+    /// them; `key` and `value` otherwise.
+    priv xml_key: str = ""
+    priv xml_value: str = ""
 }
 
 priv struct StructDef {
@@ -40,6 +54,12 @@ priv struct StructDef {
     /// It is the input, or the output, of a REST operation.
     priv is_input: bool = false
     priv is_output: bool = false
+    /// The service's bodies are XML.
+    priv xml: bool = false
+    /// The root element of the XML body the members of an input share.
+    priv xml_root: str = ""
+    /// The output of an operation whose XML body is the member itself, with no root around it.
+    priv unwrapped: bool = false
 }
 
 /// A string constant: an enum value or an error code.
@@ -96,7 +116,7 @@ priv struct Plan {
     priv sdk_id: str
     priv endpoint_prefix: str
     priv signing_name: str
-    /// `awsJson1_0`, `awsJson1_1` or `restJson1`.
+    /// `awsJson1_0`, `awsJson1_1`, `restJson1` or `restXml`.
     priv protocol: str
     priv target_prefix: str
     priv version: str
@@ -163,9 +183,9 @@ priv fn scalar_type(kind: Kind) -> str {
 }
 
 /// The protocols a client can be generated for, the preferred one first.
-priv const PROTOCOLS: [str; 3] = ["awsJson1_0", "awsJson1_1", "restJson1"]
+priv const PROTOCOLS: [str; 4] = ["awsJson1_0", "awsJson1_1", "restJson1", "restXml"]
 
-/// "awsJson1_0, awsJson1_1 and restJson1".
+/// "awsJson1_0, awsJson1_1, restJson1 and restXml".
 priv fn supported_protocols() -> str {
     let out = ""
     for i in 0..PROTOCOLS.len() {
@@ -184,9 +204,10 @@ priv fn is_rest(protocol: str) -> bool {
 /// (`smithy.api#timestampFormat`).
 ///
 /// Without a format it is `aws.Timestamp`, which travels in the form its place has by
-/// default: epoch seconds in a JSON body, an HTTP date in a header, RFC 3339 in a query
-/// parameter or a label. The other types travel in their one form wherever they are. Every
-/// timestamp of an awsJson service is in a JSON body, where `epoch-seconds` is the default.
+/// default: epoch seconds in a JSON body, RFC 3339 in an XML body, an HTTP date in a header,
+/// RFC 3339 in a query parameter or a label. The other types travel in their one form
+/// wherever they are. Every timestamp of an awsJson service is in a JSON body, where
+/// `epoch-seconds` is the default.
 priv fn timestamp_type(format: str, by: str, rest: bool) -> str fails { Error } {
     if format.is_empty() { return "aws.Timestamp" }
     if format == "date-time" { return "aws.DateTime" }
@@ -382,8 +403,8 @@ priv fn is_text_map(model: Model, id: str, lists: bool) -> bool {
 }
 
 /// Why the member `m` of the input or output (`role`) of a REST operation cannot travel
-/// where the model puts it; empty when it can.
-priv fn binding_reason(model: Model, m: Member, role: str) -> str {
+/// where the model puts it; empty when it can. `xml` says the body is XML.
+priv fn binding_reason(model: Model, m: Member, role: str, xml: bool) -> str {
     // A shape the model does not define is reported when its type is asked for.
     let .Some(kind) = kind_at(model, m.target) else { return "" }
     let what = "its ${role} member `${m.name}`"
@@ -412,31 +433,39 @@ priv fn binding_reason(model: Model, m: Member, role: str) -> str {
     } else if m.http_place == "payload" {
         let ok = kind == .Structure || kind == .Union || kind == .Document || kind == .Blob || kind == .String
         if !ok { return "${what} is the payload, but neither a structure, a blob nor a string" }
+    } else if xml {
+        // A member of the XML body's root element: what `@aws.Http(body: ...)` can say of it.
+        if m.xml_attribute { return "${what} is an attribute of the body's root element" }
+        if !m.xml_ns_uri.is_empty() { return "${what} declares a namespace in the body's root element" }
+        if target is .Some(shape) && shape.kind == .Map && (!shape.key_xml_name.is_empty() || !shape.element_xml_name.is_empty()) {
+            return "${what} is a map in the body's root element whose entries have names of their own"
+        }
     }
     ""
 }
 
 /// Why an operation of a REST service whose input or output (`role`) is the shape `id`
 /// cannot be generated; empty when it can.
-priv fn rest_role_reason(model: Model, id: str, role: str) -> str {
+priv fn rest_role_reason(model: Model, id: str, role: str, xml: bool) -> str {
     if id == UNIT { return "" }
     let .Some(kind) = kind_at(model, id) else { return "its ${role} `${id}` is not defined" }
     if kind != .Structure { return "its ${role} `${id}` is not a structure" }
     let .Some(shape) = shape_at(model, id) else { return "its ${role} `${id}` is not defined" }
     if shape.streaming { return "its ${role} `${shape.name}` is a stream" }
     for m in shape.members {
-        let reason = binding_reason(model, m, role)
+        let reason = binding_reason(model, m, role, xml)
         if !reason.is_empty() { return reason }
     }
     ""
 }
 
 /// Why the operation of a REST service cannot be generated; empty when it can.
-priv fn rest_skip_reason(model: Model, op: Shape) -> str {
+priv fn rest_skip_reason(model: Model, op: Shape, xml: bool) -> str {
     if op.http_method.is_empty() || op.http_uri.is_empty() { return "it has no `smithy.api#http` trait: no method and no path" }
-    let reason = rest_role_reason(model, op.input, "input")
+    if op.object_lambda { return "it is sent to S3 Object Lambda, whose host is not the service's" }
+    let reason = rest_role_reason(model, op.input, "input", xml)
     if !reason.is_empty() { return reason }
-    rest_role_reason(model, op.output, "output")
+    rest_role_reason(model, op.output, "output", xml)
 }
 
 /// A member of a structure that holds another structure or union directly, not through a
@@ -567,9 +596,13 @@ priv struct Role {
     priv rest: bool
     /// Whether member names follow `smithy.api#jsonName`: restJson1 only.
     priv json_names: bool
+    /// Whether bodies are XML: restXml only.
+    priv xml: bool
     priv in_body: bool
     priv is_input: bool
     priv is_output: bool
+    /// The output of an operation with `aws.customizations#s3UnwrappedXmlOutput`.
+    priv unwrapped: bool
 }
 
 /// What kind of payload a member of the shape `id` is: `blob`, `text`, or `data` for one
@@ -580,6 +613,28 @@ priv fn payload_kind(model: Model, id: str) -> str {
         .Some(.String) => "text",
         _ => "data",
     }
+}
+
+/// The root element of the XML document a payload member is: what `smithy.api#xmlName` calls
+/// the member, or else its structure, or else the structure's own name.
+priv fn payload_root(model: Model, m: Member) -> str {
+    if !m.xml_name.is_empty() { return m.xml_name.clone() }
+    let .Some(target) = shape_at(model, m.target) else { return m.name.clone() }
+    if !target.xml_name.is_empty() { return target.xml_name.clone() }
+    target.name.clone()
+}
+
+/// What XML cannot carry, or this generator cannot write: fails for a member that is a
+/// document, a sparse list or map, or a list or a map of lists or maps.
+priv fn check_xml_member(model: Model, owner: Shape, m: Member) fails { Error } {
+    let by = "${owner.id}$$${m.name}"
+    if kind_at(model, m.target) is .Some(.Document) { fail refuse("`${by}` is a document, which an XML body cannot carry") }
+    let .Some(target) = shape_at(model, m.target) else { return }
+    if target.kind != .List && target.kind != .Map { return }
+    if target.sparse { fail refuse("`${by}` is a sparse list or map, which is not supported in an XML body") }
+    let inner = kind_at(model, target.element)
+    if inner is .Some(.List) || inner is .Some(.Map) { fail refuse("`${by}` nests lists or maps directly, which is not supported in an XML body") }
+    if inner is .Some(.Document) { fail refuse("`${by}` holds documents, which an XML body cannot carry") }
 }
 
 priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role: Role) -> StructDef fails { Error } {
@@ -593,6 +648,9 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         let _ = taken.insert(name.clone())
         let key = member_key(at, mi)
         let ty = type_ref(model, names, role.rest, m.target, shape.id, 0)?
+        // Only what travels in the XML body has to fit XML: a header may be a map.
+        let in_xml = role.xml && (role.in_body || m.http_place.is_empty() || m.http_place == "payload")
+        if in_xml && payload_kind(model, m.target) == "data" { check_xml_member(model, shape, m)? }
         // A format on the member wins over the one on its shape.
         if !m.timestamp_format.is_empty() && kind_at(model, m.target) is .Some(.Timestamp) {
             ty = timestamp_type(m.timestamp_format, "${shape.id}$$${m.name}", role.rest)?
@@ -608,9 +666,30 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         }
         let media_type = ""
         if m.http_place == "payload" && shape_at(model, m.target) is .Some(target) { media_type = target.media_type.clone() }
+        let wire = if role.xml && m.http_place == "payload" && payload_kind(model, m.target) == "data" {
+            payload_root(model, m)
+        } else if role.xml && !m.xml_name.is_empty() {
+            m.xml_name.clone()
+        } else if role.json_names && !m.json_name.is_empty() {
+            m.json_name.clone()
+        } else {
+            m.name.clone()
+        }
+        // How a list or a map is laid out in an XML body.
+        let xml_list = ""
+        let xml_key = ""
+        let xml_value = ""
+        if role.xml && shape_at(model, m.target) is .Some(target) {
+            if target.kind == .List && !m.xml_flattened {
+                xml_list = if target.element_xml_name.is_empty() { "member" } else { target.element_xml_name.clone() }
+            } else if target.kind == .Map {
+                xml_key = target.key_xml_name.clone()
+                xml_value = target.element_xml_name.clone()
+            }
+        }
         fields.push(Field {
             name,
-            wire: if role.json_names && !m.json_name.is_empty() { m.json_name.clone() } else { m.name.clone() },
+            wire,
             ty,
             // The member of a REST input or output is read without `std.Json`'s help, and
             // what stands for a missing one is its default: a document has none.
@@ -621,6 +700,13 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
             place_name,
             host_label: if m.host_label { m.name.clone() } else { "" },
             media_type,
+            xml_list,
+            xml_flattened: role.xml && m.xml_flattened,
+            xml_attribute: role.xml && m.xml_attribute,
+            xml_ns_prefix: if role.xml { m.xml_ns_prefix.clone() } else { "" },
+            xml_ns_uri: if role.xml { m.xml_ns_uri.clone() } else { "" },
+            xml_key,
+            xml_value,
         })
     }
     StructDef {
@@ -631,6 +717,9 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         in_body: role.in_body,
         is_input: role.is_input,
         is_output: role.is_output,
+        xml: role.xml,
+        xml_root: if !role.xml { "" } else if shape.xml_name.is_empty() { shape.name.clone() } else { shape.xml_name.clone() },
+        unwrapped: role.unwrapped,
     }
 }
 
@@ -694,6 +783,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         fail refuse("service `${service_shape.name}` speaks ${declared}; only ${supported_protocols()} are supported")
     }
     let rest = is_rest(protocol)
+    let xml = protocol == "restXml"
     if traits.sdk_id.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.api#service` sdkId to name the package after") }
     if traits.signing_name.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.auth#sigv4` name: it is not signed with SigV4") }
     let endpoint_prefix = if !traits.endpoint_prefix.is_empty() {
@@ -721,9 +811,10 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let inner_roots: Vec<u64> = []
     let is_input = falses(model.shapes.len())
     let is_output = falses(model.shapes.len())
+    let unwrapped = falses(model.shapes.len())
     for at in op_ats {
         let op = model.shapes[at]
-        let reason = if rest { rest_skip_reason(model, op) } else { skip_reason(model, op) }
+        let reason = if rest { rest_skip_reason(model, op, xml) } else { skip_reason(model, op) }
         if reason.is_empty() {
             push_shape(model, op.input, op.id, mut roots)?
             push_shape(model, op.output, op.id, mut roots)?
@@ -735,6 +826,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             }
             if rest && find_shape(model, op.output) is .Some(output) {
                 is_output[output] = true
+                if xml && op.unwrapped_output { unwrapped[output] = true }
                 for m in model.shapes[output].members {
                     push_shape(model, m.target, op.output, mut inner_roots)?
                 }
@@ -785,9 +877,11 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             let role = Role {
                 rest,
                 json_names: protocol == "restJson1",
+                xml,
                 in_body: in_body[at],
                 is_input: is_input[at],
                 is_output: is_output[at],
+                unwrapped: unwrapped[at],
             }
             structs.push(struct_def(model, names, breaks, at, role)?)
         }
@@ -795,15 +889,16 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     if needs_unit {
         structs.push(StructDef {
             name: UNIT_TYPE,
-            doc: "The value of a union member that carries no data. On the wire it is an empty object.",
+            doc: if xml { "The value of a union member that carries no data. On the wire it is an empty element." } else { "The value of a union member that carries no data. On the wire it is an empty object." },
             is_union: false,
             fields: [],
+            xml,
         })
     }
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for d in structs {
-        if d.in_body && d.fields.len() > MAX_JSON_MEMBERS {
+        if d.in_body && !xml && d.fields.len() > MAX_JSON_MEMBERS {
             fail refuse("structure `${d.name}` has ${d.fields.len()} members: `@derive(std.Json)` runs out of steps on a structure wider than ${MAX_JSON_MEMBERS}")
         }
     }
@@ -862,7 +957,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         sdk_id: traits.sdk_id.clone(),
         endpoint_prefix,
         signing_name: traits.signing_name.clone(),
-        xml_namespace: if protocol == "restXml" { traits.xml_namespace.clone() } else { "" },
+        xml_namespace: if xml { traits.xml_namespace.clone() } else { "" },
         protocol,
         target_prefix: if rest { "" } else { service_shape.name.clone() },
         version: traits.version.clone(),

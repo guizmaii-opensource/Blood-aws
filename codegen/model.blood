@@ -142,6 +142,9 @@ priv struct Shape {
     /// `aws.customizations#s3UnwrappedXmlOutput`: the output's members are the response
     /// body's root element, not its children.
     priv unwrapped_output: bool = false
+    /// `smithy.rules#staticContextParams` gives the operation `UseObjectLambdaEndpoint`: it
+    /// is sent to S3 Object Lambda, whose host is not the service's.
+    priv object_lambda: bool = false
     /// `smithy.api#xmlName` on a structure, and on the `member` of a list or the `value` of a map.
     priv xml_name: str = ""
     priv element_xml_name: str = ""
@@ -227,6 +230,13 @@ priv fn trait_flag(traits: Option<std.json.DocNode>, name: str, key: str) -> boo
     let .Some(value) = node.get(name) else { return false }
     let .Some(flag) = value.get(key) else { return false }
     flag.as_bool() ?? false
+}
+
+/// Whether `smithy.rules#staticContextParams` gives the operation the endpoint parameter `name`.
+priv fn has_endpoint_param(traits: Option<std.json.DocNode>, name: str) -> bool {
+    let .Some(node) = traits else { return false }
+    let .Some(params) = node.get("smithy.rules#staticContextParams") else { return false }
+    params.get(name) is .Some(_)
 }
 
 /// The traits that bind a member to a place of an HTTP message, in the order Smithy checks.
@@ -316,6 +326,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.host_prefix = trait_field(traits, "smithy.api#endpoint", "hostPrefix")
         shape.checksum_required = has_trait(traits, "smithy.api#httpChecksumRequired") || trait_flag(traits, "aws.protocols#httpChecksum", "requestChecksumRequired")
         shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
+        shape.object_lambda = has_endpoint_param(traits, "UseObjectLambdaEndpoint")
     } else if kind == .Service || kind == .Resource {
         targets_at(node, "operations", mut shape.operations)
         targets_at(node, "collectionOperations", mut shape.operations)

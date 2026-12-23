@@ -1,0 +1,605 @@
+/// restXml: a made-up service whose bodies are XML, with every way the model can say how a
+/// member is written, and what the generator makes of it.
+namespace aws.codegen
+
+priv const XML_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#Depot": {
+            "type": "service",
+            "version": "2022-02-02",
+            "operations": [
+                {"target": "com.example#PutCrate"},
+                {"target": "com.example#GetCrate"},
+                {"target": "com.example#PutRules"},
+                {"target": "com.example#GetRules"},
+                {"target": "com.example#GetPlace"},
+                {"target": "com.example#ChangeLabels"},
+                {"target": "com.example#Watch"},
+                {"target": "com.example#Transform"},
+                {"target": "com.example#PutMark"},
+                {"target": "com.example#PutIndex"}
+            ],
+            "traits": {
+                "aws.api#service": {"sdkId": "Depot", "endpointPrefix": "depot"},
+                "aws.auth#sigv4": {"name": "depot"},
+                "aws.protocols#restXml": {},
+                "smithy.api#xmlNamespace": {"uri": "https://depot.example.com/doc/2022-02-02/"},
+                "smithy.api#title": "Depot"
+            }
+        },
+        "com.example#PutCrate": {
+            "type": "operation",
+            "input": {"target": "com.example#PutCrateRequest"},
+            "output": {"target": "smithy.api#Unit"},
+            "traits": {
+                "smithy.api#http": {"method": "PUT", "uri": "/{Depot}/{Key+}", "code": 200},
+                "aws.protocols#httpChecksum": {"requestAlgorithmMember": "Algorithm"}
+            }
+        },
+        "com.example#PutCrateRequest": {
+            "type": "structure",
+            "members": {
+                "Depot": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}},
+                "Key": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}},
+                "Body": {"target": "com.example#Stream", "traits": {"smithy.api#httpPayload": {}}},
+                "Meta": {"target": "com.example#Texts", "traits": {"smithy.api#httpPrefixHeaders": "x-meta-"}}
+            }
+        },
+        "com.example#GetCrate": {
+            "type": "operation",
+            "input": {"target": "com.example#CrateRef"},
+            "output": {"target": "com.example#GetCrateOutput"},
+            "traits": {"smithy.api#http": {"method": "GET", "uri": "/{Depot}/{Key+}", "code": 200}}
+        },
+        "com.example#CrateRef": {
+            "type": "structure",
+            "members": {
+                "Depot": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}},
+                "Key": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}}
+            }
+        },
+        "com.example#GetCrateOutput": {
+            "type": "structure",
+            "members": {
+                "Body": {"target": "com.example#Stream", "traits": {"smithy.api#httpPayload": {}}},
+                "ETag": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "ETag"}}
+            }
+        },
+        "com.example#Stream": {"type": "blob", "traits": {"smithy.api#streaming": {}}},
+        "com.example#PutRules": {
+            "type": "operation",
+            "input": {"target": "com.example#PutRulesRequest"},
+            "output": {"target": "smithy.api#Unit"},
+            "traits": {
+                "smithy.api#http": {"method": "PUT", "uri": "/{Depot}?rules", "code": 200},
+                "aws.protocols#httpChecksum": {"requestAlgorithmMember": "Algorithm", "requestChecksumRequired": true}
+            }
+        },
+        "com.example#PutRulesRequest": {
+            "type": "structure",
+            "members": {
+                "Depot": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}},
+                "Rules": {"target": "com.example#RuleSet", "traits": {"smithy.api#httpPayload": {}, "smithy.api#xmlName": "RuleConfiguration", "smithy.api#required": {}}}
+            }
+        },
+        "com.example#GetRules": {
+            "type": "operation",
+            "input": {"target": "com.example#DepotRef"},
+            "output": {"target": "com.example#GetRulesOutput"},
+            "traits": {"smithy.api#http": {"method": "GET", "uri": "/{Depot}?rules", "code": 200}}
+        },
+        "com.example#DepotRef": {
+            "type": "structure",
+            "members": {"Depot": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}}}
+        },
+        "com.example#GetRulesOutput": {
+            "type": "structure",
+            "members": {
+                "Rules": {"target": "com.example#RuleSet", "traits": {"smithy.api#httpPayload": {}}},
+                "Version": {"target": "smithy.api#Integer", "traits": {"smithy.api#httpHeader": "x-rules-version"}}
+            }
+        },
+        "com.example#RuleSet": {
+            "type": "structure",
+            "members": {
+                "Rules": {"target": "com.example#RuleList", "traits": {"smithy.api#xmlFlattened": {}, "smithy.api#xmlName": "Rule", "smithy.api#required": {}}},
+                "Owner": {"target": "com.example#Owner", "traits": {"smithy.api#xmlNamespace": {"prefix": "xsi", "uri": "http://www.w3.org/2001/XMLSchema-instance"}}},
+                "Limits": {"target": "com.example#Limits"},
+                "Names": {"target": "com.example#Names"},
+                "Aliases": {"target": "com.example#Words"},
+                "Flags": {"target": "com.example#Texts", "traits": {"smithy.api#xmlFlattened": {}, "smithy.api#xmlName": "Flag"}}
+            },
+            "traits": {"smithy.api#xmlName": "RuleDocument"}
+        },
+        "com.example#RuleList": {"type": "list", "member": {"target": "com.example#Rule"}},
+        "com.example#Rule": {
+            "type": "structure",
+            "members": {
+                "Id": {"target": "smithy.api#String", "traits": {"smithy.api#xmlName": "ID", "smithy.api#required": {}}},
+                "Status": {"target": "com.example#Status", "traits": {"smithy.api#required": {}}},
+                "Filter": {"target": "com.example#RuleFilter"},
+                "Starts": {"target": "smithy.api#Timestamp"},
+                "Ends": {"target": "smithy.api#Timestamp", "traits": {"smithy.api#timestampFormat": "http-date"}},
+                "Next": {"target": "com.example#Rule"}
+            }
+        },
+        "com.example#RuleFilter": {
+            "type": "union",
+            "members": {
+                "Prefix": {"target": "smithy.api#String"},
+                "Label": {"target": "com.example#Label"},
+                "Everything": {"target": "smithy.api#Unit"}
+            }
+        },
+        "com.example#Label": {
+            "type": "structure",
+            "members": {
+                "Key": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}},
+                "Value": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}}
+            }
+        },
+        "com.example#Owner": {
+            "type": "structure",
+            "members": {
+                "Kind": {"target": "com.example#OwnerKind", "traits": {"smithy.api#xmlAttribute": {}, "smithy.api#xmlName": "xsi:type", "smithy.api#required": {}}},
+                "Id": {"target": "smithy.api#String", "traits": {"smithy.api#xmlName": "ID"}}
+            }
+        },
+        "com.example#Limits": {
+            "type": "map",
+            "key": {"target": "smithy.api#String", "traits": {"smithy.api#xmlName": "Name"}},
+            "value": {"target": "smithy.api#Long", "traits": {"smithy.api#xmlName": "Max"}}
+        },
+        "com.example#Names": {"type": "list", "member": {"target": "smithy.api#String", "traits": {"smithy.api#xmlName": "Name"}}},
+        "com.example#Words": {"type": "list", "member": {"target": "smithy.api#String"}},
+        "com.example#Texts": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "smithy.api#String"}},
+        "com.example#Status": {
+            "type": "enum",
+            "members": {
+                "ENABLED": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "Enabled"}},
+                "DISABLED": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "Disabled"}}
+            }
+        },
+        "com.example#OwnerKind": {
+            "type": "enum",
+            "members": {
+                "USER": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "User"}},
+                "GROUP": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "Group"}}
+            }
+        },
+        "com.example#GetPlace": {
+            "type": "operation",
+            "input": {"target": "com.example#DepotRef"},
+            "output": {"target": "com.example#GetPlaceOutput"},
+            "traits": {
+                "smithy.api#http": {"method": "GET", "uri": "/{Depot}?place", "code": 200},
+                "aws.customizations#s3UnwrappedXmlOutput": {}
+            }
+        },
+        "com.example#GetPlaceOutput": {
+            "type": "structure",
+            "members": {"Place": {"target": "smithy.api#String", "traits": {"smithy.api#xmlName": "PlaceConstraint"}}},
+            "traits": {"smithy.api#xmlName": "PlaceConstraint"}
+        },
+        "com.example#ChangeLabels": {
+            "type": "operation",
+            "input": {"target": "com.example#ChangeLabelsRequest"},
+            "output": {"target": "com.example#ChangeLabelsResponse"},
+            "traits": {"smithy.api#http": {"method": "POST", "uri": "/{Depot}?labels", "code": 200}}
+        },
+        "com.example#ChangeLabelsRequest": {
+            "type": "structure",
+            "members": {
+                "Depot": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}},
+                "Add": {"target": "com.example#Labels"},
+                "Remove": {"target": "com.example#Words", "traits": {"smithy.api#xmlFlattened": {}, "smithy.api#xmlName": "RemoveKey"}},
+                "Note": {"target": "smithy.api#String", "traits": {"smithy.api#xmlName": "Comment"}},
+                "Token": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "x-token"}}
+            },
+            "traits": {"smithy.api#xmlName": "ChangeLabels"}
+        },
+        "com.example#ChangeLabelsResponse": {
+            "type": "structure",
+            "members": {
+                "Count": {"target": "smithy.api#Integer", "traits": {"smithy.api#required": {}}},
+                "Labels": {"target": "com.example#Labels"},
+                "Texts": {"target": "com.example#Texts"},
+                "RequestId": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "x-request-id"}}
+            }
+        },
+        "com.example#Labels": {"type": "list", "member": {"target": "com.example#Label", "traits": {"smithy.api#xmlName": "Label"}}},
+        "com.example#Watch": {
+            "type": "operation",
+            "input": {"target": "com.example#DepotRef"},
+            "output": {"target": "com.example#WatchOutput"},
+            "traits": {"smithy.api#http": {"method": "GET", "uri": "/{Depot}?watch", "code": 200}}
+        },
+        "com.example#WatchOutput": {
+            "type": "structure",
+            "members": {"Events": {"target": "com.example#Events", "traits": {"smithy.api#httpPayload": {}}}}
+        },
+        "com.example#Events": {
+            "type": "union",
+            "members": {"Tick": {"target": "com.example#Tick"}},
+            "traits": {"smithy.api#streaming": {}}
+        },
+        "com.example#Tick": {"type": "structure", "members": {"At": {"target": "smithy.api#Timestamp"}}},
+        "com.example#Transform": {
+            "type": "operation",
+            "input": {"target": "com.example#DepotRef"},
+            "output": {"target": "smithy.api#Unit"},
+            "traits": {
+                "smithy.api#http": {"method": "POST", "uri": "/{Depot}?transform", "code": 200},
+                "smithy.rules#staticContextParams": {"UseObjectLambdaEndpoint": {"value": true}}
+            }
+        },
+        "com.example#PutMark": {
+            "type": "operation",
+            "input": {"target": "com.example#PutMarkRequest"},
+            "output": {"target": "smithy.api#Unit"},
+            "traits": {"smithy.api#http": {"method": "PUT", "uri": "/mark", "code": 200}}
+        },
+        "com.example#PutMarkRequest": {
+            "type": "structure",
+            "members": {"Mark": {"target": "smithy.api#String", "traits": {"smithy.api#xmlAttribute": {}}}}
+        },
+        "com.example#PutIndex": {
+            "type": "operation",
+            "input": {"target": "com.example#PutIndexRequest"},
+            "output": {"target": "smithy.api#Unit"},
+            "traits": {"smithy.api#http": {"method": "PUT", "uri": "/index", "code": 200}}
+        },
+        "com.example#PutIndexRequest": {
+            "type": "structure",
+            "members": {"Index": {"target": "com.example#Limits"}}
+        }
+    }
+}"#
+
+priv fn xml_model() -> Model {
+    // The model is a constant that parses; a failure here fails every test that asks for it.
+    (try load_model(XML_MODEL)).ok() ?? Model { shapes: [], index: [], services: [], service: ServiceTraits {} }
+}
+
+priv fn xml_with(from: str, to: str) -> str {
+    assert (try XML_MODEL.find(from)).is_ok()
+    std.text.replace(XML_MODEL, from, to)
+}
+
+priv fn xml_plan() -> Plan {
+    (try plan(xml_model(), "depot.json")).ok() ?? empty_plan()
+}
+
+priv fn xml_file(name: str) -> str {
+    for f in render(xml_plan()) {
+        if f.name == name { return f.text.clone() }
+    }
+    ""
+}
+
+test "the XML traits of a model are read" {
+    let model = xml_model()
+    assert model.service.xml_namespace == "https://depot.example.com/doc/2022-02-02/"
+    assert model.service.protocols == ["restXml"]
+
+    let rules = rest_member(model, "com.example#RuleSet", "Rules")
+    assert rules.xml_name == "Rule" && rules.xml_flattened && !rules.xml_attribute
+    let owner = rest_member(model, "com.example#RuleSet", "Owner")
+    assert owner.xml_name == "" && !owner.xml_flattened
+    assert owner.xml_ns_prefix == "xsi" && owner.xml_ns_uri == "http://www.w3.org/2001/XMLSchema-instance"
+    let kind = rest_member(model, "com.example#Owner", "Kind")
+    assert kind.xml_attribute && kind.xml_name == "xsi:type"
+
+    // What a list calls its items, and a map its keys and values.
+    assert sample_shape(model, "com.example#Names").element_xml_name == "Name"
+    assert sample_shape(model, "com.example#Words").element_xml_name == ""
+    let limits = sample_shape(model, "com.example#Limits")
+    assert limits.key_xml_name == "Name" && limits.element_xml_name == "Max"
+    assert sample_shape(model, "com.example#RuleSet").xml_name == "RuleDocument"
+    assert sample_shape(model, "com.example#Rule").xml_name == ""
+
+    assert sample_shape(model, "com.example#GetPlace").unwrapped_output
+    assert !sample_shape(model, "com.example#GetRules").unwrapped_output
+    assert sample_shape(model, "com.example#Transform").object_lambda
+    assert !sample_shape(model, "com.example#GetPlace").object_lambda
+    // `aws.protocols#httpChecksum` asks for a checksum only when it says it is required.
+    assert sample_shape(model, "com.example#PutRules").checksum_required
+    assert !sample_shape(model, "com.example#PutCrate").checksum_required
+    assert sample_shape(model, "com.example#Stream").streaming
+}
+
+test "a restXml service is planned with the names its XML has" {
+    let p = xml_plan()
+    assert p.protocol == "restXml"
+    assert p.xml_namespace == "https://depot.example.com/doc/2022-02-02/"
+    assert p.target_prefix == ""
+    assert generated_ops(p) == 6
+    assert the_op(p, "PutRules").checksum && !the_op(p, "PutCrate").checksum
+
+    // A payload that is a document is named after its member, or else after its structure.
+    let sent = the_field(p, "PutRulesRequest", "RuleConfiguration")
+    assert sent.name == "rules" && sent.place == "payload" && sent.place_name == "data" && sent.required
+    let read = the_field(p, "GetRulesOutput", "RuleDocument")
+    assert read.name == "rules" && read.place == "payload" && !read.required
+    // A stream is a blob held in memory.
+    let body = the_field(p, "PutCrateRequest", "Body")
+    assert body.place == "payload" && body.place_name == "blob" && body.ty == "aws.Blob"
+
+    let set = the_struct(p, "RuleSet")
+    assert set.xml && set.in_body && !set.is_input && !set.is_output
+    let rules = the_field(p, "RuleSet", "Rule")
+    assert rules.name == "rules" && rules.ty == "Vec<Rule>" && rules.xml_flattened && rules.xml_list == ""
+    let names = the_field(p, "RuleSet", "Names")
+    assert names.xml_list == "Name" && !names.xml_flattened
+    // A list that names nothing calls its items `member`.
+    assert the_field(p, "RuleSet", "Aliases").xml_list == "member"
+    let limits = the_field(p, "RuleSet", "Limits")
+    assert limits.ty == "Map<str, i64>" && limits.xml_key == "Name" && limits.xml_value == "Max" && limits.xml_list == ""
+    let flags = the_field(p, "RuleSet", "Flag")
+    assert flags.xml_flattened && flags.xml_key == "" && flags.xml_value == ""
+    let owner = the_field(p, "RuleSet", "Owner")
+    assert owner.xml_ns_prefix == "xsi" && owner.xml_ns_uri == "http://www.w3.org/2001/XMLSchema-instance"
+    let kind = the_field(p, "Owner", "xsi:type")
+    assert kind.name == "kind" && kind.xml_attribute && kind.required
+
+    // The members an input sends in the body share a root, which the structure names.
+    let change = the_struct(p, "ChangeLabelsRequest")
+    assert change.is_input && !change.in_body && change.xml_root == "ChangeLabels"
+    assert the_struct(p, "DepotRef").xml_root == "DepotRef"
+    assert the_struct(p, "GetPlaceOutput").unwrapped && !the_struct(p, "GetRulesOutput").unwrapped
+
+    // Timestamps: RFC 3339 unless the member says otherwise.
+    assert the_field(p, "Rule", "Starts").ty == "aws.Timestamp"
+    assert the_field(p, "Rule", "Ends").ty == "aws.HttpDate"
+    // A structure that holds itself is boxed, in XML as in JSON.
+    assert the_field(p, "Rule", "Next").ty == "aws.Boxed<Rule>"
+}
+
+test "an operation whose XML cannot be written is skipped, and says why" {
+    let p = xml_plan()
+    assert the_op(p, "Watch").skipped == "its output member `Events` is an event stream (`Events`)"
+    assert the_op(p, "Transform").skipped == "it is sent to S3 Object Lambda, whose host is not the service's"
+    assert the_op(p, "PutMark").skipped == "its input member `Mark` is an attribute of the body's root element"
+    assert the_op(p, "PutIndex").skipped == "its input member `Index` is a map in the body's root element whose entries have names of their own"
+    let names = struct_names(p)
+    assert !names.contains("WatchOutput") && !names.contains("Tick") && !names.contains("PutMarkRequest") && !names.contains("PutIndexRequest")
+
+    let .Ok(q) = plan_text(xml_with("\"Note\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#xmlName\": \"Comment\"}}", "\"Note\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#xmlNamespace\": {\"uri\": \"https://example.com/notes\"}}}")) else {
+        assert false
+        return
+    }
+    assert the_op(q, "ChangeLabels").skipped == "its input member `Note` declares a namespace in the body's root element"
+}
+
+test "a model with what XML cannot carry is refused" {
+    assert plan_error(xml_with("\"Starts\": {\"target\": \"smithy.api#Timestamp\"}", "\"Starts\": {\"target\": \"smithy.api#Document\"}")) == "`com.example#Rule$$Starts` is a document, which an XML body cannot carry"
+    assert plan_error(xml_with("\"com.example#Names\": {\"type\": \"list\", \"member\"", "\"com.example#Names\": {\"type\": \"list\", \"traits\": {\"smithy.api#sparse\": {}}, \"member\"")) == "`com.example#RuleSet$$Names` is a sparse list or map, which is not supported in an XML body"
+    assert plan_error(xml_with("\"Names\": {\"target\": \"com.example#Names\"}", "\"Names\": {\"target\": \"com.example#Nested\"}").replace("\"com.example#Words\": {", "\"com.example#Nested\": {\"type\": \"list\", \"member\": {\"target\": \"com.example#Words\"}},\n        \"com.example#Words\": {")) == "`com.example#RuleSet$$Names` nests lists or maps directly, which is not supported in an XML body"
+    // A map in a header is no XML: the same shapes are fine there.
+    assert plan_text(xml_with("\"Meta\": {\"target\": \"com.example#Texts\", \"traits\": {\"smithy.api#httpPrefixHeaders\": \"x-meta-\"}}", "\"Meta\": {\"target\": \"com.example#Texts\", \"traits\": {\"smithy.api#httpPrefixHeaders\": \"x-meta-\", \"smithy.api#xmlFlattened\": {}}}")).is_ok()
+}
+
+test "the service file of a restXml service names the namespace of its documents" {
+    assert xml_file("service.blood") == r#"// Generated by aws.codegen from depot.json. Do not edit.
+namespace aws.depot
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Depot", endpoint_prefix: "depot", signing_name: "depot", protocol: "restXml", version: "2022-02-02", xml_namespace: "https://depot.example.com/doc/2022-02-02/")
+pub shareable service Depot {
+    @aws.op(name: "ChangeLabels", method: "POST", uri: "/{Depot}?labels")
+    fn change_labels(input: ChangeLabelsRequest) -> ChangeLabelsResponse fails { aws.Error }
+
+    @aws.op(name: "GetCrate", method: "GET", uri: "/{Depot}/{Key+}")
+    fn get_crate(input: CrateRef) -> GetCrateOutput fails { aws.Error }
+
+    @aws.op(name: "GetPlace", method: "GET", uri: "/{Depot}?place")
+    fn get_place(input: DepotRef) -> GetPlaceOutput fails { aws.Error }
+
+    @aws.op(name: "GetRules", method: "GET", uri: "/{Depot}?rules")
+    fn get_rules(input: DepotRef) -> GetRulesOutput fails { aws.Error }
+
+    @aws.op(name: "PutCrate", method: "PUT", uri: "/{Depot}/{Key+}")
+    fn put_crate(input: PutCrateRequest) fails { aws.Error }
+
+    // skipped: PutIndex: its input member `Index` is a map in the body's root element whose entries have names of their own
+
+    // skipped: PutMark: its input member `Mark` is an attribute of the body's root element
+
+    @aws.op(name: "PutRules", method: "PUT", uri: "/{Depot}?rules", checksum: true)
+    fn put_rules(input: PutRulesRequest) fails { aws.Error }
+
+    // skipped: Transform: it is sent to S3 Object Lambda, whose host is not the service's
+
+    // skipped: Watch: its output member `Events` is an event stream (`Events`)
+}
+"#
+}
+
+test "the types file of a restXml service says how each member is written in XML" {
+    assert xml_file("types.blood") == r#"// Generated by aws.codegen from depot.json. Do not edit.
+namespace aws.depot
+
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml", root: "ChangeLabels")
+pub struct ChangeLabelsRequest {
+    @aws.Http(label: "Depot")
+    pub depot: str
+    @aws.Http(body: "Add", list: "Label")
+    pub add: Option<Vec<Label>> = .None
+    @aws.Http(body: "RemoveKey", flattened: true)
+    pub remove: Option<Vec<str>> = .None
+    @aws.Http(body: "Comment")
+    pub note: Option<str> = .None
+    @aws.Http(header: "x-token")
+    pub token: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml")
+pub struct ChangeLabelsResponse {
+    @aws.Http(body: "Count")
+    pub count: i32
+    @aws.Http(body: "Labels", list: "Label")
+    pub labels: Option<Vec<Label>> = .None
+    @aws.Http(body: "Texts")
+    pub texts: Option<Map<str, str>> = .None
+    @aws.Http(header: "x-request-id")
+    pub request_id: Option<str> = .None
+}
+
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml")
+pub struct CrateRef {
+    @aws.Http(label: "Depot")
+    pub depot: str
+    @aws.Http(label: "Key")
+    pub key: str
+}
+
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml")
+pub struct DepotRef {
+    @aws.Http(label: "Depot")
+    pub depot: str
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml")
+pub struct GetCrateOutput {
+    @aws.Http(payload: "blob")
+    pub body: Option<aws.Blob> = .None
+    @aws.Http(header: "ETag")
+    pub e_tag: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml", unwrapped: true)
+pub struct GetPlaceOutput {
+    @aws.Http(body: "PlaceConstraint")
+    pub place: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml")
+pub struct GetRulesOutput {
+    @aws.Http(payload: "data", body: "RuleDocument")
+    pub rules: Option<RuleSet> = .None
+    @aws.Http(header: "x-rules-version")
+    pub version: Option<i32> = .None
+}
+
+@derive(aws.Xml, Default)
+pub struct Label {
+    @aws.Xml(name: "Key")
+    pub key: str
+    @aws.Xml(name: "Value")
+    pub value: str
+}
+
+@derive(aws.Xml, Default)
+pub struct Owner {
+    @aws.Xml(name: "xsi:type", attribute: true)
+    pub kind: OwnerKind
+    @aws.Xml(name: "ID")
+    pub id: Option<str> = .None
+}
+
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml")
+pub struct PutCrateRequest {
+    @aws.Http(label: "Depot")
+    pub depot: str
+    @aws.Http(label: "Key")
+    pub key: str
+    @aws.Http(payload: "blob")
+    pub body: Option<aws.Blob> = .None
+    @aws.Http(prefix_headers: true, prefix: "x-meta-")
+    pub meta: Option<Map<str, str>> = .None
+}
+
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml")
+pub struct PutRulesRequest {
+    @aws.Http(label: "Depot")
+    pub depot: str
+    @aws.Http(payload: "data", body: "RuleConfiguration")
+    pub rules: RuleSet
+}
+
+@derive(aws.Xml, Default)
+pub struct Rule {
+    @aws.Xml(name: "ID")
+    pub id: str
+    @aws.Xml(name: "Status")
+    pub status: Status
+    @aws.Xml(name: "Filter")
+    pub filter: Option<RuleFilter> = .None
+    @aws.Xml(name: "Starts")
+    pub starts: Option<aws.Timestamp> = .None
+    @aws.Xml(name: "Ends")
+    pub ends: Option<aws.HttpDate> = .None
+    @aws.Xml(name: "Next")
+    pub next: Option<aws.Boxed<Rule>> = .None
+}
+
+/// A union: exactly one member is set.
+@derive(aws.Xml, Default)
+pub struct RuleFilter {
+    @aws.Xml(name: "Prefix")
+    pub prefix: Option<str> = .None
+    @aws.Xml(name: "Label")
+    pub label: Option<Label> = .None
+    @aws.Xml(name: "Everything")
+    pub everything: Option<Unit> = .None
+}
+
+@derive(aws.Xml, Default)
+pub struct RuleSet {
+    @aws.Xml(name: "Rule", flattened: true)
+    pub rules: Vec<Rule>
+    @aws.Xml(name: "Owner", ns_prefix: "xsi", ns_uri: "http://www.w3.org/2001/XMLSchema-instance")
+    pub owner: Option<Owner> = .None
+    @aws.Xml(name: "Limits", key: "Name", value: "Max")
+    pub limits: Option<Map<str, i64>> = .None
+    @aws.Xml(name: "Names", list: "Name")
+    pub names: Option<Vec<str>> = .None
+    @aws.Xml(name: "Aliases", list: "member")
+    pub aliases: Option<Vec<str>> = .None
+    @aws.Xml(name: "Flag", flattened: true)
+    pub flags: Option<Map<str, str>> = .None
+}
+
+/// The value of a union member that carries no data. On the wire it is an empty element.
+@derive(aws.Xml, Default)
+pub struct Unit {}
+"#
+}
+
+test "an enum of a restXml service is text in XML, and in a header or the path" {
+    assert xml_file("enums.blood") == r#"// Generated by aws.codegen from depot.json. Do not edit.
+namespace aws.depot
+
+@derive(aws.Xml, aws.HttpValue, Eq, Default)
+@aws.Xml(text: true)
+pub struct OwnerKind {
+    pub value: str
+}
+
+pub const OwnerKind.USER: OwnerKind = OwnerKind { value: "User" }
+pub const OwnerKind.GROUP: OwnerKind = OwnerKind { value: "Group" }
+
+@derive(aws.Xml, aws.HttpValue, Eq, Default)
+@aws.Xml(text: true)
+pub struct Status {
+    pub value: str
+}
+
+pub const Status.ENABLED: Status = Status { value: "Enabled" }
+pub const Status.DISABLED: Status = Status { value: "Disabled" }
+"#
+}
+
+test "the summary of a restXml service names its protocol" {
+    assert summary(xml_plan()) == "aws.depot: service Depot (Depot 2022-02-02), protocol restXml, 6 operations, 15 structures, 2 enums, 0 errors, 4 skipped (PutIndex, PutMark, Transform, Watch)"
+}
