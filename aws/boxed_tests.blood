@@ -99,3 +99,39 @@ test "a box rejects what its value rejects" {
     let bad = try std.json.decode<Chain>("{\"Name\":\"a\",\"Next\":{\"Name\":5}}")
     assert bad.is_err()
 }
+
+/// A structure that holds itself, in a service whose bodies are XML.
+@derive(aws.Xml, Default)
+priv struct Folder {
+    @aws.Xml(name: "Name")
+    pub name: str
+    @aws.Xml(name: "Parent")
+    pub parent: Option<Boxed<Folder>> = .None
+    @aws.Xml(name: "Child", flattened: true)
+    pub children: Option<Vec<Folder>> = .None
+}
+
+test "a boxed value is written and read as the value itself in XML too" {
+    let folder = Folder { name: "c", parent: .Some(Boxed.new(Folder { name: "b", parent: .Some(Boxed.new(Folder { name: "a" })) })), children: .Some([Folder { name: "d" }]) }
+    let w = aws.xml.Writer.new()
+    w.open("Folder")
+    aws.Xml.to_xml(folder, mut w)
+    w.close()
+    let text = w.finish()
+    assert text == "<Folder><Name>c</Name><Parent><Name>b</Name><Parent><Name>a</Name></Parent></Parent><Child><Name>d</Name></Child></Folder>"
+
+    let node = aws.xml.parse(std.bytes.of_str(text))?
+    let back: Folder = aws.Xml.from_xml(node)?
+    assert back.name == "c"
+    let .Some(parent) = back.parent else {
+        assert false
+        return
+    }
+    assert parent.view().name == "b"
+    let .Some(grandparent) = parent.view().parent else {
+        assert false
+        return
+    }
+    assert grandparent.get().name == "a" && grandparent.view().parent is .None
+    assert (back.children ?? []).len() == 1
+}

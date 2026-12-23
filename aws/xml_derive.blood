@@ -1,0 +1,195 @@
+/// The deriver behind `aws.Xml`, and how every deriver writes and reads one member of an XML
+/// element: the REST derivers use it for the members of an XML body.
+namespace aws.internal
+
+/// How one member travels in the element of its structure.
+priv struct XmlMember {
+    /// `attr`, `plain`, `opt`, `list`, `opt_list`, `flat`, `opt_flat`, `map` or `opt_map`.
+    priv kind: str
+    /// What the function that writes and reads the member is generic over: the member's type,
+    /// what is inside its `Option`, the items of its list or the values of its map.
+    priv over: std.meta.Ty
+    /// The element, or the attribute.
+    priv name: str
+    /// The element of each item of a wrapped list.
+    priv item: str = "member"
+    priv flattened: bool = false
+    priv ns_prefix: str = ""
+    priv ns_uri: str = ""
+    /// The elements of the key and of the value of each entry of a map.
+    priv key: str = "key"
+    priv value: str = "value"
+}
+
+/// `V` when `ty` is `Map<str, V>`.
+priv fn map_value(s: std.meta.Schema, ty: std.meta.Ty) -> Option<std.meta.Ty> {
+    if std.meta.ty_node(s, ty) is std.meta.TyNode.Named { def, args } {
+        if args.len() == 2 && std.meta.def_info(s, def).path == "std.Map" && std.meta.ty_node(s, args[0]) is std.meta.TyNode.Str {
+            return .Some(args[1])
+        }
+    }
+    .None
+}
+
+/// How a member of type `ty` travels as an element: its kind, and what that kind is generic
+/// over. `list` is the element of the items of a wrapped list, empty for the usual `member`.
+priv fn xml_member(s: std.meta.Schema, ty: std.meta.Ty, name: str, list: str, flattened: bool) -> XmlMember {
+    let inside = std.meta.instance_item(s, ty, "std.Option")
+    let optional = inside is .Some(_)
+    let inner = inside ?? ty
+    if std.meta.instance_item(s, inner, "std.Vec") is .Some(elem) {
+        let shape = if flattened { "flat" } else { "list" }
+        let kind = if optional { "opt_${shape}" } else { shape }
+        return XmlMember { kind, over: elem, name: name.clone(), item: if list.is_empty() { "member" } else { list.clone() }, flattened }
+    }
+    if map_value(s, inner) is .Some(value) {
+        return XmlMember { kind: if optional { "opt_map" } else { "map" }, over: value, name: name.clone(), flattened }
+    }
+    if optional { return XmlMember { kind: "opt", over: inner, name: name.clone() } }
+    XmlMember { kind: "plain", over: ty, name: name.clone() }
+}
+
+/// What `@aws.Xml(...)` on a field makes of it.
+priv fn xml_field(s: std.meta.Schema, f: std.meta.Field) -> XmlMember fails { std.meta.Refused } {
+    let given = std.meta.attr_str(f.attrs, "name", "")?
+    let name = if given.is_empty() { f.name.clone() } else { given }
+    let list = std.meta.attr_str(f.attrs, "list", "")?
+    let flattened = std.meta.attr_bool(f.attrs, "flattened")?
+    let ns_prefix = std.meta.attr_str(f.attrs, "ns_prefix", "")?
+    let ns_uri = std.meta.attr_str(f.attrs, "ns_uri", "")?
+    let key = std.meta.attr_str(f.attrs, "key", "key")?
+    let value = std.meta.attr_str(f.attrs, "value", "value")?
+    if std.meta.attr_bool(f.attrs, "text")? {
+        fail refused(f.name, "`text` goes on the structure: `@aws.Xml(text: true)` above a structure with one field")
+    }
+    if std.meta.attr_bool(f.attrs, "attribute")? {
+        if flattened || !list.is_empty() || !ns_uri.is_empty() {
+            fail refused(f.name, "an attribute is one text: it cannot be a list or declare a namespace")
+        }
+        return XmlMember { kind: "attr", over: f.ty, name }
+    }
+    let m = xml_member(s, f.ty, name, list, flattened)
+    let is_list = m.kind == "list" || m.kind == "opt_list" || m.kind == "flat" || m.kind == "opt_flat"
+    let is_map = m.kind == "map" || m.kind == "opt_map"
+    if !list.is_empty() && !is_list { fail refused(f.name, "`list` names the element of the items of a `Vec`, and `${f.name}` is not one") }
+    if flattened && !is_list && !is_map { fail refused(f.name, "only a `Vec` or a `Map<str, V>` can be flattened") }
+    if flattened && !list.is_empty() { fail refused(f.name, "a flattened list has no element for its items: give `flattened` or `list`, not both") }
+    if !ns_uri.is_empty() && m.kind != "plain" && m.kind != "opt" { fail refused(f.name, "a list or a map cannot declare a namespace") }
+    if ns_uri.is_empty() && !ns_prefix.is_empty() { fail refused(f.name, "`ns_prefix` needs the `ns_uri` it stands for") }
+    XmlMember { kind: m.kind, over: m.over, name: m.name, item: m.item, flattened, ns_prefix, ns_uri, key, value }
+}
+
+/// The call that writes the member `value` into the element `w` has open.
+priv fn xml_put(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, w: std.meta.Expr, value: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let f = std.meta.declared_use(s, if m.kind == "attr" { "aws.internal.put_xml_attr" } else if m.kind == "plain" { "aws.internal.put_xml" } else { "aws.internal.put_xml_${m.kind}" })?
+    let over = m.over
+    let name = std.meta.str_lit(mut b, m.name)
+    if m.kind == "attr" || m.kind == "flat" || m.kind == "opt_flat" {
+        return quote { $f::<$(over)>(mut $w, $name, $value) }
+    }
+    if m.kind == "plain" || m.kind == "opt" {
+        let ns_prefix = std.meta.str_lit(mut b, m.ns_prefix)
+        let ns_uri = std.meta.str_lit(mut b, m.ns_uri)
+        return quote { $f::<$(over)>(mut $w, $name, $ns_prefix, $ns_uri, $value) }
+    }
+    if m.kind == "list" || m.kind == "opt_list" {
+        let item = std.meta.str_lit(mut b, m.item)
+        return quote { $f::<$(over)>(mut $w, $name, $item, $value) }
+    }
+    let key = std.meta.str_lit(mut b, m.key)
+    let value_name = std.meta.str_lit(mut b, m.value)
+    let flattened = std.meta.bool_lit(mut b, m.flattened)
+    quote { $f::<$(over)>(mut $w, $name, $key, $value_name, $flattened, $value) }
+}
+
+/// The expression that reads the member from the element `node`.
+priv fn xml_get(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, node: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let f = std.meta.declared_use(s, if m.kind == "attr" { "aws.internal.get_xml_attr" } else if m.kind == "plain" { "aws.internal.get_xml" } else { "aws.internal.get_xml_${m.kind}" })?
+    let over = m.over
+    let name = std.meta.str_lit(mut b, m.name)
+    if m.kind == "list" || m.kind == "opt_list" {
+        let item = std.meta.str_lit(mut b, m.item)
+        return quote { $f::<$(over)>($node, $name, $item)? }
+    }
+    if m.kind == "map" || m.kind == "opt_map" {
+        let key = std.meta.str_lit(mut b, m.key)
+        let value_name = std.meta.str_lit(mut b, m.value)
+        let flattened = std.meta.bool_lit(mut b, m.flattened)
+        return quote { $f::<$(over)>($node, $name, $key, $value_name, $flattened)? }
+    }
+    quote { $f::<$(over)>($node, $name)? }
+}
+
+/// A structure with one field that travels as that field does.
+priv fn build_xml_text(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let put_inner = std.meta.declared_use(s, "aws.internal.put_xml_inner")?
+    let get_inner = std.meta.declared_use(s, "aws.internal.get_xml_inner")?
+    let fields = s.fields()
+    if fields.len() != 1 {
+        fail refused("", "`@aws.Xml(text: true)` is for a structure with one field, which it travels as")
+    }
+    let f = fields[0]
+    let ty = f.ty
+    let b = std.meta.builder(s)
+
+    let x = std.meta.param(mut b, 0)
+    let w = std.meta.param(mut b, 1)
+    let inner = std.meta.field_expr(mut b, x, f.name)
+    let to_body: std.meta.Expr = quote { $put_inner::<$(ty)>($inner, mut $w) }
+
+    let node = std.meta.param(mut b, 0)
+    let read: std.meta.Expr = quote { $get_inner::<$(ty)>($node)? }
+    let inits: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: f.name.clone(), value: read }]
+    let target = s.target
+    let from_body: std.meta.Expr = quote { $target { ..$inits } }
+
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "to_xml", overflow: .Default, body: to_body },
+        std.meta.ImplFn { name: "from_xml", overflow: .Default, body: from_body },
+    ])
+}
+
+priv fn build_xml(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let header = std.meta.def_attrs(s, s.target)
+    if std.meta.attr_bool(header, "text")? { return build_xml_text(s)? }
+
+    let fields = s.fields()
+    let members: Vec<XmlMember> = []
+    for f in fields {
+        members.push(xml_field(s, f)?)
+    }
+    let b = std.meta.builder(s)
+
+    let x = std.meta.param(mut b, 0)
+    let w = std.meta.param(mut b, 1)
+    let stmts: Vec<std.meta.Expr> = []
+    // Attributes first: one given after the element has content costs a copy of what is written.
+    for pass in 0..2 {
+        for i in 0..fields.len() {
+            if (members[i].kind == "attr") != (pass == 0) { continue }
+            let value = std.meta.field_expr(mut b, x, fields[i].name)
+            stmts.push(xml_put(s, mut b, members[i], w, value)?)
+        }
+    }
+    let to_body = std.meta.block_stmts(mut b, stmts)
+
+    let node = std.meta.param(mut b, 0)
+    let inits: Vec<std.meta.FieldInit> = []
+    for i in 0..fields.len() {
+        inits.push(std.meta.FieldInit { name: fields[i].name.clone(), value: xml_get(s, mut b, members[i], node)? })
+    }
+    let target = s.target
+    let from_body: std.meta.Expr = quote { $target { ..$inits } }
+
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "to_xml", overflow: .Default, body: to_body },
+        std.meta.ImplFn { name: "from_xml", overflow: .Default, body: from_body },
+    ])
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_xml(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_xml(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}

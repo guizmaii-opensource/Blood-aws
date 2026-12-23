@@ -1,0 +1,394 @@
+/// How values travel in the XML documents of the restXml protocol: `aws.Xml`, what implements
+/// it, and what `@derive(aws.Xml)` calls for each member of a structure.
+namespace aws
+
+/// What `@aws.Xml(...)` may say.
+///
+/// On a member, how it is written inside the element of its structure: one that says nothing
+/// is a child element with the field's name. On the structure, `text`.
+pub struct XmlAttrs {
+    /// The child element the member is, or the attribute with `attribute: true`.
+    pub name: str = ""
+    /// A list inside the member's element: the element of each of its items. A list that says
+    /// neither this nor `flattened` wraps its items in `member` elements.
+    pub list: str = ""
+    /// A list or a map written without an element around its items or entries: each one is an
+    /// element with the member's name.
+    pub flattened: bool = false
+    /// The member is an attribute of its structure's element, not a child element.
+    pub attribute: bool = false
+    /// A namespace the member's element declares: `xmlns:<ns_prefix>="<ns_uri>"`, or
+    /// `xmlns="<ns_uri>"` without a prefix.
+    pub ns_prefix: str = ""
+    pub ns_uri: str = ""
+    /// A map: the elements of the key and of the value of each entry, `key` and `value` when
+    /// nothing is given.
+    pub key: str = ""
+    pub value: str = ""
+    /// On a structure with one field: it travels as that field does, with no element of its
+    /// own. This is how a generated enum is its value.
+    pub text: bool = false
+}
+
+/// A value that travels in an XML document, as what one element holds.
+///
+/// A text, a number, a boolean, a timestamp (RFC 3339) and a `Blob` (base64) are the text of
+/// their element. `@derive(aws.Xml)` makes a structure one child element for each member:
+///
+///     @derive(aws.Xml, Default)
+///     pub struct Tagging {
+///         @aws.Xml(name: "TagSet", list: "Tag")
+///         pub tags: Vec<Tag>
+///     }
+///
+/// is `<TagSet><Tag>...</Tag><Tag>...</Tag></TagSet>` inside its element. An `Option` that is
+/// `None` is left out, and reading leaves a member that is missing at its default. Elements
+/// that no member names are skipped, and elements may arrive in any order.
+@deriver(
+    aws.internal.derive_xml,
+    attrs: aws.XmlAttrs,
+    uses: [
+        aws.internal.put_xml, aws.internal.put_xml_opt, aws.internal.put_xml_list,
+        aws.internal.put_xml_opt_list, aws.internal.put_xml_flat, aws.internal.put_xml_opt_flat,
+        aws.internal.put_xml_map, aws.internal.put_xml_opt_map, aws.internal.put_xml_attr,
+        aws.internal.put_xml_inner, aws.internal.get_xml, aws.internal.get_xml_opt,
+        aws.internal.get_xml_list, aws.internal.get_xml_opt_list, aws.internal.get_xml_flat,
+        aws.internal.get_xml_opt_flat, aws.internal.get_xml_map, aws.internal.get_xml_opt_map,
+        aws.internal.get_xml_attr, aws.internal.get_xml_inner,
+    ],
+)
+pub trait Xml {
+    /// Writes `x` into the element `w` has open: its text, or its attributes and children.
+    fn to_xml(x: Self, mut w: aws.xml.Writer)
+    /// Reads a value from the element that carries it.
+    fn from_xml(node: aws.xml.Node) -> Self fails { Error }
+}
+
+impl Xml for str {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        w.text(x)
+    }
+
+    /// The text exactly as the element holds it, spaces at its ends included.
+    fn from_xml(node: aws.xml.Node) -> str fails { Error } {
+        node.text.clone()
+    }
+}
+
+impl Xml for bool {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> bool fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for i8 {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> i8 fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for i16 {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> i16 fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for i32 {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> i32 fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for i64 {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> i64 fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for f32 {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> f32 fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for f64 {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> f64 fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+/// RFC 3339, which is what a timestamp in an XML body is unless its model says otherwise.
+impl Xml for Timestamp {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> Timestamp fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for DateTime {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> DateTime fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for HttpDate {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> HttpDate fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+impl Xml for EpochSeconds {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        aws.internal.put_xml_text(x, mut w)
+    }
+
+    fn from_xml(node: aws.xml.Node) -> EpochSeconds fails { Error } {
+        aws.internal.get_xml_text(node)?
+    }
+}
+
+/// Standard base64.
+impl Xml for Blob {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        w.text(std.enc.base64_str(x.bytes, .Standard))
+    }
+
+    fn from_xml(node: aws.xml.Node) -> Blob fails { Error } {
+        let text = node.text.trim()
+        let bytes = try { std.enc.base64_decode_vec(text, .Standard)? } catch {
+            std.Malformed { .. } => fail aws.internal.unreadable(text, "base64"),
+        }
+        Blob { bytes }
+    }
+}
+
+namespace aws.internal
+
+/// The text of a value that has one in a query string, which is the text XML uses too.
+pub fn put_xml_text<T: aws.HttpValue>(value: T, mut w: aws.xml.Writer) {
+    for text in texts_of(value, .Query) {
+        w.text(text)
+    }
+}
+
+/// A value from the text of its element. Spaces around it are layout, not part of it.
+pub fn get_xml_text<T: aws.HttpValue>(node: aws.xml.Node) -> T fails { aws.Error } {
+    let texts: Vec<str> = [node.text.trim()]
+    T.from_http(texts, .Query)?
+}
+
+/// `T.to_xml`, for the deriver to call with the type written out.
+pub fn put_xml_inner<T: aws.Xml>(value: T, mut w: aws.xml.Writer) {
+    T.to_xml(value, mut w)
+}
+
+/// `T.from_xml`, for the deriver to call with the type written out.
+pub fn get_xml_inner<T: aws.Xml>(node: aws.xml.Node) -> T fails { aws.Error } {
+    T.from_xml(node)?
+}
+
+/// Declares on the open element the namespace a member asks for.
+priv fn declare(mut w: aws.xml.Writer, ns_prefix: str, ns_uri: str) {
+    if ns_uri.is_empty() { return }
+    if ns_prefix.is_empty() {
+        w.attr("xmlns", ns_uri)
+    } else {
+        w.attr("xmlns:${ns_prefix}", ns_uri)
+    }
+}
+
+/// `<name>` around what `value` writes.
+pub fn put_xml<T: aws.Xml>(mut w: aws.xml.Writer, name: str, ns_prefix: str, ns_uri: str, value: T) {
+    w.open(name)
+    declare(mut w, ns_prefix, ns_uri)
+    T.to_xml(value, mut w)
+    w.close()
+}
+
+/// A member that may be absent: `None` writes nothing.
+pub fn put_xml_opt<T: aws.Xml>(mut w: aws.xml.Writer, name: str, ns_prefix: str, ns_uri: str, value: Option<T>) {
+    if value is .Some(present) { put_xml<T>(mut w, name, ns_prefix, ns_uri, present) }
+}
+
+/// A flattened list: one element called `name` for each item, with nothing around them.
+pub fn put_xml_flat<T: aws.Xml>(mut w: aws.xml.Writer, name: str, value: Vec<T>) {
+    for item in value {
+        put_xml<T>(mut w, name, "", "", item)
+    }
+}
+
+pub fn put_xml_opt_flat<T: aws.Xml>(mut w: aws.xml.Writer, name: str, value: Option<Vec<T>>) {
+    if value is .Some(items) { put_xml_flat<T>(mut w, name, items) }
+}
+
+/// A wrapped list: `<name>` around one `<item>` for each item. An empty list is `<name></name>`.
+pub fn put_xml_list<T: aws.Xml>(mut w: aws.xml.Writer, name: str, item: str, value: Vec<T>) {
+    w.open(name)
+    put_xml_flat<T>(mut w, item, value)
+    w.close()
+}
+
+pub fn put_xml_opt_list<T: aws.Xml>(mut w: aws.xml.Writer, name: str, item: str, value: Option<Vec<T>>) {
+    if value is .Some(items) { put_xml_list<T>(mut w, name, item, items) }
+}
+
+/// A map: `<name>` around one `<entry>` for each entry, which holds the key and the value.
+/// A flattened map has no element around its entries, and each of them is called `name`.
+pub fn put_xml_map<V: aws.Xml>(mut w: aws.xml.Writer, name: str, key: str, value_name: str, flattened: bool, map: Map<str, V>) {
+    if !flattened { w.open(name) }
+    let keys = map.keys_view()
+    let values = map.values_view()
+    for i in 0..keys.len() {
+        w.open(if flattened { name } else { "entry" })
+        w.element(key, keys[i])
+        put_xml<V>(mut w, value_name, "", "", values[i])
+        w.close()
+    }
+    if !flattened { w.close() }
+}
+
+pub fn put_xml_opt_map<V: aws.Xml>(mut w: aws.xml.Writer, name: str, key: str, value_name: str, flattened: bool, map: Option<Map<str, V>>) {
+    if map is .Some(entries) { put_xml_map<V>(mut w, name, key, value_name, flattened, entries) }
+}
+
+/// An attribute of the open element; a value with no text, such as `None`, writes none.
+pub fn put_xml_attr<T: aws.HttpValue>(mut w: aws.xml.Writer, name: str, value: T) {
+    for text in texts_of(value, .Query) {
+        w.attr(name, text)
+    }
+}
+
+/// Reads what the element `node`, a child called `name`, carries.
+priv fn read_xml<T: aws.Xml>(node: aws.xml.Node, name: str) -> T fails { aws.Error } {
+    try { T.from_xml(node)? } catch {
+        aws.Error { message, .. } => fail misread("element `${name}`", aws.Error { kind: .Serialization, code: "", message }),
+    }
+}
+
+/// The member the child element `name` carries; one that is missing is the default value.
+pub fn get_xml<T: aws.Xml + std.Default>(node: aws.xml.Node, name: str) -> T fails { aws.Error } {
+    for child in node.children {
+        if child.name == name { return read_xml<T>(child, name)? }
+    }
+    std.Default.default()
+}
+
+pub fn get_xml_opt<T: aws.Xml>(node: aws.xml.Node, name: str) -> Option<T> fails { aws.Error } {
+    for child in node.children {
+        if child.name == name { return .Some(read_xml<T>(child, name)?) }
+    }
+    .None
+}
+
+/// Every child element called `name`, in the order of the document.
+pub fn get_xml_flat<T: aws.Xml>(node: aws.xml.Node, name: str) -> Vec<T> fails { aws.Error } {
+    let out: Vec<T> = []
+    for child in node.children {
+        if child.name == name { out.push(read_xml<T>(child, name)?) }
+    }
+    out
+}
+
+/// A flattened list leaves no trace when it is empty, so an optional one is then `None`.
+pub fn get_xml_opt_flat<T: aws.Xml>(node: aws.xml.Node, name: str) -> Option<Vec<T>> fails { aws.Error } {
+    let items = get_xml_flat<T>(node, name)?
+    if items.is_empty() { return .None }
+    .Some(items)
+}
+
+/// The `item` elements inside the child element `name`.
+pub fn get_xml_list<T: aws.Xml>(node: aws.xml.Node, name: str, item: str) -> Vec<T> fails { aws.Error } {
+    for child in node.children {
+        if child.name == name { return get_xml_flat<T>(child, item)? }
+    }
+    []
+}
+
+pub fn get_xml_opt_list<T: aws.Xml>(node: aws.xml.Node, name: str, item: str) -> Option<Vec<T>> fails { aws.Error } {
+    for child in node.children {
+        if child.name == name { return .Some(get_xml_flat<T>(child, item)?) }
+    }
+    .None
+}
+
+/// Reads one entry of a map into `out`; a later entry with the same key replaces an earlier one.
+priv fn read_entry<V: aws.Xml + std.Default>(entry: aws.xml.Node, key: str, value_name: str, mut out: Map<str, V>) fails { aws.Error } {
+    let name = entry.child_text(key) ?? ""
+    out.insert(name, get_xml<V>(entry, value_name)?)
+}
+
+priv fn read_map<V: aws.Xml + std.Default>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool, mut out: Map<str, V>) -> bool fails { aws.Error } {
+    let found = false
+    for child in node.children {
+        if child.name != name { continue }
+        found = true
+        if flattened {
+            read_entry<V>(child, key, value_name, mut out)?
+            continue
+        }
+        for entry in child.children {
+            if entry.name == "entry" { read_entry<V>(entry, key, value_name, mut out)? }
+        }
+    }
+    found
+}
+
+pub fn get_xml_map<V: aws.Xml + std.Default>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool) -> Map<str, V> fails { aws.Error } {
+    let out: Map<str, V> = []
+    let _ = read_map<V>(node, name, key, value_name, flattened, mut out)?
+    out
+}
+
+pub fn get_xml_opt_map<V: aws.Xml + std.Default>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool) -> Option<Map<str, V>> fails { aws.Error } {
+    let out: Map<str, V> = []
+    if !read_map<V>(node, name, key, value_name, flattened, mut out)? { return .None }
+    .Some(out)
+}
+
+/// The member the attribute `name` of the element carries.
+pub fn get_xml_attr<T: aws.HttpValue>(node: aws.xml.Node, name: str) -> T fails { aws.Error } {
+    let texts: Vec<str> = []
+    if node.attr(name) is .Some(text) { texts.push(text) }
+    try { T.from_http(texts, .Query)? } catch {
+        aws.Error { message, .. } => fail misread("attribute `${name}`", aws.Error { kind: .Serialization, code: "", message }),
+    }
+}

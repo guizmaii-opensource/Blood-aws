@@ -1,0 +1,231 @@
+/// `aws.Xml` at work: what `@derive(aws.Xml)` writes for each kind of member, and that it
+/// reads back what it wrote, and what S3 and its emulators write.
+namespace aws
+
+@derive(aws.Xml, aws.HttpValue, Eq, Default)
+@aws.Xml(text: true)
+priv struct XmlKind {
+    priv value: str
+}
+
+@derive(aws.Xml, Eq, Default)
+priv struct XmlTag {
+    @aws.Xml(name: "Key")
+    priv key: str
+    @aws.Xml(name: "Value")
+    priv value: str
+}
+
+@derive(aws.Xml, Eq, Default)
+priv struct XmlOwner {
+    @aws.Xml(name: "xsi:type", attribute: true)
+    priv kind: Option<XmlKind> = .None
+    @aws.Xml(name: "ID")
+    priv id: Option<str> = .None
+    @aws.Xml(name: "DisplayName")
+    priv display_name: Option<str> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct XmlThing {
+    @aws.Xml(name: "Name")
+    priv name: str
+    @aws.Xml(name: "Size")
+    priv size: i64
+    @aws.Xml(name: "Ratio")
+    priv ratio: Option<f64> = .None
+    @aws.Xml(name: "Public")
+    priv public: Option<bool> = .None
+    @aws.Xml(name: "LastModified")
+    priv last_modified: Option<aws.Timestamp> = .None
+    @aws.Xml(name: "Checksum")
+    priv checksum: Option<aws.Blob> = .None
+    @aws.Xml(name: "StorageClass")
+    priv kind: Option<XmlKind> = .None
+    @aws.Xml(name: "Owner", ns_prefix: "xsi", ns_uri: "http://www.w3.org/2001/XMLSchema-instance")
+    priv owner: Option<XmlOwner> = .None
+    @aws.Xml(name: "TagSet", list: "Tag")
+    priv tags: Vec<XmlTag> = []
+    @aws.Xml(name: "Aliases")
+    priv aliases: Option<Vec<str>> = .None
+    @aws.Xml(name: "Part", flattened: true)
+    priv parts: Vec<i32> = []
+    @aws.Xml(name: "Prefix", flattened: true)
+    priv prefixes: Option<Vec<XmlTag>> = .None
+    @aws.Xml(name: "Labels")
+    priv labels: Option<Map<str, str>> = .None
+    @aws.Xml(name: "Limit", flattened: true, key: "Name", value: "Max")
+    priv limits: Map<str, i32>
+    priv plain: Option<str> = .None
+}
+
+priv fn written<T: aws.Xml>(root: str, value: T) -> str {
+    let w = aws.xml.Writer.new()
+    w.open(root)
+    T.to_xml(value, mut w)
+    w.finish()
+}
+
+priv fn read_back<T: aws.Xml>(doc: str) -> T fails { aws.Error } {
+    let root = try { aws.xml.parse(doc)? } catch {
+        aws.xml.Bad { at, reason } => fail aws.Error { kind: .Serialization, code: "NotXml", message: "${reason} at byte ${at}" },
+    }
+    T.from_xml(root)?
+}
+
+priv fn no_limits() -> Map<str, i32> {
+    []
+}
+
+priv fn full_thing() -> XmlThing {
+    let labels: Map<str, str> = []
+    labels.insert("team", "storage")
+    let limits: Map<str, i32> = []
+    limits.insert("parts", 10000)
+    XmlThing {
+        name: "a <b> & c",
+        size: 9_007_199_254_740_993,
+        ratio: .Some(0.5),
+        public: .Some(true),
+        last_modified: .Some(aws.Timestamp.from_epoch_seconds(1_700_000_000)),
+        checksum: .Some(aws.Blob.from_text("hello")),
+        kind: .Some(XmlKind { value: "STANDARD" }),
+        owner: .Some(XmlOwner { kind: .Some(XmlKind { value: "CanonicalUser" }), id: .Some("abc"), display_name: .None }),
+        tags: [XmlTag { key: "a", value: "1" }, XmlTag { key: "b", value: "" }],
+        aliases: .Some(["x", "y"]),
+        parts: [1, 2, 3],
+        prefixes: .Some([XmlTag { key: "p", value: "q" }]),
+        labels: .Some(labels),
+        limits,
+        plain: .Some("as the field is called"),
+    }
+}
+
+priv const FULL_THING: str = "<Thing><Name>a &lt;b&gt; &amp; c</Name><Size>9007199254740993</Size><Ratio>0.5</Ratio><Public>true</Public><LastModified>2023-11-14T22:13:20Z</LastModified><Checksum>aGVsbG8=</Checksum><StorageClass>STANDARD</StorageClass><Owner xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"CanonicalUser\"><ID>abc</ID></Owner><TagSet><Tag><Key>a</Key><Value>1</Value></Tag><Tag><Key>b</Key><Value></Value></Tag></TagSet><Aliases><member>x</member><member>y</member></Aliases><Part>1</Part><Part>2</Part><Part>3</Part><Prefix><Key>p</Key><Value>q</Value></Prefix><Labels><entry><key>team</key><value>storage</value></entry></Labels><Limit><Name>parts</Name><Max>10000</Max></Limit><plain>as the field is called</plain></Thing>"
+
+test "a structure is written as one element for each member, in the order of its fields" {
+    assert written<XmlThing>("Thing", full_thing()) == FULL_THING
+}
+
+test "a structure reads back what it wrote" {
+    let thing = read_back<XmlThing>(FULL_THING)?
+    assert written<XmlThing>("Thing", thing) == FULL_THING
+    assert thing.name == "a <b> & c"
+    assert thing.size == 9_007_199_254_740_993
+    assert thing.public == .Some(true)
+    assert (thing.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
+    assert (thing.checksum ?? aws.Blob { bytes: [] }).to_text()? == "hello"
+    assert thing.kind == .Some(XmlKind { value: "STANDARD" })
+    assert thing.owner == .Some(XmlOwner { kind: .Some(XmlKind { value: "CanonicalUser" }), id: .Some("abc") })
+    assert thing.tags == [XmlTag { key: "a", value: "1" }, XmlTag { key: "b", value: "" }]
+    assert thing.aliases == .Some(["x", "y"])
+    assert thing.parts == [1, 2, 3]
+    assert (thing.labels ?? []).get_cloned("team") == .Some("storage")
+    assert thing.limits.get_cloned("parts") == .Some(10000)
+}
+
+test "what is absent is not written, and what is not there reads as absent" {
+    let bare = XmlThing { name: "n", size: 0, limits: no_limits() }
+    // Members that are not optional are always there: a text, a number, a wrapped list.
+    assert written<XmlThing>("Thing", bare) == "<Thing><Name>n</Name><Size>0</Size><TagSet></TagSet></Thing>"
+
+    let thing = read_back<XmlThing>("<Thing/>")?
+    assert thing.name == "" && thing.size == 0
+    assert thing.ratio is .None && thing.public is .None && thing.last_modified is .None
+    assert thing.checksum is .None && thing.kind is .None && thing.owner is .None
+    assert thing.tags.is_empty() && thing.aliases is .None
+    assert thing.parts.is_empty() && thing.prefixes is .None
+    assert thing.labels is .None && thing.limits.len() == 0 && thing.plain is .None
+}
+
+test "an optional list that is empty is still a list when its element is there" {
+    let thing = read_back<XmlThing>("<Thing><Aliases/><TagSet></TagSet></Thing>")?
+    assert thing.aliases == .Some([])
+    assert thing.tags.is_empty()
+    assert written<XmlThing>("Thing", XmlThing { name: "", size: 1, aliases: .Some([]), limits: no_limits() }) == "<Thing><Name></Name><Size>1</Size><TagSet></TagSet><Aliases></Aliases></Thing>"
+}
+
+test "elements are found by name wherever they stand, and unknown ones are skipped" {
+    let doc = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <ns:Thing xmlns:ns="http://example.com/doc/">
+          <Part>7</Part>
+          <Unknown><Name>not this one</Name></Unknown>
+          <Size> 12 </Size>
+          <ns:Name>  kept as written  </ns:Name>
+          <Part>8</Part>
+          <TagSet>
+            <Tag><Value>v</Value><Key>k</Key><Extra/></Tag>
+            <NotATag/>
+          </TagSet>
+          <Public>TRUE</Public>
+          <LastModified>2024-01-02T03:04:05.250Z</LastModified>
+        </ns:Thing>
+        """
+    let thing = read_back<XmlThing>(doc)?
+    assert thing.name == "  kept as written  "
+    assert thing.size == 12
+    assert thing.parts == [7, 8]
+    assert thing.tags == [XmlTag { key: "k", value: "v" }]
+    assert thing.public == .Some(true)
+    assert (thing.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_704_164_645_250_000_000
+}
+
+test "a timestamp is read in whichever form it is written" {
+    let http_date = read_back<XmlThing>("<Thing><LastModified>Tue, 14 Nov 2023 22:13:20 GMT</LastModified></Thing>")?
+    assert (http_date.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
+    let seconds = read_back<XmlThing>("<Thing><LastModified>1700000000.5</LastModified></Thing>")?
+    assert (seconds.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
+}
+
+test "a value that cannot be read says where it stands" {
+    let size = try read_back<XmlThing>("<Thing><Size>big</Size></Thing>")
+    let .Err(e) = size else {
+        assert false
+        return
+    }
+    assert e.kind == .Serialization
+    assert e.code == "MalformedResponse"
+    assert e.message == "element `Size`: `big` is not a whole number"
+
+    let nested = try read_back<XmlThing>("<Thing><Part>1</Part><Part>1.5</Part></Thing>")
+    let .Err(e) = nested else {
+        assert false
+        return
+    }
+    assert e.message == "element `Part`: `1.5` is not a whole number"
+
+    let blob = try read_back<XmlThing>("<Thing><Checksum>!!</Checksum></Thing>")
+    let .Err(e) = blob else {
+        assert false
+        return
+    }
+    assert e.message == "element `Checksum`: `!!` is not base64"
+
+    let limit = try read_back<XmlThing>("<Thing><Limit><Name>parts</Name><Max>many</Max></Limit></Thing>")
+    let .Err(e) = limit else {
+        assert false
+        return
+    }
+    assert e.message == "element `Max`: `many` is not a whole number"
+}
+
+test "an attribute is found with or without its prefix, and a missing one is absent" {
+    let prefixed = read_back<XmlOwner>("<Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"Group\"><ID>g</ID></Grantee>")?
+    assert prefixed == XmlOwner { kind: .Some(XmlKind { value: "Group" }), id: .Some("g") }
+    let none = read_back<XmlOwner>("<Grantee><DisplayName>d</DisplayName></Grantee>")?
+    assert none == XmlOwner { display_name: .Some("d") }
+    assert written<XmlOwner>("Grantee", none) == "<Grantee><DisplayName>d</DisplayName></Grantee>"
+}
+
+test "a map keeps one value for each key" {
+    let thing = read_back<XmlThing>("<Thing><Labels><entry><key>a</key><value>1</value></entry><entry><key>b</key><value>2</value></entry><entry><key>a</key><value>3</value></entry></Labels><Limit><Name>x</Name><Max>1</Max></Limit><Limit><Name>y</Name></Limit></Thing>")?
+    let labels = thing.labels ?? []
+    assert labels.len() == 2
+    assert labels.get_cloned("a") == .Some("3")
+    assert labels.get_cloned("b") == .Some("2")
+    assert thing.limits.len() == 2
+    assert thing.limits.get_cloned("x") == .Some(1)
+    // An entry without a value has the default one.
+    assert thing.limits.get_cloned("y") == .Some(0)
+}

@@ -4,7 +4,7 @@ namespace aws
 /// through other structures: `pub next: Option<aws.Boxed<Node>> = .None`. A structure cannot
 /// hold itself by value, and `Box<T>` alone has neither `std.Json` nor `std.Default`.
 ///
-/// In JSON a `Boxed<T>` is just its `T`.
+/// In JSON and in XML a `Boxed<T>` is just its `T`.
 pub struct Boxed<T> {
     pub inner: Box<T>
 }
@@ -45,6 +45,18 @@ impl<T: std.Json> std.Json for Boxed<T> {
 
     fn absent() -> Boxed<T> fails { std.json.Bad } {
         let value: T = std.Json.absent()?
+        Boxed.new(move value)
+    }
+}
+
+impl<T: aws.Xml> aws.Xml for Boxed<T> {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        // A box whose value was taken out has nothing to write.
+        if !x.inner.is_empty() { aws.internal.put_xml_inner<T>(x.inner.slot[0], mut w) }
+    }
+
+    fn from_xml(node: aws.xml.Node) -> Boxed<T> fails { Error } {
+        let value: T = aws.internal.get_xml_inner<T>(node)?
         Boxed.new(move value)
     }
 }
