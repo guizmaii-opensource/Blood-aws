@@ -3,28 +3,36 @@
 #
 #     scripts/generate.sh MODELS_DIR
 #         Regenerates the service packages checked into this workspace, then type-checks it.
-#         To add an awsJson service, add a `generate` line at the end of this file;
+#         To add a service, add a `generate` line at the end of this file;
 #         `workspace.blood` picks up every package under aws/ by itself.
 #
-#     scripts/generate.sh --all MODELS_DIR OUT_DIR
+#     scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
 #         Generates every service the generator supports into a scratch workspace at OUT_DIR,
 #         next to a copy of the runtime, and type-checks the lot. This is how far the
-#         generator and the runtime carry today; the check takes a few minutes.
+#         generator and the runtime carry today; the check takes a few minutes. With
+#         --no-check the workspace is only written: scripts/check-clients.sh type-checks it
+#         later, whole or one shard at a time.
 #
 # MODELS_DIR is the `models` directory of a checkout of https://github.com/aws/api-models-aws,
-# laid out as <service>/service/<version>/<service>-<version>.json.
+# laid out as <service>/service/<version>/<service>-<version>.json. scripts/fetch-models.sh
+# fetches the commit the checked-in packages were generated from.
 set -eu
 
 usage() {
     echo "usage: scripts/generate.sh MODELS_DIR" >&2
-    echo "       scripts/generate.sh --all MODELS_DIR OUT_DIR" >&2
+    echo "       scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR" >&2
     exit 2
 }
 
 all=no
+check=yes
 if [ "${1:-}" = "--all" ]; then
     all=yes
     shift
+    if [ "${1:-}" = "--no-check" ]; then
+        check=no
+        shift
+    fi
     [ "$#" -eq 2 ] || usage
     out=$2
 else
@@ -102,8 +110,7 @@ if [ "$all" = yes ]; then
     done
     echo "== generated $generated services into $out; not generated, by reason:"
     sed -e 's/^aws\.codegen: .*\.json: //' -e 's/service `[^`]*` //' "$work/refused" | sort | uniq -c | sort -rn
-    echo "== type-checking $out"
-    (cd "$out" && blood check)
+    if [ "$check" = yes ]; then sh "$root/scripts/check-clients.sh" "$out"; fi
     exit
 fi
 

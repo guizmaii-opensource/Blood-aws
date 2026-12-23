@@ -1,0 +1,164 @@
+name: CI
+
+# Every push is built. A pull request from a branch of this repository is already built by
+# its pushes, so the `pull_request` runs are for forks only (see `if:` on the jobs).
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # How many jobs type-check the generated clients; `clients.strategy.matrix.shard` lists them.
+  CLIENT_SHARDS: 4
+
+jobs:
+  core:
+    name: Check, test, lint
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Type-check the workspace
+        run: blood check
+      - name: Run the unit tests
+        run: blood test
+      - name: Lint
+        run: |
+          blood lint | tee "$RUNNER_TEMP/lint.out"
+          grep -q '^ok: 0 lint findings' "$RUNNER_TEMP/lint.out"
+      - name: Build the examples
+        run: |
+          for example in handwritten sqs dynamodb list; do
+            blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
+          done
+
+  shim:
+    name: C shim under sanitizers
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Install clang's sanitizer runtimes
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang-18 libclang-rt-18-dev
+      - name: Restore the sanitized copies of the CRT
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood-aws/sanitized/crt-asan
+            ~/.cache/blood-aws/sanitized/crt-tsan
+          key: crt-sanitized-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/check-shim.sh') }}
+      - name: Run shim_check plain, under ASan + UBSan, and under TSan
+        run: CC=clang-18 scripts/check-shim.sh
+
+  integration:
+    name: Examples against a local AWS emulator
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Run the examples end to end
+        run: scripts/integration.sh
+
+  generate:
+    name: Generate every client
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Fetch AWS's Smithy models at the pinned commit
+        run: scripts/fetch-models.sh "$RUNNER_TEMP/api-models-aws"
+      - name: Regenerate the checked-in packages
+        run: scripts/generate.sh "$RUNNER_TEMP/api-models-aws/models"
+      - name: The checked-in packages are what the generator writes
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::the checked-in service packages differ from what the generator writes; run scripts/generate.sh and commit the result"
+            git status --short
+            git diff --stat
+            exit 1
+          fi
+      - name: Generate every service the generator supports
+        run: |
+          scripts/generate.sh --all --no-check "$RUNNER_TEMP/api-models-aws/models" "$RUNNER_TEMP/clients" | tee "$RUNNER_TEMP/generate.out"
+          {
+            echo '### Generated clients'
+            echo
+            echo '```text'
+            sed -n '/^== generated/,$p' "$RUNNER_TEMP/generate.out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Pack the generated workspace
+        run: tar -C "$RUNNER_TEMP/clients" -czf "$RUNNER_TEMP/clients.tar.gz" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clients
+          path: ${{ runner.temp }}/clients.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  clients:
+    name: Type-check all clients (${{ matrix.shard }})
+    needs: generate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          crt: "false"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: clients
+          path: ${{ runner.temp }}
+      - name: Unpack the generated workspace
+        run: |
+          mkdir "$RUNNER_TEMP/clients"
+          tar -C "$RUNNER_TEMP/clients" -xzf "$RUNNER_TEMP/clients.tar.gz"
+      - name: Type-check shard ${{ matrix.shard }} of ${{ env.CLIENT_SHARDS }}
+        run: scripts/check-clients.sh "$RUNNER_TEMP/clients" "${{ matrix.shard }}/$CLIENT_SHARDS"
+
+  ci:
+    name: CI
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork)
+    needs: [core, shim, integration, generate, clients]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          if echo "$RESULTS" | grep -E '"result": "(failure|cancelled|skipped)"'; then
+            echo "::error::not every job succeeded"
+            exit 1
+          fi

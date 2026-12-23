@@ -1,0 +1,58 @@
+name: Set up Blood
+description: >-
+  Installs the Blood toolchain that workspace.blood pins and, unless told not to, puts the
+  AWS Common Runtime into aws/crt/vendor. Both are cached.
+inputs:
+  crt:
+    description: Whether the job needs the AWS Common Runtime (anything that builds or runs aws.crt).
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Read the Blood version from workspace.blood
+      id: blood
+      shell: bash
+      run: |
+        version=$(sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' workspace.blood)
+        if [ -z "$version" ]; then
+          echo "::error file=workspace.blood::workspace.blood pins no toolchain"
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the Blood toolchain
+      id: toolchain
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.blood
+        key: blood-${{ runner.os }}-${{ runner.arch }}-${{ steps.blood.outputs.version }}
+
+    - name: Install Blood ${{ steps.blood.outputs.version }}
+      if: steps.toolchain.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BLOOD_VERSION: ${{ steps.blood.outputs.version }}
+      run: |
+        # The installer of the same release; it verifies the archive against SHA256SUMS.txt.
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" \
+          "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+        sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION"
+
+    - name: Put Blood on PATH
+      shell: bash
+      run: |
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        "$HOME/.blood/bin/blood" --version
+
+    - name: Restore the AWS Common Runtime
+      if: inputs.crt == 'true'
+      id: crt
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: aws/crt/vendor
+        key: crt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh') }}
+
+    - name: Build the AWS Common Runtime
+      if: inputs.crt == 'true' && steps.crt.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/build-crt.sh
