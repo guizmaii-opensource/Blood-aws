@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the examples end to end against moto, an AWS emulator, on localhost:
 #
-#     scripts/integration.sh [EXAMPLE...]      # default: handwritten sqs dynamodb list scheduler
+#     scripts/integration.sh [EXAMPLE...]      # default: handwritten sqs dynamodb list scheduler s3
 #
 # moto accepts any signature, so the examples reach it through scripts/sigv4_check_proxy.py,
 # which recomputes the Signature Version 4 of every request with botocore (the signer of
@@ -49,10 +49,13 @@ for port in "$PORT" "$BACKEND"; do
   fi
 done
 
-if [ ! -x "$VENV/bin/moto_server" ]; then
-  echo "== installing moto into $VENV"
-  python3 -m venv "$VENV"
-  "$VENV/bin/pip" install --quiet --disable-pip-version-check 'moto[server,sqs,dynamodb,scheduler]==5.2.7'
+# The venv remembers what was installed into it, so that a new service here reaches an old one.
+MOTO='moto[server,sqs,dynamodb,scheduler,s3]==5.2.7'
+if [ ! -x "$VENV/bin/moto_server" ] || [ "$(cat "$VENV/.blood-aws-moto" 2>/dev/null)" != "$MOTO" ]; then
+  echo "== installing $MOTO into $VENV"
+  [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
+  "$VENV/bin/pip" install --quiet --disable-pip-version-check "$MOTO"
+  printf '%s\n' "$MOTO" > "$VENV/.blood-aws-moto"
 fi
 
 moto=
@@ -78,7 +81,7 @@ export AWS_SECRET_ACCESS_KEY=testing
 unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_REGION
 
 cd "$ROOT"
-[ "$#" -gt 0 ] || set -- handwritten sqs dynamodb list scheduler
+[ "$#" -gt 0 ] || set -- handwritten sqs dynamodb list scheduler s3
 status=0
 for example in "$@"; do
   echo "== examples.$example"

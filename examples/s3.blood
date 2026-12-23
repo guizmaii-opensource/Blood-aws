@@ -1,0 +1,231 @@
+/// An object's life with the generated Amazon S3 client: a restXml service, where an object is
+/// the body of a request, what is known about it travels in the path, the query string and
+/// the headers, and everything else is an XML document.
+///
+///     AWS_REGION=us-east-1 blood run examples.s3.main
+///
+/// It creates a bucket, fills it, empties it and deletes it. Bucket names are shared by all
+/// of AWS, so against the real service give it one of your own:
+/// `BLOOD_AWS_EXAMPLE_BUCKET=some-name-nobody-has`. Against an emulator
+/// (`scripts/integration.sh s3`) the default will do.
+namespace examples.s3
+
+priv const DEFAULT_BUCKET: str = "blood-aws-example"
+priv const HELLO: str = "notes/hello.txt"
+priv const COPY: str = "notes/copy of hello (1).txt"
+priv const BIG: str = "big/two parts.bin"
+/// Every part of a multipart upload but the last is at least 5 MiB.
+priv const PART_SIZE: u64 = 5 * 1024 * 1024
+
+priv fn text_of(body: Option<aws.Blob>) -> str {
+    let .Some(blob) = body else { return "" }
+    std.text.from_utf8_lossy(blob.bytes)
+}
+
+priv fn put_and_read(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    // The object is the body as it is; `metadata` becomes one `x-amz-meta-` header each.
+    let meta: Map<str, str> = []
+    let _ = meta.insert("made-by", "blood-aws")
+    let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest {
+        bucket: bucket.clone(),
+        key: HELLO,
+        body: .Some(aws.Blob.from_text("Hello from Blood, through Amazon S3.\n")),
+        content_type: .Some("text/plain; charset=utf-8"),
+        metadata: .Some(meta),
+    })?
+    examples.say("put ${HELLO}, ETag ${put.e_tag ?? "?"}")
+
+    // HEAD answers with headers only: the size, the type, the metadata.
+    let head = aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: HELLO })?
+    let made_by = (try (head.metadata ?? []).get("made-by")).ok() ?? "?"
+    examples.say("it is ${head.content_length ?? -1} bytes of ${head.content_type ?? "?"}, made by ${made_by}")
+    if head.last_modified is .Some(at) {
+        examples.say("last modified ${std.time.format_rfc3339(at.to_time())}")
+    }
+
+    let whole = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: HELLO })?
+    examples.say("it says: ${std.text.trim(text_of(whole.body))}")
+    let part = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: HELLO, range: .Some("bytes=0-4") })?
+    examples.say("its first five bytes: ${text_of(part.body)} (${part.content_range ?? "?"})")
+}
+
+priv fn tag_and_copy(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    // A document about an object is XML: `<Tagging><TagSet><Tag>...`. S3 wants a checksum
+    // of it, which the client adds.
+    let _ = aws.s3.S3.put_object_tagging(aws.s3.PutObjectTaggingRequest {
+        bucket: bucket.clone(),
+        key: HELLO,
+        tagging: aws.s3.Tagging {
+            tag_set: [
+                aws.s3.Tag { key: "language", value: "Blood" },
+                aws.s3.Tag { key: "note", value: "1 + 1 = 2" },
+            ],
+        },
+    })?
+    let tags = aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: bucket.clone(), key: HELLO })?
+    for tag in tags.tag_set {
+        examples.say("tag ${tag.key}=${tag.value}")
+    }
+
+    // The source of a copy is `bucket/key`, percent-encoded like a path. A key may hold
+    // spaces and brackets; the client encodes the one in the request's own path.
+    let copied = aws.s3.S3.copy_object(aws.s3.CopyObjectRequest {
+        bucket: bucket.clone(),
+        key: COPY,
+        copy_source: "${bucket}/${HELLO}",
+    })?
+    examples.say("copied to `${COPY}`, ETag ${(copied.copy_object_result ?? aws.s3.CopyObjectResult {}).e_tag ?? "?"}")
+}
+
+/// One object from two parts: the answer to each part is an ETag, and the list of them is
+/// the XML document that completes the upload.
+priv fn upload_in_parts(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let started = aws.s3.S3.create_multipart_upload(aws.s3.CreateMultipartUploadRequest { bucket: bucket.clone(), key: BIG, content_type: .Some("application/octet-stream") })?
+    let upload_id = started.upload_id ?? ""
+    let outcome = try {
+        let first = aws.s3.S3.upload_part(aws.s3.UploadPartRequest {
+            bucket: bucket.clone(),
+            key: BIG,
+            upload_id: upload_id.clone(),
+            part_number: 1,
+            body: .Some(aws.Blob { bytes: std.Vec.filled<u8>(PART_SIZE, 'a') }),
+        })?
+        let second = aws.s3.S3.upload_part(aws.s3.UploadPartRequest {
+            bucket: bucket.clone(),
+            key: BIG,
+            upload_id: upload_id.clone(),
+            part_number: 2,
+            body: .Some(aws.Blob.from_text("the end")),
+        })?
+        let listed = aws.s3.S3.list_parts(aws.s3.ListPartsRequest { bucket: bucket.clone(), key: BIG, upload_id: upload_id.clone() })?
+        examples.say("uploaded ${(listed.parts ?? []).len()} parts")
+        aws.s3.S3.complete_multipart_upload(aws.s3.CompleteMultipartUploadRequest {
+            bucket: bucket.clone(),
+            key: BIG,
+            upload_id: upload_id.clone(),
+            multipart_upload: .Some(aws.s3.CompletedMultipartUpload {
+                parts: .Some([
+                    aws.s3.CompletedPart { part_number: .Some(1), e_tag: first.e_tag.clone() },
+                    aws.s3.CompletedPart { part_number: .Some(2), e_tag: second.e_tag.clone() },
+                ]),
+            }),
+        })?
+    }
+    match outcome {
+        .Ok(done) => examples.say("completed `${done.key ?? "?"}`, ETag ${done.e_tag ?? "?"}"),
+        .Err(e) => {
+            // Parts that are never completed are kept, and paid for, until they are aborted.
+            let aborted = try aws.s3.S3.abort_multipart_upload(aws.s3.AbortMultipartUploadRequest { bucket: bucket.clone(), key: BIG, upload_id })
+            if aborted is .Err(left) { examples.say("could not abort the upload: ${left.describe()}") }
+            fail e
+        },
+    }
+    let head = aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: BIG })?
+    examples.say("it is ${head.content_length ?? -1} bytes")
+}
+
+/// Every key of the bucket: follows `NextContinuationToken` until the last page.
+priv fn keys(bucket: str) -> Vec<str> needs { aws.s3.S3 } fails { aws.Error } {
+    let all: Vec<str> = []
+    loop (token: Option<str> = .None) {
+        let page = aws.s3.S3.list_objects_v2(aws.s3.ListObjectsV2Request { bucket: bucket.clone(), max_keys: .Some(2), continuation_token: token.clone() })?
+        for object in page.contents ?? [] {
+            if object.key is .Some(key) { all.push(key.clone()) }
+        }
+        if !(page.is_truncated ?? false) { break }
+        continue(page.next_continuation_token)
+    }
+    all
+}
+
+priv fn empty(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let found = keys(bucket)?
+    for key in found {
+        examples.say("listed `${key}`")
+    }
+    if found.is_empty() { return }
+    let objects: Vec<aws.s3.ObjectIdentifier> = []
+    for key in found {
+        objects.push(aws.s3.ObjectIdentifier { key: key.clone() })
+    }
+    // One request deletes them all; what could not be deleted comes back in the answer.
+    let deleted = aws.s3.S3.delete_objects(aws.s3.DeleteObjectsRequest { bucket: bucket.clone(), delete: aws.s3.Delete { objects, quiet: .Some(false) } })?
+    examples.say("deleted ${(deleted.deleted ?? []).len()} objects")
+    for failed in deleted.errors ?? [] {
+        examples.say("could not delete `${failed.key ?? "?"}`: ${failed.code ?? "?"}")
+    }
+}
+
+priv fn run(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    put_and_read(bucket)?
+    tag_and_copy(bucket)?
+    upload_in_parts(bucket)?
+    empty(bucket)?
+
+    // A failure is a value: match it by the error codes the generator took from the model.
+    let missing = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: HELLO })
+    match missing {
+        .Ok(_) => examples.say("unexpected: the object is still there"),
+        .Err(e) => {
+            if e.is(aws.s3.error.NO_SUCH_KEY) {
+                examples.say("no such key, as expected: ${e.code} (HTTP ${e.status})")
+            } else {
+                fail e
+            }
+        },
+    }
+    // The answer to HEAD has no body, and so no code of its own: the status names it.
+    let headless = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: HELLO })
+    match headless {
+        .Ok(_) => examples.say("unexpected: the object is still there"),
+        .Err(e) => {
+            if e.status == 404 { examples.say("and HEAD says ${e.code} (HTTP ${e.status})") } else { fail e }
+        },
+    }
+}
+
+priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    // Outside us-east-1 a bucket is created with the region it lives in.
+    let place: Option<aws.s3.CreateBucketConfiguration> = if region_name == "us-east-1" {
+        .None
+    } else {
+        .Some(aws.s3.CreateBucketConfiguration { location_constraint: .Some(aws.s3.BucketLocationConstraint { value: region_name.clone() }) })
+    }
+    let _ = aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest { bucket: bucket.clone(), create_bucket_configuration: place })?
+    examples.say("created the bucket ${bucket}")
+
+    // The bucket goes away whether or not the middle part worked.
+    let outcome = try run(bucket)
+    if outcome is .Err(_) {
+        let emptied = try empty(bucket)
+        if emptied is .Err(left) { examples.say("could not empty the bucket: ${left.describe()}") }
+    }
+    let _ = aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })?
+    examples.say("deleted the bucket")
+    match outcome {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let bucket = std.sys.Env.var_non_empty("BLOOD_AWS_EXAMPLE_BUCKET") ?? DEFAULT_BUCKET
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.s3.S3.Live,
+        } {
+            with_bucket(bucket, config.region_name)?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
