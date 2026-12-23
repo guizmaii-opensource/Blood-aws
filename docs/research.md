@@ -6,8 +6,10 @@ the language. And if so, which AWS native library to wrap: the C one, or the Rus
 
 Short answers:
 
-- **Yes.** The proof of concept in this repository calls SQS and DynamoDB from Blood through
-  clients generated from AWS's Smithy models, and KMS through a client declared by hand.
+- **Yes.** The proof of concept in this repository calls S3, SQS, DynamoDB, Lambda and
+  EventBridge Scheduler from Blood through clients generated from AWS's Smithy models, and KMS
+  through a client declared by hand. The same generator writes a client for 430 of AWS's 459
+  services, 86% of all operations, and all 430 type-check.
 - **Wrap C, but not an "AWS SDK for C": there is none.** The right target is the **AWS Common
   Runtime (CRT)**, the C libraries most official AWS SDKs sit on. It supplies the transport,
   TLS, request signing and credential resolution.
@@ -15,8 +17,9 @@ Short answers:
   their roughly 21,000 operations would need a hand-made C wrapper.
 - **The CRT has no service clients.** Those are generated from the Smithy models into Blood,
   which is how the AWS SDKs for Swift and Kotlin are built too.
-- **Blood's metaprogramming does half of the generation.** A deriver writes the client from a
-  `service` declaration at compile time, so the generated packages hold declarations only.
+- **Blood's metaprogramming does half of the generation.** Derivers write the client from a
+  `service` declaration, and the code that puts each member of a request in its place, at
+  compile time. The generated packages hold declarations only.
 
 Everything below was checked against Blood 0.0.19 and the sources named in [Sources](#sources).
 
@@ -35,7 +38,10 @@ together at the edge of the program:
 
 ```blood
 fn greet(queue_url: str) needs { aws.sqs.Sqs } fails { aws.Error } {
-    aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url, message_body: "hi" })?
+    let _ = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
+        queue_url: queue_url.clone(),
+        message_body: "hi",
+    })?
 }
 ```
 
@@ -44,14 +50,17 @@ channel, a layer is a `ZLayer`, and a layer that needs the service it provides i
 
 **Derivers.** Blood's metaprogramming is a trait marked `@deriver(...)` whose implementation
 is an ordinary Blood function from a reflected declaration (`std.meta.Schema`) to new items
-(`std.meta.DerivePlan`). A deriver can reflect on a `service`, read attributes on its
-operations, and emit functions and layers. `blood show --expanded` prints what it wrote. Two
-limits shaped the design:
+(`std.meta.DerivePlan`). A deriver can reflect on a `service` or a structure, read attributes
+on its operations and members, and emit functions, trait implementations and layers.
+`blood show --expanded` prints what it wrote. Three limits shaped the design:
 
 - A deriver is pure. It cannot read a file, so it cannot read a Smithy model. Turning models
   into Blood declarations takes a separate program.
 - A layer written by a deriver cannot hold state or fail while starting, so the derived client
   delegates to a hand-written service (`aws.Call`) that can.
+- A trait method is pure too: it cannot ask for a service. Code derived into a trait
+  implementation can compute, but it cannot draw a random number. That decided how
+  [idempotency tokens](#idempotency-tokens) are made.
 
 **C FFI.** An `extern service` binds C symbols. The package manifest lists the symbols it may
 bind, its C sources and its link flags, and a program must grant the capability explicitly
@@ -118,30 +127,35 @@ AWS publishes the model of every service as Smithy JSON in
 A client has to speak the wire protocol its service declares. Taking each service's preferred
 protocol for an SDK without CBOR support:
 
-| Protocol | Services | Operations | In this proof of concept |
+| Protocol | Services | Operations | Generated here |
 |---|---:|---:|---|
-| restJson1 | 274 (59.7%) | 10,755 (51.3%) | no |
-| awsJson1_1 | 102 (22.2%) | 5,655 (27.0%) | **yes** |
-| awsJson1_0 | 55 (12.0%) | 1,720 (8.2%) | **yes** |
+| restJson1 | 274 (59.7%) | 10,755 (51.3%) | **270 services, 10,219 operations** |
+| awsJson1_1 | 102 (22.2%) | 5,655 (27.0%) | **102 services, 5,652 operations** |
+| awsJson1_0 | 55 (12.0%) | 1,720 (8.2%) | **54 services, 1,631 operations** |
+| restXml | 4 (0.9%) | 462 (2.2%) | **4 services, 460 operations** |
 | awsQuery | 15 (3.3%) | 1,197 (5.7%) | no |
-| rpcv2Cbor only | 8 (1.7%) | 320 (1.5%) | no |
-| restXml | 4 (0.9%) | 462 (2.2%) | no |
 | ec2Query | 1 (0.2%) | 869 (4.1%) | no |
+| rpcv2Cbor only | 8 (1.7%) | 320 (1.5%) | no |
+| **All** | **459** | **20,978** | **430 services (93.7%), 17,962 operations (85.6%)** |
 
 The two awsJson protocols are one protocol with two content types: every operation is a
-`POST /` with an `X-Amz-Target` header and a JSON body. They cover 157 services and 7,375
-operations (34% and 35% of the totals), including DynamoDB, SQS, KMS, ECS, Kinesis, Step
-Functions, Secrets Manager, SSM and CloudWatch Logs. restJson1 is the largest gap; S3 is
-restXml.
+`POST /` with an `X-Amz-Target` header and a JSON body. The two REST protocols share everything
+but the format of the body: an operation is a method and a path pattern, and each member of
+its input and output has a place in the HTTP message. A label of the path, a query parameter,
+a header, the status code, the whole body, or one member of a JSON or XML document.
+
+What is left is the form-encoded pair, awsQuery and ec2Query (IAM, STS, SNS, RDS,
+CloudFormation, EC2: 16 services and a tenth of all operations), and the eight services that
+speak only rpcv2Cbor.
 
 ## The design
 
 ```text
-        your code            needs { aws.sqs.Sqs }
+        your code            needs { aws.s3.S3 }
             |
-   aws.sqs.Sqs.Live          derived at compile time from the service declaration
+     aws.s3.S3.Live          derived at compile time from the service declaration
             |
-        aws.Call             one operation: send(Request) -> HttpResponse
+        aws.Call             send(Request) -> HttpResponse, and token() -> str
             |                layers: Call.Live(config), Call.Retry(policy), Call.Logged
      +------+------+
      |             |
@@ -178,10 +192,10 @@ prints what the deriver wrote, here for the two-operation KMS service of
 // @derive examples.handwritten.Kms.Live
 layer Live: examples.handwritten.Kms needs { aws.Call } {
     fn generate_random(v0: examples.handwritten.GenerateRandomRequest) -> examples.handwritten.GenerateRandomResponse fails { aws.Error } {
-        aws.internal.call_json<examples.handwritten.GenerateRandomRequest, examples.handwritten.GenerateRandomResponse>(api(), "GenerateRandom", v0)?
+        aws.internal.call_json<examples.handwritten.GenerateRandomRequest, examples.handwritten.GenerateRandomResponse>(api(), "GenerateRandom", "", "", v0)?
     }
     fn list_keys(v0: examples.handwritten.ListKeysRequest) -> examples.handwritten.ListKeysResponse fails { aws.Error } {
-        aws.internal.call_json<examples.handwritten.ListKeysRequest, examples.handwritten.ListKeysResponse>(api(), "ListKeys", v0)?
+        aws.internal.call_json<examples.handwritten.ListKeysRequest, examples.handwritten.ListKeysResponse>(api(), "ListKeys", "", "", v0)?
     }
 }
 ```
@@ -189,6 +203,93 @@ layer Live: examples.handwritten.Kms needs { aws.Call } {
 This split has a consequence zio-aws does not have: **a service can be declared by hand.**
 `examples/handwritten.blood` declares two KMS operations and their shapes in about forty lines and
 gets a working client, with no generator involved.
+
+**A REST operation is declarations too.** Where a member travels comes from the model's
+`@http*` traits. The generator carries them over as `@aws.Http(...)` attributes, and three
+more derivers turn them into code: `aws.RestInput` writes `bind`, which puts each member of an
+input in its place of the request, `aws.RestOutput` writes `unbind`, which reads each member
+of an output from the response, and `aws.HttpValue` says how a value is written in a path, a
+query string or a header.
+
+```blood
+@derive(aws.RestInput, Default)
+pub struct DeleteScheduleInput {
+    @aws.Http(label: "Name")
+    pub name: str
+    @aws.Http(query: "groupName")
+    pub group_name: Option<str> = .None
+    @aws.Http(query: "clientToken", token: true)
+    pub client_token: Option<str> = .None
+}
+
+// in the service:
+@aws.op(name: "DeleteSchedule", method: "DELETE", uri: "/schedules/{Name}")
+fn delete_schedule(input: DeleteScheduleInput) -> DeleteScheduleOutput fails { aws.Error }
+```
+
+and what the deriver writes for it:
+
+```blood
+// @derive aws.scheduler.RestInput_for_DeleteScheduleInput
+impl aws.RestInput for DeleteScheduleInput {
+    fn bind(v0: DeleteScheduleInput, mut v1: aws.HttpParts) {
+        aws.internal.put_label<str>(mut v1, "Name", v0.name)
+        aws.internal.put_query<std.Option<str>>(mut v1, "groupName", v0.group_name);
+        {
+            let v2: std.Option<str> = aws.internal.or_token(mut v1, v0.client_token)
+            aws.internal.put_query<std.Option<str>>(mut v1, "clientToken", v2)
+        }
+    }
+}
+```
+
+**XML is S3's body format, and Blood's standard library has none.** The runtime has a reader
+and a writer (`aws/xml.blood`) and an `aws.Xml` deriver that does for XML what `std.Json` does
+for JSON: element names, attributes, namespaces, lists with or without an element around them,
+maps. With the restXml protocol on top it comes to about 1,200 lines.
+
+**S3 is where the general rules stop.** What it needed beyond restXml:
+
+- The bucket is part of the address, not of the path: `bucket.s3.eu-west-1.amazonaws.com`
+  when the name can be a host label, the first segment of the path when it cannot or when the
+  endpoint is overridden.
+- S3 computes a signature from the path as it was sent, where every other service tidies the
+  path and encodes each segment once more, and it wants the SHA-256 of the body in a signed
+  header. Both signers do that for S3's signing names.
+- Some operations are refused without a checksum of the body. The client sends `Content-MD5`
+  for those.
+- S3 answers some calls, `CompleteMultipartUpload` among them, with 200 and then an error
+  document. That is the failure of the call, not its result. `Call.Retry` does not send such
+  a request again, though: it has seen a 200.
+- An error may have no body at all (the answer to a `HEAD`), and then its status names it.
+
+### Idempotency tokens
+
+Many operations take an idempotency token, a `ClientToken` the service uses to tell the retry
+of a call from a second call. The models mark 1,667 such members, never more than one in an
+input. An SDK fills the token in when the caller leaves it unset, and some services insist on
+one. [AWS Emulator](#two-emulators) refuses to create an EventBridge Scheduler schedule group
+without it, as its source says the service does, and that is how the gap was found.
+
+The token has to be the same for every try of one call, and random, so it cannot be made where
+the request is retried or where it is serialized:
+
+- `aws.Call` has a second operation, `token`. `Call.Live` answers with a version 4 UUID from
+  `std.sys.Random`. A client asks for it once for a call, before `send`, so `Call.Retry` sends
+  every try with the same token. A test provides `std.sys.Random.Fixed`, or a fake `aws.Call`
+  that answers `token` itself.
+- In an awsJson service the operation names the member's JSON key,
+  `@aws.op(name: "TransactWriteItems", token: "ClientRequestToken")`, and the client adds the
+  member to the body when the input does not have it.
+- In a REST service the member says it is the token (`token: true` above), wherever it
+  travels: a body, the query, a header or the path. `bind` is a trait method, and a trait
+  method cannot ask a service for anything. So `bind` notes in the request parts that a token
+  is wanted, and the client binds the input a second time with one.
+
+A token of the caller's is sent as it is. The generator makes a token member optional
+whatever the model says, since the client makes the one a caller leaves out.
+
+### The generator
 
 **The generator is a Blood program** (`codegen/`), because a deriver cannot read files. It
 reads a Smithy model and writes the package above. Its choices, briefly:
@@ -205,10 +306,10 @@ reads a Smithy model and writes the package above. Its choices, briefly:
 - A timestamp is an `aws.Timestamp`, sent as epoch seconds, unless its model asks for the
   `date-time` format; then it is an `aws.DateTime`, sent as an RFC 3339 string. Both read
   either form.
-- Operations that stream are skipped rather than generated wrongly, and a model the generator
-  cannot get right is refused with the reason.
+- What the generator cannot get right it does not write: an operation that streams is
+  skipped, and a model it cannot serve is refused, each with the reason.
 
-**Mapping to zio-aws:**
+### Mapping to zio-aws
 
 | zio-aws | Here |
 |---|---|
@@ -221,9 +322,11 @@ reads a Smithy model and writes the package above. Its choices, briefly:
 | `AwsError` | `aws.Error` with kind, code, message, HTTP status, request id, retryable flag |
 | a stub service for tests | any other layer of the service, or a fake `aws.Call` underneath every service |
 
-**The C boundary** is one file, `aws/crt/shim.c`. The CRT is callback driven; the shim turns
-each operation into one blocking call with a deadline: start a runtime, send a request, sign a
-request, resolve credentials, free. The points that needed care:
+### The C boundary
+
+It is one file, `aws/crt/shim.c`. The CRT is callback driven; the shim turns each operation
+into one blocking call with a deadline: start a runtime, send a request, sign a request,
+resolve credentials, free. The points that needed care:
 
 - State shared with a CRT callback is reference counted, so a call that gives up at its
   deadline never frees memory a late callback will touch.
@@ -236,58 +339,99 @@ request, resolve credentials, free. The points that needed care:
 **Two signers.** `aws.crt.Live` signs with the CRT. `aws.Signer.SigV4` signs in pure Blood
 with `std`'s SHA-256 and HMAC. The tests sign the same requests with both and require
 identical output, so each checks the other, and both are checked against AWS's published
-SigV4 test vectors.
+SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 ## What was verified
 
 The README lists the commands. In summary:
 
-- Unit tests of the runtime against a scripted transport, with no network.
-- AWS's published SigV4 test vectors, on both signers.
+- 286 unit tests: the runtime against a scripted transport, the binding against an in-test
+  server, the generator, and the five generated clients against a fake `aws.Call` with the
+  requests and responses of the API references. No network.
+- AWS's published SigV4 test vectors and S3 examples, on both signers.
 - The shim driven from C under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer, linked against CRT builds instrumented the same way. ThreadSanitizer is what
   found the exit-time race described above.
-- The generated SQS and DynamoDB clients and the hand-declared KMS client, end to end against
-  the moto emulator. moto accepts any signature, so the run goes through a proxy that
-  recomputes each request's signature with botocore, the signer of boto3 and the AWS CLI, and
-  refuses a mismatch.
+- All 430 generated clients type-check with the runtime.
+- Six examples end to end against two local emulators, below.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
+- GitHub Actions runs all but the last on every push, in about two and a half minutes once
+  its caches are warm.
 
-One thing could not be verified here: a signed request accepted by AWS. The sandbox this was
-built in has no AWS credentials. The real endpoints answered `UnrecognizedClientException`,
-which shows that TLS, the proxy path, the request format and error decoding work against the
-real services. That the signatures are right rests on the published test vectors and on
-botocore computing the same ones for the requests actually sent.
+### Two emulators
+
+The first end-to-end runs used [moto](https://github.com/getmoto/moto). moto accepts any
+signature, so the run goes through a proxy that recomputes each request's signature with
+botocore, the signer of boto3 and the AWS CLI, and refuses a mismatch.
+
+[AWS Emulator](https://github.com/aws/aws-emulator) is AWS's own local emulator. It makes the
+proxy unnecessary, because it does what AWS does:
+
+- It serves HTTPS with a certificate it publishes, and makes access keys for the run. The
+  examples reach it the way they reach AWS: `AWS_CA_BUNDLE` for the trust, and the CRT's
+  default chain reading the keys from a shared credentials file.
+- It verifies every signature itself, with the signer of the AWS SDK for Rust. The run ends
+  with a request signed with another secret, which has to be refused.
+- It enforces what the services enforce. The Scheduler example passed against moto with two
+  things AWS Emulator refuses: a schedule group created without an idempotency token, and a
+  schedule whose role does not exist. The first led to
+  [idempotency tokens](#idempotency-tokens); the second to an example that names a role of the
+  calling account, which the script creates.
+
+So AWS Emulator is the better check, and alone it would be enough. Both are kept because they
+fail differently: botocore is a second, independent judge of the signatures, and moto installs
+with `pip` on any machine, where AWS Emulator comes as a package or a container image from
+AWS. `scripts/install-aws-emulator.sh` installs the Debian package after checking its
+signature against the key AWS publishes, and `scripts/integration.sh` runs it with its
+telemetry off.
+
+The AWS Emulator runs were made in GitHub Actions: the sandbox this was written in cannot
+reach AWS's download host. The moto runs were made in both.
+
+### What is not verified
+
+A signed request accepted by AWS itself. The sandbox this was built in has no AWS credentials.
+The real endpoints answered `UnrecognizedClientException`, which shows that TLS, the proxy
+path, the request format and error decoding work against the real services. That the
+signatures are right rests on the published test vectors, on AWS Emulator verifying the
+requests actually sent, and on botocore computing the same signatures for them.
 
 ## How far the generator carries
 
-Only SQS and DynamoDB are checked in. `scripts/generate.sh --all` generates every service the
-generator supports into a scratch workspace and type-checks them together. On the model
-snapshot above:
+Five clients are checked in. `scripts/generate.sh --all` generates every service the generator
+supports into a scratch workspace, and `scripts/check-clients.sh` type-checks them. On the
+model snapshot above:
 
-- **All 157 awsJson services generate**: 7,371 operations, 23,206 structures and unions,
-  4,003 enums and 2,540 error codes, in 518,000 lines of Blood. The other 302 services are
-  refused by protocol, with a message that says so. Going through all 459 models takes four
-  seconds.
-- **156 of the 157 type-check.** The exception is `odb` (Oracle Database@AWS). Two of its
-  structures have 104 members, and expanding `@derive(std.Json)` for them runs past the step
-  budget of Blood's JSON deriver (`@budget(max_steps: 2000000)` in `std/meta/json.blood`). No
-  attribute in generated code can raise it. Across all 459 services five structures have more
-  than a hundred members, in ODB, Security Hub and QuickSight, so an SDK needs either a larger
-  budget upstream or hand-written JSON code for wide structures.
-- Four operations are skipped, all event streams: CloudWatch Logs `GetLogObject` and
-  `StartLiveTail`, HealthLake `UpdateProfileWithAgent`, Kinesis `SubscribeToShard`.
-- 23 members in 13 services close a cycle of structures and are boxed.
-- 17 services have timestamps in the `date-time` format; they get `aws.DateTime`.
-- AWS member names often collide with Blood keywords: `type` 576 times, `region` 83, `scope`
-  77, `service` 51, `namespace` 48. They are written as raw identifiers (`r#type`).
-- Type-checking the 156 together takes two minutes on four cores. One package per service
-  keeps that cost away from a program that uses three of them.
+- **430 of the 459 services generate**: 17,962 operations, 59,201 structures and unions,
+  9,932 enums and 5,113 error codes, in 1.28 million lines of Blood (64 MB). Going through all
+  459 models, 187 MB of JSON, takes under three seconds.
+- **All 430 type-check**, together with the runtime. That is four and a half minutes of
+  compute on four cores, split over four jobs in CI. One package per service keeps that cost
+  away from a program that uses three of them.
+- **29 services are refused**, each with its reason: 15 speak awsQuery, one ec2Query and 8
+  only rpcv2Cbor; 2 are not signed with SigV4; and 3 have a JSON structure too wide for
+  Blood's JSON deriver, as below.
+- **36 operations are skipped** in 20 services: 31 have an event stream (21 in the output, 10
+  in the input), 4 carry a JSON document in a header, and S3's `WriteGetObjectResponse` goes
+  to S3 Object Lambda, a host of its own.
+- **201 services have idempotency tokens**: 1,029 members of REST inputs (901 in a body, 79 in
+  the query, 47 in a header, 2 in the path) and 441 awsJson operations.
+- 37 members in 23 services close a cycle of structures and are boxed.
+- 108 services have timestamps written as RFC 3339 text; they get `aws.DateTime`.
+- AWS member names often collide with Blood keywords: `type` 1,545 times, `region` 222,
+  `scope` 195, `namespace` 169, `service` 110, `from` 24. They are written as raw identifiers
+  (`r#type`).
+
+**Wide structures.** Expanding `@derive(std.Json)` for a structure of about a hundred members
+runs past the step budget of Blood's JSON deriver (`@budget(max_steps: 2000000)` in
+`std/meta/json.blood`), and no attribute in generated code can raise it. The generator refuses
+a service with a JSON structure wider than 90 members instead of writing a package that does
+not compile. That costs three services: QuickSight (`Capabilities`, 659 members), Security Hub
+(`AwsSecurityFindingFilters`, 107) and Oracle Database@AWS (`AutonomousDatabase`, 104). An SDK
+needs either a larger budget upstream or hand-written JSON code for wide structures.
 
 Known gaps in what is generated, beyond the protocols:
 
-- 451 members are idempotency tokens, which an SDK fills in when the caller leaves them
-  unset. Nothing fills them in here.
 - A union is a structure of optional members. Nothing checks that exactly one is set.
 - A required member missing from a response decodes as its zero value, not as an error.
 
@@ -298,21 +442,26 @@ Observed on 0.0.19; a pre-alpha language will move on most of these.
 Easy:
 
 - Services and layers fit an SDK well. Test doubles need no mocking library: the runtime's own
-  tests replace `aws.Transport` with a scripted layer, and `std.sys.Clock.Test` makes retry
-  backoff run on a virtual clock.
-- The deriver removed all per-operation code from the generated packages.
+  tests replace `aws.Transport` with a scripted layer, `std.sys.Clock.Test` makes retry
+  backoff run on a virtual clock, and `std.sys.Random.Fixed` makes the idempotency tokens of a
+  test the same on every run.
+- The derivers removed all per-operation and per-member code from the generated packages.
+  Adding restJson1 and restXml changed what the generator writes by a few attributes.
 - The C FFI was uneventful: slices, out-parameters and opaque handles map directly, and the
   manifest lists exactly which symbols a package may bind.
-- The generator, a 1,700-line Blood program, turns the largest model (SageMaker, 4.3 MB, 454
-  operations) into a package in 50 milliseconds.
+- The generator, a 2,300-line Blood program, turns the largest model it supports (SageMaker,
+  4.3 MB, 454 operations) into a package in 55 milliseconds.
 
 Hard:
 
 - **A deriver cannot read files, and a derived layer cannot hold state.** Hence the separate
   generator, and the `aws.Call` service underneath every derived client.
+- **A trait method cannot need a service.** Binding a REST input is a trait method, so it
+  cannot ask for a random token. Hence the second binding pass described above.
 - **The JSON deriver's step budget** rules out structures of about a hundred members, as above.
 - **`Box<T>` has neither `std.Json` nor `std.Default`**, so recursive structures needed a
   wrapper type in the runtime, `aws.Boxed<T>`.
+- **There is no XML in the standard library.** S3 needed a reader, a writer and a deriver.
 - **A blocking C call holds its worker thread.** The CRT is asynchronous underneath, but the
   shim has to block until the CRT answers.
 - **An FFI layer can only be provided from `main` or a test** of a package that was granted
@@ -322,34 +471,41 @@ Hard:
   would regenerate that file. `scripts/generate.sh` builds the generator in a workspace of
   its own for that reason.
 - **`blood test` only type-checks what its tests reach.** `blood check` is the gate, and the
-  scripts here run it.
+  scripts and CI run it.
 
 ## From proof of concept to SDK
 
-In rough order of value:
+Done since the first version of this document: restJson1, restXml with S3, idempotency tokens,
+CI, and the runs against AWS's own emulator. What remains, in rough order of value:
 
-1. **restJson1**, then restXml, awsQuery and ec2Query. Each is a new module beside
-   `aws/json_protocol.blood` and new traits for the generator to carry over (`@http`,
-   `@httpLabel`, `@httpQuery`, `@httpHeader`, `@httpPayload`). restJson1 alone takes coverage
-   from 35% to 86% of operations.
-2. **Endpoint rules.** The proof of concept builds `https://{prefix}.{region}.{suffix}`.
-   Every model carries an endpoint rule set covering FIPS, dual stack and service quirks, and
-   the CRT already has the engine that evaluates them (`aws-c-sdkutils`).
-3. **Typed errors.** Each operation lists its errors in the model. Blood's `fails { }` rows
+1. **awsQuery and ec2Query.** IAM, STS, SNS, RDS, CloudFormation and EC2 are among their 16
+   services. The request is a form, a new serializer; the response is XML, which the runtime
+   now reads. That takes coverage from 86% to 95% of operations.
+2. **Streaming.** S3 objects travel whole in memory today, and the 31 operations with event
+   streams are skipped (Bedrock Runtime `ConverseStream`, Amazon Transcribe's streaming,
+   Kinesis `SubscribeToShard`). The transport has to hand over bytes as they arrive. The CRT
+   has `aws-c-event-stream`, and `aws-c-s3` for parallel transfers.
+3. **Endpoint rules.** The proof of concept builds `https://{prefix}.{region}.{suffix}` and
+   puts an S3 bucket in front. Every model carries an endpoint rule set covering FIPS, dual
+   stack, global endpoints (CloudFront, Route 53) and S3's access points and directory
+   buckets, and the CRT already has the engine that evaluates them (`aws-c-sdkutils`).
+4. **Typed errors.** Each operation lists its errors in the model. Blood's `fails { }` rows
    could carry them per operation instead of one `aws.Error` matched by code.
-4. **Streaming.** S3 object bodies and event streams need the transport to hand over bytes as
-   they arrive instead of whole bodies. The CRT has `aws-c-event-stream` and `aws-c-s3`.
-5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits, and
-   idempotency tokens filled in from the `idempotencyToken` trait.
+5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
+   and 262 operations.
 6. **Non-blocking FFI.** A call currently holds a Blood worker thread until the CRT answers.
    The CRT's callbacks should complete a Blood task instead.
 7. **The rest of the CRT**: standard and adaptive retry strategies with retry quotas, SigV4a,
-   flexible checksums, and the SSO and login credential providers. The CRT has both
-   providers, but its default chain does not reach them yet: the profile provider in
+   presigned URLs, flexible checksums, and the SSO and login credential providers. The CRT
+   has both providers, but its default chain does not reach them yet: the profile provider in
    aws-c-auth 1.2.1 marks SSO and login profiles "not yet supported".
-8. **macOS and Windows.** Only the Linux link settings exist. The CRT supports all three.
-9. **Distribution.** The CRT is built from source by a script today. Blood's package story
-   for prebuilt native libraries is still forming.
+8. **rpcv2Cbor**, for the eight services that speak nothing else, and wide JSON structures
+   for the three refused above.
+9. **macOS and Windows.** Only the Linux link settings exist. The CRT supports all three.
+10. **Distribution.** The CRT is built from source by a script today. Blood's package story
+    for prebuilt native libraries is still forming.
+
+Smaller things known to be missing are listed under Limits in the README.
 
 The main risk is Blood itself: pre-alpha, with an FFI and capability model that may change.
 The split used here limits the exposure. The FFI surface is twelve C functions, the generated
@@ -360,7 +516,8 @@ them.
 
 - Blood: <https://github.com/anomalyco/blood> at tag `v0.0.19` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference)
-- zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`)
+- zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,
+  and `.github/workflows/ci.yml`, which the CI here is modelled on)
 - AWS service models: <https://github.com/aws/api-models-aws>
 - AWS CRT: <https://github.com/awslabs/aws-c-common>, <https://github.com/awslabs/aws-c-cal>,
   <https://github.com/awslabs/aws-c-io>, <https://github.com/awslabs/aws-c-compression>,
@@ -372,4 +529,10 @@ them.
   with <https://github.com/smithy-lang/smithy-swift> and
   <https://github.com/awslabs/aws-crt-swift>; <https://github.com/awslabs/aws-sdk-kotlin> with
   <https://github.com/smithy-lang/smithy-kotlin> and <https://github.com/awslabs/aws-crt-kotlin>
-- moto, the emulator used for end-to-end runs: <https://github.com/getmoto/moto>
+- AWS Emulator: <https://github.com/aws/aws-emulator> at `v1.0.1367` (its source, for what its
+  EventBridge Scheduler requires), and its user guide,
+  <https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html>
+- moto: <https://github.com/getmoto/moto>, and botocore, whose signers the proxy uses:
+  <https://github.com/boto/botocore>
+- The Amazon S3 API reference, for S3's signature examples and the requests and responses in
+  the tests: <https://docs.aws.amazon.com/AmazonS3/latest/API/>
