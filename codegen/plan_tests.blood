@@ -1,0 +1,510 @@
+namespace aws.codegen
+
+priv fn empty_plan() -> Plan {
+    Plan {
+        source: "",
+        package: "",
+        service: "",
+        title: "",
+        doc: "",
+        sdk_id: "",
+        endpoint_prefix: "",
+        signing_name: "",
+        protocol: "",
+        target_prefix: "",
+        version: "",
+        ops: [],
+        structs: [],
+        enums: [],
+        errors: [],
+    }
+}
+
+priv fn sample_plan() -> Plan {
+    (try plan(sample_model(), "sample.json")).ok() ?? empty_plan()
+}
+
+/// The plan for the Smithy JSON `text`, or the message it is refused with.
+priv fn plan_text(text: str) -> Result<Plan, str> {
+    try {
+        let model = load_model(text)?
+        .Ok(plan(model, "changed.json")?)
+    } catch {
+        Error { message } => .Err(message.clone()),
+    }
+}
+
+priv fn plan_error(text: str) -> str {
+    match plan_text(text) {
+        .Ok(_) => "no error",
+        .Err(message) => message,
+    }
+}
+
+priv fn struct_names(p: Plan) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in p.structs {
+        out.push(d.name.clone())
+    }
+    out
+}
+
+priv fn the_struct(p: Plan, name: str) -> StructDef {
+    for d in p.structs {
+        if d.name == name { return d.clone() }
+    }
+    StructDef { name: "missing ${name}", doc: "", is_union: false, fields: [] }
+}
+
+/// How the field for the member `wire` of the structure `name` is written: its name, a colon,
+/// and its type, with `?` in front of an optional one.
+priv fn field_of(p: Plan, name: str, wire: str) -> str {
+    for f in the_struct(p, name).fields {
+        if f.wire == wire {
+            let mark = if f.required { "" } else { "?" }
+            return "${mark}${f.name}: ${f.ty}"
+        }
+    }
+    "missing ${name}.${wire}"
+}
+
+priv fn the_op(p: Plan, wire: str) -> OpDef {
+    for op in p.ops {
+        if op.wire == wire { return op.clone() }
+    }
+    OpDef { name: "missing ${wire}", wire: "", doc: "", input: "", output: "", errors: [], skipped: "" }
+}
+
+priv fn prelude_type(id: str) -> str {
+    let .Some(kind) = prelude_kind(id) else { return "not a prelude shape" }
+    scalar_type(kind)
+}
+
+test "prelude shapes map to Blood types" {
+    assert prelude_type("smithy.api#String") == "str"
+    assert prelude_type("smithy.api#Boolean") == "bool"
+    assert prelude_type("smithy.api#PrimitiveBoolean") == "bool"
+    assert prelude_type("smithy.api#Byte") == "i8"
+    assert prelude_type("smithy.api#PrimitiveByte") == "i8"
+    assert prelude_type("smithy.api#Short") == "i16"
+    assert prelude_type("smithy.api#PrimitiveShort") == "i16"
+    assert prelude_type("smithy.api#Integer") == "i32"
+    assert prelude_type("smithy.api#PrimitiveInteger") == "i32"
+    assert prelude_type("smithy.api#Long") == "i64"
+    assert prelude_type("smithy.api#PrimitiveLong") == "i64"
+    assert prelude_type("smithy.api#Float") == "f32"
+    assert prelude_type("smithy.api#PrimitiveFloat") == "f32"
+    assert prelude_type("smithy.api#Double") == "f64"
+    assert prelude_type("smithy.api#PrimitiveDouble") == "f64"
+    assert prelude_type("smithy.api#BigInteger") == "i64"
+    assert prelude_type("smithy.api#BigDecimal") == "f64"
+    assert prelude_type("smithy.api#Timestamp") == "aws.Timestamp"
+    assert prelude_type("smithy.api#Blob") == "aws.Blob"
+    assert prelude_type("smithy.api#Document") == "std.json.Value"
+    assert prelude_type("smithy.api#Unit") == "not a prelude shape"
+    assert prelude_type("smithy.api#Nonsense") == "not a prelude shape"
+    assert prelude_type("com.example#String") == "not a prelude shape"
+}
+
+test "simple shapes map to Blood types" {
+    assert scalar_type(.String) == "str"
+    assert scalar_type(.Boolean) == "bool"
+    assert scalar_type(.Byte) == "i8"
+    assert scalar_type(.Short) == "i16"
+    assert scalar_type(.Integer) == "i32"
+    assert scalar_type(.IntEnum) == "i32"
+    assert scalar_type(.Long) == "i64"
+    assert scalar_type(.BigInteger) == "i64"
+    assert scalar_type(.Float) == "f32"
+    assert scalar_type(.Double) == "f64"
+    assert scalar_type(.BigDecimal) == "f64"
+    assert scalar_type(.Timestamp) == "aws.Timestamp"
+    assert scalar_type(.Blob) == "aws.Blob"
+    assert scalar_type(.Document) == "std.json.Value"
+    assert scalar_type(.Structure) == ""
+}
+
+test "members take the type of the shape they target" {
+    let p = sample_plan()
+    assert field_of(p, "Numbers", "AByte") == "?a_byte: i8"
+    assert field_of(p, "Numbers", "AShort") == "?a_short: i16"
+    assert field_of(p, "Numbers", "AnInteger") == "an_integer: i32"
+    assert field_of(p, "Numbers", "ALong") == "?a_long: i64"
+    assert field_of(p, "Numbers", "AFloat") == "?a_float: f32"
+    assert field_of(p, "Numbers", "ADouble") == "a_double: f64"
+    assert field_of(p, "Numbers", "ABigInteger") == "?a_big_integer: i64"
+    assert field_of(p, "Numbers", "ABigDecimal") == "?a_big_decimal: f64"
+    assert field_of(p, "Numbers", "ABoolean") == "a_boolean: bool"
+    assert field_of(p, "Numbers", "ATimestamp") == "?a_timestamp: aws.Timestamp"
+    // A named simple shape is its underlying type.
+    assert field_of(p, "Numbers", "ABlob") == "a_blob: aws.Blob"
+    assert field_of(p, "SendThingRequest", "QueueUrl") == "queue_url: str"
+    assert field_of(p, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
+    assert field_of(p, "SendThingRequest", "Extra") == "?extra: std.json.Value"
+    // Structures, unions and enums are their own types.
+    assert field_of(p, "PurgeRequest", "Numbers") == "numbers: Numbers"
+    assert field_of(p, "Wrapper", "Value") == "value: Value"
+    assert field_of(p, "SendThingRequest", "Type") == "?r#type: ThingType"
+    // An intEnum is a number, and a string with the old `enum` trait is a string.
+    assert field_of(p, "SampleQueueShape", "Level") == "?level: i32"
+    assert field_of(p, "SampleQueueShape", "Legacy") == "?legacy: str"
+}
+
+priv fn timestamp_type_text(format: str) -> str {
+    try { timestamp_type(format, "x")? } catch {
+        Error { message } => message.clone(),
+    }
+}
+
+test "a timestamp takes the format its member or its shape asks for" {
+    // Without a format, the awsJson protocols send epoch seconds.
+    let p = sample_plan()
+    assert field_of(p, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
+    assert timestamp_type_text("") == "aws.Timestamp"
+    assert timestamp_type_text("epoch-seconds") == "aws.Timestamp"
+    assert timestamp_type_text("date-time") == "aws.DateTime"
+
+    // A format on the shape holds for every member of that shape, and for no other.
+    let plain = "\"com.example#Date\": {\"type\": \"timestamp\"}"
+    let dated = "\"com.example#Date\": {\"type\": \"timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"date-time\"}}"
+    let .Ok(shaped) = plan_text(sample_with(plain, dated)) else {
+        assert false
+        return
+    }
+    assert field_of(shaped, "SendThingResult", "SentAt") == "sent_at: aws.DateTime"
+    assert field_of(shaped, "Numbers", "ATimestamp") == "?a_timestamp: aws.Timestamp"
+
+    // A format on the member.
+    let member = "\"ATimestamp\": {\"target\": \"smithy.api#Timestamp\"}"
+    let .Ok(membered) = plan_text(sample_with(member, "\"ATimestamp\": {\"target\": \"smithy.api#Timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"date-time\"}}")) else {
+        assert false
+        return
+    }
+    assert field_of(membered, "Numbers", "ATimestamp") == "?a_timestamp: aws.DateTime"
+
+    // A format on the member wins over the one on its shape.
+    let sent_at = "\"SentAt\": {\"target\": \"com.example#Date\", \"traits\": {\"smithy.api#required\": {}}}"
+    let both = std.text.replace(sample_with(plain, dated), sent_at, "\"SentAt\": {\"target\": \"com.example#Date\", \"traits\": {\"smithy.api#required\": {}, \"smithy.api#timestampFormat\": \"epoch-seconds\"}}")
+    let .Ok(overridden) = plan_text(both) else {
+        assert false
+        return
+    }
+    assert field_of(overridden, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
+
+    // A format the runtime cannot write is refused, not guessed at.
+    let unknown = sample_with(member, "\"ATimestamp\": {\"target\": \"smithy.api#Timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"http-date\"}}")
+    assert plan_error(unknown) == "`com.example#Numbers$$ATimestamp` asks for the timestamp format `http-date`, which is not supported"
+    let unknown_shape = sample_with(plain, "\"com.example#Date\": {\"type\": \"timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"http-date\"}}")
+    assert plan_error(unknown_shape) == "`com.example#Date` asks for the timestamp format `http-date`, which is not supported"
+}
+
+test "lists and maps become Vec and Map, sparse ones of options" {
+    let p = sample_plan()
+    assert field_of(p, "Value", "L") == "?l: Vec<Value>"
+    assert field_of(p, "SendThingRequest", "Tags") == "?tags: Vec<Option<str>>"
+    assert field_of(p, "SendThingRequest", "Attributes") == "?attributes: Map<str, Value>"
+    assert field_of(p, "GetThingResult", "Sparse") == "?sparse: Map<str, Option<i32>>"
+    // A map's keys are `str` whatever the key shape is, and a set is a list.
+    assert field_of(p, "GetThingResult", "ByType") == "?by_type: Map<str, Numbers>"
+    assert field_of(p, "GetThingResult", "Types") == "types: Vec<ThingType>"
+}
+
+test "a member is required unless the client may leave it out" {
+    let p = sample_plan()
+    let request = the_struct(p, "SendThingRequest")
+    assert request.fields[0].wire == "QueueUrl"
+    assert request.fields[0].required
+    assert !request.fields[1].required
+    // `smithy.api#required` with `smithy.api#clientOptional`.
+    assert request.fields[2].wire == "Type"
+    assert !request.fields[2].required
+    // A required document is marked: it cannot be asked for `default: true`.
+    assert request.fields[5].wire == "Payload"
+    assert request.fields[5].required
+    assert request.fields[5].document
+    assert request.fields[5].ty == "std.json.Value"
+    assert request.fields[6].document
+    assert !request.fields[0].document
+}
+
+test "a union is a structure of optional members, one of which may carry no data" {
+    let p = sample_plan()
+    let value = the_struct(p, "Value")
+    assert value.is_union
+    assert !the_struct(p, "Wrapper").is_union
+    for f in value.fields {
+        assert !f.required
+    }
+    assert field_of(p, "Value", "S") == "?s: str"
+    assert field_of(p, "Value", "B") == "?b: aws.Blob"
+    assert field_of(p, "Value", "Nothing") == "?nothing: Unit"
+    // `Unit` is generated because a member needs it.
+    assert the_struct(p, "Unit").fields.is_empty()
+    assert struct_names(p).contains("Unit")
+}
+
+test "members that close a cycle of structures are boxed" {
+    let p = sample_plan()
+    // Itself.
+    assert field_of(p, "Node", "Next") == "?next: aws.Boxed<Node>"
+    // Through another structure: the optional member of the cycle is the boxed one.
+    assert field_of(p, "Value", "Wrapped") == "?wrapped: aws.Boxed<Wrapper>"
+    assert field_of(p, "Wrapper", "Value") == "value: Value"
+    // A cycle of required members has no finite value: one of them becomes optional.
+    assert field_of(p, "Node", "Pair") == "?pair: aws.Boxed<Pair>"
+    assert field_of(p, "Pair", "Left") == "left: Node"
+    // A list or a map is a break already, and a member that is on no cycle is left alone.
+    assert field_of(p, "Value", "L") == "?l: Vec<Value>"
+    assert field_of(p, "Value", "M") == "?m: Map<str, Value>"
+    assert field_of(p, "SendThingResult", "Node") == "?node: Node"
+}
+
+test "an edge is on a cycle when its end leads back to its start" {
+    // 0 -> 1 -> 2 -> 0, 2 -> 3, 4 -> 4, 5 -> 0.
+    let edges: Vec<Edge> = [
+        Edge { from: 0, to: 1, member: 0, required: false },
+        Edge { from: 1, to: 2, member: 0, required: false },
+        Edge { from: 2, to: 0, member: 0, required: false },
+        Edge { from: 2, to: 3, member: 1, required: false },
+        Edge { from: 4, to: 4, member: 0, required: false },
+        Edge { from: 5, to: 0, member: 0, required: false },
+    ]
+    assert on_cycle(6, edges) == [true, true, true, false, true, false]
+    // Boxing one edge of the ring opens it.
+    edges[1].boxed = true
+    assert on_cycle(6, edges) == [false, false, false, false, true, false]
+    assert on_cycle(6, []) == []
+    // Two rings that share a structure: 0 -> 1 -> 0 and 1 -> 2 -> 1, with a bridge 3 -> 0.
+    let shared: Vec<Edge> = [
+        Edge { from: 0, to: 1, member: 0, required: false },
+        Edge { from: 1, to: 0, member: 0, required: false },
+        Edge { from: 1, to: 2, member: 1, required: false },
+        Edge { from: 2, to: 1, member: 0, required: false },
+        Edge { from: 3, to: 0, member: 0, required: false },
+    ]
+    assert on_cycle(4, shared) == [true, true, true, true, false]
+}
+
+test "member names are snake_case, raw when a keyword, and unique in their structure" {
+    let p = sample_plan()
+    assert field_of(p, "SendThingResult", "MD5OfBody") == "?md5_of_body: str"
+    assert field_of(p, "SendThingRequest", "Type") == "?r#type: ThingType"
+    assert field_of(p, "PurgeRequest", "foo_bar") == "?foo_bar: str"
+    assert field_of(p, "PurgeRequest", "FooBar") == "?foo_bar_2: str"
+    assert field_of(p, "PurgeRequest", "2Fast") == "?_2_fast: bool"
+    assert field_of(p, "PurgeRequest", "Option") == "?option: OptionShape"
+}
+
+test "type names stay clear of reserved names, of the service and of each other" {
+    let p = sample_plan()
+    assert p.service == "SampleQueue"
+    assert struct_names(p) == [
+        "Dup", "GetThingRequest", "GetThingResult", "Node", "Numbers", "OptionShape", "Pair", "PingOutput", "PurgeRequest",
+        "SampleQueueShape", "SendThingRequest", "SendThingResult", "Unit", "Value", "Wrapper",
+    ]
+    // `com.example#Dup` and `com.other#Dup`: the first by id keeps the name.
+    assert field_of(p, "GetThingResult", "Thing") == "?thing: Dup"
+    assert field_of(p, "GetThingResult", "Kind") == "?kind: DupShape"
+    assert field_of(p, "OptionShape", "Sample") == "?sample: SampleQueueShape"
+    let enums: Vec<str> = []
+    for e in p.enums {
+        enums.push(e.name.clone())
+    }
+    // `KeyKind` is only ever a map key; it is generated for its constants.
+    assert enums == ["DupShape", "KeyKind", "ThingType"]
+}
+
+test "a shape called Unit keeps its name unless the generated Unit needs it" {
+    // The sample has a union member without data, so `Unit` is taken.
+    let .Ok(p) = plan_text(sample_with("\"com.example#Json\": {\"type\": \"document\"}", "\"com.example#Unit\": {\"type\": \"structure\", \"members\": {}}, \"com.example#Json\": {\"type\": \"document\"}")) else {
+        assert false
+        return
+    }
+    assert !struct_names(p).contains("UnitShape")
+    let with_shape = sample_with("\"Extra\": {\"target\": \"com.example#Json\"}", "\"Extra\": {\"target\": \"com.example#Unit\"}")
+    let with_shape = std.text.replace(with_shape, "\"com.example#Json\": {\"type\": \"document\"}", "\"com.example#Unit\": {\"type\": \"structure\", \"members\": {\"Name\": {\"target\": \"smithy.api#String\"}}}")
+    let .Ok(q) = plan_text(with_shape) else {
+        assert false
+        return
+    }
+    assert field_of(q, "SendThingRequest", "Extra") == "?extra: UnitShape"
+    assert field_of(q, "Value", "Nothing") == "?nothing: Unit"
+    assert the_struct(q, "UnitShape").fields.len() == 1
+    assert the_struct(q, "Unit").fields.is_empty()
+    // Without such a member the shape is simply `Unit`.
+    let without = std.text.replace(with_shape, "\"Nothing\": {\"target\": \"smithy.api#Unit\"},", "")
+    let .Ok(r) = plan_text(without) else {
+        assert false
+        return
+    }
+    assert field_of(r, "SendThingRequest", "Extra") == "?extra: Unit"
+    assert the_struct(r, "Unit").fields.len() == 1
+    assert !struct_names(r).contains("UnitShape")
+}
+
+test "enum constants are UPPER_SNAKE, unique, and stand for their value" {
+    let p = sample_plan()
+    let kind = p.enums[2]
+    assert kind.name == "ThingType"
+    assert kind.doc == "<p>What kind of thing it is.</p>"
+    let seen: Vec<str> = []
+    for m in kind.members {
+        seen.push("${m.name}=${m.value}")
+    }
+    assert seen == ["STANDARD=standard", "FIFO_QUEUE=fifo", "T2_MICRO=t2.micro", "FIFO_QUEUE_2=FIFO $$x \"quoted\"", "BARE=Bare"]
+    assert kind.members[0].doc == "<p>The usual kind.</p>"
+}
+
+test "operations come from the service and its resources, once each, sorted by name" {
+    let p = sample_plan()
+    let seen: Vec<str> = []
+    for op in p.ops {
+        seen.push("${op.wire}=${op.name}")
+    }
+    // `api` is taken by the function `@derive(aws.Client)` writes.
+    assert seen == ["Api=api_2", "GetThing=get_thing", "ListThings=list_things", "Ping=ping", "Purge=purge", "SendThing=send_thing", "Tail=tail"]
+    assert generated_ops(p) == 6
+}
+
+test "an operation takes its input and returns its output, unless they are the unit shape" {
+    let p = sample_plan()
+    let send = the_op(p, "SendThing")
+    assert send.input == "SendThingRequest"
+    assert send.output == "SendThingResult"
+    assert send.doc == "<p>Sends a thing to <code>QueueUrl</code>.</p><p>Second paragraph.</p>"
+    assert the_op(p, "Ping").input == ""
+    // An empty structure is still a structure.
+    assert the_op(p, "Ping").output == "PingOutput"
+    assert the_op(p, "Purge").input == "PurgeRequest"
+    assert the_op(p, "Purge").output == ""
+    assert the_op(p, "ListThings").input == ""
+    assert the_op(p, "ListThings").output == ""
+}
+
+test "an operation with a stream is skipped, and what only it reaches is not generated" {
+    let p = sample_plan()
+    let tail = the_op(p, "Tail")
+    assert tail.skipped == "its output member `Events` is an event stream (`TailEvents`)"
+    assert tail.input == ""
+    assert tail.errors.is_empty()
+    assert the_op(p, "SendThing").skipped == ""
+    let names = struct_names(p)
+    assert !names.contains("TailRequest")
+    assert !names.contains("TailResponse")
+    assert !names.contains("TailEvents")
+    assert !names.contains("OnlyForTail")
+    for e in p.errors {
+        assert e.value != "TailBroken"
+    }
+}
+
+test "a streaming blob skips its operation too" {
+    let changed = sample_with("\"com.example#Bytes\": {\"type\": \"blob\"}", "\"com.example#Bytes\": {\"type\": \"blob\", \"traits\": {\"smithy.api#streaming\": {}}}")
+    let changed = std.text.replace(changed, "\"Numbers\": {\"target\": \"com.example#Numbers\", \"traits\": {\"smithy.api#required\": {}}},", "\"Body\": {\"target\": \"com.example#Bytes\"},")
+    let .Ok(p) = plan_text(changed) else {
+        assert false
+        return
+    }
+    assert the_op(p, "Purge").skipped == "its input member `Body` is a streaming blob (`Bytes`)"
+    assert generated_ops(p) == 5
+}
+
+test "an operation whose input or output is not a structure of the model is skipped" {
+    let .Ok(p) = plan_text(sample_with("\"input\": {\"target\": \"com.example#GetThingRequest\"},", "\"input\": {\"target\": \"com.example#Gone\"},")) else {
+        assert false
+        return
+    }
+    assert the_op(p, "GetThing").skipped == "its input `com.example#Gone` is not defined"
+    let .Ok(q) = plan_text(sample_with("\"output\": {\"target\": \"com.example#PingOutput\"},", "\"output\": {\"target\": \"com.example#QueueUrl\"},")) else {
+        assert false
+        return
+    }
+    assert the_op(q, "Ping").skipped == "its output `com.example#QueueUrl` is not a structure"
+    // No input and no output at all is the unit shape both ways.
+    let .Ok(r) = plan_text(sample_with("\"input\": {\"target\": \"com.example#PurgeRequest\"},\n            \"output\": {\"target\": \"smithy.api#Unit\"}", "\"traits\": {}")) else {
+        assert false
+        return
+    }
+    assert the_op(r, "Purge").skipped == ""
+    assert the_op(r, "Purge").input == ""
+    assert the_op(r, "Purge").output == ""
+}
+
+test "errors are those of the generated operations and of the service" {
+    let p = sample_plan()
+    assert the_op(p, "SendThing").errors == ["NoSuchThing", "Throttled"]
+    assert the_op(p, "GetThing").errors == ["NoSuchThing", "Throttled"]
+    // Only the service-wide one.
+    assert the_op(p, "Purge").errors == ["Throttled"]
+    let seen: Vec<str> = []
+    for e in p.errors {
+        seen.push("${e.name}=${e.value}")
+    }
+    assert seen == ["NO_SUCH_THING=NoSuchThing", "THROTTLED=Throttled"]
+    assert p.errors[0].doc == "<p>The thing does not exist.</p>"
+    // What only an error reaches is not a type.
+    assert !struct_names(p).contains("ErrorDetail")
+    assert !struct_names(p).contains("NoSuchThing")
+}
+
+test "the service's settings come from its traits" {
+    let p = sample_plan()
+    assert p.source == "sample.json"
+    assert p.package == "aws.samplequeue"
+    assert p.service == "SampleQueue"
+    assert p.title == "Sample Queue Service"
+    assert p.sdk_id == "Sample Queue"
+    assert p.endpoint_prefix == "sample"
+    assert p.signing_name == "samplequeue"
+    assert p.protocol == "awsJson1_1"
+    assert p.target_prefix == "Sample_20200101"
+    assert p.version == "2020-01-01"
+}
+
+test "the endpoint prefix falls back to the ARN namespace, then the signing name" {
+    let .Ok(p) = plan_text(sample_with(", \"endpointPrefix\": \"sample\"", "")) else {
+        assert false
+        return
+    }
+    assert p.endpoint_prefix == "samplequeue"
+    let .Ok(q) = plan_text(sample_with("\"arnNamespace\": \"samplequeue\", \"endpointPrefix\": \"sample\"", "\"cloudFormationName\": \"Sample\"")) else {
+        assert false
+        return
+    }
+    assert q.endpoint_prefix == "samplequeue"
+}
+
+test "awsJson1_0 is chosen when a service speaks several protocols" {
+    let .Ok(p) = plan_text(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#restJson1\": {}, \"aws.protocols#awsJson1_1\": {}, \"aws.protocols#awsJson1_0\": {},")) else {
+        assert false
+        return
+    }
+    assert p.protocol == "awsJson1_0"
+    let .Ok(q) = plan_text(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#awsQuery\": {}, \"aws.protocols#awsJson1_1\": {},")) else {
+        assert false
+        return
+    }
+    assert q.protocol == "awsJson1_1"
+}
+
+test "a service that does not speak awsJson is refused" {
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#restJson1\": {},")) == "service `Sample_20200101` speaks restJson1; only awsJson1_0 and awsJson1_1 are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#restXml\": {}, \"aws.protocols#ec2Query\": {},")) == "service `Sample_20200101` speaks restXml, ec2Query; only awsJson1_0 and awsJson1_1 are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "")) == "service `Sample_20200101` speaks no protocol; only awsJson1_0 and awsJson1_1 are supported"
+}
+
+test "a model that cannot name or sign its service is refused" {
+    assert plan_error("{\"smithy\": \"2.0\", \"shapes\": {}}") == "it defines no service"
+    assert plan_error(sample_with("\"com.example#Json\": {\"type\": \"document\"}", "\"com.example#Second\": {\"type\": \"service\", \"version\": \"1\"}")) == "it defines 2 services; a model must define one"
+    assert plan_error(sample_with("\"sdkId\": \"Sample Queue\", ", "")) == "service `Sample_20200101` has no `aws.api#service` sdkId to name the package after"
+    assert plan_error(sample_with("\"aws.auth#sigv4\": {\"name\": \"samplequeue\"},", "")) == "service `Sample_20200101` has no `aws.auth#sigv4` name: it is not signed with SigV4"
+}
+
+test "a reference to a shape the model does not define is refused" {
+    assert plan_error(sample_with("\"Extra\": {\"target\": \"com.example#Json\"}", "\"Extra\": {\"target\": \"com.example#Gone\"}")) == "`com.example#SendThingRequest` refers to `com.example#Gone`, which the model does not define"
+    assert plan_error(sample_with("{\"target\": \"com.example#Ping\"},", "{\"target\": \"com.example#Pong\"},")) == "`com.example#Sample_20200101` refers to `com.example#Pong`, which the model does not define"
+    assert plan_error(sample_with("\"resources\": [{\"target\": \"com.example#Part\"}]", "\"resources\": [{\"target\": \"com.example#Whole\"}]")) == "`com.example#Thing` refers to `com.example#Whole`, which the model does not define"
+    assert plan_error(sample_with("{\"target\": \"com.example#Ping\"},", "{\"target\": \"com.example#Numbers\"},")) == "service `Sample_20200101` lists `com.example#Numbers` as an operation, which it is not"
+    // What no operation reaches may dangle: `Unused.Missing` does in the sample itself.
+    assert plan_error(SAMPLE_MODEL) == "no error"
+}

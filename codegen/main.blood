@@ -1,0 +1,102 @@
+/// `aws.codegen` turns the Smithy model of an AWS service into the Blood package of that
+/// service for the `aws` runtime:
+///
+///     blood run aws.codegen.main -- <model.json> <out-dir>
+///
+/// It reads one Smithy 2.0 JSON AST document and writes `package.blood`, `service.blood`,
+/// `types.blood`, `enums.blood` and `errors.blood` into `<out-dir>`. Only services that speak
+/// awsJson1_0 or awsJson1_1 can be generated. The same model always gives the same bytes.
+///
+/// `load_model` (model.blood) reads the JSON, `plan` (plan.blood) decides what the package
+/// says, `render` (render.blood) writes it down; names.blood and doc.blood hold the naming and
+/// documentation rules.
+namespace aws.codegen
+
+priv const USAGE: str = "usage: blood run aws.codegen.main -- <model.json> <out-dir>"
+
+/// What generating one model gives.
+priv struct Generated {
+    priv files: Vec<OutFile>
+    priv summary: str
+}
+
+/// Generates the package for the Smithy JSON AST document `text`, read from the file `source`.
+priv fn generate(text: str, source: str) -> Generated fails { Error } {
+    let model = load_model(text)?
+    let decided = plan(model, source)?
+    Generated { files: render(decided), summary: summary(decided) }
+}
+
+/// The last segment of `path`.
+priv fn base_name(path: str) -> str {
+    std.path.file_name(path) ?? path.clone()
+}
+
+priv fn read_model(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail refuse("cannot read it: ${kind.message()}"),
+        std.Malformed { .. } => fail refuse("it is not UTF-8 text"),
+    }
+}
+
+/// Whether the file at `path` starts with the line this generator writes first.
+priv fn is_generated(path: str) -> bool needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    text.starts_with(GENERATED_MARK)
+}
+
+/// Writes `files` into `dir`, and removes the files an earlier run generated there that this
+/// run did not write again. A file this generator did not write is left alone.
+priv fn write_package(dir: str, files: Vec<OutFile>) needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let fresh: Set<str> = []
+        for f in files {
+            let _ = fresh.insert(f.name.clone())
+            // `write_atomic` makes the file `0644`; `Fs.write` and `write_text` would make it `0600`.
+            std.sys.Fs.write_atomic(std.path.join(dir, f.name), f.text)?
+        }
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.kind != .File || !entry.name.ends_with(".blood") || fresh.contains(entry.name) { continue }
+            let path = std.path.join(dir, entry.name)
+            if is_generated(path) { std.sys.Fs.remove(path)? }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail refuse("cannot write the package into `${dir}`: ${kind.message()} (${path})"),
+    }
+}
+
+/// Generates the package of the model at `model_path` into `out_dir` and returns the summary.
+priv fn run(model_path: str, out_dir: str) -> str needs { std.sys.Fs } fails { Error } {
+    let source = base_name(model_path)
+    let done = try {
+        let text = read_model(model_path)?
+        generate(text, source)?
+    } catch {
+        Error { message } => fail refuse("${model_path}: ${message}"),
+    }
+    write_package(out_dir, done.files)?
+    done.summary.clone()
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let outcome = try run(args[0], args[1])
+    match outcome {
+        .Ok(line) => {
+            let printed = try std.sys.Stdio.write_out("${line}\n")
+            if printed.is_ok() { 0 } else { 1 }
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("aws.codegen: ${e.message}")
+            1
+        }
+    }
+}

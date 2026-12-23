@@ -1,0 +1,242 @@
+/// Names: how a Smithy name becomes a Blood one. Everything here is pure.
+namespace aws.codegen
+
+/// Every Blood keyword. None of them can be written bare as a field or function name; the raw
+/// form `r#type` can.
+priv const KEYWORDS: [str; 65] = [
+    "_", "namespace", "priv", "fn", "struct", "enum", "const", "test", "requires", "ensures",
+    "view", "mut", "move", "let", "if", "else", "match", "loop", "for", "recur",
+    "continue", "while", "return", "break", "region", "self", "true", "false", "assert", "fail",
+    "try", "provide", "scope", "fork", "all", "race", "quote", "race_ok", "with_timeout", "dyn",
+    "buf", "simd", "is", "as", "in", "where", "from", "needs", "fails", "catch",
+    "extern", "service", "layer", "bundle", "default", "trait", "impl", "type", "linear", "defer",
+    "copy", "errdefer", "shareable", "pub", "prop",
+]
+
+/// Names a generated type must not take: the prelude (which generated code and the derives it
+/// uses spell bare), the scalar types, and the sub-namespace `error` of the package.
+priv const RESERVED_TYPES: [str; 47] = [
+    "Option", "Vec", "Map", "Set", "Box", "Result", "Ordering", "Shared", "Mutex", "Atomic",
+    "NotFound", "Malformed", "Eq", "Ord", "Hash", "Show", "Default", "Copy", "Clone", "Discard",
+    "Storable", "Portable", "Shareable", "Gen", "Arena", "Json", "Self", "str", "bool", "char",
+    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f16", "f32",
+    "f64", "usize", "isize", "error", "std", "aws", "Boxed",
+]
+
+priv fn is_keyword(word: str) -> bool {
+    for k in KEYWORDS {
+        if k == word { return true }
+    }
+    false
+}
+
+/// Whether a structure or enum called `name` would shadow something generated code relies on.
+priv fn is_reserved_type(name: str) -> bool {
+    if is_keyword(name) { return true }
+    for r in RESERVED_TYPES {
+        if r == name { return true }
+    }
+    false
+}
+
+priv fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+priv fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn byte_at(s: str, i: u64) -> u8 {
+    if i < s.len() { s.byte(i) } else { 0 }
+}
+
+/// The words of a Smithy name, as written: `MD5OfMessageBody` is `MD5`, `Of`, `Message`, `Body`.
+///
+/// A word starts at an upper-case letter that follows a lower-case letter or a digit
+/// (`queue|Url`, `MD5|Of`), and at the last letter of an upper-case run that a lower-case
+/// letter follows (`SSE|Specification`). Two shapes keep an acronym whole: its plural
+/// (`ARNs`, `ACLs`) and a version suffix (`IPv6`, `NFSv3`). Anything that is not an ASCII
+/// letter or digit separates words and is dropped.
+priv fn words(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = name.len()
+    // The word being read is `name[start..i]`; `start == n` means none is open.
+    let start = n
+    for i in 0..n {
+        let c = name.byte(i)
+        if !(is_upper(c) || is_lower(c) || is_digit(c)) {
+            if start < i { out.push(name[start..i].clone()) }
+            start = n
+            continue
+        }
+        if start == n {
+            start = i
+            continue
+        }
+        if !is_upper(c) { continue }
+        let prev = name.byte(i - 1)
+        let next = byte_at(name, i + 1)
+        let after = byte_at(name, i + 2)
+        let boundary = if is_lower(prev) || is_digit(prev) {
+            true
+        } else if is_lower(next) {
+            let plural = next == 's' && !is_lower(after)
+            let version = next == 'v' && is_digit(after)
+            !plural && !version
+        } else {
+            false
+        }
+        if boundary {
+            out.push(name[start..i].clone())
+            start = i
+        }
+    }
+    if start < n { out.push(name[start..n].clone()) }
+    out
+}
+
+priv fn lower_word(word: str) -> str {
+    std.text.ascii_lower_str(word)
+}
+
+/// `Dynamo`, `Db`: the first letter upper-case, the rest lower-case. A word is ASCII, so its
+/// first byte is its first character.
+priv fn capital_word(word: str) -> str {
+    if word.is_empty() { return "" }
+    let head: str = word[0..1].clone()
+    let tail: str = word[1..].clone()
+    let out = std.text.ascii_upper_str(head)
+    out.push(std.text.ascii_lower_str(tail))
+    out
+}
+
+/// A name cannot be empty or start with a digit.
+priv fn nameable(move s: str) -> str {
+    if s.is_empty() { return "_" }
+    if is_digit(s.byte(0)) { return "_${s}" }
+    s
+}
+
+/// `QueueUrl` is `queue_url`, `MD5OfMessageBody` is `md5_of_message_body`.
+priv fn snake_case(name: str) -> str {
+    let out = ""
+    for w in words(name) {
+        if !out.is_empty() { out.push("_") }
+        out.push(lower_word(w))
+    }
+    nameable(move out)
+}
+
+/// `VisibilityTimeout` is `VISIBILITY_TIMEOUT`, `PAY_PER_REQUEST` stays as it is.
+priv fn upper_snake(name: str) -> str {
+    let out = ""
+    for w in words(name) {
+        if !out.is_empty() { out.push("_") }
+        out.push(std.text.ascii_upper_str(w))
+    }
+    nameable(move out)
+}
+
+/// A snake_case name as it is written in source: a keyword takes the raw form `r#type`.
+priv fn escape_keyword(name: str) -> str {
+    if is_keyword(name) { "r#${name}" } else { name.clone() }
+}
+
+/// The field or function name for a Smithy member or operation name.
+priv fn field_name(name: str) -> str {
+    escape_keyword(snake_case(name))
+}
+
+/// The service's name: the sdkId in UpperCamel, acronyms folded. `DynamoDB` is `DynamoDb`,
+/// `Secrets Manager` is `SecretsManager`.
+priv fn service_name(sdk_id: str) -> str {
+    let out = ""
+    for w in words(sdk_id) {
+        out.push(capital_word(w))
+    }
+    if out.is_empty() || is_digit(out.byte(0)) { return "Aws${out}" }
+    out
+}
+
+/// The last segment of the package name: the sdkId in lower case without spaces or dashes.
+/// `Secrets Manager` is `secretsmanager`.
+priv fn package_segment(sdk_id: str) -> str {
+    let out = ""
+    for w in words(sdk_id) {
+        out.push(lower_word(w))
+    }
+    if out.is_empty() || is_digit(out.byte(0)) { return "aws${out}" }
+    out
+}
+
+/// `aws.sqs` for `SQS`.
+priv fn package_name(sdk_id: str) -> str {
+    "aws.${package_segment(sdk_id)}"
+}
+
+/// The part of a shape id after `#`: `com.amazonaws.sqs#SendMessage` is `SendMessage`.
+priv fn shape_name(id: str) -> str {
+    let hash = (try id.find("#")).ok()
+    match hash {
+        .Some(at) => id[at + 1..].clone(),
+        .None => id.clone(),
+    }
+}
+
+/// The first name not in `taken`: `name`, then `name_2`, `name_3`, ...
+/// A raw name keeps its `r#` only while it is still the keyword.
+priv fn unique_snake(name: str, taken: Set<str>) -> str {
+    if !taken.contains(name) { return name.clone() }
+    let base = if name.starts_with("r#") { name[2..].clone() } else { name.clone() }
+    loop (n: u64 = 2) {
+        let candidate = "${base}_${n}"
+        if !taken.contains(candidate) { break candidate }
+        continue(n + 1)
+    }
+}
+
+/// The type name for a shape called `name`: itself, unless that would shadow a name generated
+/// code relies on or repeat one already given out; then `Shape` is appended (`OptionShape`,
+/// and `OptionShape2` should that be taken too).
+priv fn unique_type(name: str, taken: Set<str>) -> str {
+    if !is_reserved_type(name) && !taken.contains(name) { return name.clone() }
+    let first = "${name}Shape"
+    if !is_reserved_type(first) && !taken.contains(first) { return first }
+    loop (n: u64 = 2) {
+        let candidate = "${name}Shape${n}"
+        if !taken.contains(candidate) { break candidate }
+        continue(n + 1)
+    }
+}
+
+/// `text` as a Blood string literal, quotes included.
+priv fn string_literal(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == '$' {
+            out.push_str("$$$$")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c < ' ' || c == 127 {
+            out.push_str("\\x")
+            out.push_byte(HEX_DIGITS[(c >> 4).to_u64()])
+            out.push_byte(HEX_DIGITS[(c & 15).to_u64()])
+        } else {
+            // A byte of a multi-byte character is copied as it is: the text stays UTF-8.
+            out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv const HEX_DIGITS: [u8; 16] = b"0123456789abcdef"

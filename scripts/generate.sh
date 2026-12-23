@@ -1,0 +1,114 @@
+#!/bin/sh
+# Generates AWS service packages from their Smithy models.
+#
+#     scripts/generate.sh MODELS_DIR
+#         Regenerates the service packages checked into this workspace, then type-checks it.
+#         To add an awsJson service, add a `generate` line at the end of this file;
+#         `workspace.blood` picks up every package under aws/ by itself.
+#
+#     scripts/generate.sh --all MODELS_DIR OUT_DIR
+#         Generates every service the generator supports into a scratch workspace at OUT_DIR,
+#         next to a copy of the runtime, and type-checks the lot. This is how far the
+#         generator and the runtime carry today; the check takes a few minutes.
+#
+# MODELS_DIR is the `models` directory of a checkout of https://github.com/aws/api-models-aws,
+# laid out as <service>/service/<version>/<service>-<version>.json.
+set -eu
+
+usage() {
+    echo "usage: scripts/generate.sh MODELS_DIR" >&2
+    echo "       scripts/generate.sh --all MODELS_DIR OUT_DIR" >&2
+    exit 2
+}
+
+all=no
+if [ "${1:-}" = "--all" ]; then
+    all=yes
+    shift
+    [ "$#" -eq 2 ] || usage
+    out=$2
+else
+    [ "$#" -eq 1 ] || usage
+fi
+models=$1
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+PATH="$HOME/.blood/bin:$PATH"
+export PATH
+
+if [ ! -d "$models" ]; then
+    echo "generate.sh: no models directory at $models" >&2
+    exit 2
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/aws-codegen.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# The generator is built from a copy of its sources in a workspace of its own, so that it
+# builds whatever state the generated packages are in: Blood refuses a whole workspace over
+# one file that does not parse, and the generator's own tests depend on the generated
+# packages.
+mkdir -p "$work/ws/codegen"
+printf 'Workspace { members: ["codegen"] }\n' > "$work/ws/workspace.blood"
+for file in "$root"/codegen/*.blood; do
+    case $file in
+        *_tests.blood) ;;
+        *) cp "$file" "$work/ws/codegen/" ;;
+    esac
+done
+(cd "$work/ws" && blood build aws.codegen.main --release -o "$work/aws-codegen" > /dev/null)
+
+# The newest version of the model of SERVICE, a directory of MODELS_DIR; empty if it has none.
+newest_model() {
+    found=
+    for candidate in "$models/$1"/service/*/"$1"-*.json; do
+        if [ -f "$candidate" ]; then found=$candidate; fi
+    done
+    printf '%s' "$found"
+}
+
+# generate SERVICE OUT: OUT is the directory of the service's package in this workspace.
+generate() {
+    model=$(newest_model "$1")
+    if [ -z "$model" ]; then
+        echo "generate.sh: no model for $1 under $models/$1/service" >&2
+        exit 1
+    fi
+    "$work/aws-codegen" "$model" "$root/$2"
+}
+
+if [ "$all" = yes ]; then
+    mkdir -p "$out/aws"
+    printf 'Workspace { members: ["aws", "aws/*"] }\n' > "$out/workspace.blood"
+    for file in "$root"/aws/*.blood; do
+        case $file in
+            *_tests.blood) ;;
+            *) cp "$file" "$out/aws/" ;;
+        esac
+    done
+    generated=0
+    : > "$work/refused"
+    for dir in "$models"/*/; do
+        service=$(basename "$dir")
+        model=$(newest_model "$service")
+        [ -n "$model" ] || continue
+        package=$(printf '%s' "$service" | tr -d '-')
+        if "$work/aws-codegen" "$model" "$out/aws/$package" > "$work/line" 2> "$work/reason"; then
+            generated=$((generated + 1))
+            cat "$work/line"
+        else
+            cat "$work/reason" >> "$work/refused"
+        fi
+    done
+    echo "== generated $generated services into $out; not generated, by reason:"
+    sed -e 's/^aws\.codegen: .*\.json: //' -e 's/service `[^`]*` //' "$work/refused" | sort | uniq -c | sort -rn
+    echo "== type-checking $out"
+    (cd "$out" && blood check)
+    exit
+fi
+
+generate sqs aws/sqs
+generate dynamodb aws/dynamodb
+
+# The generated packages must type-check together with the runtime.
+(cd "$root" && blood check)

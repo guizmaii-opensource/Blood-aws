@@ -1,0 +1,180 @@
+namespace aws.codegen
+
+priv fn load_error(text: str) -> str {
+    try {
+        let _ = load_model(text)?
+        "no error"
+    } catch {
+        Error { message } => message.clone(),
+    }
+}
+
+test "a model keeps its shapes in source order and finds them by id" {
+    let model = sample_model()
+    assert model.shapes[0].id == "com.example#Sample_20200101"
+    assert model.shapes[0].name == "Sample_20200101"
+    assert model.shapes[1].id == "com.example#Thing"
+    assert find_shape(model, "com.example#Thing") == .Some(1)
+    assert find_shape(model, "com.other#Dup") is .Some(_)
+    assert find_shape(model, "com.example#DoesNotExist") == .None
+    assert find_shape(model, "smithy.api#String") == .None
+    assert model.services == [0]
+}
+
+test "every Smithy type has its kind" {
+    assert kind_of("structure") == .Structure
+    assert kind_of("union") == .Union
+    assert kind_of("enum") == .Enum
+    assert kind_of("intEnum") == .IntEnum
+    assert kind_of("list") == .List
+    assert kind_of("set") == .List
+    assert kind_of("map") == .Map
+    assert kind_of("string") == .String
+    assert kind_of("boolean") == .Boolean
+    assert kind_of("byte") == .Byte
+    assert kind_of("short") == .Short
+    assert kind_of("integer") == .Integer
+    assert kind_of("long") == .Long
+    assert kind_of("float") == .Float
+    assert kind_of("double") == .Double
+    assert kind_of("bigInteger") == .BigInteger
+    assert kind_of("bigDecimal") == .BigDecimal
+    assert kind_of("timestamp") == .Timestamp
+    assert kind_of("blob") == .Blob
+    assert kind_of("document") == .Document
+    assert kind_of("service") == .Service
+    assert kind_of("resource") == .Resource
+    assert kind_of("operation") == .Operation
+    assert kind_of("member") == .Other
+    assert kind_of("") == .Other
+}
+
+test "the service's traits are read" {
+    let traits = sample_model().service
+    assert traits.version == "2020-01-01"
+    assert traits.title == "Sample Queue Service"
+    assert traits.sdk_id == "Sample Queue"
+    assert traits.endpoint_prefix == "sample"
+    assert traits.arn_namespace == "samplequeue"
+    assert traits.signing_name == "samplequeue"
+    assert traits.protocols == ["awsJson1_1"]
+}
+
+test "a service lists its operations, resources and errors" {
+    let model = sample_model()
+    let service = sample_shape(model, "com.example#Sample_20200101")
+    assert service.kind == .Service
+    assert service.operations == ["com.example#SendThing", "com.example#Ping", "com.example#Purge", "com.example#Tail"]
+    assert service.resources == ["com.example#Thing"]
+    assert service.errors == ["com.example#Throttled"]
+    assert service.doc.starts_with("<fullname>Sample</fullname>")
+}
+
+test "a resource lists every operation it binds" {
+    let model = sample_model()
+    let thing = sample_shape(model, "com.example#Thing")
+    assert thing.kind == .Resource
+    assert thing.operations == ["com.example#GetThing"]
+    assert thing.resources == ["com.example#Part"]
+    // `operations`, then `collectionOperations`, then the lifecycle operations.
+    let part = sample_shape(model, "com.example#Part")
+    assert part.operations == ["com.example#GetThing", "com.example#Api", "com.example#ListThings"]
+    assert part.resources.is_empty()
+}
+
+test "an operation names its input, output and errors" {
+    let model = sample_model()
+    let send = sample_shape(model, "com.example#SendThing")
+    assert send.kind == .Operation
+    assert send.input == "com.example#SendThingRequest"
+    assert send.output == "com.example#SendThingResult"
+    assert send.errors == ["com.example#NoSuchThing", "com.example#Throttled"]
+    assert send.doc == "<p>Sends a thing to <code>QueueUrl</code>.</p><p>Second paragraph.</p>"
+    let ping = sample_shape(model, "com.example#Ping")
+    assert ping.input == "smithy.api#Unit"
+    assert ping.errors.is_empty()
+    // Naming no input or output at all means the same.
+    let bare = (try load_model("{\"smithy\": \"2.0\", \"shapes\": {\"a#Op\": {\"type\": \"operation\"}}}")).ok() ?? sample_model()
+    assert bare.shapes.len() == 1
+    assert bare.shapes[0].input == "smithy.api#Unit"
+    assert bare.shapes[0].output == "smithy.api#Unit"
+}
+
+test "a structure's members keep their order and their traits" {
+    let model = sample_model()
+    let request = sample_shape(model, "com.example#SendThingRequest")
+    assert request.kind == .Structure
+    let names: Vec<str> = []
+    for m in request.members {
+        names.push(m.name.clone())
+    }
+    assert names == ["QueueUrl", "DelaySeconds", "Type", "Attributes", "Tags", "Payload", "Extra"]
+    let url = request.members[0]
+    assert url.target == "com.example#QueueUrl"
+    assert url.required
+    assert url.doc == "<p>The URL of the queue.</p>\n<p>Queue URLs are case-sensitive.</p>"
+    let delay = request.members[1]
+    assert delay.target == "smithy.api#Integer"
+    assert !delay.required
+    assert delay.doc == ""
+    // Required, but the client may leave it out.
+    assert !request.members[2].required
+    assert request.members[5].required
+}
+
+test "an enum member carries its value" {
+    let model = sample_model()
+    let kind = sample_shape(model, "com.example#ThingType")
+    assert kind.kind == .Enum
+    assert kind.members.len() == 5
+    assert kind.members[0].name == "STANDARD"
+    assert kind.members[0].enum_value == "standard"
+    assert kind.members[0].doc == "<p>The usual kind.</p>"
+    assert kind.members[3].enum_value == "FIFO $$x \"quoted\""
+    assert kind.members[4].name == "Bare"
+    assert kind.members[4].enum_value == ""
+    // An intEnum's values are numbers: not read.
+    let level = sample_shape(model, "com.example#Level")
+    assert level.kind == .IntEnum
+    assert level.members.is_empty()
+}
+
+test "lists and maps name what they hold" {
+    let model = sample_model()
+    let tags = sample_shape(model, "com.example#SparseTags")
+    assert tags.kind == .List
+    assert tags.element == "smithy.api#String"
+    assert tags.sparse
+    let values = sample_shape(model, "com.example#ValueList")
+    assert values.element == "com.example#Value"
+    assert !values.sparse
+    let by_type = sample_shape(model, "com.example#ByType")
+    assert by_type.kind == .Map
+    assert by_type.key == "com.example#KeyKind"
+    assert by_type.element == "com.example#Numbers"
+    assert sample_shape(model, "com.example#TypeSet").kind == .List
+    assert sample_shape(model, "com.example#TailEvents").streaming
+    assert !sample_shape(model, "com.example#Value").streaming
+}
+
+test "a timestamp's format is read from its member and from its shape" {
+    let model = try load_model("{\"smithy\": \"2.0\", \"shapes\": {\"a#When\": {\"type\": \"timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"date-time\"}}, \"a#Plain\": {\"type\": \"timestamp\"}, \"a#S\": {\"type\": \"structure\", \"members\": {\"At\": {\"target\": \"a#Plain\", \"traits\": {\"smithy.api#timestampFormat\": \"http-date\"}}, \"Then\": {\"target\": \"a#When\"}}}}}")
+    let .Ok(m) = model else {
+        assert false
+        return
+    }
+    assert sample_shape(m, "a#When").timestamp_format == "date-time"
+    assert sample_shape(m, "a#Plain").timestamp_format == ""
+    let s = sample_shape(m, "a#S")
+    assert s.members[0].timestamp_format == "http-date"
+    assert s.members[1].timestamp_format == ""
+}
+
+test "what is not a Smithy 2.0 JSON model is refused" {
+    assert load_error("not json").starts_with("it is not JSON")
+    assert load_error("{\"smithy\": \"2.0\"}") == "it has no `shapes`: not a Smithy JSON AST model"
+    assert load_error("{\"smithy\": \"2.0\", \"shapes\": []}") == "its `shapes` is not an object: not a Smithy JSON AST model"
+    assert load_error("{\"smithy\": \"1.0\", \"shapes\": {}}") == "it is a Smithy `1.0` model: only the Smithy 2.0 JSON AST is supported"
+    assert load_error("{\"shapes\": {}}") == "it is a Smithy `` model: only the Smithy 2.0 JSON AST is supported"
+    assert load_error("{\"smithy\": \"2.0\", \"shapes\": {}}") == "no error"
+}

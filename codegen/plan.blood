@@ -1,0 +1,620 @@
+/// The plan: everything the generated package will say, decided from the model. `plan` does
+/// the deciding (which operations, which types, which names); `render.blood` only writes.
+namespace aws.codegen
+
+priv struct Field {
+    /// The field as written: `queue_url`, `r#type`.
+    priv name: str
+    /// The Smithy member name, the JSON key.
+    priv wire: str
+    /// The member's type as written, without the `Option` of an optional member.
+    priv ty: str
+    priv required: bool
+    /// A document: `std.json.Value` has no `std.Default`, so `default: true` cannot be asked.
+    priv document: bool
+    /// HTML.
+    priv doc: str
+}
+
+priv struct StructDef {
+    priv name: str
+    /// HTML.
+    priv doc: str
+    priv is_union: bool
+    priv fields: Vec<Field>
+}
+
+/// A string constant: an enum value or an error code.
+priv struct ConstDef {
+    priv name: str
+    priv value: str
+    /// HTML.
+    priv doc: str
+}
+
+priv struct EnumDef {
+    priv name: str
+    /// HTML.
+    priv doc: str
+    priv members: Vec<ConstDef>
+}
+
+priv struct OpDef {
+    /// The function as written: `send_message`.
+    priv name: str
+    /// The operation's name in the model: `SendMessage`.
+    priv wire: str
+    /// HTML.
+    priv doc: str
+    /// The input structure's type; empty for `smithy.api#Unit`.
+    priv input: str
+    /// The output structure's type; empty for `smithy.api#Unit`.
+    priv output: str
+    /// The names of the error shapes, the service-wide ones last.
+    priv errors: Vec<str>
+    /// Why the operation is not generated; empty when it is.
+    priv skipped: str
+}
+
+priv struct Plan {
+    /// The model's file name, for the header line.
+    priv source: str
+    /// `aws.sqs`.
+    priv package: str
+    /// `Sqs`.
+    priv service: str
+    priv title: str
+    /// The service's documentation, HTML.
+    priv doc: str
+    priv sdk_id: str
+    priv endpoint_prefix: str
+    priv signing_name: str
+    /// `awsJson1_0` or `awsJson1_1`.
+    priv protocol: str
+    priv target_prefix: str
+    priv version: str
+    /// Sorted by operation name, the skipped ones included.
+    priv ops: Vec<OpDef>
+    /// Structures and unions, sorted by type name.
+    priv structs: Vec<StructDef>
+    /// Sorted by type name.
+    priv enums: Vec<EnumDef>
+    /// Sorted by error shape name.
+    priv errors: Vec<ConstDef>
+}
+
+/// How many operations of `p` are generated, not skipped.
+priv fn generated_ops(p: Plan) -> u64 {
+    let n: u64 = 0
+    for op in p.ops {
+        if op.skipped.is_empty() { n += 1 }
+    }
+    n
+}
+
+/// The kind of a prelude shape: `smithy.api#PrimitiveLong` is a long.
+priv fn prelude_kind(id: str) -> Option<Kind> {
+    if !id.starts_with("smithy.api#") { return .None }
+    let name: str = id[11..].clone()
+    if name == "String" { return .Some(.String) }
+    if name == "Boolean" || name == "PrimitiveBoolean" { return .Some(.Boolean) }
+    if name == "Integer" || name == "PrimitiveInteger" { return .Some(.Integer) }
+    if name == "Long" || name == "PrimitiveLong" { return .Some(.Long) }
+    if name == "Timestamp" { return .Some(.Timestamp) }
+    if name == "Double" || name == "PrimitiveDouble" { return .Some(.Double) }
+    if name == "Float" || name == "PrimitiveFloat" { return .Some(.Float) }
+    if name == "Blob" { return .Some(.Blob) }
+    if name == "Document" { return .Some(.Document) }
+    if name == "Short" || name == "PrimitiveShort" { return .Some(.Short) }
+    if name == "Byte" || name == "PrimitiveByte" { return .Some(.Byte) }
+    if name == "BigInteger" { return .Some(.BigInteger) }
+    if name == "BigDecimal" { return .Some(.BigDecimal) }
+    .None
+}
+
+/// The Blood type of a simple shape; empty for a kind that is not simple.
+priv fn scalar_type(kind: Kind) -> str {
+    match kind {
+        .String => "str",
+        .Boolean => "bool",
+        .Byte => "i8",
+        .Short => "i16",
+        .Integer => "i32",
+        .IntEnum => "i32",
+        .Long => "i64",
+        .BigInteger => "i64",
+        .Float => "f32",
+        .Double => "f64",
+        .BigDecimal => "f64",
+        .Timestamp => "aws.Timestamp",
+        .Blob => "aws.Blob",
+        .Document => "std.json.Value",
+        _ => "",
+    }
+}
+
+/// The Blood type of a timestamp that `by` gives the format `format`
+/// (`smithy.api#timestampFormat`). Without one, the awsJson protocols send epoch seconds.
+priv fn timestamp_type(format: str, by: str) -> str fails { Error } {
+    if format.is_empty() || format == "epoch-seconds" { return "aws.Timestamp" }
+    if format == "date-time" { return "aws.DateTime" }
+    fail refuse("`${by}` asks for the timestamp format `${format}`, which is not supported")
+}
+
+/// The type a union member without data has: `smithy.api#Unit` as a member target.
+priv const UNIT_TYPE: str = "Unit"
+
+/// The kind of the shape `id` names, prelude shapes included.
+priv fn kind_at(model: Model, id: str) -> Option<Kind> {
+    if prelude_kind(id) is .Some(kind) { return .Some(kind) }
+    let .Some(at) = find_shape(model, id) else { return .None }
+    .Some(model.shapes[at].kind)
+}
+
+priv fn missing(id: str, by: str) -> Error {
+    refuse("`${by}` refers to `${id}`, which the model does not define")
+}
+
+/// The Blood type for the shape `id`, which `by` refers to. `names` holds the type name of
+/// each generated structure, union and enum, by its place in `model.shapes`.
+priv fn type_ref(model: Model, names: Vec<str>, id: str, by: str, depth: u64) -> str fails { Error } {
+    if depth > 64 { fail refuse("`${by}` nests lists and maps without end") }
+    if id == UNIT { return UNIT_TYPE }
+    if prelude_kind(id) is .Some(kind) { return scalar_type(kind) }
+    let .Some(at) = find_shape(model, id) else { fail missing(id, by) }
+    let shape = model.shapes[at]
+    match shape.kind {
+        .Structure | .Union | .Enum => names[at].clone(),
+        .List => {
+            let item = type_ref(model, names, shape.element, shape.id, depth + 1)?
+            if shape.sparse { "Vec<Option<${item}>>" } else { "Vec<${item}>" }
+        }
+        .Map => {
+            let value = type_ref(model, names, shape.element, shape.id, depth + 1)?
+            if shape.sparse { "Map<str, Option<${value}>>" } else { "Map<str, ${value}>" }
+        }
+        .Service | .Resource | .Operation | .Other => fail refuse("`${by}` has a member of shape `${id}`, which is not a data shape"),
+        .Timestamp => timestamp_type(shape.timestamp_format, shape.id)?,
+        _ => scalar_type(shape.kind),
+    }
+}
+
+priv fn falses(n: u64) -> Vec<bool> {
+    let out: Vec<bool> = Vec.with_capacity<bool>(n)
+    for _ in 0..n {
+        out.push(false)
+    }
+    out
+}
+
+/// Puts the place of the shape `id` on `stack`; a prelude shape has none.
+priv fn push_shape(model: Model, id: str, by: str, mut stack: Vec<u64>) fails { Error } {
+    if id.starts_with("smithy.api#") { return }
+    let .Some(at) = find_shape(model, id) else { fail missing(id, by) }
+    stack.push(at)
+}
+
+/// Which shapes `roots` reach through members, list elements, map keys and map values.
+priv fn reach(model: Model, roots: Vec<u64>) -> Vec<bool> fails { Error } {
+    let seen = falses(model.shapes.len())
+    let stack = roots.clone()
+    while (try stack.pop()).ok() is .Some(at) {
+        if seen[at] { continue }
+        seen[at] = true
+        let shape = model.shapes[at]
+        if shape.kind == .Structure || shape.kind == .Union {
+            for m in shape.members {
+                push_shape(model, m.target, shape.id, mut stack)?
+            }
+        } else if shape.kind == .List {
+            push_shape(model, shape.element, shape.id, mut stack)?
+        } else if shape.kind == .Map {
+            push_shape(model, shape.key, shape.id, mut stack)?
+            push_shape(model, shape.element, shape.id, mut stack)?
+        }
+    }
+    seen
+}
+
+/// The ids of every operation of the service: its own and, recursively, its resources'.
+priv fn operation_ids(model: Model, service: u64) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    let seen_ops: Set<str> = []
+    let seen_owners: Set<u64> = []
+    let stack: Vec<u64> = [service]
+    while (try stack.pop()).ok() is .Some(at) {
+        if !seen_owners.insert(at) { continue }
+        let owner = model.shapes[at]
+        for id in owner.operations {
+            if seen_ops.insert(id.clone()) { out.push(id.clone()) }
+        }
+        for id in owner.resources {
+            let .Some(resource) = find_shape(model, id) else { fail missing(id, owner.id) }
+            stack.push(resource)
+        }
+    }
+    out
+}
+
+priv fn cmp_shapes(a: Shape, b: Shape) -> Ordering {
+    let by_name = std.text.cmp(a.name, b.name)
+    if by_name != .Equal { return by_name }
+    std.text.cmp(a.id, b.id)
+}
+
+/// The places `ats` sorted by shape name, then id.
+priv fn sorted_by_name(model: Model, move ats: Vec<u64>) -> Vec<u64> {
+    ats.sort_by { a, b => cmp_shapes(model.shapes[a], model.shapes[b]) }
+    ats
+}
+
+/// Why an operation whose input or output is `id` cannot be generated; empty when it can.
+priv fn stream_reason(model: Model, id: str, role: str) -> str {
+    if id == UNIT { return "" }
+    let .Some(at) = find_shape(model, id) else { return "" }
+    let shape = model.shapes[at]
+    if shape.streaming { return "its ${role} `${shape.name}` is a stream" }
+    for m in shape.members {
+        let .Some(target) = find_shape(model, m.target) else { continue }
+        let member = model.shapes[target]
+        if !member.streaming { continue }
+        if member.kind == .Union {
+            return "its ${role} member `${m.name}` is an event stream (`${member.name}`)"
+        }
+        return "its ${role} member `${m.name}` is a streaming blob (`${member.name}`)"
+    }
+    ""
+}
+
+/// Why an operation whose input or output (`role`) is the shape `id` cannot be generated;
+/// empty when it can.
+priv fn role_reason(model: Model, id: str, role: str) -> str {
+    if id != UNIT {
+        let .Some(kind) = kind_at(model, id) else { return "its ${role} `${id}` is not defined" }
+        if kind != .Structure { return "its ${role} `${id}` is not a structure" }
+    }
+    stream_reason(model, id, role)
+}
+
+/// Why the operation cannot be generated; empty when it can.
+priv fn skip_reason(model: Model, op: Shape) -> str {
+    let reason = role_reason(model, op.input, "input")
+    if !reason.is_empty() { return reason }
+    role_reason(model, op.output, "output")
+}
+
+/// A member of a structure that holds another structure or union directly, not through a
+/// list or a map.
+@derive(Copy)
+priv struct Edge {
+    /// The places of both structures in `model.shapes`.
+    priv from: u64
+    priv to: u64
+    /// Which member of `from`.
+    priv member: u64
+    priv required: bool
+    priv boxed: bool = false
+}
+
+/// Which of `edges` lie on a cycle of unboxed edges. `n` is `model.shapes.len()`.
+priv fn on_cycle(n: u64, edges: Vec<Edge>) -> Vec<bool> {
+    // A structure with no edge in, or none out, is on no cycle; removing it can strand
+    // others. What survives is the cycles and the paths between them.
+    let alive: Vec<bool> = Vec.with_capacity<bool>(n)
+    let ins: Vec<u64> = Vec.with_capacity<u64>(n)
+    let outs: Vec<u64> = Vec.with_capacity<u64>(n)
+    for _ in 0..n {
+        alive.push(true)
+        ins.push(0)
+        outs.push(0)
+    }
+    loop {
+        for i in 0..n {
+            ins[i] = 0
+            outs[i] = 0
+        }
+        for e in edges {
+            if e.boxed || !alive[e.from] || !alive[e.to] { continue }
+            outs[e.from] += 1
+            ins[e.to] += 1
+        }
+        let removed = false
+        for i in 0..n {
+            if alive[i] && (ins[i] == 0 || outs[i] == 0) {
+                alive[i] = false
+                removed = true
+            }
+        }
+        if !removed { break }
+    }
+    let live: Vec<u64> = []
+    for k in 0..edges.len() {
+        let e = edges[k]
+        if !e.boxed && alive[e.from] && alive[e.to] { live.push(k) }
+    }
+    // An edge that survived is on a cycle when its end leads back to its start.
+    let out = falses(edges.len())
+    for k in live {
+        let e = edges[k]
+        let seen = falses(n)
+        let stack: Vec<u64> = [e.to]
+        while (try stack.pop()).ok() is .Some(at) {
+            if seen[at] { continue }
+            seen[at] = true
+            if at == e.from { break }
+            for j in live {
+                let next = edges[j]
+                if next.from == at && !seen[next.to] { stack.push(next.to) }
+            }
+        }
+        out[k] = seen[e.from]
+    }
+    out
+}
+
+/// Names one member of one shape: the shape's place in `model.shapes` and the member's place
+/// in the shape.
+priv fn member_key(shape: u64, member: u64) -> u64 {
+    (shape << 20) | member
+}
+
+/// How the cycles of structures that hold each other directly are broken, as `member_key`s.
+priv struct Breaks {
+    /// The members typed `aws.Boxed<T>`.
+    priv boxed: Set<u64>
+    /// The required members generated as optional ones.
+    priv optional: Set<u64>
+}
+
+/// Decides which members are boxed so that every generated structure has a finite size:
+/// every optional member on a cycle of structures that hold each other directly. A cycle of
+/// required members alone has no finite value at all, so one of its members is boxed and
+/// generated as optional.
+priv fn break_cycles(model: Model, generated: Vec<bool>) -> Breaks {
+    let edges: Vec<Edge> = []
+    for at in 0..model.shapes.len() {
+        let shape = model.shapes[at]
+        if !generated[at] || !(shape.kind == .Structure || shape.kind == .Union) { continue }
+        for mi in 0..shape.members.len() {
+            let m = shape.members[mi]
+            let .Some(to) = find_shape(model, m.target) else { continue }
+            let kind = model.shapes[to].kind
+            if kind == .Structure || kind == .Union {
+                edges.push(Edge { from: at, to, member: mi, required: m.required && shape.kind == .Structure })
+            }
+        }
+    }
+    let out = Breaks { boxed: [], optional: [] }
+    let n = model.shapes.len()
+    let cyclic = on_cycle(n, edges)
+    for k in 0..edges.len() {
+        if cyclic[k] && !edges[k].required {
+            edges[k].boxed = true
+            let _ = out.boxed.insert(member_key(edges[k].from, edges[k].member))
+        }
+    }
+    loop {
+        let rest = on_cycle(n, edges)
+        let .Some(k) = rest.find_index { hit => hit } else { break }
+        edges[k].boxed = true
+        let key = member_key(edges[k].from, edges[k].member)
+        let _ = out.boxed.insert(key)
+        let _ = out.optional.insert(key)
+    }
+    out
+}
+
+priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64) -> StructDef fails { Error } {
+    let shape = model.shapes[at]
+    let fields: Vec<Field> = []
+    let taken: Set<str> = []
+    for mi in 0..shape.members.len() {
+        let m = shape.members[mi]
+        let name = unique_snake(field_name(m.name), taken)
+        let _ = taken.insert(name.clone())
+        let key = member_key(at, mi)
+        let ty = type_ref(model, names, m.target, shape.id, 0)?
+        // A format on the member wins over the one on its shape.
+        if !m.timestamp_format.is_empty() && kind_at(model, m.target) is .Some(.Timestamp) {
+            ty = timestamp_type(m.timestamp_format, "${shape.id}$$${m.name}")?
+        }
+        if breaks.boxed.contains(key) { ty = "aws.Boxed<${ty}>" }
+        fields.push(Field {
+            name,
+            wire: m.name.clone(),
+            ty,
+            required: m.required && shape.kind == .Structure && !breaks.optional.contains(key),
+            document: kind_at(model, m.target) is .Some(.Document),
+            doc: m.doc.clone(),
+        })
+    }
+    StructDef { name: names[at].clone(), doc: shape.doc.clone(), is_union: shape.kind == .Union, fields }
+}
+
+priv fn enum_def(model: Model, names: Vec<str>, at: u64) -> EnumDef {
+    let shape = model.shapes[at]
+    let members: Vec<ConstDef> = []
+    let taken: Set<str> = []
+    for m in shape.members {
+        let name = unique_snake(upper_snake(m.name), taken)
+        let _ = taken.insert(name.clone())
+        // A member without `smithy.api#enumValue` stands for its own name.
+        let value = if m.enum_value.is_empty() { m.name.clone() } else { m.enum_value.clone() }
+        members.push(ConstDef { name, value, doc: m.doc.clone() })
+    }
+    EnumDef { name: names[at].clone(), doc: shape.doc.clone(), members }
+}
+
+/// Adds the errors `ids` of the operation `by` to its `names`, and those not seen before to
+/// the places `ats`.
+priv fn note_errors(model: Model, ids: Vec<str>, by: str, mut names: Vec<str>, mut seen: Set<str>, mut ats: Vec<u64>) fails { Error } {
+    for id in ids {
+        let .Some(at) = find_shape(model, id) else { fail missing(id, by) }
+        let name = model.shapes[at].name.clone()
+        if !names.contains(name) { names.push(name) }
+        if seen.insert(id.clone()) { ats.push(at) }
+    }
+}
+
+priv fn join_names(names: Vec<str>) -> str {
+    std.text.join(names, ", ")
+}
+
+/// Decides what to generate for `model`, which was read from the file called `source`.
+priv fn plan(model: Model, source: str) -> Plan fails { Error } {
+    if model.services.is_empty() { fail refuse("it defines no service") }
+    if model.services.len() > 1 { fail refuse("it defines ${model.services.len()} services; a model must define one") }
+    let service_at = model.services[0]
+    let service_shape = model.shapes[service_at]
+    let traits = model.service
+
+    let protocol = if traits.protocols.contains("awsJson1_0") {
+        "awsJson1_0"
+    } else if traits.protocols.contains("awsJson1_1") {
+        "awsJson1_1"
+    } else {
+        let declared = if traits.protocols.is_empty() { "no protocol" } else { join_names(traits.protocols) }
+        fail refuse("service `${service_shape.name}` speaks ${declared}; only awsJson1_0 and awsJson1_1 are supported")
+    }
+    if traits.sdk_id.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.api#service` sdkId to name the package after") }
+    if traits.signing_name.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.auth#sigv4` name: it is not signed with SigV4") }
+    let endpoint_prefix = if !traits.endpoint_prefix.is_empty() {
+        traits.endpoint_prefix.clone()
+    } else if !traits.arn_namespace.is_empty() {
+        traits.arn_namespace.clone()
+    } else {
+        traits.signing_name.clone()
+    }
+    let service = service_name(traits.sdk_id)
+
+    // Operations, by name.
+    let op_ats: Vec<u64> = []
+    for id in operation_ids(model, service_at)? {
+        let .Some(at) = find_shape(model, id) else { fail missing(id, service_shape.id) }
+        if model.shapes[at].kind != .Operation { fail refuse("service `${service_shape.name}` lists `${id}` as an operation, which it is not") }
+        op_ats.push(at)
+    }
+    op_ats = sorted_by_name(model, move op_ats)
+
+    // The shapes the generated operations' inputs and outputs reach.
+    let reasons: Vec<str> = []
+    let roots: Vec<u64> = []
+    for at in op_ats {
+        let op = model.shapes[at]
+        let reason = skip_reason(model, op)
+        if reason.is_empty() {
+            push_shape(model, op.input, op.id, mut roots)?
+            push_shape(model, op.output, op.id, mut roots)?
+        }
+        reasons.push(reason)
+    }
+    let reached = reach(model, roots)?
+
+    // Type names, given out in name order so that the same model always gets the same ones.
+    let typed: Vec<u64> = []
+    let needs_unit = false
+    for at in 0..model.shapes.len() {
+        if !reached[at] { continue }
+        let shape = model.shapes[at]
+        if shape.kind == .Structure || shape.kind == .Union || shape.kind == .Enum { typed.push(at) }
+        if shape.kind == .Structure || shape.kind == .Union {
+            for m in shape.members {
+                if m.target == UNIT { needs_unit = true }
+            }
+        }
+    }
+    typed = sorted_by_name(model, move typed)
+    let names: Vec<str> = Vec.with_capacity<str>(model.shapes.len())
+    for _ in 0..model.shapes.len() {
+        names.push("")
+    }
+    let taken: Set<str> = []
+    let _ = taken.insert(service.clone())
+    // The structure generated for members without data takes its name before any shape does.
+    if needs_unit {
+        let _ = taken.insert(UNIT_TYPE.clone())
+    }
+    for at in typed {
+        let name = unique_type(model.shapes[at].name, taken)
+        let _ = taken.insert(name.clone())
+        names[at] = name
+    }
+
+    let breaks = break_cycles(model, reached)
+    let structs: Vec<StructDef> = []
+    let enums: Vec<EnumDef> = []
+    for at in typed {
+        if model.shapes[at].kind == .Enum {
+            enums.push(enum_def(model, names, at))
+        } else {
+            structs.push(struct_def(model, names, breaks, at)?)
+        }
+    }
+    if needs_unit {
+        structs.push(StructDef {
+            name: UNIT_TYPE,
+            doc: "The value of a union member that carries no data. On the wire it is an empty object.",
+            is_union: false,
+            fields: [],
+        })
+    }
+    structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
+
+    // Operations and the errors of the generated ones.
+    let ops: Vec<OpDef> = []
+    let fn_names: Set<str> = []
+    // `@derive(aws.Client)` writes `fn {T}.api`.
+    let _ = fn_names.insert("api")
+    let error_ids: Set<str> = []
+    let error_ats: Vec<u64> = []
+    for k in 0..op_ats.len() {
+        let op = model.shapes[op_ats[k]]
+        let name = unique_snake(field_name(op.name), fn_names)
+        let _ = fn_names.insert(name.clone())
+        let error_names: Vec<str> = []
+        if reasons[k].is_empty() {
+            note_errors(model, op.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
+            note_errors(model, service_shape.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
+        }
+        let input = if reasons[k].is_empty() && op.input != UNIT { type_ref(model, names, op.input, op.id, 0)? } else { "" }
+        let output = if reasons[k].is_empty() && op.output != UNIT { type_ref(model, names, op.output, op.id, 0)? } else { "" }
+        ops.push(OpDef {
+            name,
+            wire: op.name.clone(),
+            doc: op.doc.clone(),
+            input,
+            output,
+            errors: error_names,
+            skipped: reasons[k].clone(),
+        })
+    }
+
+    error_ats = sorted_by_name(model, move error_ats)
+    let errors: Vec<ConstDef> = []
+    let error_consts: Set<str> = []
+    for at in error_ats {
+        let shape = model.shapes[at]
+        let name = unique_snake(upper_snake(shape.name), error_consts)
+        let _ = error_consts.insert(name.clone())
+        errors.push(ConstDef { name, value: shape.name.clone(), doc: shape.doc.clone() })
+    }
+
+    Plan {
+        source: source.clone(),
+        package: package_name(traits.sdk_id),
+        service,
+        title: if traits.title.is_empty() { traits.sdk_id.clone() } else { traits.title.clone() },
+        doc: service_shape.doc.clone(),
+        sdk_id: traits.sdk_id.clone(),
+        endpoint_prefix,
+        signing_name: traits.signing_name.clone(),
+        protocol,
+        target_prefix: service_shape.name.clone(),
+        version: traits.version.clone(),
+        ops,
+        structs,
+        enums,
+        errors,
+    }
+}

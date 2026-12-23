@@ -1,0 +1,153 @@
+namespace aws.codegen
+
+test "a name splits into its words" {
+    assert words("QueueUrl") == ["Queue", "Url"]
+    assert words("queueUrl") == ["queue", "Url"]
+    assert words("MD5OfMessageBody") == ["MD5", "Of", "Message", "Body"]
+    assert words("SSESpecification") == ["SSE", "Specification"]
+    assert words("KMSMasterKeyId") == ["KMS", "Master", "Key", "Id"]
+    assert words("PAY_PER_REQUEST") == ["PAY", "PER", "REQUEST"]
+    assert words("Secrets Manager") == ["Secrets", "Manager"]
+    assert words("codestar-connections") == ["codestar", "connections"]
+    assert words("") == []
+    assert words("__") == []
+}
+
+test "an acronym keeps its plural and its version suffix" {
+    assert words("TargetARNs") == ["Target", "ARNs"]
+    assert words("ACLsEnabled") == ["ACLs", "Enabled"]
+    assert words("IPv6Address") == ["IPv6", "Address"]
+    assert words("NFSv3") == ["NFSv3"]
+    // `s` followed by more lower-case letters starts an ordinary word.
+    assert words("DBSnapshot") == ["DB", "Snapshot"]
+    assert words("KMSsse") == ["KM", "Ssse"]
+}
+
+test "member names become snake_case" {
+    assert snake_case("QueueUrl") == "queue_url"
+    assert snake_case("MD5OfMessageBody") == "md5_of_message_body"
+    assert snake_case("SSESpecification") == "sse_specification"
+    assert snake_case("KMSMasterKeyId") == "kms_master_key_id"
+    assert snake_case("IPv6Address") == "ipv6_address"
+    assert snake_case("queueUrl") == "queue_url"
+    assert snake_case("S3Bucket") == "s3_bucket"
+    assert snake_case("EC2InstanceId") == "ec2_instance_id"
+    assert snake_case("Base64Encoded") == "base64_encoded"
+    assert snake_case("AWSAccountIds") == "aws_account_ids"
+    assert snake_case("TargetARNs") == "target_arns"
+    assert snake_case("BOOL") == "bool"
+    assert snake_case("L") == "l"
+    assert snake_case("eTag") == "e_tag"
+    assert snake_case("already_snake") == "already_snake"
+    assert snake_case("SendMessageBatch") == "send_message_batch"
+}
+
+test "a name never starts with a digit and is never empty" {
+    assert snake_case("_1stChoice") == "_1st_choice"
+    assert snake_case("") == "_"
+    assert upper_snake("_2xlarge") == "_2XLARGE"
+    assert upper_snake("") == "_"
+}
+
+test "a keyword is written raw" {
+    assert field_name("Type") == "r#type"
+    assert field_name("Region") == "r#region"
+    assert field_name("Default") == "r#default"
+    assert field_name("type") == "r#type"
+    assert field_name("Scope") == "r#scope"
+    assert field_name("From") == "r#from"
+    assert field_name("Namespace") == "r#namespace"
+    assert field_name("Service") == "r#service"
+    assert field_name("Match") == "r#match"
+    assert field_name("All") == "r#all"
+    assert field_name("Self") == "r#self"
+    // Not keywords: a field may be called after a type.
+    assert field_name("BOOL") == "bool"
+    assert field_name("Str") == "str"
+    assert field_name("TypeName") == "type_name"
+    assert field_name("Types") == "types"
+    assert is_keyword("with_timeout")
+    assert !is_keyword("timeout")
+}
+
+test "enum members become UPPER_SNAKE" {
+    assert upper_snake("All") == "ALL"
+    assert upper_snake("VisibilityTimeout") == "VISIBILITY_TIMEOUT"
+    assert upper_snake("PAY_PER_REQUEST") == "PAY_PER_REQUEST"
+    assert upper_snake("S") == "S"
+    assert upper_snake("KmsMasterKeyId") == "KMS_MASTER_KEY_ID"
+    assert upper_snake("AACompromise") == "AA_COMPROMISE"
+    assert upper_snake("EC_prime256v1") == "EC_PRIME256V1"
+    assert upper_snake("t2_micro") == "T2_MICRO"
+    assert upper_snake("TwentyFour_Hours") == "TWENTY_FOUR_HOURS"
+    assert upper_snake("client_credentials") == "CLIENT_CREDENTIALS"
+    assert upper_snake("QueueDoesNotExist") == "QUEUE_DOES_NOT_EXIST"
+    assert upper_snake("ResourceNotFoundException") == "RESOURCE_NOT_FOUND_EXCEPTION"
+}
+
+test "the service is the sdkId in UpperCamel with acronyms folded" {
+    assert service_name("SQS") == "Sqs"
+    assert service_name("DynamoDB") == "DynamoDb"
+    assert service_name("Secrets Manager") == "SecretsManager"
+    assert service_name("CloudWatch Logs") == "CloudWatchLogs"
+    assert service_name("KMS") == "Kms"
+    assert service_name("Route 53 Domains") == "Route53Domains"
+    assert service_name("EC2 Instance Connect") == "Ec2InstanceConnect"
+    assert service_name("ECR PUBLIC") == "EcrPublic"
+    assert service_name("b2bi") == "B2bi"
+    assert service_name("CodeStar connections") == "CodeStarConnections"
+    assert service_name("WAFV2") == "Wafv2"
+    assert service_name("53 Things") == "Aws53Things"
+}
+
+test "the package is the sdkId in lower case without spaces or dashes" {
+    assert package_name("SQS") == "aws.sqs"
+    assert package_name("DynamoDB") == "aws.dynamodb"
+    assert package_name("Secrets Manager") == "aws.secretsmanager"
+    assert package_name("CloudWatch Logs") == "aws.cloudwatchlogs"
+    assert package_name("codestar-connections") == "aws.codestarconnections"
+    assert package_name("Route 53 Domains") == "aws.route53domains"
+}
+
+test "a shape id names its shape after the hash" {
+    assert shape_name("com.amazonaws.sqs#SendMessageRequest") == "SendMessageRequest"
+    assert shape_name("smithy.api#String") == "String"
+    assert shape_name("Bare") == "Bare"
+}
+
+test "colliding names are told apart" {
+    let taken: Set<str> = []
+    assert unique_snake("queue_url", taken) == "queue_url"
+    let _ = taken.insert("queue_url")
+    assert unique_snake("queue_url", taken) == "queue_url_2"
+    let _ = taken.insert("queue_url_2")
+    assert unique_snake("queue_url", taken) == "queue_url_3"
+    let _ = taken.insert("r#type")
+    assert unique_snake("r#type", taken) == "type_2"
+}
+
+test "a type name stays clear of the names generated code relies on" {
+    let taken: Set<str> = []
+    let _ = taken.insert("Sqs")
+    assert unique_type("SendMessageRequest", taken) == "SendMessageRequest"
+    assert unique_type("Option", taken) == "OptionShape"
+    assert unique_type("Result", taken) == "ResultShape"
+    assert unique_type("Vec", taken) == "VecShape"
+    assert unique_type("Default", taken) == "DefaultShape"
+    assert unique_type("Sqs", taken) == "SqsShape"
+    assert unique_type("str", taken) == "strShape"
+    assert unique_type("type", taken) == "typeShape"
+    let _ = taken.insert("OptionShape")
+    assert unique_type("Option", taken) == "OptionShape2"
+    assert is_reserved_type("Map")
+    assert !is_reserved_type("Message")
+}
+
+test "a string literal escapes what Blood would read" {
+    assert string_literal("All") == "\"All\""
+    assert string_literal("a\"b") == "\"a\\\"b\""
+    assert string_literal("a\\b") == "\"a\\\\b\""
+    assert string_literal("cost $$name") == "\"cost $$$$name\""
+    assert string_literal("line\nbreak\ttab") == "\"line\\nbreak\\ttab\""
+    assert string_literal("caf\u{e9}") == "\"caf\u{e9}\""
+}

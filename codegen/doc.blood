@@ -1,0 +1,282 @@
+/// Documentation: a Smithy model documents its shapes in HTML, a Blood doc comment is plain
+/// text. Everything here is pure.
+namespace aws.codegen
+
+/// Where a doc comment line ends, about.
+priv const DOC_WIDTH: u64 = 100
+
+/// Tags that end a paragraph.
+priv const BLOCK_TAGS: [str; 29] = [
+    "p", "ul", "ol", "li", "dl", "dt", "dd", "note", "important", "div",
+    "br", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table", "tr",
+    "td", "th", "thead", "tbody", "blockquote", "hr", "examples", "example", "section",
+]
+
+/// Tags that only mark up the text around them.
+priv const INLINE_TAGS: [str; 20] = [
+    "a", "i", "b", "code", "strong", "em", "u", "span", "sup", "sub",
+    "tt", "var", "kbd", "samp", "small", "big", "s", "strike", "font", "img",
+]
+
+/// Tags whose text is not documentation: `<fullname>` repeats the service's title.
+priv const DROPPED_TAGS: [str; 3] = ["fullname", "script", "style"]
+
+@derive(Copy, Eq)
+priv enum TagKind {
+    Block
+    Inline
+    Dropped
+    /// Not HTML: `<region>` and `<account-id>` in an ARN pattern are text.
+    Text
+}
+
+priv fn tag_kind(name: str) -> TagKind {
+    for t in BLOCK_TAGS {
+        if t == name { return .Block }
+    }
+    for t in INLINE_TAGS {
+        if t == name { return .Inline }
+    }
+    for t in DROPPED_TAGS {
+        if t == name { return .Dropped }
+    }
+    .Text
+}
+
+/// One HTML tag found in the text.
+priv struct Tag {
+    priv kind: TagKind
+    priv name: str
+    priv closing: bool
+    /// The offset after its `>`.
+    priv end: u64
+}
+
+/// The tag that starts at `html[at]`, which is `<`. Text that only looks like a tag (`a < b`,
+/// `<region>`) is `.None`.
+priv fn tag_at(html: str, at: u64) -> Option<Tag> {
+    let n = html.len()
+    let i = at + 1
+    let closing = byte_at(html, i) == '/'
+    if closing { i += 1 }
+    let start = i
+    while i < n && (is_upper(html.byte(i)) || is_lower(html.byte(i)) || is_digit(html.byte(i))) {
+        i += 1
+    }
+    if i == start || is_digit(html.byte(start)) { return .None }
+    let after = byte_at(html, i)
+    if !(after == '>' || after == '/' || is_space(after)) { return .None }
+    let name = std.text.ascii_lower_str(html[start..i].clone())
+    let kind = tag_kind(name)
+    if kind == .Text { return .None }
+    while i < n && html.byte(i) != '>' {
+        i += 1
+    }
+    if i == n { return .None }
+    .Some(Tag { kind, name, closing, end: i + 1 })
+}
+
+priv fn is_space(c: u8) -> bool {
+    c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 11 || c == 12
+}
+
+/// The offset after the `</name>` that closes a dropped tag, or the end of the text.
+priv fn skip_dropped(html: str, from: u64, name: str) -> u64 {
+    let n = html.len()
+    let i = from
+    while i < n {
+        if html.byte(i) == '<' {
+            if tag_at(html, i) is .Some(t) {
+                if t.closing && t.name == name { return t.end }
+            }
+        }
+        i += 1
+    }
+    n
+}
+
+/// What the plain text is built in: `gap` remembers white space not written yet, so that runs
+/// of it collapse to one space and none leads or trails.
+priv struct PlainText {
+    priv bytes: std.bytes.Bytes
+    priv gap: bool = false
+}
+
+priv fn PlainText.space(mut t: PlainText) {
+    t.gap = true
+}
+
+priv fn PlainText.open_word(mut t: PlainText) {
+    if t.gap && !t.bytes.is_empty() { t.bytes.push_byte(' ') }
+    t.gap = false
+}
+
+priv fn PlainText.byte(mut t: PlainText, c: u8) {
+    t.open_word()
+    t.bytes.push_byte(c)
+}
+
+/// Writes the character `cp`; white space and control characters become a gap.
+priv fn PlainText.scalar(mut t: PlainText, cp: u32) {
+    if cp <= 32 || cp == 127 || cp == 0x85 || cp == 0xa0 || cp == 0x2028 || cp == 0x2029 {
+        t.space()
+        return
+    }
+    // Zero-width space and byte order mark: nothing to show.
+    if cp == 0x200b || cp == 0xfeff { return }
+    t.open_word()
+    let s = ""
+    std.text.push_scalar(mut s, cp)
+    t.bytes.push_str(s)
+}
+
+priv fn hex_value(c: u8) -> Option<u32> {
+    if is_digit(c) { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}
+
+/// A character reference decoded.
+@derive(Copy)
+priv struct Entity {
+    priv cp: u32
+    /// The offset after its `;`.
+    priv end: u64
+}
+
+/// The character reference that starts at `html[at]`, which is `&`: `&amp;`, `&#39;`,
+/// `&#x27;`. An `&` that starts none is text.
+priv fn entity_at(html: str, at: u64) -> Option<Entity> {
+    let n = html.len()
+    let limit = if at + 12 < n { at + 12 } else { n }
+    let semi = std.text.find_byte_in(html, at, limit, ';')
+    if semi == limit { return .None }
+    let body: str = html[at + 1..semi].clone()
+    let end = semi + 1
+    if body == "amp" { return .Some(Entity { cp: '&', end }) }
+    if body == "lt" { return .Some(Entity { cp: '<', end }) }
+    if body == "gt" { return .Some(Entity { cp: '>', end }) }
+    if body == "quot" { return .Some(Entity { cp: '"', end }) }
+    if body == "apos" { return .Some(Entity { cp: '\'', end }) }
+    if body == "nbsp" { return .Some(Entity { cp: ' ', end }) }
+    if body.len() < 2 || body.byte(0) != '#' { return .None }
+    let hex = body.byte(1) == 'x' || body.byte(1) == 'X'
+    let from: u64 = if hex { 2 } else { 1 }
+    if from == body.len() { return .None }
+    let cp: u32 = 0
+    for i in from..body.len() {
+        let c = body.byte(i)
+        if hex {
+            let .Some(v) = hex_value(c) else { return .None }
+            cp = cp * 16 + v
+        } else {
+            if !is_digit(c) { return .None }
+            cp = cp * 10 + (c - '0').to_u32()
+        }
+        if cp > 0x10ffff { return .None }
+    }
+    if cp >= 0xd800 && cp <= 0xdfff { return .None }
+    .Some(Entity { cp, end })
+}
+
+/// The character that starts at `text[at]` when its first byte is not ASCII, and how many
+/// bytes it takes. `text` is a `str`, so the bytes are well-formed UTF-8.
+priv fn scalar_at(text: str, at: u64) -> (u32, u64) {
+    let lead = text.byte(at).to_u32()
+    let len: u64 = if lead >= 0xf0 { 4 } else if lead >= 0xe0 { 3 } else { 2 }
+    if at + len > text.len() { return (0xfffd, 1) }
+    let cp: u32 = if len == 4 { lead & 0x07 } else if len == 3 { lead & 0x0f } else { lead & 0x1f }
+    for k in 1..len {
+        cp = (cp << 6) | (text.byte(at + k).to_u32() & 0x3f)
+    }
+    (cp, len)
+}
+
+/// The first paragraph of `html` as plain text on one line: tags stripped, character
+/// references decoded, white space collapsed. Empty when there is no text.
+priv fn first_paragraph(html: str) -> str {
+    let n = html.len()
+    let text = PlainText { bytes: std.bytes.Bytes.new() }
+    let i: u64 = 0
+    while i < n {
+        let c = html.byte(i)
+        if c == '<' {
+            if std.text.matches_at(html, i, "<!--") {
+                let close = (try html.find_from("-->", i + 4)).ok()
+                i = match close {
+                    .Some(at) => at + 3,
+                    .None => n,
+                }
+                continue
+            }
+            if tag_at(html, i) is .Some(tag) {
+                if tag.kind == .Block {
+                    if !text.bytes.is_empty() { break }
+                    text.gap = false
+                    i = tag.end
+                } else if tag.kind == .Dropped && !tag.closing {
+                    i = skip_dropped(html, tag.end, tag.name)
+                } else {
+                    i = tag.end
+                }
+                continue
+            }
+            text.byte(c)
+            i += 1
+        } else if c == '&' {
+            if entity_at(html, i) is .Some(e) {
+                text.scalar(e.cp)
+                i = e.end
+            } else {
+                text.byte(c)
+                i += 1
+            }
+        } else if c < 128 {
+            text.scalar(c.to_u32())
+            i += 1
+        } else {
+            let decoded = scalar_at(html, i)
+            text.scalar(decoded.0)
+            i += decoded.1
+        }
+    }
+    std.text.from_utf8_lossy(text.bytes.view_of())
+}
+
+/// How many characters `s` has.
+priv fn char_count(s: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 0xc0) != 0x80 { count += 1 }
+    }
+    count
+}
+
+/// `text` as `///` lines behind `indent`, wrapped at `DOC_WIDTH` columns; a word longer than a
+/// line (a URL) gets its own. Nothing for empty text.
+priv fn doc_lines(text: str, indent: str) -> str {
+    let out = ""
+    let prefix = "${indent}///"
+    let width = DOC_WIDTH - char_count(prefix)
+    let used: u64 = 0
+    for word in text.split(" ") {
+        if word.is_empty() { continue }
+        let len = char_count(word) + 1
+        if used > 0 && used + len > width {
+            out.push("\n")
+            used = 0
+        }
+        if used == 0 { out.push(prefix) }
+        out.push(" ")
+        out.push(word)
+        used += len
+    }
+    if used > 0 { out.push("\n") }
+    out
+}
+
+/// The doc comment for a shape or member documented by `html`: its first paragraph.
+priv fn doc_comment(html: str, indent: str) -> str {
+    doc_lines(first_paragraph(html), indent)
+}

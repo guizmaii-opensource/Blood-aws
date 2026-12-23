@@ -1,0 +1,282 @@
+/// The Smithy model: the parts of a Smithy 2.0 JSON AST document the generator reads, as plain
+/// values. `load_model` is the only place that looks at JSON.
+namespace aws.codegen
+
+/// Why a model cannot be generated; `main` prints the message and exits non-zero.
+pub struct Error {
+    pub message: str
+}
+
+priv fn refuse(message: str) -> Error {
+    Error { message: message.clone() }
+}
+
+@derive(Copy, Eq)
+priv enum Kind {
+    Service
+    Resource
+    Operation
+    Structure
+    Union
+    Enum
+    IntEnum
+    List
+    Map
+    String
+    Boolean
+    Byte
+    Short
+    Integer
+    Long
+    Float
+    Double
+    BigInteger
+    BigDecimal
+    Timestamp
+    Blob
+    Document
+    /// A `type` this generator does not know.
+    Other
+}
+
+priv fn kind_of(type_name: str) -> Kind {
+    if type_name == "structure" { return .Structure }
+    if type_name == "string" { return .String }
+    if type_name == "list" || type_name == "set" { return .List }
+    if type_name == "operation" { return .Operation }
+    if type_name == "enum" { return .Enum }
+    if type_name == "integer" { return .Integer }
+    if type_name == "map" { return .Map }
+    if type_name == "boolean" { return .Boolean }
+    if type_name == "timestamp" { return .Timestamp }
+    if type_name == "long" { return .Long }
+    if type_name == "union" { return .Union }
+    if type_name == "resource" { return .Resource }
+    if type_name == "service" { return .Service }
+    if type_name == "double" { return .Double }
+    if type_name == "blob" { return .Blob }
+    if type_name == "float" { return .Float }
+    if type_name == "document" { return .Document }
+    if type_name == "intEnum" { return .IntEnum }
+    if type_name == "short" { return .Short }
+    if type_name == "byte" { return .Byte }
+    if type_name == "bigInteger" { return .BigInteger }
+    if type_name == "bigDecimal" { return .BigDecimal }
+    .Other
+}
+
+/// A member of a structure, a union or an enum.
+priv struct Member {
+    priv name: str
+    /// The id of the member's shape; `smithy.api#Unit` for an enum member.
+    priv target: str = ""
+    /// `smithy.api#required` without `smithy.api#clientOptional`.
+    priv required: bool = false
+    /// `smithy.api#documentation`, HTML.
+    priv doc: str = ""
+    /// `smithy.api#enumValue` when it is a string.
+    priv enum_value: str = ""
+    /// `smithy.api#timestampFormat` on the member: `date-time`, `epoch-seconds`, `http-date`.
+    priv timestamp_format: str = ""
+}
+
+priv struct Shape {
+    priv id: str
+    /// The part of `id` after `#`.
+    priv name: str
+    priv kind: Kind
+    /// `smithy.api#documentation`, HTML.
+    priv doc: str = ""
+    /// Structure, union and enum members, in model order.
+    priv members: Vec<Member> = []
+    /// The target of a map's `key`.
+    priv key: str = ""
+    /// The target of a list's `member` or a map's `value`.
+    priv element: str = ""
+    priv sparse: bool = false
+    priv streaming: bool = false
+    /// `smithy.api#timestampFormat` on a timestamp shape.
+    priv timestamp_format: str = ""
+    /// An operation's input and output targets; `smithy.api#Unit` when it has none.
+    priv input: str = ""
+    priv output: str = ""
+    /// The error targets of an operation, or the ones a service binds to every operation.
+    priv errors: Vec<str> = []
+    /// Every operation a service or resource binds directly: `operations`,
+    /// `collectionOperations` and the lifecycle operations.
+    priv operations: Vec<str> = []
+    /// The resources of a service or resource.
+    priv resources: Vec<str> = []
+}
+
+/// What the service shape's traits say.
+priv struct ServiceTraits {
+    priv version: str = ""
+    /// `smithy.api#title`.
+    priv title: str = ""
+    priv sdk_id: str = ""
+    priv endpoint_prefix: str = ""
+    priv arn_namespace: str = ""
+    /// `aws.auth#sigv4`'s `name`.
+    priv signing_name: str = ""
+    /// The names of the protocol traits, without their namespace: `awsJson1_0`, `restJson1`.
+    priv protocols: Vec<str> = []
+}
+
+priv struct Model {
+    priv shapes: Vec<Shape>
+    /// Shape id to its place in `shapes`.
+    priv index: Map<str, u64>
+    /// The places of the service shapes in `shapes`; a model that can be generated has one.
+    priv services: Vec<u64>
+    /// The traits of the first service shape.
+    priv service: ServiceTraits
+}
+
+/// The place of the shape `id` in `model.shapes`.
+priv fn find_shape(model: Model, id: str) -> Option<u64> {
+    model.index.lookup(id)
+}
+
+priv const UNIT: str = "smithy.api#Unit"
+
+/// The string under `key`, or `""`.
+priv fn text_at(node: std.json.DocNode, key: str) -> str {
+    let .Some(value) = node.get(key) else { return "" }
+    value.as_str() ?? ""
+}
+
+/// The `target` of the reference under `key`: `{"input": {"target": "ns#Shape"}}`.
+priv fn target_at(node: std.json.DocNode, key: str) -> str {
+    let .Some(reference) = node.get(key) else { return "" }
+    text_at(reference, "target")
+}
+
+/// Appends the `target` of each reference in the list under `key`.
+priv fn targets_at(node: std.json.DocNode, key: str, mut into: Vec<str>) {
+    let .Some(list) = node.get(key) else { return }
+    let it = list.elems()
+    while it.next(list) is .Some(reference) {
+        let target = text_at(reference, "target")
+        if !target.is_empty() { into.push(target) }
+    }
+}
+
+priv fn has_trait(traits: Option<std.json.DocNode>, name: str) -> bool {
+    let .Some(node) = traits else { return false }
+    node.get(name) is .Some(_)
+}
+
+priv fn trait_text(traits: Option<std.json.DocNode>, name: str) -> str {
+    let .Some(node) = traits else { return "" }
+    text_at(node, name)
+}
+
+priv fn read_members(node: std.json.DocNode, mut into: Vec<Member>) {
+    let .Some(members) = node.get("members") else { return }
+    let it = members.fields()
+    while it.next(members) is .Some(field) {
+        let traits = field.value.get("traits")
+        into.push(Member {
+            name: field.key_str(),
+            target: text_at(field.value, "target"),
+            required: has_trait(traits, "smithy.api#required") && !has_trait(traits, "smithy.api#clientOptional"),
+            doc: trait_text(traits, "smithy.api#documentation"),
+            enum_value: trait_text(traits, "smithy.api#enumValue"),
+            timestamp_format: trait_text(traits, "smithy.api#timestampFormat"),
+        })
+    }
+}
+
+priv const LIFECYCLE: [str; 6] = ["create", "put", "read", "update", "delete", "list"]
+
+priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
+    let kind = kind_of(text_at(node, "type"))
+    let traits = node.get("traits")
+    let shape = Shape {
+        id: id.clone(),
+        name: shape_name(id),
+        kind,
+        doc: trait_text(traits, "smithy.api#documentation"),
+        sparse: has_trait(traits, "smithy.api#sparse"),
+        streaming: has_trait(traits, "smithy.api#streaming"),
+        timestamp_format: trait_text(traits, "smithy.api#timestampFormat"),
+    }
+    if kind == .Structure || kind == .Union || kind == .Enum {
+        read_members(node, mut shape.members)
+    } else if kind == .List {
+        shape.element = target_at(node, "member")
+    } else if kind == .Map {
+        shape.key = target_at(node, "key")
+        shape.element = target_at(node, "value")
+    } else if kind == .Operation {
+        // An operation that names no input or no output has the unit shape for it.
+        shape.input = target_at(node, "input")
+        if shape.input.is_empty() { shape.input = UNIT }
+        shape.output = target_at(node, "output")
+        if shape.output.is_empty() { shape.output = UNIT }
+        targets_at(node, "errors", mut shape.errors)
+    } else if kind == .Service || kind == .Resource {
+        targets_at(node, "operations", mut shape.operations)
+        targets_at(node, "collectionOperations", mut shape.operations)
+        for step in LIFECYCLE {
+            let target = target_at(node, step)
+            if !target.is_empty() { shape.operations.push(target) }
+        }
+        targets_at(node, "resources", mut shape.resources)
+        targets_at(node, "errors", mut shape.errors)
+    }
+    shape
+}
+
+priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
+    let out = ServiceTraits { version: text_at(node, "version") }
+    let .Some(traits) = node.get("traits") else { return out }
+    out.title = text_at(traits, "smithy.api#title")
+    if traits.get("aws.api#service") is .Some(api) {
+        out.sdk_id = text_at(api, "sdkId")
+        out.endpoint_prefix = text_at(api, "endpointPrefix")
+        out.arn_namespace = text_at(api, "arnNamespace")
+    }
+    if traits.get("aws.auth#sigv4") is .Some(sigv4) {
+        out.signing_name = text_at(sigv4, "name")
+    }
+    let it = traits.fields()
+    while it.next(traits) is .Some(field) {
+        let name = field.key_str()
+        if (try name.find("protocols#")).ok() is .Some(at) {
+            out.protocols.push(name[at + 10..].clone())
+        }
+    }
+    out
+}
+
+/// Reads a Smithy 2.0 JSON AST document.
+priv fn load_model(text: str) -> Model fails { Error } {
+    let doc = try { std.json.Doc.parse(text)? } catch {
+        std.json.Bad { at, expected, .. } => fail refuse("it is not JSON: expected ${expected} at byte ${at}"),
+    }
+    let root = doc.root()
+    let .Some(shapes) = root.get("shapes") else {
+        fail refuse("it has no `shapes`: not a Smithy JSON AST model")
+    }
+    if !shapes.is_object() { fail refuse("its `shapes` is not an object: not a Smithy JSON AST model") }
+    let version = text_at(root, "smithy")
+    if !version.starts_with("2") {
+        fail refuse("it is a Smithy `${version}` model: only the Smithy 2.0 JSON AST is supported")
+    }
+    let model = Model { shapes: [], index: [], services: [], service: ServiceTraits {} }
+    let it = shapes.fields()
+    while it.next(shapes) is .Some(field) {
+        let id = field.key_str()
+        let shape = read_shape(id, field.value)
+        let at = model.shapes.len()
+        if shape.kind == .Service {
+            if model.services.is_empty() { model.service = read_service_traits(field.value) }
+            model.services.push(at)
+        }
+        model.index.insert(id, at)
+        model.shapes.push(shape)
+    }
+    model
+}

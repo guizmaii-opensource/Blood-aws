@@ -1,0 +1,295 @@
+/// The generated `aws.sqs` and `aws.dynamodb` at work, without a network: every call goes
+/// through the derived `Live` layer into a fake `aws.Call`, which records the request it is
+/// sent and answers with canned JSON.
+namespace aws.codegen
+
+/// What the fake `aws.Call` was sent, and what it answers.
+priv struct Wire {
+    /// One line per request: the `X-Amz-Target` header, the content type and the body.
+    priv sent: Vec<str>
+    /// The status and the body of every answer.
+    priv status: u16
+    priv answer: str
+}
+
+priv fn wire(status: u16, answer: str) -> std.sync.Shared<std.sync.Mutex<Wire>> {
+    std.sync.Shared.new_mutex<Wire>(Wire { sent: [], status, answer: answer.clone() })
+}
+
+/// The requests the fake saw, in order.
+priv fn sent(w: std.sync.Shared<std.sync.Mutex<Wire>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<Wire, Vec<str>>(w, |mut state: Wire| -> Vec<str> { state.sent.clone() })
+}
+
+/// Ends the fake's state: a `Shared` is linear, so every test hands it back, however it ends.
+priv fn hang_up(move w: std.sync.Shared<std.sync.Mutex<Wire>>) {
+    std.sync.Shared.release_mutex<Wire>(move w)
+}
+
+/// Stands in for AWS: no signing, no HTTP. An answer that is not a 2xx fails the call the way
+/// the real `aws.Call.Live` does.
+priv layer Fake(w: std.sync.Shared<std.sync.Mutex<Wire>>): aws.Call {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let target = aws.find_header(req.headers, "x-amz-target") ?? "no target"
+        let kind = aws.find_header(req.headers, "content-type") ?? "no content type"
+        let line = "${req.method} ${req.path} ${target} ${kind} ${std.text.from_utf8_lossy(req.body)}"
+        let resp = std.sync.Shared.with_mutex<Wire, aws.HttpResponse>(w, |mut state: Wire| -> aws.HttpResponse {
+            state.sent.push(line)
+            aws.HttpResponse { status: state.status, body: std.bytes.of_str(state.answer) }
+        })
+        if resp.status >= 300 { fail aws.internal.error_of(req.api.protocol, resp) }
+        resp
+    }
+}
+
+priv fn text_attribute(value: str) -> aws.sqs.MessageAttributeValue {
+    aws.sqs.MessageAttributeValue { data_type: "String", string_value: .Some(value.clone()) }
+}
+
+test "SQS send_message sends the request as awsJson1.0 and decodes the result" {
+    let w = wire(200, "{\"MD5OfMessageBody\":\"5d41402abc4b2a76b9719d911017c592\",\"MessageId\":\"m-1\",\"Unknown\":{\"x\":[1,2]}}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.sqs.Sqs.Live } {
+        let attributes: Map<str, aws.sqs.MessageAttributeValue> = []
+        attributes.insert("trace", aws.sqs.MessageAttributeValue { data_type: "Binary", binary_value: .Some(aws.Blob.from_text("hi")) })
+        let out = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
+            queue_url: "https://sqs.eu-west-1.amazonaws.com/123456789012/jobs",
+            message_body: "hello",
+            delay_seconds: .Some(0),
+            message_attributes: .Some(attributes),
+        })?
+        assert out.message_id == .Some("m-1")
+        assert out.md5_of_message_body == .Some("5d41402abc4b2a76b9719d911017c592")
+        // Left out of the answer.
+        assert out.md5_of_message_attributes == .None
+        assert out.sequence_number == .None
+    }
+    // Member names as in the model; unset optional members are left out, a set zero is not.
+    assert sent(w) == [
+        "POST / AmazonSQS.SendMessage application/x-amz-json-1.0 {\"QueueUrl\":\"https://sqs.eu-west-1.amazonaws.com/123456789012/jobs\",\"MessageBody\":\"hello\",\"DelaySeconds\":0,\"MessageAttributes\":{\"trace\":{\"BinaryValue\":\"aGk=\",\"DataType\":\"Binary\"}}}",
+    ]
+}
+
+test "SQS enum constants are sent as their values and name the keys of the result" {
+    let w = wire(200, "{\"Attributes\":{\"QueueArn\":\"arn:aws:sqs:eu-west-1:123456789012:jobs\",\"VisibilityTimeout\":\"30\",\"SomethingNew\":\"1\"}}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.sqs.Sqs.Live } {
+        let out = aws.sqs.Sqs.get_queue_attributes(aws.sqs.GetQueueAttributesRequest {
+            queue_url: "q",
+            attribute_names: .Some([aws.sqs.QueueAttributeName.QUEUE_ARN, aws.sqs.QueueAttributeName.VISIBILITY_TIMEOUT, aws.sqs.QueueAttributeName { value: "SomethingNew" }]),
+        })?
+        let attributes: Map<str, str> = out.attributes ?? []
+        assert attributes.len() == 3
+        assert attributes.lookup(aws.sqs.QueueAttributeName.QUEUE_ARN.value) == .Some("arn:aws:sqs:eu-west-1:123456789012:jobs")
+        assert attributes.lookup(aws.sqs.QueueAttributeName.VISIBILITY_TIMEOUT.value) == .Some("30")
+        assert attributes.lookup(aws.sqs.QueueAttributeName.POLICY.value) == .None
+    }
+    assert sent(w) == ["POST / AmazonSQS.GetQueueAttributes application/x-amz-json-1.0 {\"QueueUrl\":\"q\",\"AttributeNames\":[\"QueueArn\",\"VisibilityTimeout\",\"SomethingNew\"]}"]
+    assert aws.sqs.QueueAttributeName.ALL == aws.sqs.QueueAttributeName { value: "All" }
+    assert aws.sqs.QueueAttributeName.ALL != aws.sqs.QueueAttributeName.POLICY
+}
+
+test "SQS receive_message decodes nested messages" {
+    let w = wire(200, "{\"Messages\":[{\"MessageId\":\"m-1\",\"ReceiptHandle\":\"r-1\",\"Body\":\"one\",\"Attributes\":{\"SentTimestamp\":\"1700000000000\"},\"MessageAttributes\":{\"kind\":{\"DataType\":\"String\",\"StringValue\":\"job\"},\"raw\":{\"DataType\":\"Binary\",\"BinaryValue\":\"AAEC\"}}},{\"MessageId\":\"m-2\",\"Body\":\"two\"}]}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.sqs.Sqs.Live } {
+        let out = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest {
+            queue_url: "q",
+            max_number_of_messages: .Some(2),
+            message_system_attribute_names: .Some([aws.sqs.MessageSystemAttributeName.SENT_TIMESTAMP]),
+        })?
+        let messages: Vec<aws.sqs.Message> = out.messages ?? []
+        assert messages.len() == 2
+        assert messages[0].message_id == .Some("m-1")
+        assert messages[0].receipt_handle == .Some("r-1")
+        assert messages[0].body == .Some("one")
+        let system: Map<str, str> = messages[0].attributes ?? []
+        assert system.lookup(aws.sqs.MessageSystemAttributeName.SENT_TIMESTAMP.value) == .Some("1700000000000")
+        let attributes: Map<str, aws.sqs.MessageAttributeValue> = messages[0].message_attributes ?? []
+        let kind = attributes.lookup("kind") ?? text_attribute("")
+        assert kind.data_type == "String"
+        assert kind.string_value == .Some("job")
+        assert kind.binary_value is .None
+        let raw = attributes.lookup("raw") ?? text_attribute("")
+        assert (raw.binary_value ?? aws.Blob { bytes: [] }).bytes == [0, 1, 2]
+        assert messages[1].body == .Some("two")
+        assert messages[1].message_attributes is .None
+    }
+    assert sent(w) == ["POST / AmazonSQS.ReceiveMessage application/x-amz-json-1.0 {\"QueueUrl\":\"q\",\"MessageSystemAttributeNames\":[\"SentTimestamp\"],\"MaxNumberOfMessages\":2}"]
+}
+
+test "SQS operations without output send their input and return nothing" {
+    let w = wire(200, "")
+    defer hang_up(move w)
+    provide { Fake(w), aws.sqs.Sqs.Live } {
+        aws.sqs.Sqs.delete_message(aws.sqs.DeleteMessageRequest { queue_url: "q", receipt_handle: "r-1" })?
+        aws.sqs.Sqs.purge_queue(aws.sqs.PurgeQueueRequest { queue_url: "q" })?
+        // An empty answer stands for a result with nothing set.
+        let queues = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})?
+        assert queues.queue_urls is .None
+        assert queues.next_token is .None
+    }
+    assert sent(w) == [
+        "POST / AmazonSQS.DeleteMessage application/x-amz-json-1.0 {\"QueueUrl\":\"q\",\"ReceiptHandle\":\"r-1\"}",
+        "POST / AmazonSQS.PurgeQueue application/x-amz-json-1.0 {\"QueueUrl\":\"q\"}",
+        "POST / AmazonSQS.ListQueues application/x-amz-json-1.0 {}",
+    ]
+}
+
+test "an SQS service error is matched by its generated code" {
+    let w = wire(400, "{\"__type\":\"com.amazonaws.sqs#QueueDoesNotExist\",\"message\":\"The specified queue does not exist.\"}")
+    defer hang_up(move w)
+    let seen = provide { Fake(w), aws.sqs.Sqs.Live } {
+        try {
+            let _ = aws.sqs.Sqs.get_queue_url(aws.sqs.GetQueueUrlRequest { queue_name: "gone" })?
+            "no error"
+        } catch {
+            e => {
+                assert e.is(aws.sqs.error.QUEUE_DOES_NOT_EXIST)
+                assert !e.is(aws.sqs.error.OVER_LIMIT)
+                assert e.status == 400
+                e.message.clone()
+            }
+        }
+    }
+    assert seen == "The specified queue does not exist."
+    assert sent(w) == ["POST / AmazonSQS.GetQueueUrl application/x-amz-json-1.0 {\"QueueName\":\"gone\"}"]
+    assert aws.sqs.error.QUEUE_DOES_NOT_EXIST == "QueueDoesNotExist"
+}
+
+priv fn s(value: str) -> aws.dynamodb.AttributeValue {
+    aws.dynamodb.AttributeValue { s: .Some(value.clone()) }
+}
+
+test "DynamoDB get_item sends its key and decodes nested attribute values" {
+    let w = wire(200, "{\"Item\":{\"pk\":{\"S\":\"user#1\"},\"age\":{\"N\":\"42\"},\"tags\":{\"SS\":[\"a\",\"b\"]},\"profile\":{\"M\":{\"emails\":{\"L\":[{\"S\":\"a@example.com\"},{\"NULL\":true},{\"BOOL\":false},{\"B\":\"aGk=\"}]}}}},\"ConsumedCapacity\":{\"TableName\":\"users\",\"CapacityUnits\":0.5}}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let key: Map<str, aws.dynamodb.AttributeValue> = []
+        key.insert("pk", s("user#1"))
+        let out = aws.dynamodb.DynamoDb.get_item(aws.dynamodb.GetItemInput {
+            table_name: "users",
+            key,
+            consistent_read: .Some(true),
+            return_consumed_capacity: .Some(aws.dynamodb.ReturnConsumedCapacity.TOTAL),
+        })?
+        let item: Map<str, aws.dynamodb.AttributeValue> = out.item ?? []
+        assert item.len() == 4
+        assert (item.lookup("pk") ?? s("")).s == .Some("user#1")
+        assert (item.lookup("age") ?? s("")).n == .Some("42")
+        assert (item.lookup("age") ?? s("")).s is .None
+        assert (item.lookup("tags") ?? s("")).ss == .Some(["a", "b"])
+        let profile: Map<str, aws.dynamodb.AttributeValue> = (item.lookup("profile") ?? s("")).m ?? []
+        let emails: Vec<aws.dynamodb.AttributeValue> = (profile.lookup("emails") ?? s("")).l ?? []
+        assert emails.len() == 4
+        assert emails[0].s == .Some("a@example.com")
+        assert emails[1].null == .Some(true)
+        assert emails[2].bool == .Some(false)
+        assert (emails[3].b ?? aws.Blob { bytes: [] }).to_text()? == "hi"
+        let capacity = out.consumed_capacity ?? aws.dynamodb.ConsumedCapacity {}
+        assert capacity.table_name == .Some("users")
+        assert capacity.capacity_units == .Some(0.5)
+        assert capacity.table is .None
+    }
+    assert sent(w) == ["POST / DynamoDB_20120810.GetItem application/x-amz-json-1.0 {\"TableName\":\"users\",\"Key\":{\"pk\":{\"S\":\"user#1\"}},\"ConsistentRead\":true,\"ReturnConsumedCapacity\":\"TOTAL\"}"]
+}
+
+test "DynamoDB put_item sends nested attribute values" {
+    let w = wire(200, "{}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let address: Map<str, aws.dynamodb.AttributeValue> = []
+        address.insert("city", s("Paris"))
+        let item: Map<str, aws.dynamodb.AttributeValue> = []
+        item.insert("pk", s("user#1"))
+        item.insert("address", aws.dynamodb.AttributeValue { m: .Some(address) })
+        item.insert("flags", aws.dynamodb.AttributeValue {
+            l: .Some([
+                aws.dynamodb.AttributeValue { bool: .Some(true) },
+                aws.dynamodb.AttributeValue { null: .Some(true) },
+                aws.dynamodb.AttributeValue { n: .Some("1.5") },
+                aws.dynamodb.AttributeValue { b: .Some(aws.Blob.from_text("hi")) },
+                aws.dynamodb.AttributeValue { ss: .Some(["x"]) },
+            ]),
+        })
+        let out = aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput {
+            table_name: "users",
+            item,
+            condition_expression: .Some("attribute_not_exists(pk)"),
+            return_values: .Some(aws.dynamodb.ReturnValue.ALL_OLD),
+        })?
+        assert out.attributes is .None
+        assert out.consumed_capacity is .None
+    }
+    assert sent(w) == ["POST / DynamoDB_20120810.PutItem application/x-amz-json-1.0 {\"TableName\":\"users\",\"Item\":{\"pk\":{\"S\":\"user#1\"},\"address\":{\"M\":{\"city\":{\"S\":\"Paris\"}}},\"flags\":{\"L\":[{\"BOOL\":true},{\"NULL\":true},{\"N\":\"1.5\"},{\"B\":\"aGk=\"},{\"SS\":[\"x\"]}]}},\"ReturnValues\":\"ALL_OLD\",\"ConditionExpression\":\"attribute_not_exists(pk)\"}"]
+}
+
+test "DynamoDB describe_table decodes timestamps, numbers and enums" {
+    let w = wire(200, "{\"Table\":{\"TableName\":\"users\",\"TableStatus\":\"ACTIVE\",\"CreationDateTime\":1700000000.5,\"ItemCount\":12345678901,\"KeySchema\":[{\"AttributeName\":\"pk\",\"KeyType\":\"HASH\"}],\"BillingModeSummary\":{\"BillingMode\":\"SOMETHING_NEW\"}}}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let out = aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: "users" })?
+        let table = out.table ?? aws.dynamodb.TableDescription {}
+        assert table.table_name == .Some("users")
+        assert table.table_status == .Some(aws.dynamodb.TableStatus.ACTIVE)
+        assert (table.creation_date_time ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
+        assert table.item_count == .Some(12_345_678_901)
+        let schema: Vec<aws.dynamodb.KeySchemaElement> = table.key_schema ?? []
+        assert schema.len() == 1
+        assert schema[0].attribute_name == "pk"
+        assert schema[0].key_type == aws.dynamodb.KeyType.HASH
+        // A value this version of the model does not know is kept as it came.
+        let billing = table.billing_mode_summary ?? aws.dynamodb.BillingModeSummary {}
+        assert (billing.billing_mode ?? aws.dynamodb.BillingMode.PROVISIONED).value == "SOMETHING_NEW"
+    }
+    assert sent(w) == ["POST / DynamoDB_20120810.DescribeTable application/x-amz-json-1.0 {\"TableName\":\"users\"}"]
+}
+
+test "a DynamoDB service error is matched by its generated code" {
+    let w = wire(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"message\":\"The conditional request failed\"}")
+    defer hang_up(move w)
+    let matched = provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        try {
+            let _ = aws.dynamodb.DynamoDb.delete_item(aws.dynamodb.DeleteItemInput { table_name: "users", key: [] })?
+            false
+        } catch {
+            e => e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION) && !e.is(aws.dynamodb.error.RESOURCE_NOT_FOUND_EXCEPTION),
+        }
+    }
+    assert matched
+    assert sent(w) == ["POST / DynamoDB_20120810.DeleteItem application/x-amz-json-1.0 {\"TableName\":\"users\",\"Key\":{}}"]
+}
+
+test "the generated services describe themselves" {
+    let sqs = aws.sqs.Sqs.api()
+    assert sqs.sdk_id == "SQS"
+    assert sqs.endpoint_prefix == "sqs"
+    assert sqs.signing_name == "sqs"
+    assert sqs.protocol == "awsJson1_0"
+    assert sqs.target_prefix == "AmazonSQS"
+    assert sqs.version == "2012-11-05"
+    let dynamodb = aws.dynamodb.DynamoDb.api()
+    assert dynamodb.sdk_id == "DynamoDB"
+    assert dynamodb.endpoint_prefix == "dynamodb"
+    assert dynamodb.signing_name == "dynamodb"
+    assert dynamodb.protocol == "awsJson1_0"
+    assert dynamodb.target_prefix == "DynamoDB_20120810"
+    assert dynamodb.version == "2012-08-10"
+}
+
+test "generated structures have defaults and survive a JSON round trip" {
+    let empty: aws.dynamodb.AttributeValue = std.Default.default()
+    assert std.json.encode(empty) == "{}"
+    let request: aws.sqs.SendMessageRequest = std.Default.default()
+    assert request.queue_url == ""
+    assert request.delay_seconds is .None
+    // Required members are always written; a missing one decodes to its default.
+    assert std.json.encode(request) == "{\"QueueUrl\":\"\",\"MessageBody\":\"\"}"
+    let decoded = std.json.decode<aws.sqs.SendMessageRequest>("{\"MessageBody\":\"x\",\"DelaySeconds\":null}")?
+    assert decoded.queue_url == ""
+    assert decoded.message_body == "x"
+    assert decoded.delay_seconds is .None
+    let name = std.json.decode<aws.sqs.QueueAttributeName>("\"Policy\"")?
+    assert name == aws.sqs.QueueAttributeName.POLICY
+    assert std.json.encode(aws.dynamodb.KeyType.RANGE) == "\"RANGE\""
+}

@@ -1,0 +1,324 @@
+/// The model the tests of the loader, the planner and the renderer share: a made-up service
+/// with one of everything the generator has a rule for.
+namespace aws.codegen
+
+priv const SAMPLE_MODEL: str = r#"{
+    "smithy": "2.0",
+    "metadata": {"suppressions": []},
+    "shapes": {
+        "com.example#Sample_20200101": {
+            "type": "service",
+            "version": "2020-01-01",
+            "operations": [
+                {"target": "com.example#SendThing"},
+                {"target": "com.example#Ping"},
+                {"target": "com.example#Purge"},
+                {"target": "com.example#Tail"}
+            ],
+            "resources": [{"target": "com.example#Thing"}],
+            "errors": [{"target": "com.example#Throttled"}],
+            "traits": {
+                "aws.api#service": {"sdkId": "Sample Queue", "arnNamespace": "samplequeue", "endpointPrefix": "sample"},
+                "aws.auth#sigv4": {"name": "samplequeue"},
+                "aws.protocols#awsJson1_1": {},
+                "smithy.api#documentation": "<fullname>Sample</fullname>\n<p>The <b>sample</b> service &amp; nothing else.</p>\n<p>More.</p>",
+                "smithy.api#title": "Sample Queue Service"
+            }
+        },
+        "com.example#Thing": {
+            "type": "resource",
+            "identifiers": {"Id": {"target": "smithy.api#String"}},
+            "read": {"target": "com.example#GetThing"},
+            "resources": [{"target": "com.example#Part"}]
+        },
+        "com.example#Part": {
+            "type": "resource",
+            "list": {"target": "com.example#ListThings"},
+            "operations": [{"target": "com.example#GetThing"}],
+            "collectionOperations": [{"target": "com.example#Api"}]
+        },
+        "com.example#SendThing": {
+            "type": "operation",
+            "input": {"target": "com.example#SendThingRequest"},
+            "output": {"target": "com.example#SendThingResult"},
+            "errors": [{"target": "com.example#NoSuchThing"}, {"target": "com.example#Throttled"}],
+            "traits": {"smithy.api#documentation": "<p>Sends a thing to <code>QueueUrl</code>.</p><p>Second paragraph.</p>"}
+        },
+        "com.example#Ping": {
+            "type": "operation",
+            "input": {"target": "smithy.api#Unit"},
+            "output": {"target": "com.example#PingOutput"},
+            "traits": {"smithy.api#documentation": "Answers."}
+        },
+        "com.example#Purge": {
+            "type": "operation",
+            "input": {"target": "com.example#PurgeRequest"},
+            "output": {"target": "smithy.api#Unit"}
+        },
+        "com.example#Tail": {
+            "type": "operation",
+            "input": {"target": "com.example#TailRequest"},
+            "output": {"target": "com.example#TailResponse"},
+            "errors": [{"target": "com.example#TailBroken"}]
+        },
+        "com.example#GetThing": {
+            "type": "operation",
+            "input": {"target": "com.example#GetThingRequest"},
+            "output": {"target": "com.example#GetThingResult"},
+            "errors": [{"target": "com.example#NoSuchThing"}]
+        },
+        "com.example#ListThings": {
+            "type": "operation",
+            "input": {"target": "smithy.api#Unit"},
+            "output": {"target": "smithy.api#Unit"}
+        },
+        "com.example#Api": {
+            "type": "operation",
+            "input": {"target": "smithy.api#Unit"},
+            "output": {"target": "smithy.api#Unit"},
+            "errors": [{"target": "com.example#Throttled"}]
+        },
+        "com.example#QueueUrl": {"type": "string", "traits": {"smithy.api#length": {"min": 1}}},
+        "com.example#SendThingRequest": {
+            "type": "structure",
+            "members": {
+                "QueueUrl": {
+                    "target": "com.example#QueueUrl",
+                    "traits": {"smithy.api#required": {}, "smithy.api#documentation": "<p>The URL of the queue.</p>\n<p>Queue URLs are case-sensitive.</p>"}
+                },
+                "DelaySeconds": {"target": "smithy.api#Integer"},
+                "Type": {"target": "com.example#ThingType", "traits": {"smithy.api#required": {}, "smithy.api#clientOptional": {}}},
+                "Attributes": {"target": "com.example#AttributeMap"},
+                "Tags": {"target": "com.example#SparseTags"},
+                "Payload": {"target": "smithy.api#Document", "traits": {"smithy.api#required": {}}},
+                "Extra": {"target": "com.example#Json"}
+            },
+            "traits": {"smithy.api#input": {}}
+        },
+        "com.example#Json": {"type": "document"},
+        "com.example#AttributeMap": {
+            "type": "map",
+            "key": {"target": "smithy.api#String"},
+            "value": {"target": "com.example#Value"}
+        },
+        "com.example#SparseTags": {
+            "type": "list",
+            "member": {"target": "smithy.api#String"},
+            "traits": {"smithy.api#sparse": {}}
+        },
+        "com.example#Value": {
+            "type": "union",
+            "members": {
+                "S": {"target": "smithy.api#String", "traits": {"smithy.api#documentation": "<p>A string.</p>"}},
+                "B": {"target": "smithy.api#Blob"},
+                "L": {"target": "com.example#ValueList"},
+                "M": {"target": "com.example#AttributeMap"},
+                "Nothing": {"target": "smithy.api#Unit"},
+                "Wrapped": {"target": "com.example#Wrapper"}
+            },
+            "traits": {"smithy.api#documentation": "<p>A value of one of several types.</p>"}
+        },
+        "com.example#ValueList": {"type": "list", "member": {"target": "com.example#Value"}},
+        "com.example#Wrapper": {
+            "type": "structure",
+            "members": {
+                "Value": {"target": "com.example#Value", "traits": {"smithy.api#required": {}}}
+            }
+        },
+        "com.example#SendThingResult": {
+            "type": "structure",
+            "members": {
+                "MD5OfBody": {"target": "smithy.api#String"},
+                "SentAt": {"target": "com.example#Date", "traits": {"smithy.api#required": {}}},
+                "Node": {"target": "com.example#Node"}
+            },
+            "traits": {"smithy.api#output": {}}
+        },
+        "com.example#Date": {"type": "timestamp"},
+        "com.example#Node": {
+            "type": "structure",
+            "members": {
+                "Next": {"target": "com.example#Node"},
+                "Count": {"target": "smithy.api#PrimitiveLong", "traits": {"smithy.api#required": {}}},
+                "Pair": {"target": "com.example#Pair", "traits": {"smithy.api#required": {}}}
+            }
+        },
+        "com.example#Pair": {
+            "type": "structure",
+            "members": {
+                "Left": {"target": "com.example#Node", "traits": {"smithy.api#required": {}}}
+            }
+        },
+        "com.example#PingOutput": {"type": "structure", "members": {}},
+        "com.example#PurgeRequest": {
+            "type": "structure",
+            "members": {
+                "Option": {"target": "com.example#Option"},
+                "Numbers": {"target": "com.example#Numbers", "traits": {"smithy.api#required": {}}},
+                "foo_bar": {"target": "smithy.api#String"},
+                "FooBar": {"target": "smithy.api#String"},
+                "2Fast": {"target": "smithy.api#Boolean"}
+            }
+        },
+        "com.example#Option": {
+            "type": "structure",
+            "members": {
+                "Sample": {"target": "com.example#SampleQueue"}
+            },
+            "traits": {"smithy.api#documentation": "<note><p>An option, with a name the prelude also uses.</p></note>"}
+        },
+        "com.example#SampleQueue": {
+            "type": "structure",
+            "members": {
+                "Level": {"target": "com.example#Level"},
+                "Legacy": {"target": "com.example#LegacyKind"}
+            }
+        },
+        "com.example#Level": {
+            "type": "intEnum",
+            "members": {
+                "LOW": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": 1}},
+                "HIGH": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": 2}}
+            }
+        },
+        "com.example#LegacyKind": {
+            "type": "string",
+            "traits": {"smithy.api#enum": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]}
+        },
+        "com.example#Numbers": {
+            "type": "structure",
+            "members": {
+                "AByte": {"target": "smithy.api#Byte"},
+                "AShort": {"target": "smithy.api#Short"},
+                "AnInteger": {"target": "smithy.api#PrimitiveInteger", "traits": {"smithy.api#required": {}}},
+                "ALong": {"target": "smithy.api#Long"},
+                "AFloat": {"target": "smithy.api#Float"},
+                "ADouble": {"target": "smithy.api#Double", "traits": {"smithy.api#required": {}}},
+                "ABigInteger": {"target": "smithy.api#BigInteger"},
+                "ABigDecimal": {"target": "smithy.api#BigDecimal"},
+                "ABoolean": {"target": "smithy.api#PrimitiveBoolean", "traits": {"smithy.api#required": {}}},
+                "ABlob": {"target": "com.example#Bytes", "traits": {"smithy.api#required": {}}},
+                "ATimestamp": {"target": "smithy.api#Timestamp"}
+            }
+        },
+        "com.example#Bytes": {"type": "blob"},
+        "com.example#TailRequest": {
+            "type": "structure",
+            "members": {"Only": {"target": "com.example#OnlyForTail"}}
+        },
+        "com.example#OnlyForTail": {"type": "structure", "members": {}},
+        "com.example#TailResponse": {
+            "type": "structure",
+            "members": {"Events": {"target": "com.example#TailEvents"}}
+        },
+        "com.example#TailEvents": {
+            "type": "union",
+            "members": {"Event": {"target": "com.example#OnlyForTail"}},
+            "traits": {"smithy.api#streaming": {}}
+        },
+        "com.example#TailBroken": {
+            "type": "structure",
+            "members": {},
+            "traits": {"smithy.api#error": "server"}
+        },
+        "com.example#GetThingRequest": {
+            "type": "structure",
+            "members": {
+                "Id": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}}
+            }
+        },
+        "com.example#GetThingResult": {
+            "type": "structure",
+            "members": {
+                "Thing": {"target": "com.example#Dup"},
+                "Kind": {"target": "com.other#Dup"},
+                "ByType": {"target": "com.example#ByType"},
+                "Sparse": {"target": "com.example#SparseCounts"},
+                "Types": {"target": "com.example#TypeSet", "traits": {"smithy.api#required": {}}}
+            }
+        },
+        "com.example#Dup": {
+            "type": "structure",
+            "members": {"Name": {"target": "smithy.api#String"}}
+        },
+        "com.other#Dup": {
+            "type": "enum",
+            "members": {
+                "ONE": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "one"}}
+            }
+        },
+        "com.example#ByType": {
+            "type": "map",
+            "key": {"target": "com.example#KeyKind"},
+            "value": {"target": "com.example#Numbers"}
+        },
+        "com.example#KeyKind": {
+            "type": "enum",
+            "members": {
+                "ALL": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "All"}}
+            }
+        },
+        "com.example#SparseCounts": {
+            "type": "map",
+            "key": {"target": "smithy.api#String"},
+            "value": {"target": "smithy.api#Integer"},
+            "traits": {"smithy.api#sparse": {}}
+        },
+        "com.example#TypeSet": {"type": "set", "member": {"target": "com.example#ThingType"}},
+        "com.example#ThingType": {
+            "type": "enum",
+            "members": {
+                "STANDARD": {
+                    "target": "smithy.api#Unit",
+                    "traits": {"smithy.api#enumValue": "standard", "smithy.api#documentation": "<p>The usual kind.</p>"}
+                },
+                "FifoQueue": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "fifo"}},
+                "t2_micro": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "t2.micro"}},
+                "FIFO_QUEUE": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "FIFO $x \"quoted\""}},
+                "Bare": {"target": "smithy.api#Unit"}
+            },
+            "traits": {"smithy.api#documentation": "<p>What kind of thing it is.</p>"}
+        },
+        "com.example#NoSuchThing": {
+            "type": "structure",
+            "members": {
+                "message": {"target": "smithy.api#String"},
+                "Detail": {"target": "com.example#ErrorDetail"}
+            },
+            "traits": {"smithy.api#error": "client", "smithy.api#documentation": "<p>The thing does not exist.</p>"}
+        },
+        "com.example#ErrorDetail": {"type": "structure", "members": {}},
+        "com.example#Throttled": {
+            "type": "structure",
+            "members": {"message": {"target": "smithy.api#String"}},
+            "traits": {"smithy.api#error": "client"}
+        },
+        "com.example#Unused": {
+            "type": "structure",
+            "members": {"Missing": {"target": "com.example#DoesNotExist"}}
+        }
+    }
+}"#
+
+priv fn sample_model() -> Model {
+    (try load_model(SAMPLE_MODEL)).ok() ?? Model { shapes: [], index: [], services: [], service: ServiceTraits {} }
+}
+
+/// The sample model with `from` replaced by `to`, to break it in one place.
+priv fn sample_with(from: str, to: str) -> str {
+    let changed = std.text.replace(SAMPLE_MODEL, from, to)
+    assert changed != SAMPLE_MODEL
+    changed
+}
+
+priv fn sample_shape(model: Model, id: str) -> Shape {
+    let at = find_shape(model, id) ?? 0
+    assert model.shapes[at].id == id
+    model.shapes[at].clone()
+}
+
+test "the sample model loads" {
+    let loaded = try load_model(SAMPLE_MODEL)
+    assert loaded.is_ok()
+    assert sample_model().shapes.len() == 48
+}
