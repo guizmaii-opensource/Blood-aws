@@ -117,6 +117,18 @@ priv struct ChangeTagsInput {
     priv weights: Vec<i32> = []
 }
 
+/// The shape of an Amazon S3 Control request: the idempotency token is a member of the body.
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml", root: "CreateJobRequest")
+priv struct CreateJobInput {
+    @aws.Http(header: "x-amz-account-id")
+    priv account_id: str
+    @aws.Http(body: "Priority")
+    priv priority: i32
+    @aws.Http(body: "ClientRequestToken", token: true)
+    priv client_request_token: Option<str> = .None
+}
+
 @derive(aws.Client)
 @aws.api(sdk_id: "S3", endpoint_prefix: "s3", signing_name: "s3", protocol: "restXml", version: "2006-03-01", xml_namespace: "http://s3.amazonaws.com/doc/2006-03-01/")
 priv service Buckets {
@@ -134,6 +146,8 @@ priv service Buckets {
     fn copy(input: ListObjectsInput) -> CopyOutput fails { Error }
     @aws.op(name: "ChangeTags", method: "POST", uri: "/2013-04-01/tags/{Id}")
     fn change_tags(input: ChangeTagsInput) fails { Error }
+    @aws.op(name: "CreateJob", method: "POST", uri: "/v20180820/jobs")
+    fn create_job(input: CreateJobInput) fails { Error }
 }
 
 priv fn xml_answer(body: str) -> HttpResponse {
@@ -188,6 +202,18 @@ test "members that share an XML body are the children of its root element" {
         // The root element is sent even when no member is set but the ones that always are.
         Buckets.change_tags(ChangeTagsInput { id: "Z1", remove_tag_keys: [] })?
         assert sent_body() == "<ChangeTagsRequest xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><RemoveTagKeys></RemoveTagKeys></ChangeTagsRequest>"
+    }
+}
+
+test "an idempotency token in an XML body is the caller's, or one made for the call" {
+    provide { Answering(ok()), Buckets.Live } {
+        Buckets.create_job(CreateJobInput { account_id: "123456789012", priority: 7 })?
+        assert sent_body() == "<CreateJobRequest xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Priority>7</Priority><ClientRequestToken>token-1</ClientRequestToken></CreateJobRequest>"
+        assert pairs(RestSeen.last().headers) == "x-amz-account-id: 123456789012 | content-type: application/xml"
+
+        Buckets.create_job(CreateJobInput { account_id: "123456789012", priority: 7, client_request_token: .Some("mine") })?
+        assert sent_body() == "<CreateJobRequest xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Priority>7</Priority><ClientRequestToken>mine</ClientRequestToken></CreateJobRequest>"
+        assert RestSeen.tokens() == 1
     }
 }
 

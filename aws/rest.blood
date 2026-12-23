@@ -41,6 +41,10 @@ pub struct HttpParts {
     pub xml: aws.xml.Writer = aws.xml.Writer.new()
     /// The service's XML namespace, for the root element of an XML body.
     pub xml_namespace: str = ""
+    /// A fresh idempotency token, for the input whose caller gave none.
+    pub token: str = ""
+    /// The input has an idempotency token, the caller gave none and neither does `token`.
+    pub wants_token: bool = false
 }
 
 /// What `@aws.Http(...)` may say.
@@ -74,6 +78,9 @@ pub struct HttpAttrs {
     pub media_type: str = ""
     /// The member also fills this label of the operation's host prefix.
     pub host_label: str = ""
+    /// An input member that is the operation's idempotency token, an `Option<str>`: left
+    /// unset, it travels as a fresh token from `aws.Call.token`.
+    pub token: bool = false
     /// In an XML body: the member is a list whose elements are wrapped in elements of this name.
     pub list: str = ""
     /// In an XML body: the member is a list written without an element around its elements.
@@ -92,10 +99,15 @@ pub struct HttpAttrs {
 pub trait Http {}
 
 /// The input of a REST operation: `bind` puts each member in its place of the request.
+///
+/// A trait method cannot ask a service for anything, so `bind` cannot make the idempotency
+/// token a caller left unset. It notes in `parts` that one is wanted, and the client then
+/// binds the input a second time with a token from `aws.Call.token`.
 @deriver(
     aws.internal.derive_rest_input,
     attr_owner: aws.Http,
     uses: [
+        aws.internal.or_token,
         aws.internal.put_label, aws.internal.put_host_label, aws.internal.put_query,
         aws.internal.put_query_map, aws.internal.put_header, aws.internal.put_prefix_headers,
         aws.internal.begin_json, aws.internal.put_json, aws.internal.end_json,
@@ -253,6 +265,17 @@ pub fn put_prefix_headers<M: aws.HttpMap>(mut parts: aws.HttpParts, prefix: str,
     for pair in pairs {
         parts.headers.push(aws.Header { name: "${prefix}${pair.name}", value: pair.value.clone() })
     }
+}
+
+/// The idempotency token a call carries: the caller's, or else the fresh one in `parts`.
+/// With neither, `parts` notes that one is wanted.
+pub fn or_token(mut parts: aws.HttpParts, value: Option<str>) -> Option<str> {
+    if value is .Some(given) { return .Some(given.clone()) }
+    if parts.token.is_empty() {
+        parts.wants_token = true
+        return .None
+    }
+    .Some(parts.token.clone())
 }
 
 /// Opens the JSON object the body members of an input share. An input that has such members
@@ -584,32 +607,39 @@ priv fn decoded<O: aws.RestOutput>(resp: aws.HttpResponse) -> O fails { aws.Erro
     }
 }
 
-priv fn new_parts(api: aws.Api) -> aws.HttpParts {
-    aws.HttpParts { xml_namespace: api.xml_namespace.clone() }
+priv fn new_parts(api: aws.Api, move token: str) -> aws.HttpParts {
+    aws.HttpParts { xml_namespace: api.xml_namespace.clone(), token }
+}
+
+/// The request parts of `input`. An input whose idempotency token the caller left unset is
+/// bound a second time, with a fresh token.
+priv fn bound<I: aws.RestInput>(api: aws.Api, input: I) -> aws.HttpParts needs { aws.Call } fails { aws.Error } {
+    let parts = new_parts(api, "")
+    I.bind(input, mut parts)
+    if !parts.wants_token { return parts }
+    let again = new_parts(api, aws.Call.token()?)
+    I.bind(input, mut again)
+    again
 }
 
 /// An operation with an input and an output structure.
 pub fn call_rest<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I) -> O needs { aws.Call } fails { aws.Error } {
-    let parts = new_parts(api)
-    I.bind(input, mut parts)
-    let resp = aws.Call.send(rest_request(api, op, parts)?)?
+    let resp = aws.Call.send(rest_request(api, op, bound<I>(api, input)?)?)?
     decoded<O>(resp)?
 }
 
 /// An operation with no output.
 pub fn call_rest_unit<I: aws.RestInput>(api: aws.Api, op: aws.RestOp, input: I) needs { aws.Call } fails { aws.Error } {
-    let parts = new_parts(api)
-    I.bind(input, mut parts)
-    let _ = aws.Call.send(rest_request(api, op, parts)?)?
+    let _ = aws.Call.send(rest_request(api, op, bound<I>(api, input)?)?)?
 }
 
 /// An operation with no input.
 pub fn call_rest_empty<O: aws.RestOutput>(api: aws.Api, op: aws.RestOp) -> O needs { aws.Call } fails { aws.Error } {
-    let resp = aws.Call.send(rest_request(api, op, new_parts(api))?)?
+    let resp = aws.Call.send(rest_request(api, op, new_parts(api, ""))?)?
     decoded<O>(resp)?
 }
 
 /// An operation with neither input nor output.
 pub fn call_rest_bare(api: aws.Api, op: aws.RestOp) needs { aws.Call } fails { aws.Error } {
-    let _ = aws.Call.send(rest_request(api, op, new_parts(api))?)?
+    let _ = aws.Call.send(rest_request(api, op, new_parts(api, ""))?)?
 }

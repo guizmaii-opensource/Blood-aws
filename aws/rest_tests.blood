@@ -121,6 +121,41 @@ pub struct ConfigDocument {
     pub owner: Option<RestTag> = .None
 }
 
+/// An idempotency token in each place one travels: the body, the query, a header, the path.
+@derive(aws.RestInput, Default)
+pub struct OrderInput {
+    @aws.Http(label: "Shelf")
+    pub shelf: str
+    @aws.Http(body: "Item")
+    pub item: str
+    @aws.Http(body: "ClientToken", token: true)
+    pub client_token: Option<str> = .None
+    @aws.Http(body: "Note")
+    pub note: Option<str> = .None
+}
+
+@derive(aws.RestInput, Default)
+pub struct CancelInput {
+    @aws.Http(label: "Shelf")
+    pub shelf: str
+    @aws.Http(query: "clientToken", token: true)
+    pub client_token: Option<str> = .None
+}
+
+@derive(aws.RestInput, Default)
+pub struct MoveInput {
+    @aws.Http(label: "Shelf")
+    pub shelf: str
+    @aws.Http(header: "x-client-token", token: true)
+    pub client_token: Option<str> = .None
+}
+
+@derive(aws.RestInput, Default)
+pub struct StopInput {
+    @aws.Http(label: "Id", token: true)
+    pub id: Option<str> = .None
+}
+
 @derive(aws.Client)
 @aws.api(sdk_id: "Shelves", endpoint_prefix: "shelves", signing_name: "shelves", protocol: "restJson1", version: "2021-01-01")
 pub shareable service Shelves {
@@ -153,24 +188,58 @@ pub shareable service Shelves {
 
     @aws.op(name: "PutConfig", method: "PUT", uri: "/config")
     fn put_config(input: ConfigDocument) -> ConfigDocument fails { Error }
+
+    @aws.op(name: "Order", method: "POST", uri: "/shelves/{Shelf}/orders")
+    fn order(input: OrderInput) fails { Error }
+
+    @aws.op(name: "Cancel", method: "DELETE", uri: "/shelves/{Shelf}/orders")
+    fn cancel(input: CancelInput) -> ThingOutput fails { Error }
+
+    @aws.op(name: "Move", method: "PUT", uri: "/shelves/{Shelf}?move")
+    fn move_shelf(input: MoveInput) fails { Error }
+
+    @aws.op(name: "Stop", method: "DELETE", uri: "/runs/{Id}")
+    fn stop(input: StopInput) fails { Error }
 }
 
 priv shareable service RestSeen {
     fn last() -> Request
     fn count() -> u64
+    /// How many idempotency tokens were asked for.
+    fn tokens() -> u64
 }
 
 priv fn new_seen() -> std.sync.Mutex<Vec<Request>> {
     std.sync.Mutex.new(Vec.new<Request>())
 }
 
-/// Answers every call with `answer` and remembers the calls.
+priv fn new_count() -> std.sync.Mutex<u64> {
+    std.sync.Mutex.new(0u64)
+}
+
+priv fn count_one(mut n: u64) -> u64 {
+    n += 1
+    n
+}
+
+/// Answers every call with `answer` and remembers the calls. Its idempotency tokens are
+/// `token-1`, `token-2` and so on.
 priv layer Answering(answer: HttpResponse): Call, RestSeen {
     let seen: std.sync.Mutex<Vec<Request>> = new_seen()
+    let asked: std.sync.Mutex<u64> = new_count()
 
     fn send(req: Request) -> HttpResponse fails { Error } {
         seen.with { mut all => all.push(req.clone()) }
         answer.clone()
+    }
+
+    fn token() -> str fails { Error } {
+        let n = asked.with { mut n => count_one(mut n) }
+        "token-${n}"
+    }
+
+    fn tokens() -> u64 {
+        asked.with { mut n => n }
     }
 
     fn last() -> Request {
@@ -235,6 +304,41 @@ test "absent body members are left out, and the object is sent all the same" {
         // A member that is not an `Option` is always sent.
         assert std.text.from_utf8_lossy(req.body) == "{\"Owners\":[]}"
         assert pairs(req.headers) == "content-type: application/json"
+    }
+}
+
+test "an idempotency token the caller leaves unset is made, wherever it travels" {
+    provide { Answering(ok()), Shelves.Live } {
+        Shelves.order(OrderInput { shelf: "s", item: "book", note: .Some("soon") })?
+        // It stands where the member does, between the members around it.
+        assert std.text.from_utf8_lossy(RestSeen.last().body) == "{\"Item\":\"book\",\"ClientToken\":\"token-1\",\"Note\":\"soon\"}"
+        let _ = Shelves.cancel(CancelInput { shelf: "s" })?
+        assert RestSeen.last().path == "/shelves/s/orders?clientToken=token-2"
+        Shelves.move_shelf(MoveInput { shelf: "s" })?
+        assert RestSeen.last().path == "/shelves/s?move"
+        assert pairs(RestSeen.last().headers) == "x-client-token: token-3"
+        Shelves.stop(StopInput {})?
+        assert RestSeen.last().path == "/runs/token-4"
+        // One token a call, and one request.
+        assert RestSeen.tokens() == 4
+        assert RestSeen.count() == 4
+    }
+}
+
+test "an idempotency token the caller gives is sent as it is, and none is made" {
+    provide { Answering(ok()), Shelves.Live } {
+        Shelves.order(OrderInput { shelf: "s", item: "book", client_token: .Some("mine") })?
+        assert std.text.from_utf8_lossy(RestSeen.last().body) == "{\"Item\":\"book\",\"ClientToken\":\"mine\"}"
+        let _ = Shelves.cancel(CancelInput { shelf: "s", client_token: .Some("mine too") })?
+        assert RestSeen.last().path == "/shelves/s/orders?clientToken=mine%20too"
+        Shelves.move_shelf(MoveInput { shelf: "s", client_token: .Some("mine") })?
+        assert pairs(RestSeen.last().headers) == "x-client-token: mine"
+        Shelves.stop(StopInput { id: .Some("run 7") })?
+        assert RestSeen.last().path == "/runs/run%207"
+        assert RestSeen.tokens() == 0
+        // An input without a token asks for none either.
+        let _ = Shelves.get_thing(ThingRef { shelf: "s", name: "n" })?
+        assert RestSeen.tokens() == 0
     }
 }
 

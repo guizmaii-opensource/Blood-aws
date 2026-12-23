@@ -18,9 +18,32 @@ pub struct EchoOutput {
     pub at: Option<Timestamp> = .None
 }
 
+@derive(std.Json, Default)
+pub struct MakeOrigin {
+    @std.Json(rename: "ClientToken", omit_empty: true)
+    pub client_token: Option<str> = .None
+}
+
+/// An input with an idempotency token, and a member further in that happens to share its key.
+@derive(std.Json, Default)
+pub struct MakeInput {
+    @std.Json(rename: "Name", omit_empty: true)
+    pub name: Option<str> = .None
+    @std.Json(rename: "ClientToken", omit_empty: true)
+    pub client_token: Option<str> = .None
+    @std.Json(rename: "Origin", omit_empty: true)
+    pub origin: Option<MakeOrigin> = .None
+}
+
 @derive(aws.Client)
 @aws.api(sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "awsJson1_0", target_prefix: "Demo_20200101", version: "2020-01-01")
 pub shareable service Demo {
+    @aws.op(name: "Make", token: "ClientToken")
+    fn make(input: MakeInput) -> MakeInput fails { Error }
+
+    @aws.op(name: "Unmake", token: "ClientToken")
+    fn unmake(input: MakeInput) fails { Error }
+
     @aws.op(name: "Echo")
     fn echo(input: EchoInput) -> EchoOutput fails { Error }
 
@@ -48,6 +71,10 @@ priv layer Mirror: Call {
         }
         HttpResponse { status: 200, body: req.body.clone() }
     }
+
+    fn token() -> str fails { Error } {
+        "token-1"
+    }
 }
 
 test "a derived Live layer sends each operation through aws.Call" {
@@ -60,6 +87,29 @@ test "a derived Live layer sends each operation through aws.Call" {
         assert seen.message == "Demo_20200101.Peek application/x-amz-json-1.0 POST /"
         assert (seen.payload ?? Blob { bytes: [] }).to_text()? == "hi"
         assert (seen.at ?? Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
+    }
+}
+
+test "an awsJson operation sends the idempotency token its caller left unset" {
+    provide { Mirror, Demo.Live } {
+        // `Mirror` answers `Make` with the body it was sent.
+        let made = Demo.make(MakeInput { name: .Some("a") })?
+        assert made.name == .Some("a")
+        assert made.client_token == .Some("token-1")
+        // The token may be all the input has.
+        let bare = Demo.make(MakeInput {})?
+        assert bare.client_token == .Some("token-1")
+        // A token of the caller's is sent as it is.
+        let mine = Demo.make(MakeInput { name: .Some("a"), client_token: .Some("mine") })?
+        assert mine.client_token == .Some("mine")
+        // Only the input's own member counts, not one of the same key further in.
+        let deep = Demo.make(MakeInput { origin: .Some(MakeOrigin { client_token: .Some("theirs") }) })?
+        assert deep.client_token == .Some("token-1")
+        assert (deep.origin ?? MakeOrigin {}).client_token == .Some("theirs")
+        // An operation without a token is sent as its caller wrote it.
+        let plain = Demo.echo(EchoInput { message: "hi" })?
+        assert plain.message == "hi"
+        Demo.unmake(MakeInput {})?
     }
 }
 

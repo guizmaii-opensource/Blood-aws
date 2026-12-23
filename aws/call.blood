@@ -43,6 +43,12 @@ pub struct Request {
 pub shareable service Call {
     /// The response of a successful call. An error response fails with `kind: .Service`.
     fn send(req: Request) -> HttpResponse fails { Error }
+
+    /// A fresh idempotency token: the text of a random UUID. A client asks for one when an
+    /// operation has an idempotency token and the caller left it unset. It asks once for a
+    /// call, before `send`, so every try of the call carries the same token and the service
+    /// can tell a retry from a second call.
+    fn token() -> str fails { Error }
 }
 
 priv fn host_of(url: str) -> str fails { Error } {
@@ -95,7 +101,9 @@ pub fn Config.url(config: Config, req: Request) -> str fails { Error } {
     "${base[0..scheme + 3]}${in_front}${base[scheme + 3..]}${path}"
 }
 
-pub layer Call.Live(config: Config): Call needs { Signer, Transport } {
+/// Resolves the endpoint, signs and sends. Its idempotency tokens are version 4 UUIDs made
+/// from `std.sys.Random`.
+pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Random } {
     fn send(req: Request) -> HttpResponse fails { Error } {
         let url = config.url(req)?
         let headers = req.headers.clone()
@@ -106,6 +114,13 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport } {
         let resp = Transport.send(signed)?
         if resp.status >= 200 && resp.status < 300 { return resp }
         fail aws.internal.error_of(req.api.protocol, resp)
+    }
+
+    fn token() -> str fails { Error } {
+        let id = try { std.Uuid.v4()? } catch {
+            std.os.Errno { .. } => fail Error { kind: .Config, code: "NoRandomBytes", message: "the system gave no random bytes to make an idempotency token from" },
+        }
+        id.text()
     }
 }
 
@@ -129,7 +144,8 @@ pub fn RetryPolicy.delay_ms(policy: RetryPolicy, attempt: u32, entropy: u64) -> 
 }
 
 /// Sends a call again when its error says a retry can succeed: throttling, 5xx, transport
-/// failures. Each try is signed afresh by the layers beneath.
+/// failures. Each try is signed afresh by the layers beneath, and carries the idempotency
+/// token of the first.
 pub layer Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock } {
     fn send(req: Request) -> HttpResponse fails { Error } {
         loop (attempt: u32 = 1) {
@@ -145,6 +161,7 @@ pub layer Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock } {
             }
         }
     }
+    ..
 }
 
 /// Logs one line per call through `std.Log`: service, operation, status and duration.
@@ -164,4 +181,5 @@ pub layer Call.Logged: Call needs { Call, std.Log, std.sys.Clock } {
             }
         }
     }
+    ..
 }

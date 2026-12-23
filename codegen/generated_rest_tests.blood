@@ -40,6 +40,10 @@ priv layer RestFake(w: std.sync.Shared<std.sync.Mutex<RestWire>>): aws.Call {
         if resp.status >= 300 { fail aws.internal.error_of(req.api.protocol, resp) }
         resp
     }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
 }
 
 test "Scheduler create_schedule puts the name in the path and the rest in a JSON body" {

@@ -15,6 +15,8 @@ priv struct Binding {
     /// The label, query parameter, header, header prefix or body member; for a payload, its kind.
     priv name: str
     priv host_label: str
+    /// The member is the idempotency token.
+    priv token: bool
 }
 
 priv fn binding_of(f: std.meta.Field) -> Binding fails { std.meta.Refused } {
@@ -27,6 +29,7 @@ priv fn binding_of(f: std.meta.Field) -> Binding fails { std.meta.Refused } {
     let prefix_headers = std.meta.attr_bool(f.attrs, "prefix_headers")?
     let status = std.meta.attr_bool(f.attrs, "status")?
     let host_label = std.meta.attr_str(f.attrs, "host_label", "")?
+    let token = std.meta.attr_bool(f.attrs, "token")?
 
     if !payload.is_empty() && payload != "blob" && payload != "text" && payload != "data" {
         fail refused(f.name, "`payload` is `blob`, `text` or `data`, not `${payload}`")
@@ -63,9 +66,9 @@ priv fn binding_of(f: std.meta.Field) -> Binding fails { std.meta.Refused } {
         names.push(payload)
     }
     if places.len() > 1 { fail refused(f.name, "`@aws.Http` gives the member more than one place: `${places[0]}` and `${places[1]}`") }
-    if places.len() == 1 { return Binding { place: places[0].clone(), name: names[0].clone(), host_label } }
+    if places.len() == 1 { return Binding { place: places[0].clone(), name: names[0].clone(), host_label, token } }
     // A member that names no place is in the body, under its own name unless `body` says another.
-    Binding { place: "body", name: if body.is_empty() { f.name.clone() } else { body }, host_label }
+    Binding { place: "body", name: if body.is_empty() { f.name.clone() } else { body }, host_label, token }
 }
 
 /// The bindings of the fields of the structure, checked as a whole.
@@ -73,9 +76,19 @@ priv fn bindings_of(fields: Vec<std.meta.Field>, output: bool) -> Vec<Binding> f
     let out: Vec<Binding> = []
     let shared = ""
     let whole = ""
+    let token = ""
     for f in fields {
         let bound = binding_of(f)?
         if bound.place == "status" && !output { fail refused(f.name, "only an output has a status code") }
+        if bound.token {
+            if output { fail refused(f.name, "only an input has an idempotency token") }
+            if !token.is_empty() { fail refused(f.name, "an operation has one idempotency token, and `${token}` is it") }
+            let whole_value = bound.place == "payload" || bound.place == "query_map" || bound.place == "prefix_headers"
+            if whole_value || !bound.host_label.is_empty() {
+                fail refused(f.name, "an idempotency token is a label, a query parameter, a header or a member of the body")
+            }
+            token = f.name.clone()
+        }
         if bound.place == "body" { shared = f.name.clone() }
         if bound.place == "payload" {
             if !whole.is_empty() { fail refused(f.name, "the body has one payload, and `${whole}` is it") }
@@ -124,6 +137,7 @@ priv fn payload_root(f: std.meta.Field) -> str fails { std.meta.Refused } {
 }
 
 priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let or_token = std.meta.declared_use(s, "aws.internal.or_token")?
     let put_label = std.meta.declared_use(s, "aws.internal.put_label")?
     let put_host_label = std.meta.declared_use(s, "aws.internal.put_host_label")?
     let put_query = std.meta.declared_use(s, "aws.internal.put_query")?
@@ -165,38 +179,52 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
         let bound = bindings[i]
         let ty = f.ty
         let value = std.meta.field_expr(mut b, x, f.name)
+        if bound.token {
+            let optional_text = std.meta.instance_item(s, ty, "std.Option") is .Some(inner) && std.meta.ty_node(s, inner) is std.meta.TyNode.Str
+            if !optional_text { fail refused(f.name, "an idempotency token is an `Option<str>`") }
+            // The member travels as `token`, which is settled below before it is put.
+            value = std.meta.local(mut b, "token")
+        }
         let name = std.meta.str_lit(mut b, bound.name)
-        if bound.place == "label" {
-            stmts.push(quote { $put_label::<$(ty)>(mut $parts, $name, $value) })
+        let put: std.meta.Expr = if bound.place == "label" {
+            quote { $put_label::<$(ty)>(mut $parts, $name, $value) }
         } else if bound.place == "query" {
-            stmts.push(quote { $put_query::<$(ty)>(mut $parts, $name, $value) })
+            quote { $put_query::<$(ty)>(mut $parts, $name, $value) }
         } else if bound.place == "query_map" {
-            stmts.push(quote { $put_query_map::<$(ty)>(mut $parts, $value) })
+            quote { $put_query_map::<$(ty)>(mut $parts, $value) }
         } else if bound.place == "header" {
-            stmts.push(quote { $put_header::<$(ty)>(mut $parts, $name, $value) })
+            quote { $put_header::<$(ty)>(mut $parts, $name, $value) }
         } else if bound.place == "prefix_headers" {
-            stmts.push(quote { $put_prefix_headers::<$(ty)>(mut $parts, $name, $value) })
+            quote { $put_prefix_headers::<$(ty)>(mut $parts, $name, $value) }
         } else if bound.place == "payload" {
             if bound.name == "data" && xml {
                 let root = std.meta.str_lit(mut b, payload_root(f)?)
                 if std.meta.instance_item(s, ty, "std.Option") is .Some(inner) {
-                    stmts.push(quote { $put_payload_xml_opt::<$(inner)>(mut $parts, $root, $value) })
+                    quote { $put_payload_xml_opt::<$(inner)>(mut $parts, $root, $value) }
                 } else {
-                    stmts.push(quote { $put_payload_xml::<$(ty)>(mut $parts, $root, $value) })
+                    quote { $put_payload_xml::<$(ty)>(mut $parts, $root, $value) }
                 }
             } else if bound.name == "data" {
-                stmts.push(quote { $put_payload_json::<$(ty)>(mut $parts, $value) })
+                quote { $put_payload_json::<$(ty)>(mut $parts, $value) }
             } else {
                 let declared = std.meta.attr_str(f.attrs, "media_type", "")?
                 let fallback = if bound.name == "blob" { "application/octet-stream" } else { "text/plain" }
                 let media_type = std.meta.str_lit(mut b, if declared.is_empty() { fallback } else { declared })
-                stmts.push(quote { $put_payload_raw::<$(ty)>(mut $parts, $value, $media_type) })
+                quote { $put_payload_raw::<$(ty)>(mut $parts, $value, $media_type) }
             }
         } else if xml {
             let w = std.meta.field_expr(mut b, parts, "xml")
-            stmts.push(xml_put(s, mut b, xml_body_member(s, f, bound.name)?, w, value)?)
+            xml_put(s, mut b, xml_body_member(s, f, bound.name)?, w, value)?
         } else {
-            stmts.push(quote { $put_json::<$(ty)>(mut $parts, $name, $value) })
+            quote { $put_json::<$(ty)>(mut $parts, $name, $value) }
+        }
+        if bound.token {
+            // `let token = or_token(mut parts, x.member)`, then the member is put as `token`.
+            let given = std.meta.field_expr(mut b, x, f.name)
+            let settled: std.meta.Expr = quote { $or_token(mut $parts, $given) }
+            stmts.push(std.meta.let_expr(mut b, "token", ty, settled, put))
+        } else {
+            stmts.push(put)
         }
         if !bound.host_label.is_empty() {
             let again = std.meta.field_expr(mut b, x, f.name)

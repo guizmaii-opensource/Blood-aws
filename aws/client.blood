@@ -13,6 +13,11 @@ pub trait api {}
 /// Optional: `host_prefix` goes in front of the endpoint's host name, `bucket` names the
 /// label that is an S3 bucket, and `checksum: true` says the service wants a checksum of the
 /// request body.
+///
+/// An awsJson operation with an idempotency token names the member's JSON key:
+/// `@aws.op(name: "CreateTable", token: "ClientToken")`. Left unset by the caller, the member
+/// is sent with a fresh token from `aws.Call.token`. In a REST service the member says so
+/// itself: `@aws.Http(body: "ClientToken", token: true)`.
 pub trait op {}
 
 /// `@derive(aws.Client)` on a `service` whose header carries `@aws.api(...)` writes:
@@ -152,11 +157,14 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         let op_name = op.sig.name.clone()
         let texts: Map<str, str> = []
         let checksum = false
+        let token = ""
         for a in op.attrs {
             if a.by.id != op_attr.id { continue }
             for arg in a.args {
                 if arg.key == "checksum" {
                     checksum = attr_flag(op_name, arg)?
+                } else if arg.key == "token" {
+                    token = attr_text(op_name, arg)?
                 } else if is_op_key(arg.key) {
                     texts.insert(arg.key.clone(), attr_text(op_name, arg)?)
                 } else {
@@ -174,6 +182,9 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         let body: std.meta.Expr = if rest {
             if (texts.get_cloned("method") ?? "").is_empty() || (texts.get_cloned("uri") ?? "").is_empty() {
                 fail refused(op_name, "an operation of a ${protocol} service needs `@aws.op(method: \"...\", uri: \"...\")`")
+            }
+            if !token.is_empty() {
+                fail refused(op_name, "`token` has no meaning in a ${protocol} service: the member of the input says it, with `@aws.Http(token: true)`")
             }
             let op_inits: Vec<std.meta.FieldInit> = []
             for key in OP_KEYS {
@@ -199,15 +210,19 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 if texts.contains(key) { fail refused(op_name, "`${key}` has no meaning in an ${protocol} service: every operation is a `POST /`") }
             }
             if checksum { fail refused(op_name, "`checksum` has no meaning in an ${protocol} service") }
+            if !token.is_empty() && op.sig.params.len() == 0 {
+                fail refused(op_name, "`token` names a member of the input, and the operation has no input")
+            }
             let wire_lit = std.meta.str_lit(mut b, wire)
             let prefix_lit = std.meta.str_lit(mut b, texts.get_cloned("host_prefix") ?? "")
             if op.sig.params.len() == 1 {
                 let in_ty = op.sig.params[0].ty
                 let input = std.meta.param(mut b, 0)
+                let token_lit = std.meta.str_lit(mut b, token)
                 if returns_unit {
-                    quote { $call_json_unit::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $input)? }
+                    quote { $call_json_unit::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
                 } else {
-                    quote { $call_json::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $input)? }
+                    quote { $call_json::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
                 }
             } else if returns_unit {
                 quote { $call_json_bare($api_call, $wire_lit, $prefix_lit)? }

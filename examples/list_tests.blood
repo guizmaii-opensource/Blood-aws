@@ -20,6 +20,10 @@ priv layer Paged: aws.Call {
         }
         aws.HttpResponse { status: 200, body: std.bytes.of_str(answer) }
     }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
 }
 
 test "the listing follows every page" {

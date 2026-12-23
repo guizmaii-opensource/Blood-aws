@@ -78,7 +78,7 @@ priv fn eu() -> Config {
 }
 
 /// The failure of one `Demo.echo` call against `script`.
-priv fn echo_error(script: Vec<Result<HttpResponse, Error>>) -> Error {
+priv fn echo_error(script: Vec<Result<HttpResponse, Error>>) -> Error needs { std.sys.Random } {
     provide { Taped(script), Call.Live(eu()), Demo.Live } {
         let out = try Demo.echo(EchoInput { message: "x" })
         match out {
@@ -89,7 +89,7 @@ priv fn echo_error(script: Vec<Result<HttpResponse, Error>>) -> Error {
 }
 
 test "Call.Live resolves the regional endpoint, signs and sends" {
-    provide { Taped([reply(200, "{\"Message\":\"pong\"}")]), Call.Live(eu()), Demo.Live } {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{\"Message\":\"pong\"}")]), Call.Live(eu()), Demo.Live } {
         let out = Demo.echo(EchoInput { message: "ping" })?
         assert out.message == "pong"
 
@@ -109,7 +109,7 @@ test "Call.Live resolves the regional endpoint, signs and sends" {
 
 test "Call.Live sends to the endpoint override" {
     let local = Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566/" }
-    provide { Taped([reply(200, "{}")]), Call.Live(local), Demo.Live } {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(local), Demo.Live } {
         Demo.reset()?
         let sent = TapeCtl.sent()
         assert sent[0].url == "http://127.0.0.1:4566/"
@@ -121,7 +121,7 @@ test "Call.Live sends to the endpoint override" {
 
 test "a region that is not a region name never reaches the network" {
     let evil = Config { region_name: "x.attacker.example/" }
-    provide { Taped([reply(200, "{}")]), Call.Live(evil), Demo.Live } {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(evil), Demo.Live } {
         let out = try Demo.reset()
         assert out is .Err(e) && e.kind == .Config && e.code == "InvalidRegion"
         assert TapeCtl.sent().len() == 0
@@ -129,48 +129,56 @@ test "a region that is not a region name never reaches the network" {
 }
 
 test "an error response fails with the code and message of the service" {
-    let e = echo_error([reply(400, "{\"__type\":\"com.amazonaws.demo#ResourceNotFoundException\",\"message\":\"no such thing\"}")])
-    assert e.kind == .Service
-    assert e.code == "ResourceNotFoundException"
-    assert e.message == "no such thing"
-    assert e.status == 400
-    assert e.request_id == "req-1"
-    assert !e.retryable
-    assert e.is("ResourceNotFoundException")
-    assert !e.is("ResourceInUseException")
-    assert e.describe() == "service error ResourceNotFoundException (HTTP 400): no such thing [request req-1]"
+    provide { std.sys.Random.Fixed } {
+        let e = echo_error([reply(400, "{\"__type\":\"com.amazonaws.demo#ResourceNotFoundException\",\"message\":\"no such thing\"}")])
+        assert e.kind == .Service
+        assert e.code == "ResourceNotFoundException"
+        assert e.message == "no such thing"
+        assert e.status == 400
+        assert e.request_id == "req-1"
+        assert !e.retryable
+        assert e.is("ResourceNotFoundException")
+        assert !e.is("ResourceInUseException")
+        assert e.describe() == "service error ResourceNotFoundException (HTTP 400): no such thing [request req-1]"
+    }
 }
 
 test "the x-amzn-errortype header names the error" {
-    let e = echo_error([reply_typed(400, "ValidationException:http://internal.amazon.com/coral/com.amazon.coral.validate/", "{\"Message\":\"1 validation error detected\"}")])
-    assert e.code == "ValidationException"
-    assert e.message == "1 validation error detected"
-    assert e.request_id == "req-2"
-    assert !e.retryable
+    provide { std.sys.Random.Fixed } {
+        let e = echo_error([reply_typed(400, "ValidationException:http://internal.amazon.com/coral/com.amazon.coral.validate/", "{\"Message\":\"1 validation error detected\"}")])
+        assert e.code == "ValidationException"
+        assert e.message == "1 validation error detected"
+        assert e.request_id == "req-2"
+        assert !e.retryable
+    }
 }
 
 test "throttling and server errors can be retried, client errors cannot" {
-    assert echo_error([reply(400, "{\"__type\":\"ThrottlingException\",\"message\":\"Rate exceeded\"}")]).retryable
-    assert echo_error([reply(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException\"}")]).retryable
-    assert echo_error([reply(429, "{}")]).retryable
-    assert echo_error([reply(500, "{\"__type\":\"InternalServerError\"}")]).retryable
-    assert !echo_error([reply(403, "{\"__type\":\"AccessDeniedException\"}")]).retryable
+    provide { std.sys.Random.Fixed } {
+        assert echo_error([reply(400, "{\"__type\":\"ThrottlingException\",\"message\":\"Rate exceeded\"}")]).retryable
+        assert echo_error([reply(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException\"}")]).retryable
+        assert echo_error([reply(429, "{}")]).retryable
+        assert echo_error([reply(500, "{\"__type\":\"InternalServerError\"}")]).retryable
+        assert !echo_error([reply(403, "{\"__type\":\"AccessDeniedException\"}")]).retryable
 
-    // A load balancer's 503 has no JSON body at all.
-    let bare = echo_error([reply(503, "<html>Service Unavailable</html>")])
-    assert bare.kind == .Service && bare.code == "UnknownError" && bare.status == 503 && bare.retryable
+        // A load balancer's 503 has no JSON body at all.
+        let bare = echo_error([reply(503, "<html>Service Unavailable</html>")])
+        assert bare.kind == .Service && bare.code == "UnknownError" && bare.status == 503 && bare.retryable
+    }
 }
 
 test "a success body that is not the modelled JSON is a serialization error" {
-    let e = echo_error([reply(200, "<html>surprise</html>")])
-    assert e.kind == .Serialization
-    assert e.code == "MalformedResponse"
-    assert e.status == 200
-    assert !e.retryable
+    provide { std.sys.Random.Fixed } {
+        let e = echo_error([reply(200, "<html>surprise</html>")])
+        assert e.kind == .Serialization
+        assert e.code == "MalformedResponse"
+        assert e.status == 200
+        assert !e.retryable
+    }
 }
 
 test "an empty success body decodes as an empty structure" {
-    provide { Taped([reply(200, "")]), Call.Live(eu()), Demo.Live } {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "")]), Call.Live(eu()), Demo.Live } {
         let out = Demo.peek()?
         assert out.message == ""
         assert out.payload is .None
@@ -181,6 +189,7 @@ test "Call.Retry sends a retryable call again, signing each try afresh" {
     provide {
         std.sys.Clock.Test,
         Taped([reply(503, ""), broken(), reply(200, "{\"Message\":\"third time\"}")]),
+        std.sys.Random.Fixed,
         Call.Live(eu()),
         Call.Retry(RetryPolicy { max_attempts: 3, base_delay_ms: 100 }),
         Demo.Live,
@@ -200,6 +209,7 @@ test "Call.Retry gives up at max_attempts and never repeats a client error" {
     provide {
         std.sys.Clock.Test,
         Taped([reply(503, "")]),
+        std.sys.Random.Fixed,
         Call.Live(eu()),
         Call.Retry(RetryPolicy { max_attempts: 2 }),
         Demo.Live,
@@ -211,6 +221,7 @@ test "Call.Retry gives up at max_attempts and never repeats a client error" {
     provide {
         std.sys.Clock.Test,
         Taped([reply(400, "{\"__type\":\"ValidationException\"}")]),
+        std.sys.Random.Fixed,
         Call.Live(eu()),
         Call.Retry(RetryPolicy { max_attempts: 5 }),
         Demo.Live,
@@ -290,6 +301,7 @@ test "Call.Logged writes one line per call" {
         std.sys.Clock.Test,
         LogTape,
         Taped([reply(200, "{}"), reply(400, "{\"__type\":\"ValidationException\"}")]),
+        std.sys.Random.Fixed,
         Call.Live(eu()),
         Call.Logged,
         Demo.Live,
@@ -417,4 +429,49 @@ test "a timestamp crosses JSON as epoch seconds" {
     let text = std.json.decode<Carrier>("{\"At\":\"2023-11-14T22:13:20Z\"}")?
     assert (text.at ?? Timestamp { ns: 0 }).epoch_seconds() == 1_700_000_000
     assert (text.at ?? Timestamp { ns: 0 }).to_time().ns == 1_700_000_000_000_000_000
+}
+
+test "Call.Live makes a version 4 UUID, and every try of a call carries the same one" {
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+        Taped([reply(503, ""), broken(), reply(200, "{}")]),
+        Call.Live(eu()),
+        Call.Retry(RetryPolicy { max_attempts: 3 }),
+        Demo.Live,
+    } {
+        Demo.unmake(MakeInput { name: .Some("a") })?
+        let sent = TapeCtl.sent()
+        assert sent.len() == 3
+        let first = std.text.from_utf8_lossy(sent[0].body)
+        assert first == std.text.from_utf8_lossy(sent[1].body)
+        assert first == std.text.from_utf8_lossy(sent[2].body)
+
+        let before = "{\"Name\":\"a\",\"ClientToken\":\""
+        assert first.starts_with(before) && first.ends_with("\"}")
+        let token = first[before.len()..first.len() - 2]
+        assert token.len() == 36
+        let id = try std.Uuid.parse(token)
+        assert id is .Ok(u) && u.version() == 4
+    }
+}
+
+test "the wrapping layers hand a request for a token on, and two requests get two tokens" {
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Live,
+        LogTape,
+        Taped([]),
+        Call.Live(eu()),
+        Call.Retry(RetryPolicy {}),
+        Call.Logged,
+    } {
+        let one = Call.token()?
+        let two = Call.token()?
+        assert one.len() == 36 && two.len() == 36
+        assert one != two
+        // Asking for a token sends nothing.
+        assert TapeCtl.sent().len() == 0
+        assert LogCtl.lines().len() == 0
+    }
 }

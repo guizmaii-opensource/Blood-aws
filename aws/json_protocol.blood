@@ -38,17 +38,35 @@ priv fn decode_body<O: std.Json>(resp: aws.HttpResponse) -> O fails { aws.Error 
     }
 }
 
+/// The JSON object `input` is sent as. `token` is the key of its idempotency token, empty
+/// for an operation that has none: when the caller left that member unset, it is added with
+/// a fresh token from `aws.Call.token`.
+priv fn json_body<I: std.Json>(input: I, token: str) -> Vec<u8> needs { aws.Call } fails { aws.Error } {
+    let text = std.json.encode(input)
+    let body = std.bytes.of_str(text)
+    if token.is_empty() || !text.ends_with("}") { return body }
+    let given = try { std.json.Cursor.new(body).opt_field(token)? is .Some(_) } catch {
+        // What `std.json.encode` wrote is JSON, and an unset member is not in it.
+        std.json.Bad { .. } => false,
+    }
+    if given { return body }
+    let member = "${std.json.encode(token)}:${std.json.encode(aws.Call.token()?)}"
+    let members = text[0..text.len() - 1]
+    std.bytes.of_str(if members == "{" { "{${member}}" } else { "${members},${member}}" })
+}
+
 /// An operation with an input and an output structure. `host_prefix` goes in front of the
-/// endpoint's host name; most operations have none.
-pub fn call_json<I: std.Json, O: std.Json>(api: aws.Api, operation: str, host_prefix: str, input: I) -> O needs { aws.Call } fails { aws.Error } {
-    let body = std.bytes.of_str(std.json.encode(input))
+/// endpoint's host name; most operations have none. `token` is the key of the input's
+/// idempotency token; most operations have none either.
+pub fn call_json<I: std.Json, O: std.Json>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> O needs { aws.Call } fails { aws.Error } {
+    let body = json_body<I>(input, token)?
     let resp = aws.Call.send(json_request(api, operation, host_prefix, move body))?
     decode_body<O>(resp)?
 }
 
 /// An operation with no output.
-pub fn call_json_unit<I: std.Json>(api: aws.Api, operation: str, host_prefix: str, input: I) needs { aws.Call } fails { aws.Error } {
-    let body = std.bytes.of_str(std.json.encode(input))
+pub fn call_json_unit<I: std.Json>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) needs { aws.Call } fails { aws.Error } {
+    let body = json_body<I>(input, token)?
     let _ = aws.Call.send(json_request(api, operation, host_prefix, move body))?
 }
 
