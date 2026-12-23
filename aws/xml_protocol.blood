@@ -1,0 +1,73 @@
+/// What a response of the restXml protocol says when its call failed.
+namespace aws.internal
+
+/// The text of `name` in an error document: inside its `<Error>` element, which Amazon S3
+/// sends as the document itself and the other services inside `<ErrorResponse>`.
+priv fn error_text(root: aws.xml.Node, name: str) -> str {
+    for child in root.children {
+        if child.name == "Error" {
+            if child.child_text(name) is .Some(text) { return text }
+        }
+    }
+    root.child_text(name) ?? ""
+}
+
+/// The code of an error that says nothing but its status, as the answer to a `HEAD` request
+/// does: a missing object is `NotFound`, which is what Amazon S3's model calls it.
+priv fn status_code_name(status: u16) -> str {
+    match status {
+        301 => "MovedPermanently",
+        304 => "NotModified",
+        400 => "BadRequest",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "NotFound",
+        405 => "MethodNotAllowed",
+        409 => "Conflict",
+        412 => "PreconditionFailed",
+        416 => "RequestedRangeNotSatisfiable",
+        429 => "TooManyRequests",
+        500 => "InternalServerError",
+        501 => "NotImplemented",
+        502 => "BadGateway",
+        503 => "ServiceUnavailable",
+        504 => "GatewayTimeout",
+        _ => "UnknownError",
+    }
+}
+
+/// The failure an error document describes.
+priv fn xml_error_in(resp: aws.HttpResponse, root: aws.xml.Node) -> aws.Error {
+    let code = error_text(root, "Code").trim()
+    if code.is_empty() { code = status_code_name(resp.status) }
+    let id = request_id(resp)
+    if id.is_empty() { id = error_text(root, "RequestId").trim() }
+    aws.Error {
+        kind: .Service,
+        code: code.clone(),
+        message: error_text(root, "Message"),
+        status: resp.status,
+        request_id: id,
+        retryable: throttled(resp.status, code) || transient(resp.status, code),
+    }
+}
+
+/// The error a restXml response carries: the code and the message of its error document, or
+/// for a response without one a code that names its status.
+priv fn xml_error(resp: aws.HttpResponse) -> aws.Error {
+    let parsed = try aws.xml.parse(resp.body)
+    match parsed {
+        .Ok(root) => xml_error_in(resp, root),
+        .Err(_) => {
+            let code = status_code_name(resp.status)
+            aws.Error {
+                kind: .Service,
+                code: code.clone(),
+                message: if blank(resp.body) { "" } else { std.text.from_utf8_lossy(resp.body) },
+                status: resp.status,
+                request_id: request_id(resp),
+                retryable: throttled(resp.status, code) || transient(resp.status, code),
+            }
+        },
+    }
+}

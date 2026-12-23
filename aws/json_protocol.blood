@@ -78,7 +78,7 @@ priv fn throttled(status: u16, code: str) -> bool {
 }
 
 priv fn transient(status: u16, code: str) -> bool {
-    status == 500 || status == 502 || status == 503 || status == 504 || code == "RequestTimeout" || code == "RequestTimeoutException" || code == "InternalFailure" || code == "ServiceUnavailable"
+    status == 500 || status == 502 || status == 503 || status == 504 || code == "RequestTimeout" || code == "RequestTimeoutException" || code == "InternalFailure" || code == "InternalError" || code == "ServiceUnavailable"
 }
 
 priv fn body_str(c: std.json.Cursor, key: str) -> str {
@@ -109,6 +109,7 @@ priv fn json_error(resp: aws.HttpResponse) -> aws.Error {
 }
 
 /// Turns an error response into the failure of its call.
-pub fn error_of(_protocol: str, resp: aws.HttpResponse) -> aws.Error {
+pub fn error_of(protocol: str, resp: aws.HttpResponse) -> aws.Error {
+    if protocol == "restXml" { return xml_error(resp) }
     json_error(resp)
 }

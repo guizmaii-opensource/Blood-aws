@@ -1,0 +1,373 @@
+/// The restXml protocol at work, on a hand-written service that has the shapes of Amazon S3
+/// and of Route 53: XML bodies shared by members, XML payloads, and the errors of both.
+namespace aws
+
+@derive(aws.Xml, Eq, Default)
+priv struct XmlObject {
+    @aws.Xml(name: "Key")
+    priv key: str
+    @aws.Xml(name: "Size")
+    priv size: Option<i64> = .None
+    @aws.Xml(name: "LastModified")
+    priv last_modified: Option<aws.Timestamp> = .None
+    @aws.Xml(name: "StorageClass")
+    priv storage_class: Option<XmlKind> = .None
+}
+
+@derive(aws.Xml, Eq, Default)
+priv struct XmlPrefix {
+    @aws.Xml(name: "Prefix")
+    priv prefix: Option<str> = .None
+}
+
+@derive(aws.Xml, Eq, Default)
+priv struct XmlTagging {
+    @aws.Xml(name: "TagSet", list: "Tag")
+    priv tag_set: Vec<XmlTag>
+}
+
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml")
+priv struct PutTaggingInput {
+    @aws.Http(label: "Bucket")
+    priv bucket: str
+    @aws.Http(payload: "data", body: "Tagging")
+    priv tagging: XmlTagging
+    @aws.Http(header: "x-amz-expected-bucket-owner")
+    priv expected_bucket_owner: Option<str> = .None
+}
+
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml")
+priv struct PutLifecycleInput {
+    @aws.Http(label: "Bucket")
+    priv bucket: str
+    @aws.Http(payload: "data", body: "LifecycleConfiguration")
+    priv configuration: Option<XmlTagging> = .None
+}
+
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml")
+priv struct ListObjectsInput {
+    @aws.Http(label: "Bucket")
+    priv bucket: str
+    @aws.Http(query: "prefix")
+    priv prefix: Option<str> = .None
+    @aws.Http(query: "max-keys")
+    priv max_keys: Option<i32> = .None
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml")
+priv struct ListObjectsOutput {
+    @aws.Http(body: "Name")
+    priv name: Option<str> = .None
+    @aws.Http(body: "KeyCount")
+    priv key_count: Option<i32> = .None
+    @aws.Http(body: "IsTruncated")
+    priv is_truncated: Option<bool> = .None
+    @aws.Http(body: "Contents", flattened: true)
+    priv contents: Option<Vec<XmlObject>> = .None
+    @aws.Http(body: "CommonPrefixes", flattened: true)
+    priv common_prefixes: Option<Vec<XmlPrefix>> = .None
+    @aws.Http(body: "Owners", list: "Owner")
+    priv owners: Vec<str>
+    @aws.Http(header: "x-amz-request-charged")
+    priv request_charged: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml", unwrapped: true)
+priv struct GetLocationOutput {
+    @aws.Http(body: "LocationConstraint")
+    priv location_constraint: Option<XmlKind> = .None
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml")
+priv struct GetTaggingOutput {
+    @aws.Http(payload: "data")
+    priv tagging: Option<XmlTagging> = .None
+    @aws.Http(header: "x-amz-version-id")
+    priv version_id: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml")
+priv struct CopyOutput {
+    @aws.Http(payload: "data")
+    priv result: XmlObject
+}
+
+/// The shape of a Route 53 request: the members share a body whose root is the input itself.
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml", root: "ChangeTagsRequest")
+priv struct ChangeTagsInput {
+    @aws.Http(label: "Id")
+    priv id: str
+    @aws.Http(body: "Comment")
+    priv comment: Option<str> = .None
+    @aws.Http(body: "AddTags", list: "Tag")
+    priv add_tags: Option<Vec<XmlTag>> = .None
+    @aws.Http(body: "RemoveTagKeys", list: "Key")
+    priv remove_tag_keys: Vec<str>
+    @aws.Http(body: "Owner")
+    priv owner: Option<XmlOwner> = .None
+    @aws.Http(body: "Weight", flattened: true)
+    priv weights: Vec<i32> = []
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "S3", endpoint_prefix: "s3", signing_name: "s3", protocol: "restXml", version: "2006-03-01", xml_namespace: "http://s3.amazonaws.com/doc/2006-03-01/")
+priv service Buckets {
+    @aws.op(name: "PutBucketTagging", method: "PUT", uri: "/{Bucket}?tagging", bucket: "Bucket", checksum: true)
+    fn put_tagging(input: PutTaggingInput) fails { Error }
+    @aws.op(name: "PutBucketLifecycle", method: "PUT", uri: "/{Bucket}?lifecycle", bucket: "Bucket")
+    fn put_lifecycle(input: PutLifecycleInput) fails { Error }
+    @aws.op(name: "ListObjectsV2", method: "GET", uri: "/{Bucket}?list-type=2", bucket: "Bucket")
+    fn list_objects(input: ListObjectsInput) -> ListObjectsOutput fails { Error }
+    @aws.op(name: "GetBucketLocation", method: "GET", uri: "/{Bucket}?location", bucket: "Bucket")
+    fn get_location(input: ListObjectsInput) -> GetLocationOutput fails { Error }
+    @aws.op(name: "GetBucketTagging", method: "GET", uri: "/{Bucket}?tagging", bucket: "Bucket")
+    fn get_tagging(input: ListObjectsInput) -> GetTaggingOutput fails { Error }
+    @aws.op(name: "CopyObject", method: "PUT", uri: "/{Bucket}?x-id=CopyObject", bucket: "Bucket")
+    fn copy(input: ListObjectsInput) -> CopyOutput fails { Error }
+    @aws.op(name: "ChangeTags", method: "POST", uri: "/2013-04-01/tags/{Id}")
+    fn change_tags(input: ChangeTagsInput) fails { Error }
+}
+
+priv fn xml_answer(body: str) -> HttpResponse {
+    HttpResponse { status: 200, headers: [Header { name: "Content-Type", value: "application/xml" }], body: std.bytes.of_str(body) }
+}
+
+priv fn sent_body() -> str needs { RestSeen } {
+    std.text.from_utf8_lossy(RestSeen.last().body)
+}
+
+test "a structure payload is an XML document in the namespace of its service" {
+    provide { Answering(ok()), Buckets.Live } {
+        Buckets.put_tagging(PutTaggingInput {
+            bucket: "photos",
+            tagging: XmlTagging { tag_set: [XmlTag { key: "team", value: "a & b" }] },
+            expected_bucket_owner: .Some("123456789012"),
+        })?
+        let req = RestSeen.last()
+        assert req.method == "PUT"
+        assert req.bucket == "photos"
+        assert req.path == "/?tagging"
+        assert sent_body() == "<Tagging xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><TagSet><Tag><Key>team</Key><Value>a &amp; b</Value></Tag></TagSet></Tagging>"
+        assert pairs(req.headers) == "x-amz-expected-bucket-owner: 123456789012 | content-type: application/xml | content-md5: FxRZuyLNLwMBL3RZu5Y2GA=="
+    }
+}
+
+test "an XML payload that is absent sends no body" {
+    provide { Answering(ok()), Buckets.Live } {
+        Buckets.put_lifecycle(PutLifecycleInput { bucket: "photos" })?
+        assert RestSeen.last().body.is_empty()
+        assert RestSeen.last().headers.is_empty()
+        Buckets.put_lifecycle(PutLifecycleInput { bucket: "photos", configuration: .Some(XmlTagging { tag_set: [] }) })?
+        assert sent_body() == "<LifecycleConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><TagSet></TagSet></LifecycleConfiguration>"
+    }
+}
+
+test "members that share an XML body are the children of its root element" {
+    provide { Answering(ok()), Buckets.Live } {
+        Buckets.change_tags(ChangeTagsInput {
+            id: "Z1/a b",
+            comment: .Some("why not"),
+            add_tags: .Some([XmlTag { key: "k", value: "v" }]),
+            remove_tag_keys: ["old", "older"],
+            owner: .Some(XmlOwner { kind: .Some(XmlKind { value: "Group" }), id: .Some("g") }),
+            weights: [1, 2],
+        })?
+        let req = RestSeen.last()
+        assert req.path == "/2013-04-01/tags/Z1%2Fa%20b"
+        assert sent_body() == "<ChangeTagsRequest xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Comment>why not</Comment><AddTags><Tag><Key>k</Key><Value>v</Value></Tag></AddTags><RemoveTagKeys><Key>old</Key><Key>older</Key></RemoveTagKeys><Owner xsi:type=\"Group\"><ID>g</ID></Owner><Weight>1</Weight><Weight>2</Weight></ChangeTagsRequest>"
+        assert pairs(req.headers) == "content-type: application/xml"
+
+        // The root element is sent even when no member is set but the ones that always are.
+        Buckets.change_tags(ChangeTagsInput { id: "Z1", remove_tag_keys: [] })?
+        assert sent_body() == "<ChangeTagsRequest xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><RemoveTagKeys></RemoveTagKeys></ChangeTagsRequest>"
+    }
+}
+
+test "an output is read from the children of the root element and from the headers" {
+    let answer = HttpResponse {
+        status: 200,
+        headers: [Header { name: "x-amz-request-charged", value: "requester" }],
+        body: std.bytes.of_str("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+              <Name>photos</Name>
+              <Prefix></Prefix>
+              <KeyCount>2</KeyCount>
+              <MaxKeys>1000</MaxKeys>
+              <IsTruncated>false</IsTruncated>
+              <Contents>
+                <Key>2024/a b.jpg</Key>
+                <LastModified>2024-01-02T03:04:05.000Z</LastModified>
+                <ETag>&quot;9b2cf535f27731c974343645a3985328&quot;</ETag>
+                <Size>1048576</Size>
+                <StorageClass>STANDARD</StorageClass>
+              </Contents>
+              <Contents>
+                <Key>&#x1;odd</Key>
+                <Size>0</Size>
+              </Contents>
+              <CommonPrefixes><Prefix>2023/</Prefix></CommonPrefixes>
+              <Owners><Owner>me</Owner><Owner>you</Owner></Owners>
+            </ListBucketResult>
+            """),
+    }
+    provide { Answering(answer), Buckets.Live } {
+        let out = Buckets.list_objects(ListObjectsInput { bucket: "photos", prefix: .Some("20"), max_keys: .Some(1000) })?
+        assert RestSeen.last().path == "/?list-type=2&prefix=20&max-keys=1000"
+        assert RestSeen.last().body.is_empty()
+        assert out.name == .Some("photos")
+        assert out.key_count == .Some(2)
+        assert out.is_truncated == .Some(false)
+        assert out.request_charged == .Some("requester")
+        let contents = out.contents ?? []
+        assert contents.len() == 2
+        assert contents[0] == XmlObject {
+            key: "2024/a b.jpg",
+            size: .Some(1_048_576),
+            last_modified: .Some(aws.Timestamp.from_epoch_seconds(1_704_164_645)),
+            storage_class: .Some(XmlKind { value: "STANDARD" }),
+        }
+        assert contents[1] == XmlObject { key: "\u{1}odd", size: .Some(0) }
+        assert out.common_prefixes == .Some([XmlPrefix { prefix: .Some("2023/") }])
+        assert out.owners == ["me", "you"]
+    }
+}
+
+test "an output with no body is all absent" {
+    provide { Answering(HttpResponse { status: 200 }), Buckets.Live } {
+        let out = Buckets.list_objects(ListObjectsInput { bucket: "photos" })?
+        assert out.name is .None && out.key_count is .None && out.contents is .None
+        assert out.owners.is_empty()
+        let tagging = Buckets.get_tagging(ListObjectsInput { bucket: "photos" })?
+        assert tagging.tagging is .None
+        let copy = Buckets.copy(ListObjectsInput { bucket: "photos" })?
+        assert copy.result == XmlObject { key: "" }
+    }
+}
+
+test "an unwrapped output is read from the root element itself" {
+    let answer = xml_answer("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">eu-west-1</LocationConstraint>")
+    provide { Answering(answer), Buckets.Live } {
+        let out = Buckets.get_location(ListObjectsInput { bucket: "photos" })?
+        assert out.location_constraint == .Some(XmlKind { value: "eu-west-1" })
+    }
+    // us-east-1 is an empty element.
+    provide { Answering(xml_answer("<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>")), Buckets.Live } {
+        let out = Buckets.get_location(ListObjectsInput { bucket: "photos" })?
+        assert out.location_constraint == .Some(XmlKind { value: "" })
+    }
+}
+
+test "a structure payload is read from the document, whatever its root is called" {
+    let answer = HttpResponse {
+        status: 200,
+        headers: [Header { name: "x-amz-version-id", value: "v7" }],
+        body: std.bytes.of_str("<Tagging><TagSet><Tag><Key>a</Key><Value>1</Value></Tag></TagSet></Tagging>"),
+    }
+    provide { Answering(answer), Buckets.Live } {
+        let out = Buckets.get_tagging(ListObjectsInput { bucket: "photos" })?
+        assert out.tagging == .Some(XmlTagging { tag_set: [XmlTag { key: "a", value: "1" }] })
+        assert out.version_id == .Some("v7")
+    }
+}
+
+test "a body that is not XML, or not the XML the model describes, fails the call" {
+    provide { Answering(xml_answer("<ListBucketResult><KeyCount>2")), Buckets.Live } {
+        let cut = try Buckets.list_objects(ListObjectsInput { bucket: "photos" })
+        let .Err(e) = cut else {
+            assert false
+            return
+        }
+        assert e.kind == .Serialization
+        assert e.code == "MalformedResponse"
+        assert e.message == "the response body is not the XML the model describes: an element is not closed at byte 29"
+        assert e.status == 200
+    }
+    provide { Answering(xml_answer("<ListBucketResult><Contents><Key>k</Key><Size>huge</Size></Contents></ListBucketResult>")), Buckets.Live } {
+        let wrong = try Buckets.list_objects(ListObjectsInput { bucket: "photos" })
+        let .Err(e) = wrong else {
+            assert false
+            return
+        }
+        assert e.message == "element `Contents`: element `Size`: `huge` is not a whole number"
+    }
+}
+
+test "S3 may answer 200 and then an error document, which is the failure of the call" {
+    let answer = HttpResponse {
+        status: 200,
+        headers: [Header { name: "x-amz-request-id", value: "REQ1" }],
+        body: std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>InternalError</Code><Message>We encountered an internal error. Please try again.</Message><RequestId>BODY1</RequestId><HostId>h</HostId></Error>"),
+    }
+    provide { Answering(answer), Buckets.Live } {
+        let copied = try Buckets.copy(ListObjectsInput { bucket: "photos" })
+        let .Err(e) = copied else {
+            assert false
+            return
+        }
+        assert e.kind == .Service
+        assert e.is("InternalError")
+        assert e.message == "We encountered an internal error. Please try again."
+        assert e.request_id == "REQ1"
+        assert e.retryable
+    }
+}
+
+test "an S3 error is its bare Error document" {
+    let e = aws.internal.error_of("restXml", HttpResponse {
+        status: 404,
+        headers: [Header { name: "x-amz-request-id", value: "4442587FB7D0A2F9" }],
+        body: std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error>\n  <Code>NoSuchKey</Code>\n  <Message>The specified key does not exist.</Message>\n  <Key>a.jpg</Key>\n  <RequestId>ignored</RequestId>\n</Error>"),
+    })
+    assert e.kind == .Service
+    assert e.is("NoSuchKey")
+    assert e.message == "The specified key does not exist."
+    assert e.status == 404
+    assert e.request_id == "4442587FB7D0A2F9"
+    assert !e.retryable
+
+    let slow = aws.internal.error_of("restXml", HttpResponse { status: 503, body: std.bytes.of_str("<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message><RequestId>R2</RequestId></Error>") })
+    assert slow.is("SlowDown")
+    assert slow.request_id == "R2"
+    assert slow.retryable
+}
+
+test "the other restXml services wrap the error in ErrorResponse" {
+    let e = aws.internal.error_of("restXml", HttpResponse {
+        status: 400,
+        body: std.bytes.of_str("<ErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><Error><Type>Sender</Type><Code>InvalidChangeBatch</Code><Message>Tried to create a record that already exists</Message></Error><RequestId>b25f48e8-84fd-11e6-80d9-574e0c4664cb</RequestId></ErrorResponse>"),
+    })
+    assert e.is("InvalidChangeBatch")
+    assert e.message == "Tried to create a record that already exists"
+    assert e.request_id == "b25f48e8-84fd-11e6-80d9-574e0c4664cb"
+    assert e.status == 400
+}
+
+test "an error without a document is named by its status" {
+    // What a HEAD request gets: Amazon S3's model calls a missing object `NotFound`.
+    let missing = aws.internal.error_of("restXml", HttpResponse { status: 404, headers: [Header { name: "x-amz-request-id", value: "R3" }] })
+    assert missing.kind == .Service
+    assert missing.is("NotFound")
+    assert missing.message == ""
+    assert missing.request_id == "R3"
+    assert !missing.retryable
+    assert aws.internal.error_of("restXml", HttpResponse { status: 403 }).is("Forbidden")
+    assert aws.internal.error_of("restXml", HttpResponse { status: 412 }).is("PreconditionFailed")
+    assert aws.internal.error_of("restXml", HttpResponse { status: 418 }).is("UnknownError")
+
+    let gateway = aws.internal.error_of("restXml", HttpResponse { status: 503, body: std.bytes.of_str("upstream connect error") })
+    assert gateway.is("ServiceUnavailable")
+    assert gateway.message == "upstream connect error"
+    assert gateway.retryable
+
+    // A document that names no code is named by its status too.
+    assert aws.internal.error_of("restXml", HttpResponse { status: 409, body: std.bytes.of_str("<Error><Message>busy</Message></Error>") }).is("Conflict")
+}

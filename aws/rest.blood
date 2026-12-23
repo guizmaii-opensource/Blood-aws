@@ -37,6 +37,8 @@ pub struct HttpParts {
     pub content_type: str = ""
     /// The members of a JSON body written so far.
     pub json: str = ""
+    /// The XML body written so far.
+    pub xml: aws.xml.Writer = aws.xml.Writer.new()
     /// The service's XML namespace, for the root element of an XML body.
     pub xml_namespace: str = ""
 }
@@ -80,6 +82,9 @@ pub struct HttpAttrs {
     pub format: str = ""
     /// On the structure: the root element of an XML body its members share.
     pub root: str = ""
+    /// On an output structure: the root element of the XML body is the member itself, with
+    /// no element around it. Amazon S3 answers `GetBucketLocation` this way.
+    pub unwrapped: bool = false
 }
 
 /// Owns the `@aws.Http(...)` attribute; nothing derives it.
@@ -95,6 +100,10 @@ pub trait Http {}
         aws.internal.put_query_map, aws.internal.put_header, aws.internal.put_prefix_headers,
         aws.internal.begin_json, aws.internal.put_json, aws.internal.end_json,
         aws.internal.put_payload_raw, aws.internal.put_payload_json,
+        aws.internal.begin_xml, aws.internal.end_xml, aws.internal.put_payload_xml,
+        aws.internal.put_payload_xml_opt, aws.internal.put_xml, aws.internal.put_xml_opt,
+        aws.internal.put_xml_list, aws.internal.put_xml_opt_list, aws.internal.put_xml_flat,
+        aws.internal.put_xml_opt_flat, aws.internal.put_xml_map, aws.internal.put_xml_opt_map,
     ],
 )
 pub trait RestInput {
@@ -108,7 +117,11 @@ pub trait RestInput {
     uses: [
         aws.internal.absent, aws.internal.get_header, aws.internal.get_prefix_headers,
         aws.internal.get_status, aws.internal.get_json, aws.internal.get_payload_raw,
-        aws.internal.get_payload_json,
+        aws.internal.get_payload_json, aws.xml.Node, aws.internal.xml_body,
+        aws.internal.get_payload_xml, aws.internal.get_payload_xml_opt, aws.internal.get_xml,
+        aws.internal.get_xml_opt, aws.internal.get_xml_list, aws.internal.get_xml_opt_list,
+        aws.internal.get_xml_flat, aws.internal.get_xml_opt_flat, aws.internal.get_xml_map,
+        aws.internal.get_xml_opt_map,
     ],
 )
 pub trait RestOutput {
@@ -279,6 +292,35 @@ pub fn put_payload_json<T: std.Json>(mut parts: aws.HttpParts, value: T) {
     parts.content_type = "application/json"
 }
 
+/// Opens the root element of the XML document the body members of an input share, in the
+/// service's namespace when it has one.
+pub fn begin_xml(mut parts: aws.HttpParts, root: str) {
+    parts.xml = aws.xml.Writer.new()
+    parts.xml.open(root)
+    if !parts.xml_namespace.is_empty() { parts.xml.attr("xmlns", parts.xml_namespace) }
+}
+
+pub fn end_xml(mut parts: aws.HttpParts) {
+    let w = std.mem.replace(mut parts.xml, aws.xml.Writer.new())
+    parts.body = std.bytes.of_str(w.finish())
+    parts.content_type = "application/xml"
+}
+
+/// A structure that is the whole body: an XML document whose root element is `root`.
+pub fn put_payload_xml<T: aws.Xml>(mut parts: aws.HttpParts, root: str, value: T) {
+    let w = aws.xml.Writer.new()
+    w.open(root)
+    if !parts.xml_namespace.is_empty() { w.attr("xmlns", parts.xml_namespace) }
+    T.to_xml(value, mut w)
+    parts.body = std.bytes.of_str(w.finish())
+    parts.content_type = "application/xml"
+}
+
+/// A payload that may be absent: `None` sends no body.
+pub fn put_payload_xml_opt<T: aws.Xml>(mut parts: aws.HttpParts, root: str, value: Option<T>) {
+    if value is .Some(present) { put_payload_xml<T>(mut parts, root, present) }
+}
+
 /// The value of a member that the response has no place for.
 pub fn absent<T: std.Default>() -> T {
     std.Default.default()
@@ -353,6 +395,43 @@ pub fn get_payload_json<T: std.Json + std.Default>(resp: aws.HttpResponse) -> T 
     try { std.json.decode_bytes<T>(resp.body)? } catch {
         std.json.Bad { at, expected, .. } => fail bad_json("the response body", at, expected),
     }
+}
+
+/// The root element of a response body that is an XML document.
+///
+/// Amazon S3 answers some calls, `CompleteMultipartUpload` among them, with 200 and then an
+/// error document: that is the failure of the call, not its result.
+priv fn xml_document(resp: aws.HttpResponse) -> aws.xml.Node fails { aws.Error } {
+    let root = try { aws.xml.parse(resp.body)? } catch {
+        aws.xml.Bad { at, reason } => fail aws.Error {
+            kind: .Serialization,
+            code: "MalformedResponse",
+            message: "the response body is not the XML the model describes: ${reason} at byte ${at}",
+        },
+    }
+    if root.name == "Error" && root.has_child("Code") { fail xml_error_in(resp, root) }
+    root
+}
+
+/// The element whose children are the body members of an output: the root of the document,
+/// or for an `unwrapped` output an element around that root. A body with nothing in it is an
+/// element with no children, so every member is then absent.
+pub fn xml_body(resp: aws.HttpResponse, unwrapped: bool) -> aws.xml.Node fails { aws.Error } {
+    if blank(resp.body) { return aws.xml.Node { name: "" } }
+    let root = xml_document(resp)?
+    if unwrapped { return aws.xml.Node { name: "", children: [root] } }
+    root
+}
+
+/// A structure that is the whole body, whatever its root element is called.
+pub fn get_payload_xml<T: aws.Xml + std.Default>(resp: aws.HttpResponse) -> T fails { aws.Error } {
+    if blank(resp.body) { return std.Default.default() }
+    get_xml_inner<T>(xml_document(resp)?)?
+}
+
+pub fn get_payload_xml_opt<T: aws.Xml>(resp: aws.HttpResponse) -> Option<T> fails { aws.Error } {
+    if blank(resp.body) { return .None }
+    .Some(get_xml_inner<T>(xml_document(resp)?)?)
 }
 
 priv fn invalid(op: aws.RestOp, message: str) -> aws.Error {
@@ -497,9 +576,11 @@ pub fn rest_request(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts) -> aws.R
     }
 }
 
+/// The output a response carries. A failure to read it says which response it was; one that
+/// can be retried is an error document S3 sent after answering 200.
 priv fn decoded<O: aws.RestOutput>(resp: aws.HttpResponse) -> O fails { aws.Error } {
     try { O.unbind(resp)? } catch {
-        aws.Error { kind, code, message, .. } => fail aws.Error { kind, code, message, status: resp.status, request_id: request_id(resp) },
+        aws.Error { kind, code, message, retryable, .. } => fail aws.Error { kind, code, message, status: resp.status, request_id: request_id(resp), retryable },
     }
 }
 

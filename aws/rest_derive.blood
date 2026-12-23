@@ -96,11 +96,31 @@ priv fn has_shared_body(bindings: Vec<Binding>) -> bool {
     false
 }
 
-priv fn format_of(s: std.meta.Schema) -> str fails { std.meta.Refused } {
+/// Whether the body of the structure is XML, as `@aws.Http(format: "xml")` above it says.
+priv fn is_xml(s: std.meta.Schema) -> bool fails { std.meta.Refused } {
     let header = std.meta.def_attrs(s, s.target)
     let format = std.meta.attr_str(header, "format", "json")?
-    if format != "json" { fail refused("", "`@aws.Http(format: \"${format}\")`: only `json` bodies can be derived") }
-    format
+    if format != "json" && format != "xml" { fail refused("", "`@aws.Http(format: \"${format}\")`: a body is `json` or `xml`") }
+    format == "xml"
+}
+
+/// How a member of an XML body travels: what `list` and `flattened` of `@aws.Http` say.
+priv fn xml_body_member(s: std.meta.Schema, f: std.meta.Field, name: str) -> XmlMember fails { std.meta.Refused } {
+    let list = std.meta.attr_str(f.attrs, "list", "")?
+    let flattened = std.meta.attr_bool(f.attrs, "flattened")?
+    if flattened && !list.is_empty() { fail refused(f.name, "a flattened list has no element for its items: give `flattened` or `list`, not both") }
+    let m = xml_member(s, f.ty, name, list, flattened)
+    if (flattened || !list.is_empty()) && (m.kind == "plain" || m.kind == "opt") {
+        fail refused(f.name, "`list` and `flattened` are for a `Vec` or a `Map<str, V>`, and `${f.name}` is neither")
+    }
+    m
+}
+
+/// The root element of a payload that is an XML document: what `body` names.
+priv fn payload_root(f: std.meta.Field) -> str fails { std.meta.Refused } {
+    let root = std.meta.attr_str(f.attrs, "body", "")?
+    if root.is_empty() { fail refused(f.name, "an XML payload needs the name of its root element: `@aws.Http(payload: \"data\", body: \"...\")`") }
+    root
 }
 
 priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
@@ -116,16 +136,30 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
     let put_payload_raw = std.meta.declared_use(s, "aws.internal.put_payload_raw")?
     let put_payload_json = std.meta.declared_use(s, "aws.internal.put_payload_json")?
 
-    let _ = format_of(s)?
+    let begin_xml = std.meta.declared_use(s, "aws.internal.begin_xml")?
+    let end_xml = std.meta.declared_use(s, "aws.internal.end_xml")?
+    let put_payload_xml = std.meta.declared_use(s, "aws.internal.put_payload_xml")?
+    let put_payload_xml_opt = std.meta.declared_use(s, "aws.internal.put_payload_xml_opt")?
+
+    let xml = is_xml(s)?
     let fields = s.fields()
     let bindings = bindings_of(fields, false)?
     let shared = has_shared_body(bindings)
+    let root_name = std.meta.attr_str(std.meta.def_attrs(s, s.target), "root", "")?
+    if xml && shared && root_name.is_empty() {
+        fail refused("", "an XML body needs the name of its root element: `@aws.Http(format: \"xml\", root: \"...\")`")
+    }
 
     let b = std.meta.builder(s)
     let x = std.meta.param(mut b, 0)
     let parts = std.meta.param(mut b, 1)
     let stmts: Vec<std.meta.Expr> = []
-    if shared { stmts.push(quote { $begin_json(mut $parts) }) }
+    if shared && xml {
+        let root = std.meta.str_lit(mut b, root_name)
+        stmts.push(quote { $begin_xml(mut $parts, $root) })
+    } else if shared {
+        stmts.push(quote { $begin_json(mut $parts) })
+    }
     for i in 0..fields.len() {
         let f = fields[i]
         let bound = bindings[i]
@@ -143,7 +177,14 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
         } else if bound.place == "prefix_headers" {
             stmts.push(quote { $put_prefix_headers::<$(ty)>(mut $parts, $name, $value) })
         } else if bound.place == "payload" {
-            if bound.name == "data" {
+            if bound.name == "data" && xml {
+                let root = std.meta.str_lit(mut b, payload_root(f)?)
+                if std.meta.instance_item(s, ty, "std.Option") is .Some(inner) {
+                    stmts.push(quote { $put_payload_xml_opt::<$(inner)>(mut $parts, $root, $value) })
+                } else {
+                    stmts.push(quote { $put_payload_xml::<$(ty)>(mut $parts, $root, $value) })
+                }
+            } else if bound.name == "data" {
                 stmts.push(quote { $put_payload_json::<$(ty)>(mut $parts, $value) })
             } else {
                 let declared = std.meta.attr_str(f.attrs, "media_type", "")?
@@ -151,6 +192,9 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
                 let media_type = std.meta.str_lit(mut b, if declared.is_empty() { fallback } else { declared })
                 stmts.push(quote { $put_payload_raw::<$(ty)>(mut $parts, $value, $media_type) })
             }
+        } else if xml {
+            let w = std.meta.field_expr(mut b, parts, "xml")
+            stmts.push(xml_put(s, mut b, xml_body_member(s, f, bound.name)?, w, value)?)
         } else {
             stmts.push(quote { $put_json::<$(ty)>(mut $parts, $name, $value) })
         }
@@ -160,7 +204,11 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
             stmts.push(quote { $put_host_label::<$(ty)>(mut $parts, $host_label, $again) })
         }
     }
-    if shared { stmts.push(quote { $end_json(mut $parts) }) }
+    if shared && xml {
+        stmts.push(quote { $end_xml(mut $parts) })
+    } else if shared {
+        stmts.push(quote { $end_json(mut $parts) })
+    }
     let body = std.meta.block_stmts(mut b, stmts)
     std.meta.emit_one(b, "bind", .Default, body)
 }
@@ -181,9 +229,15 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
     let get_payload_raw = std.meta.declared_use(s, "aws.internal.get_payload_raw")?
     let get_payload_json = std.meta.declared_use(s, "aws.internal.get_payload_json")?
 
-    let _ = format_of(s)?
+    let xml_body = std.meta.declared_use(s, "aws.internal.xml_body")?
+    let get_payload_xml = std.meta.declared_use(s, "aws.internal.get_payload_xml")?
+    let get_payload_xml_opt = std.meta.declared_use(s, "aws.internal.get_payload_xml_opt")?
+    let node = std.meta.declared_use(s, "aws.xml.Node")?
+
+    let xml = is_xml(s)?
     let fields = s.fields()
     let bindings = bindings_of(fields, true)?
+    let shared = has_shared_body(bindings)
 
     let b = std.meta.builder(s)
     let resp = std.meta.param(mut b, 0)
@@ -200,11 +254,21 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
         } else if bound.place == "status" {
             quote { $get_status::<$(ty)>($resp)? }
         } else if bound.place == "payload" {
-            if bound.name == "data" {
+            if bound.name == "data" && xml {
+                if std.meta.instance_item(s, ty, "std.Option") is .Some(inner) {
+                    quote { $get_payload_xml_opt::<$(inner)>($resp)? }
+                } else {
+                    quote { $get_payload_xml::<$(ty)>($resp)? }
+                }
+            } else if bound.name == "data" {
                 quote { $get_payload_json::<$(ty)>($resp)? }
             } else {
                 quote { $get_payload_raw::<$(ty)>($resp) }
             }
+        } else if bound.place == "body" && xml {
+            // The body is read once, into `root`, which the members then share.
+            let root = std.meta.local(mut b, "root")
+            xml_get(s, mut b, xml_body_member(s, f, bound.name)?, root)?
         } else if bound.place == "body" {
             quote { $get_json::<$(ty)>($resp, $name)? }
         } else {
@@ -214,7 +278,12 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
         inits.push(std.meta.FieldInit { name: f.name.clone(), value })
     }
     let target = s.target
-    let body: std.meta.Expr = quote { $target { ..$inits } }
+    let made: std.meta.Expr = quote { $target { ..$inits } }
+    if !(xml && shared) { return std.meta.emit_one(b, "unbind", .Default, made) }
+    let unwrapped = std.meta.bool_lit(mut b, std.meta.attr_bool(std.meta.def_attrs(s, s.target), "unwrapped")?)
+    let node_ty = std.meta.named_ty(mut b, node)
+    let read: std.meta.Expr = quote { $xml_body($resp, $unwrapped)? }
+    let body = std.meta.let_expr(mut b, "root", node_ty, read, made)
     std.meta.emit_one(b, "unbind", .Default, body)
 }
 
