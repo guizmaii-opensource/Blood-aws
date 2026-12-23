@@ -2,10 +2,17 @@ namespace aws
 
 /// Service header attribute carrying the Smithy service traits:
 /// `@aws.api(sdk_id: "SQS", endpoint_prefix: "sqs", signing_name: "sqs", protocol: "awsJson1_0",
-/// target_prefix: "AmazonSQS", version: "2012-11-05")`.
+/// target_prefix: "AmazonSQS", version: "2012-11-05")`. Only an awsJson service has a
+/// `target_prefix`; a restXml service may add the `xml_namespace` of its request bodies.
 pub trait api {}
 
-/// Operation attribute: `@aws.op(name: "SendMessage")`, the operation's name in the model.
+/// Operation attribute. `name` is the operation's name in the model, and all an awsJson
+/// operation needs: `@aws.op(name: "SendMessage")`. A REST operation adds its `method` and
+/// `uri`: `@aws.op(name: "GetFunction", method: "GET", uri: "/2015-03-31/functions/{FunctionName}")`.
+///
+/// Optional: `host_prefix` goes in front of the endpoint's host name, `bucket` names the
+/// label that is an S3 bucket, and `checksum: true` says the service wants a checksum of the
+/// request body.
 pub trait op {}
 
 /// `@derive(aws.Client)` on a `service` whose header carries `@aws.api(...)` writes:
@@ -15,8 +22,10 @@ pub trait op {}
 ///   service's protocol, sends it through `aws.Call` and decodes the answer.
 ///
 /// An operation takes no parameter or one input structure, returns `()` or one output
-/// structure, and declares `fails { aws.Error }`. The derive refuses anything else, and any
-/// protocol it cannot speak, at compile time.
+/// structure, and declares `fails { aws.Error }`. In an awsJson service the structures derive
+/// `std.Json`; in a REST service the input derives `aws.RestInput` and the output
+/// `aws.RestOutput`. The derive refuses anything else, and any protocol it cannot speak, at
+/// compile time.
 ///
 /// Declare the service `pub shareable service`: `Live` needs only `aws.Call`, which is
 /// shareable, and only a shareable service can be called from `std.tasks.par_map` and other
@@ -25,9 +34,11 @@ pub trait op {}
     aws.internal.derive_client,
     outputs: ["fn {T}.api", "layer {T}.Live"],
     uses: [
-        aws.api, aws.op, aws.Api, aws.Call,
+        aws.api, aws.op, aws.Api, aws.Call, aws.RestOp,
         aws.internal.call_json, aws.internal.call_json_unit,
         aws.internal.call_json_empty, aws.internal.call_json_bare,
+        aws.internal.call_rest, aws.internal.call_rest_unit,
+        aws.internal.call_rest_empty, aws.internal.call_rest_bare,
     ],
 )
 pub trait Client {}
@@ -45,11 +56,35 @@ priv fn attr_text(owner: str, arg: std.meta.AttrArg) -> str fails { std.meta.Ref
     }
 }
 
-/// The `@aws.api(...)` keys, in `aws.Api` field order.
-priv const API_KEYS: [str; 6] = ["sdk_id", "endpoint_prefix", "signing_name", "protocol", "target_prefix", "version"]
+priv fn attr_flag(owner: str, arg: std.meta.AttrArg) -> bool fails { std.meta.Refused } {
+    match arg.value {
+        std.meta.AttrValue.Bool { value } => value,
+        _ => fail refused(owner, "`${arg.key}` must be `true` or `false`"),
+    }
+}
+
+/// The `@aws.api(...)` keys a service must give. They are fields of `aws.Api`.
+priv const API_KEYS: [str; 5] = ["sdk_id", "endpoint_prefix", "signing_name", "protocol", "version"]
+
+/// The `@aws.api(...)` keys only some protocols use: an awsJson service must give
+/// `target_prefix`, a restXml service may give `xml_namespace`.
+priv const API_OPTIONAL_KEYS: [str; 2] = ["target_prefix", "xml_namespace"]
 
 priv fn is_api_key(key: str) -> bool {
     for known in API_KEYS {
+        if known == key { return true }
+    }
+    for known in API_OPTIONAL_KEYS {
+        if known == key { return true }
+    }
+    false
+}
+
+/// The text keys of `@aws.op(...)`, which are the text fields of `aws.RestOp`.
+priv const OP_KEYS: [str; 5] = ["name", "method", "uri", "host_prefix", "bucket"]
+
+priv fn is_op_key(key: str) -> bool {
+    for known in OP_KEYS {
         if known == key { return true }
     }
     false
@@ -64,10 +99,15 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let op_attr = std.meta.declared_use(s, "aws.op")?
     let api_def = std.meta.declared_use(s, "aws.Api")?
     let call_svc = std.meta.declared_use(s, "aws.Call")?
+    let rest_op = std.meta.declared_use(s, "aws.RestOp")?
     let call_json = std.meta.declared_use(s, "aws.internal.call_json")?
     let call_json_unit = std.meta.declared_use(s, "aws.internal.call_json_unit")?
     let call_json_empty = std.meta.declared_use(s, "aws.internal.call_json_empty")?
     let call_json_bare = std.meta.declared_use(s, "aws.internal.call_json_bare")?
+    let call_rest = std.meta.declared_use(s, "aws.internal.call_rest")?
+    let call_rest_unit = std.meta.declared_use(s, "aws.internal.call_rest_unit")?
+    let call_rest_empty = std.meta.declared_use(s, "aws.internal.call_rest_empty")?
+    let call_rest_bare = std.meta.declared_use(s, "aws.internal.call_rest_bare")?
 
     // The service description, from `@aws.api(...)`.
     let values: Map<str, str> = []
@@ -85,9 +125,11 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         if !values.contains(key) { fail refused(name, "`@aws.api` is missing `${key}`") }
     }
     let protocol = values.get_cloned("protocol") ?? ""
-    if protocol != "awsJson1_0" && protocol != "awsJson1_1" {
-        fail refused(name, "protocol `${protocol}` is not supported yet: `aws.Client` speaks awsJson1_0 and awsJson1_1")
+    let rest = protocol == "restJson1" || protocol == "restXml"
+    if !rest && protocol != "awsJson1_0" && protocol != "awsJson1_1" {
+        fail refused(name, "protocol `${protocol}` is not supported: `aws.Client` speaks awsJson1_0, awsJson1_1, restJson1 and restXml")
     }
+    if !rest && !values.contains("target_prefix") { fail refused(name, "`@aws.api` is missing `target_prefix`") }
 
     let b = std.meta.builder(s)
     let api_ty = std.meta.named_ty(mut b, api_def)
@@ -98,6 +140,9 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     for key in API_KEYS {
         inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.str_lit(mut b, values.get_cloned(key) ?? "") })
     }
+    for key in API_OPTIONAL_KEYS {
+        inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.str_lit(mut b, values.get_cloned(key) ?? "") })
+    }
     let api_body: std.meta.Expr = quote { $api_def { ..$inits } }
     let api_fn = std.meta.emitted_def(0)
 
@@ -105,33 +150,70 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let fns: Vec<std.meta.ImplFn> = []
     for op in ops {
         let op_name = op.sig.name.clone()
-        let wire = ""
+        let texts: Map<str, str> = []
+        let checksum = false
         for a in op.attrs {
             if a.by.id != op_attr.id { continue }
             for arg in a.args {
-                if arg.key != "name" { fail refused(op_name, "unknown `@aws.op` key `${arg.key}`") }
-                wire = attr_text(op_name, arg)?
+                if arg.key == "checksum" {
+                    checksum = attr_flag(op_name, arg)?
+                } else if is_op_key(arg.key) {
+                    texts.insert(arg.key.clone(), attr_text(op_name, arg)?)
+                } else {
+                    fail refused(op_name, "unknown `@aws.op` key `${arg.key}`")
+                }
             }
         }
+        let wire = texts.get_cloned("name") ?? ""
         if wire.is_empty() { fail refused(op_name, "the operation needs `@aws.op(name: \"...\")`") }
         if op.sig.params.len() > 1 { fail refused(op_name, "an operation takes one input structure or nothing") }
 
         let api_call = std.meta.fn_call(mut b, api_fn, [])
-        let wire_lit = std.meta.str_lit(mut b, wire)
         let out_ty = op.sig.return_type
         let returns_unit = std.meta.ty_node(s, out_ty) is std.meta.TyNode.Unit
-        let body: std.meta.Expr = if op.sig.params.len() == 1 {
-            let in_ty = op.sig.params[0].ty
-            let input = std.meta.param(mut b, 0)
-            if returns_unit {
-                quote { $call_json_unit::<$(in_ty)>($api_call, $wire_lit, $input)? }
-            } else {
-                quote { $call_json::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $input)? }
+        let body: std.meta.Expr = if rest {
+            if (texts.get_cloned("method") ?? "").is_empty() || (texts.get_cloned("uri") ?? "").is_empty() {
+                fail refused(op_name, "an operation of a ${protocol} service needs `@aws.op(method: \"...\", uri: \"...\")`")
             }
-        } else if returns_unit {
-            quote { $call_json_bare($api_call, $wire_lit)? }
+            let op_inits: Vec<std.meta.FieldInit> = []
+            for key in OP_KEYS {
+                op_inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.str_lit(mut b, texts.get_cloned(key) ?? "") })
+            }
+            op_inits.push(std.meta.FieldInit { name: "checksum", value: std.meta.bool_lit(mut b, checksum) })
+            let how: std.meta.Expr = quote { $rest_op { ..$op_inits } }
+            if op.sig.params.len() == 1 {
+                let in_ty = op.sig.params[0].ty
+                let input = std.meta.param(mut b, 0)
+                if returns_unit {
+                    quote { $call_rest_unit::<$(in_ty)>($api_call, $how, $input)? }
+                } else {
+                    quote { $call_rest::<$(in_ty), $(out_ty)>($api_call, $how, $input)? }
+                }
+            } else if returns_unit {
+                quote { $call_rest_bare($api_call, $how)? }
+            } else {
+                quote { $call_rest_empty::<$(out_ty)>($api_call, $how)? }
+            }
         } else {
-            quote { $call_json_empty::<$(out_ty)>($api_call, $wire_lit)? }
+            for key in ["method", "uri", "bucket"] {
+                if texts.contains(key) { fail refused(op_name, "`${key}` has no meaning in an ${protocol} service: every operation is a `POST /`") }
+            }
+            if checksum { fail refused(op_name, "`checksum` has no meaning in an ${protocol} service") }
+            let wire_lit = std.meta.str_lit(mut b, wire)
+            let prefix_lit = std.meta.str_lit(mut b, texts.get_cloned("host_prefix") ?? "")
+            if op.sig.params.len() == 1 {
+                let in_ty = op.sig.params[0].ty
+                let input = std.meta.param(mut b, 0)
+                if returns_unit {
+                    quote { $call_json_unit::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $input)? }
+                } else {
+                    quote { $call_json::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $input)? }
+                }
+            } else if returns_unit {
+                quote { $call_json_bare($api_call, $wire_lit, $prefix_lit)? }
+            } else {
+                quote { $call_json_empty::<$(out_ty)>($api_call, $wire_lit, $prefix_lit)? }
+            }
         }
         fns.push(std.meta.ImplFn { name: op_name, overflow: .Default, body })
     }

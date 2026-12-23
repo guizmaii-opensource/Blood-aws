@@ -1,0 +1,581 @@
+namespace aws
+
+@derive(std.Json, Default)
+pub struct RestTag {
+    @std.Json(rename: "Key", default: true)
+    pub key: str
+    @std.Json(rename: "Value", default: true)
+    pub value: str
+}
+
+/// What a generated enum looks like.
+@derive(std.Json, aws.HttpValue, Eq, Default)
+@std.Json(transparent: true)
+pub struct RestMode {
+    pub value: str
+}
+
+@derive(aws.RestInput, Default)
+pub struct PutThingInput {
+    @aws.Http(label: "Shelf")
+    pub shelf: str
+    @aws.Http(label: "Name")
+    pub name: str
+    @aws.Http(query: "version")
+    pub version: Option<i32> = .None
+    @aws.Http(query: "tag")
+    pub tags: Vec<str> = []
+    @aws.Http(query_map: true)
+    pub extra: Option<Map<str, str>> = .None
+    @aws.Http(header: "x-mode")
+    pub mode: Option<RestMode> = .None
+    @aws.Http(header: "x-if-newer-than")
+    pub newer_than: Option<Timestamp> = .None
+    @aws.Http(header: "x-flags")
+    pub flags: Vec<str> = []
+    @aws.Http(prefix_headers: true, prefix: "x-meta-")
+    pub meta: Option<Map<str, str>> = .None
+    @aws.Http(body: "Description")
+    pub description: Option<str> = .None
+    @aws.Http(body: "Tags")
+    pub labels: Option<Vec<RestTag>> = .None
+    @aws.Http(body: "Owners")
+    pub owners: Vec<str> = []
+    pub plain: Option<i64> = .None
+}
+
+@derive(aws.RestInput, aws.RestOutput, Default)
+pub struct ThingRef {
+    @aws.Http(label: "Shelf")
+    pub shelf: str
+    @aws.Http(label: "Name")
+    pub name: str
+    @aws.Http(query: "at")
+    pub at: Option<Timestamp> = .None
+    @aws.Http(query: "since")
+    pub since: Option<EpochSeconds> = .None
+}
+
+@derive(aws.RestOutput, Default)
+pub struct ThingOutput {
+    @aws.Http(status: true)
+    pub status: i32 = 0
+    @aws.Http(header: "ETag")
+    pub etag: Option<str> = .None
+    @aws.Http(header: "Last-Modified")
+    pub modified: Option<Timestamp> = .None
+    @aws.Http(header: "x-count")
+    pub count: i64 = 0
+    @aws.Http(header: "x-modes")
+    pub modes: Vec<RestMode> = []
+    @aws.Http(header: "x-archived")
+    pub archived: Option<bool> = .None
+    @aws.Http(prefix_headers: true, prefix: "x-meta-")
+    pub meta: Option<Map<str, str>> = .None
+    @aws.Http(body: "Description")
+    pub description: Option<str> = .None
+    @aws.Http(body: "Tags")
+    pub labels: Vec<RestTag> = []
+    @aws.Http(body: "Owner")
+    pub owner: RestTag
+    pub plain: i64 = 0
+}
+
+@derive(aws.RestInput, Default)
+pub struct UploadInput {
+    @aws.Http(label: "Bucket")
+    pub bucket: str
+    @aws.Http(label: "Key")
+    pub key: str
+    @aws.Http(payload: "blob")
+    pub body: Option<Blob> = .None
+    @aws.Http(header: "Content-Type")
+    pub content_type: Option<str> = .None
+    @aws.Http(header: "Content-Length")
+    pub content_length: Option<i64> = .None
+    @aws.Http(header: "Content-MD5")
+    pub content_md5: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+pub struct DownloadOutput {
+    @aws.Http(payload: "blob")
+    pub body: Blob
+    @aws.Http(header: "Content-Type")
+    pub content_type: Option<str> = .None
+}
+
+@derive(aws.RestInput, aws.RestOutput, Default)
+pub struct NoteDocument {
+    @aws.Http(label: "Id", host_label: "Id")
+    pub id: str
+    @aws.Http(payload: "text")
+    pub text: Option<str> = .None
+}
+
+@derive(aws.RestInput, aws.RestOutput, Default)
+pub struct ConfigDocument {
+    @aws.Http(header: "x-revision")
+    pub revision: Option<i64> = .None
+    @aws.Http(payload: "data")
+    pub owner: Option<RestTag> = .None
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Shelves", endpoint_prefix: "shelves", signing_name: "shelves", protocol: "restJson1", version: "2021-01-01")
+pub shareable service Shelves {
+    @aws.op(name: "PutThing", method: "PUT", uri: "/shelves/{Shelf}/things/{Name+}?kind=thing&strict")
+    fn put_thing(input: PutThingInput) -> ThingOutput fails { Error }
+
+    @aws.op(name: "GetThing", method: "GET", uri: "/shelves/{Shelf}/things/{Name+}")
+    fn get_thing(input: ThingRef) -> ThingOutput fails { Error }
+
+    @aws.op(name: "DeleteThing", method: "DELETE", uri: "/shelves/{Shelf}/things/{Name}")
+    fn delete_thing(input: ThingRef) fails { Error }
+
+    @aws.op(name: "Describe", method: "GET", uri: "/")
+    fn describe() -> ThingOutput fails { Error }
+
+    @aws.op(name: "Reset", method: "POST", uri: "/reset", host_prefix: "control-")
+    fn reset() fails { Error }
+
+    @aws.op(name: "Upload", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=Upload", bucket: "Bucket", checksum: true)
+    fn upload(input: UploadInput) fails { Error }
+
+    @aws.op(name: "Download", method: "GET", uri: "/{Bucket}/{Key+}", bucket: "Bucket")
+    fn download(input: UploadInput) -> DownloadOutput fails { Error }
+
+    @aws.op(name: "ListUploads", method: "GET", uri: "/{Bucket}?uploads", bucket: "Bucket")
+    fn list_uploads(input: UploadInput) fails { Error }
+
+    @aws.op(name: "PutNote", method: "PUT", uri: "/notes/{Id}", host_prefix: "{Id}.notes.")
+    fn put_note(input: NoteDocument) -> NoteDocument fails { Error }
+
+    @aws.op(name: "PutConfig", method: "PUT", uri: "/config")
+    fn put_config(input: ConfigDocument) -> ConfigDocument fails { Error }
+}
+
+priv shareable service RestSeen {
+    fn last() -> Request
+    fn count() -> u64
+}
+
+priv fn new_seen() -> std.sync.Mutex<Vec<Request>> {
+    std.sync.Mutex.new(Vec.new<Request>())
+}
+
+/// Answers every call with `answer` and remembers the calls.
+priv layer Answering(answer: HttpResponse): Call, RestSeen {
+    let seen: std.sync.Mutex<Vec<Request>> = new_seen()
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        seen.with { mut all => all.push(req.clone()) }
+        answer.clone()
+    }
+
+    fn last() -> Request {
+        seen.with { mut all => all[all.len() - 1].clone() }
+    }
+
+    fn count() -> u64 {
+        seen.with { mut all => all.len() }
+    }
+}
+
+priv fn ok() -> HttpResponse {
+    HttpResponse { status: 200 }
+}
+
+priv fn pairs(headers: Vec<Header>) -> str {
+    let out = ""
+    for h in headers {
+        if !out.is_empty() { out.push(" | ") }
+        out.push("${h.name}: ${h.value}")
+    }
+    out
+}
+
+test "an input goes to the path, the query, the headers and the body" {
+    provide { Answering(ok()), Shelves.Live } {
+        let extra: Map<str, str> = []
+        extra.insert("color", "red & blue")
+        extra.insert("version", "ignored")
+        let meta: Map<str, str> = []
+        meta.insert("owner", "me")
+        let _ = Shelves.put_thing(PutThingInput {
+            shelf: "top shelf",
+            name: "a b/c+d/é",
+            version: .Some(3),
+            tags: ["x", "y z"],
+            extra: .Some(extra),
+            mode: .Some(RestMode { value: "FAST" }),
+            newer_than: .Some(Timestamp.from_epoch_seconds(1_700_000_000)),
+            flags: ["plain", "with, comma"],
+            meta: .Some(meta),
+            description: .Some("said \"hi\""),
+            labels: .Some([RestTag { key: "k", value: "v" }]),
+        })?
+        let req = RestSeen.last()
+        assert req.operation == "PutThing"
+        assert req.method == "PUT"
+        assert req.path == "/shelves/top%20shelf/things/a%20b/c%2Bd/%C3%A9?kind=thing&strict&version=3&tag=x&tag=y%20z&color=red%20%26%20blue"
+        assert pairs(req.headers) == "x-mode: FAST | x-if-newer-than: Tue, 14 Nov 2023 22:13:20 GMT | x-flags: plain, \"with, comma\" | x-meta-owner: me | content-type: application/json"
+        assert std.text.from_utf8_lossy(req.body) == "{\"Description\":\"said \\\"hi\\\"\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}],\"Owners\":[]}"
+        assert req.host_prefix == ""
+        assert req.bucket == ""
+        assert req.api.protocol == "restJson1"
+    }
+}
+
+test "absent body members are left out, and the object is sent all the same" {
+    provide { Answering(ok()), Shelves.Live } {
+        let _ = Shelves.put_thing(PutThingInput { shelf: "s", name: "n" })?
+        let req = RestSeen.last()
+        assert req.path == "/shelves/s/things/n?kind=thing&strict"
+        // A member that is not an `Option` is always sent.
+        assert std.text.from_utf8_lossy(req.body) == "{\"Owners\":[]}"
+        assert pairs(req.headers) == "content-type: application/json"
+    }
+}
+
+test "an input without body members sends no body" {
+    provide { Answering(ok()), Shelves.Live } {
+        let _ = Shelves.get_thing(ThingRef {
+            shelf: "s",
+            name: "deep/er",
+            at: .Some(Timestamp { ns: 1_700_000_000_250_000_000 }),
+            since: .Some(EpochSeconds.from_epoch_seconds(1_700_000_000)),
+        })?
+        let req = RestSeen.last()
+        assert req.method == "GET"
+        assert req.path == "/shelves/s/things/deep/er?at=2023-11-14T22%3A13%3A20.25Z&since=1700000000"
+        assert req.body.is_empty()
+        assert req.headers.is_empty()
+    }
+}
+
+test "a label that is not greedy is one path segment" {
+    provide { Answering(ok()), Shelves.Live } {
+        Shelves.delete_thing(ThingRef { shelf: "s", name: "deep/er" })?
+        assert RestSeen.last().path == "/shelves/s/things/deep%2Fer"
+        assert RestSeen.last().method == "DELETE"
+    }
+}
+
+test "an empty label is refused before anything is sent" {
+    provide { Answering(ok()), Shelves.Live } {
+        let outcome = try Shelves.delete_thing(ThingRef { shelf: "s", name: "" })
+        let .Err(e) = outcome else {
+            assert false
+            return
+        }
+        assert e.kind == .Serialization
+        assert e.code == "InvalidInput"
+        assert e.message == "DeleteThing: `Name` must not be empty: it is part of the request's address"
+        assert RestSeen.count() == 0
+    }
+}
+
+test "operations without input or output are sent as their method and path" {
+    provide { Answering(ok()), Shelves.Live } {
+        let seen = Shelves.describe()?
+        assert seen.status == 200
+        assert RestSeen.last().path == "/"
+        assert RestSeen.last().method == "GET"
+        assert RestSeen.last().body.is_empty()
+        Shelves.reset()?
+        assert RestSeen.last().path == "/reset"
+        assert RestSeen.last().method == "POST"
+        assert RestSeen.last().host_prefix == "control-"
+    }
+}
+
+test "an output is read from the status, the headers and the body" {
+    let answer = HttpResponse {
+        status: 201,
+        headers: [
+            Header { name: "etag", value: "\"abc\"" },
+            Header { name: "last-modified", value: "Tue, 14 Nov 2023 22:13:20 GMT" },
+            Header { name: "X-Count", value: "42" },
+            Header { name: "x-modes", value: "FAST, \"SLOW, STEADY\"" },
+            Header { name: "X-Modes", value: "NEW" },
+            Header { name: "x-archived", value: "true" },
+            Header { name: "X-Meta-Owner", value: "me" },
+            Header { name: "x-meta-team", value: "blue" },
+        ],
+        body: std.bytes.of_str("{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}],\"Description\":null,\"Owner\":{\"Key\":\"o\"},\"plain\":7,\"Unknown\":{\"a\":[1,2]}}"),
+    }
+    provide { Answering(answer), Shelves.Live } {
+        let out = Shelves.get_thing(ThingRef { shelf: "s", name: "n" })?
+        assert out.status == 201
+        assert out.etag == .Some("\"abc\"")
+        assert (out.modified ?? Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
+        assert out.count == 42
+        assert out.modes.len() == 3
+        assert out.modes[0].value == "FAST" && out.modes[1].value == "SLOW, STEADY" && out.modes[2].value == "NEW"
+        assert out.archived == .Some(true)
+        let meta = out.meta ?? []
+        assert meta.len() == 2
+        assert meta.get_cloned("owner") == .Some("me")
+        assert meta.get_cloned("team") == .Some("blue")
+        assert out.description == .None
+        assert out.labels.len() == 1 && out.labels[0].key == "k"
+        assert out.owner.key == "o" && out.owner.value == ""
+        assert out.plain == 7
+    }
+}
+
+test "an output with nothing to read is all defaults" {
+    provide { Answering(HttpResponse { status: 204 }), Shelves.Live } {
+        let out = Shelves.describe()?
+        assert out.status == 204
+        assert out.etag == .None && out.modified == .None && out.archived == .None
+        assert out.count == 0 && out.modes.is_empty() && out.labels.is_empty()
+        assert out.meta == .None
+        assert out.owner.key == "" && out.plain == 0
+    }
+}
+
+test "a header or a body that is not what the model says fails the call" {
+    let bad_header = HttpResponse { status: 200, headers: [Header { name: "x-count", value: "many" }, Header { name: "x-amzn-requestid", value: "r-9" }] }
+    provide { Answering(bad_header), Shelves.Live } {
+        let .Err(e) = try Shelves.describe() else {
+            assert false
+            return
+        }
+        assert e.kind == .Serialization
+        assert e.code == "MalformedResponse"
+        assert e.message == "header `x-count`: `many` is not a whole number"
+        assert e.status == 200
+        assert e.request_id == "r-9"
+    }
+    let bad_body = HttpResponse { status: 200, body: std.bytes.of_str("{\"plain\":\"seven\"}") }
+    provide { Answering(bad_body), Shelves.Live } {
+        let .Err(e) = try Shelves.describe() else {
+            assert false
+            return
+        }
+        assert e.code == "MalformedResponse"
+        assert e.message.starts_with("member `plain` of the response body is not the JSON the model describes")
+    }
+}
+
+test "a blob payload is the body, and the bucket leaves the path" {
+    provide { Answering(ok()), Shelves.Live } {
+        Shelves.upload(UploadInput {
+            bucket: "my-bucket",
+            key: "photos/2024/a b.jpg",
+            body: .Some(Blob.from_text("hello")),
+            content_length: .Some(5),
+        })?
+        let req = RestSeen.last()
+        assert req.method == "PUT"
+        assert req.bucket == "my-bucket"
+        assert req.path == "/photos/2024/a%20b.jpg?x-id=Upload"
+        assert std.text.from_utf8_lossy(req.body) == "hello"
+        // The transport writes the length; the checksum is the one the service asks for.
+        assert pairs(req.headers) == "content-type: application/octet-stream | content-md5: XUFAKrxLKna5cZ2REBfFkg=="
+    }
+}
+
+test "a content type or a checksum the caller gives is kept" {
+    provide { Answering(ok()), Shelves.Live } {
+        Shelves.upload(UploadInput {
+            bucket: "my-bucket",
+            key: "k",
+            body: .Some(Blob.from_text("{}")),
+            content_type: .Some("application/json"),
+            content_md5: .Some("mine"),
+        })?
+        assert pairs(RestSeen.last().headers) == "Content-Type: application/json | Content-MD5: mine"
+    }
+}
+
+test "an operation on the bucket itself has the root as its path" {
+    provide { Answering(ok()), Shelves.Live } {
+        Shelves.list_uploads(UploadInput { bucket: "my-bucket", key: "unused" })?
+        let req = RestSeen.last()
+        assert req.bucket == "my-bucket"
+        assert req.path == "/?uploads"
+        // No payload was set, so there is no body, but the checksum is not asked for either.
+        assert req.headers.is_empty()
+        let .Err(e) = try Shelves.list_uploads(UploadInput { bucket: "", key: "k" }) else {
+            assert false
+            return
+        }
+        assert e.message == "ListUploads: `Bucket` must not be empty: it is part of the request's address"
+    }
+}
+
+test "a payload output is the body as it is" {
+    let answer = HttpResponse { status: 200, headers: [Header { name: "Content-Type", value: "image/png" }], body: [0x89, 0x50, 0x4e, 0x47] }
+    provide { Answering(answer), Shelves.Live } {
+        let out = Shelves.download(UploadInput { bucket: "b-1", key: "k" })?
+        assert out.body.bytes.len() == 4 && out.body.bytes[0] == 0x89
+        assert out.content_type == .Some("image/png")
+        assert RestSeen.last().body.is_empty()
+    }
+}
+
+test "a text payload and a label of the host prefix" {
+    let answer = HttpResponse { status: 200, body: std.bytes.of_str("stored") }
+    provide { Answering(answer), Shelves.Live } {
+        let out = Shelves.put_note(NoteDocument { id: "n-1", text: .Some("remember") })?
+        let req = RestSeen.last()
+        assert req.host_prefix == "n-1.notes."
+        assert req.path == "/notes/n-1"
+        assert std.text.from_utf8_lossy(req.body) == "remember"
+        assert pairs(req.headers) == "content-type: text/plain"
+        assert out.text == .Some("stored")
+        assert out.id == ""
+
+        let .Err(e) = try Shelves.put_note(NoteDocument { id: "not/a/host" }) else {
+            assert false
+            return
+        }
+        assert e.message == "PutNote: `Id` is part of the host name and cannot hold `not/a/host`"
+    }
+}
+
+test "a structure payload is the whole JSON body" {
+    let answer = HttpResponse { status: 200, headers: [Header { name: "x-revision", value: "8" }], body: std.bytes.of_str("{\"Key\":\"a\",\"Value\":\"b\"}") }
+    provide { Answering(answer), Shelves.Live } {
+        let out = Shelves.put_config(ConfigDocument { revision: .Some(7), owner: .Some(RestTag { key: "k", value: "v" }) })?
+        let req = RestSeen.last()
+        assert std.text.from_utf8_lossy(req.body) == "{\"Key\":\"k\",\"Value\":\"v\"}"
+        assert pairs(req.headers) == "x-revision: 7 | content-type: application/json"
+        assert out.revision == .Some(8)
+        assert (out.owner ?? RestTag { key: "", value: "" }).value == "b"
+
+        // An absent payload is no body at all.
+        let _ = Shelves.put_config(ConfigDocument {})?
+        assert RestSeen.last().body.is_empty()
+        assert RestSeen.last().headers.is_empty()
+    }
+    provide { Answering(ok()), Shelves.Live } {
+        let out = Shelves.put_config(ConfigDocument {})?
+        assert out.owner is .None
+        assert out.revision == .None
+    }
+}
+
+priv fn texts<T: HttpValue>(value: T, at: Place) -> str {
+    let out: Vec<str> = []
+    T.to_http(value, at, mut out)
+    std.text.join(out, "|")
+}
+
+priv fn read<T: HttpValue>(text: str, at: Place) -> T fails { Error } {
+    let one: Vec<str> = [text.clone()]
+    T.from_http(one, at)?
+}
+
+/// What a member is when the message carries nothing under its name.
+priv fn read_nothing<T: HttpValue>() -> T fails { Error } {
+    let nothing: Vec<str> = []
+    T.from_http(nothing, .Header)?
+}
+
+test "values travel as the text each place wants" {
+    assert texts<str>("a b", .Query) == "a b"
+    assert texts<bool>(true, .Header) == "true"
+    assert texts<i32>(-7, .Label) == "-7"
+    assert texts<i64>(9_007_199_254_740_993, .Query) == "9007199254740993"
+    assert texts<f64>(1.5, .Query) == "1.5"
+    let none: Option<i32> = .None
+    assert texts<Option<i32>>(none, .Query) == ""
+    assert texts<Option<i32>>(.Some(4), .Query) == "4"
+    let many: Vec<i32> = [1, 2, 3]
+    assert texts<Vec<i32>>(many, .Query) == "1|2|3"
+    assert texts<Vec<i32>>(many, .Header) == "1, 2, 3"
+    let empty: Vec<i32> = []
+    assert texts<Vec<i32>>(empty, .Header) == ""
+
+    let t = Timestamp { ns: 1_700_000_000_250_000_000 }
+    assert texts<Timestamp>(t, .Header) == "Tue, 14 Nov 2023 22:13:20 GMT"
+    assert texts<Timestamp>(t, .Query) == "2023-11-14T22:13:20.25Z"
+    assert texts<Timestamp>(t, .Label) == "2023-11-14T22:13:20.25Z"
+    assert texts<DateTime>(DateTime { ns: t.ns }, .Header) == "2023-11-14T22:13:20.25Z"
+    assert texts<HttpDate>(HttpDate { ns: t.ns }, .Query) == "Tue, 14 Nov 2023 22:13:20 GMT"
+    assert texts<EpochSeconds>(EpochSeconds { ns: t.ns }, .Header) == "1700000000.25"
+    assert texts<EpochSeconds>(EpochSeconds { ns: 1_700_000_000_000_000_000 }, .Header) == "1700000000"
+    assert texts<Timestamp>(Timestamp { ns: 0 }, .Header) == "Thu, 01 Jan 1970 00:00:00 GMT"
+    assert texts<Timestamp>(Timestamp { ns: -1 }, .Header) == "Wed, 31 Dec 1969 23:59:59 GMT"
+}
+
+test "values are read back from any form a service sends" {
+    assert read<i32>(" 12 ", .Header)? == 12
+    assert read<bool>("TRUE", .Header)? == true
+    assert read<f64>("2.5", .Header)? == 2.5
+    assert read<Timestamp>("Tue, 14 Nov 2023 22:13:20 GMT", .Header)?.ns == 1_700_000_000_000_000_000
+    assert read<Timestamp>("Sun, 06 Nov 1994 08:49:37 GMT", .Header)?.ns == 784_111_777_000_000_000
+    assert read<Timestamp>("2023-11-14T22:13:20.250Z", .Header)?.ns == 1_700_000_000_250_000_000
+    assert read<Timestamp>("1700000000.25", .Header)?.ns == 1_700_000_000_250_000_000
+    assert read<HttpDate>("1700000000", .Header)?.ns == 1_700_000_000_000_000_000
+    assert read<Option<i64>>("5", .Header)? == .Some(5)
+    let listed = read<Vec<str>>("a, \"b, \\\"c\\\"\",d", .Header)?
+    assert listed.len() == 3
+    assert listed[0] == "a" && listed[1] == "b, \"c\"" && listed[2] == "d"
+    // Text beyond ASCII, a backslash and an empty element survive the round trip.
+    let odd: Vec<str> = ["caf\u{e9}, cr\u{e8}me", "back\\slash", "", "\u{65e5}\u{672c}"]
+    let sent = texts<Vec<str>>(odd, .Header)
+    assert sent == "\"caf\u{e9}, cr\u{e8}me\", back\\slash, , \u{65e5}\u{672c}"
+    let back = read<Vec<str>>(sent, .Header)?
+    assert back.len() == 4
+    assert back[0] == odd[0] && back[1] == odd[1] && back[2] == "" && back[3] == odd[3]
+    assert read_nothing<Option<i64>>()? == .None
+    assert read_nothing<i64>()? == 0
+    assert read_nothing<Vec<str>>()?.is_empty()
+}
+
+test "a value that cannot be read says what it was" {
+    let .Err(wide) = try read<i8>("300", .Header) else {
+            assert false
+            return
+        }
+    assert wide.message == "`300` is not a number between -128 and 127"
+    let .Err(flag) = try read<bool>("yes", .Header) else {
+            assert false
+            return
+        }
+    assert flag.message == "`yes` is not `true` or `false`"
+    let .Err(when) = try read<Timestamp>("yesterday", .Header) else {
+            assert false
+            return
+        }
+    assert when.message == "`yesterday` is not a timestamp"
+    assert when.kind == .Serialization
+}
+
+priv fn request_to(api: Api, path: str, host_prefix: str, bucket: str) -> Request {
+    Request { api: api.clone(), operation: "Op", method: "GET", path: path.clone(), headers: [], body: [], host_prefix: host_prefix.clone(), bucket: bucket.clone() }
+}
+
+test "the URL of a call puts the host prefix and the bucket in the host name" {
+    let api = Shelves.api()
+    let config = Config { region_name: "eu-west-1" }
+    assert config.url(request_to(api, "/things?max=1", "", ""))? == "https://shelves.eu-west-1.amazonaws.com/things?max=1"
+    assert config.url(request_to(api, "/things", "control-", ""))? == "https://control-shelves.eu-west-1.amazonaws.com/things"
+    assert config.url(request_to(api, "/a%20b?x-id=Upload", "", "my-bucket"))? == "https://my-bucket.shelves.eu-west-1.amazonaws.com/a%20b?x-id=Upload"
+    assert config.url(request_to(api, "/?uploads", "", "my-bucket"))? == "https://my-bucket.shelves.eu-west-1.amazonaws.com/?uploads"
+    assert config.url(request_to(api, "/", "", "my-bucket"))? == "https://my-bucket.shelves.eu-west-1.amazonaws.com/"
+}
+
+test "a bucket that cannot be a host label goes in front of the path" {
+    let api = Shelves.api()
+    let config = Config { region_name: "eu-west-1" }
+    // A dot would not match the wildcard certificate; capitals and underscores are not DNS.
+    assert config.url(request_to(api, "/k", "", "my.bucket"))? == "https://shelves.eu-west-1.amazonaws.com/my.bucket/k"
+    assert config.url(request_to(api, "/k", "", "My_Bucket"))? == "https://shelves.eu-west-1.amazonaws.com/My_Bucket/k"
+    assert config.url(request_to(api, "/?uploads", "", "my.bucket"))? == "https://shelves.eu-west-1.amazonaws.com/my.bucket?uploads"
+    assert config.url(request_to(api, "/", "", "my.bucket"))? == "https://shelves.eu-west-1.amazonaws.com/my.bucket"
+    assert config.url(request_to(api, "/k", "", "ab"))? == "https://shelves.eu-west-1.amazonaws.com/ab/k"
+}
+
+test "an endpoint override keeps its host name" {
+    let api = Shelves.api()
+    let config = Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:5000/" }
+    assert config.url(request_to(api, "/things", "control-", ""))? == "http://127.0.0.1:5000/things"
+    assert config.url(request_to(api, "/k?x-id=Upload", "", "my-bucket"))? == "http://127.0.0.1:5000/my-bucket/k?x-id=Upload"
+    assert config.url(request_to(api, "/?uploads", "", "my-bucket"))? == "http://127.0.0.1:5000/my-bucket?uploads"
+}

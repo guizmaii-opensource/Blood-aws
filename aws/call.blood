@@ -8,12 +8,14 @@ pub struct Api {
     pub endpoint_prefix: str
     /// The SigV4 service name: `sqs`, `dynamodb`.
     pub signing_name: str
-    /// `awsJson1_0` or `awsJson1_1`.
+    /// `awsJson1_0`, `awsJson1_1`, `restJson1` or `restXml`.
     pub protocol: str
-    /// The `X-Amz-Target` prefix: `AmazonSQS`, `DynamoDB_20120810`.
-    pub target_prefix: str
     /// The API version: `2012-11-05`.
     pub version: str
+    /// The `X-Amz-Target` prefix of an awsJson service: `AmazonSQS`, `DynamoDB_20120810`.
+    pub target_prefix: str = ""
+    /// The XML namespace of a restXml service's request bodies.
+    pub xml_namespace: str = ""
 }
 
 /// One operation call, before endpoint resolution and signing.
@@ -22,9 +24,16 @@ pub struct Request {
     /// The operation's name in the model: `SendMessage`.
     pub operation: str
     pub method: str
+    /// The path and the query string, percent-encoded: `/queues?max=10`.
     pub path: str
     pub headers: Vec<Header>
     pub body: Vec<u8>
+    /// Goes in front of the endpoint's host name: `data-`. Not used with `Config.endpoint_url`.
+    pub host_prefix: str = ""
+    /// The S3 bucket the call is about. It is not in `path`: `Call.Live` puts it in the host
+    /// name (`bucket.s3.eu-west-1.amazonaws.com`) or, when it cannot be part of one or
+    /// `Config.endpoint_url` is set, in front of the path.
+    pub bucket: str = ""
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -51,10 +60,44 @@ priv fn user_agent(config: Config) -> str {
     ua
 }
 
+/// Whether `bucket` can be a label of a host name that a wildcard certificate covers.
+priv fn fits_host(bucket: str) -> bool {
+    if bucket.len() < 3 || bucket.len() > 63 { return false }
+    for i in 0..bucket.len() {
+        let c = bucket.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+        if !ok { return false }
+    }
+    bucket.byte(0) != '-' && bucket.byte(bucket.len() - 1) != '-'
+}
+
+/// The URL the call `req` goes to: the service's endpoint, the request's host prefix and
+/// bucket, its path and query.
+pub fn Config.url(config: Config, req: Request) -> str fails { Error } {
+    let base = config.endpoint(req.api.endpoint_prefix)?
+    let custom = !config.endpoint_url.is_empty()
+    let path = req.path.clone()
+    let in_front = if custom { "" } else { req.host_prefix.clone() }
+    if !req.bucket.is_empty() {
+        if !custom && fits_host(req.bucket) {
+            in_front = "${req.bucket}.${in_front}"
+        } else {
+            // Path style: the bucket is the first segment.
+            let first = "/"
+            std.url.encode_component(mut first, req.bucket)
+            path = if path == "/" { first } else if path.starts_with("/?") { "${first}${path[1..]}" } else { "${first}${path}" }
+        }
+    }
+    if in_front.is_empty() { return "${base}${path}" }
+    let .Some(scheme) = (try base.find("://")).ok() else {
+        fail Error { kind: .Config, code: "InvalidEndpoint", message: "`${base}` is not a URL" }
+    }
+    "${base[0..scheme + 3]}${in_front}${base[scheme + 3..]}${path}"
+}
+
 pub layer Call.Live(config: Config): Call needs { Signer, Transport } {
     fn send(req: Request) -> HttpResponse fails { Error } {
-        let url = config.endpoint(req.api.endpoint_prefix)?
-        url.push(req.path)
+        let url = config.url(req)?
         let headers = req.headers.clone()
         headers.push(Header { name: "host", value: host_of(url)? })
         headers.push(Header { name: "user-agent", value: user_agent(config) })

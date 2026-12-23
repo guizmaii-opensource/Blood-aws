@@ -1,0 +1,534 @@
+/// The REST protocols, restJson1 and restXml: an operation is a method and a path pattern, and
+/// each member of its input and output has a place in the HTTP message. A label of the path, a
+/// query parameter, a header, the status code, the whole body, or one member of a body that
+/// several share.
+///
+/// A generated structure says where its members go with `@aws.Http(...)`;
+/// `@derive(aws.RestInput)` and `@derive(aws.RestOutput)` turn that into code.
+namespace aws
+
+/// How one operation travels over HTTP. `@derive(aws.Client)` builds it from `@aws.op(...)`.
+pub struct RestOp {
+    /// The operation's name in the model: `PutObject`.
+    pub name: str
+    pub method: str
+    /// The path pattern and the query parameters it fixes: `/{Bucket}/{Key+}?x-id=PutObject`.
+    pub uri: str
+    /// Goes in front of the endpoint's host name and may hold labels: `{AccountId}.`.
+    pub host_prefix: str = ""
+    /// The label that names an S3 bucket. It is the first segment of `uri`, and `aws.Call.Live`
+    /// moves it into the host name when it can.
+    pub bucket: str = ""
+    /// The service refuses the request without a checksum of its body.
+    pub checksum: bool = false
+}
+
+/// The pieces of the HTTP request an input is bound to.
+pub struct HttpParts {
+    pub labels: Vec<Header> = []
+    /// Labels of `RestOp.host_prefix`.
+    pub host_labels: Vec<Header> = []
+    pub query: Vec<Header> = []
+    /// Query parameters from a map member; one whose name is in `query` too is dropped.
+    pub query_extra: Vec<Header> = []
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+    /// What `body` is, for an input that has no `Content-Type` header of its own.
+    pub content_type: str = ""
+    /// The members of a JSON body written so far.
+    pub json: str = ""
+    /// The service's XML namespace, for the root element of an XML body.
+    pub xml_namespace: str = ""
+}
+
+/// What `@aws.Http(...)` may say.
+///
+/// On a member, where it travels. One of `label`, `query`, `query_map`, `header`,
+/// `prefix_headers`, `status`, `payload` and `body`; a member that says nothing is a member of
+/// the body under its own name.
+///
+/// On the structure, how a body its members share is written.
+pub struct HttpAttrs {
+    /// The `{label}` of the path the member fills.
+    pub label: str = ""
+    /// The query parameter the member is; a list is one parameter for each element.
+    pub query: str = ""
+    /// A map whose entries are query parameters.
+    pub query_map: bool = false
+    /// The header the member is.
+    pub header: str = ""
+    /// A map whose entries are headers named `prefix` and then the key.
+    pub prefix_headers: bool = false
+    pub prefix: str = ""
+    /// An output member that is the response's status code.
+    pub status: bool = false
+    /// The member is the whole body: `blob` for bytes, `text` for a string, `data` for a
+    /// structure in the protocol's body format.
+    pub payload: str = ""
+    /// The member's name in a body that several members share: a JSON key or an XML element.
+    /// With `payload: "data"` in XML, the root element.
+    pub body: str = ""
+    /// The content type of a `blob` or `text` payload, when it is not just bytes or plain text.
+    pub media_type: str = ""
+    /// The member also fills this label of the operation's host prefix.
+    pub host_label: str = ""
+    /// In an XML body: the member is a list whose elements are wrapped in elements of this name.
+    pub list: str = ""
+    /// In an XML body: the member is a list written without an element around its elements.
+    pub flattened: bool = false
+    /// On the structure: `xml` when its body is XML. JSON otherwise.
+    pub format: str = ""
+    /// On the structure: the root element of an XML body its members share.
+    pub root: str = ""
+}
+
+/// Owns the `@aws.Http(...)` attribute; nothing derives it.
+@deriver(aws.internal.derive_nothing, attrs: aws.HttpAttrs)
+pub trait Http {}
+
+/// The input of a REST operation: `bind` puts each member in its place of the request.
+@deriver(
+    aws.internal.derive_rest_input,
+    attr_owner: aws.Http,
+    uses: [
+        aws.internal.put_label, aws.internal.put_host_label, aws.internal.put_query,
+        aws.internal.put_query_map, aws.internal.put_header, aws.internal.put_prefix_headers,
+        aws.internal.begin_json, aws.internal.put_json, aws.internal.end_json,
+        aws.internal.put_payload_raw, aws.internal.put_payload_json,
+    ],
+)
+pub trait RestInput {
+    fn bind(x: Self, mut parts: HttpParts)
+}
+
+/// The output of a REST operation: `unbind` reads each member from its place of the response.
+@deriver(
+    aws.internal.derive_rest_output,
+    attr_owner: aws.Http,
+    uses: [
+        aws.internal.absent, aws.internal.get_header, aws.internal.get_prefix_headers,
+        aws.internal.get_status, aws.internal.get_json, aws.internal.get_payload_raw,
+        aws.internal.get_payload_json,
+    ],
+)
+pub trait RestOutput {
+    fn unbind(resp: HttpResponse) -> Self fails { Error }
+}
+
+/// A map whose entries travel as query parameters or as headers.
+pub trait HttpMap {
+    fn to_pairs(x: Self, at: Place, mut out: Vec<Header>)
+    fn from_pairs(pairs: Vec<Header>) -> Self fails { Error }
+}
+
+impl<V: HttpValue> HttpMap for Map<str, V> {
+    fn to_pairs(x: Self, at: Place, mut out: Vec<Header>) {
+        let keys = x.keys_view()
+        let values = x.values_view()
+        for i in 0..keys.len() {
+            let texts: Vec<str> = []
+            V.to_http(values[i], at, mut texts)
+            for text in texts {
+                out.push(Header { name: keys[i].clone(), value: text.clone() })
+            }
+        }
+    }
+
+    fn from_pairs(pairs: Vec<Header>) -> Map<str, V> fails { Error } {
+        let names: Vec<str> = []
+        for pair in pairs {
+            if !names.contains(pair.name) { names.push(pair.name.clone()) }
+        }
+        let out: Map<str, V> = []
+        for name in names {
+            let texts: Vec<str> = []
+            for pair in pairs {
+                if pair.name == name { texts.push(pair.value.clone()) }
+            }
+            out.insert(name.clone(), V.from_http(texts, .Header)?)
+        }
+        out
+    }
+}
+
+impl<M: HttpMap> HttpMap for Option<M> {
+    fn to_pairs(x: Self, at: Place, mut out: Vec<Header>) {
+        if x is .Some(map) { M.to_pairs(map, at, mut out) }
+    }
+
+    fn from_pairs(pairs: Vec<Header>) -> Option<M> fails { Error } {
+        if pairs.is_empty() { return .None }
+        .Some(M.from_pairs(pairs)?)
+    }
+}
+
+/// A member that is the whole body as it is: bytes or text.
+pub trait Payload {
+    /// The body, or nothing for an absent value.
+    fn to_payload(x: Self) -> Option<Vec<u8>>
+    fn from_payload(body: Vec<u8>) -> Self
+}
+
+impl Payload for Blob {
+    fn to_payload(x: Self) -> Option<Vec<u8>> {
+        .Some(x.bytes.clone())
+    }
+
+    fn from_payload(body: Vec<u8>) -> Blob {
+        Blob { bytes: body.clone() }
+    }
+}
+
+impl Payload for str {
+    fn to_payload(x: Self) -> Option<Vec<u8>> {
+        .Some(std.bytes.of_str(x))
+    }
+
+    fn from_payload(body: Vec<u8>) -> str {
+        std.text.from_utf8_lossy(body)
+    }
+}
+
+impl<P: Payload> Payload for Option<P> {
+    fn to_payload(x: Self) -> Option<Vec<u8>> {
+        let .Some(value) = x else { return .None }
+        P.to_payload(value)
+    }
+
+    fn from_payload(body: Vec<u8>) -> Option<P> {
+        .Some(P.from_payload(body))
+    }
+}
+
+namespace aws.internal
+
+priv fn texts_of<T: aws.HttpValue>(value: T, at: aws.Place) -> Vec<str> {
+    let texts: Vec<str> = []
+    T.to_http(value, at, mut texts)
+    texts
+}
+
+priv fn put_pairs<T: aws.HttpValue>(mut into: Vec<aws.Header>, name: str, value: T, at: aws.Place) {
+    for text in texts_of(value, at) {
+        into.push(aws.Header { name: name.clone(), value: text.clone() })
+    }
+}
+
+pub fn put_label<T: aws.HttpValue>(mut parts: aws.HttpParts, name: str, value: T) {
+    put_pairs(mut parts.labels, name, value, .Label)
+}
+
+pub fn put_host_label<T: aws.HttpValue>(mut parts: aws.HttpParts, name: str, value: T) {
+    put_pairs(mut parts.host_labels, name, value, .Label)
+}
+
+pub fn put_query<T: aws.HttpValue>(mut parts: aws.HttpParts, name: str, value: T) {
+    put_pairs(mut parts.query, name, value, .Query)
+}
+
+pub fn put_query_map<M: aws.HttpMap>(mut parts: aws.HttpParts, value: M) {
+    M.to_pairs(value, .Query, mut parts.query_extra)
+}
+
+pub fn put_header<T: aws.HttpValue>(mut parts: aws.HttpParts, name: str, value: T) {
+    put_pairs(mut parts.headers, name, value, .Header)
+}
+
+pub fn put_prefix_headers<M: aws.HttpMap>(mut parts: aws.HttpParts, prefix: str, value: M) {
+    let pairs: Vec<aws.Header> = []
+    M.to_pairs(value, .Header, mut pairs)
+    for pair in pairs {
+        parts.headers.push(aws.Header { name: "${prefix}${pair.name}", value: pair.value.clone() })
+    }
+}
+
+/// Opens the JSON object the body members of an input share. An input that has such members
+/// sends the object even when none of them is set.
+pub fn begin_json(mut parts: aws.HttpParts) {
+    parts.json = "{"
+}
+
+/// One member of the shared JSON body; an absent one is left out.
+pub fn put_json<T: std.Json>(mut parts: aws.HttpParts, name: str, value: T) {
+    let text = std.json.encode(value)
+    if text == "null" { return }
+    if parts.json.len() > 1 { parts.json.push(",") }
+    parts.json.push(std.json.encode(name))
+    parts.json.push(":")
+    parts.json.push(text)
+}
+
+pub fn end_json(mut parts: aws.HttpParts) {
+    parts.json.push("}")
+    parts.body = std.bytes.of_str(parts.json)
+    parts.content_type = "application/json"
+}
+
+/// A payload sent as it is: `media_type` is its content type, which a caller's own
+/// `Content-Type` header replaces.
+pub fn put_payload_raw<P: aws.Payload>(mut parts: aws.HttpParts, value: P, media_type: str) {
+    let .Some(body) = P.to_payload(value) else { return }
+    parts.body = body
+    parts.content_type = media_type.clone()
+}
+
+pub fn put_payload_json<T: std.Json>(mut parts: aws.HttpParts, value: T) {
+    let text = std.json.encode(value)
+    if text == "null" { return }
+    parts.body = std.bytes.of_str(text)
+    parts.content_type = "application/json"
+}
+
+/// The value of a member that the response has no place for.
+pub fn absent<T: std.Default>() -> T {
+    std.Default.default()
+}
+
+/// The failure of reading the member at `place` ("header `ETag`") of a response.
+priv fn misread(place: str, e: aws.Error) -> aws.Error {
+    aws.Error { kind: .Serialization, code: "MalformedResponse", message: "${place}: ${e.message}" }
+}
+
+pub fn get_header<T: aws.HttpValue>(resp: aws.HttpResponse, name: str) -> T fails { aws.Error } {
+    let texts: Vec<str> = []
+    for h in resp.headers {
+        if std.text.eq_ignore_ascii_case(h.name, name) { texts.push(h.value.clone()) }
+    }
+    try { T.from_http(texts, .Header)? } catch {
+        aws.Error { message, .. } => fail misread("header `${name}`", aws.Error { kind: .Serialization, code: "", message }),
+    }
+}
+
+pub fn get_prefix_headers<M: aws.HttpMap>(resp: aws.HttpResponse, prefix: str) -> M fails { aws.Error } {
+    let pairs: Vec<aws.Header> = []
+    let lower_prefix = std.text.ascii_lower_str(prefix)
+    for h in resp.headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if lower.starts_with(lower_prefix) {
+            pairs.push(aws.Header { name: lower[lower_prefix.len()..].clone(), value: h.value.clone() })
+        }
+    }
+    try { M.from_pairs(pairs)? } catch {
+        aws.Error { message, .. } => fail misread("headers `${prefix}*`", aws.Error { kind: .Serialization, code: "", message }),
+    }
+}
+
+pub fn get_status<T: aws.HttpValue>(resp: aws.HttpResponse) -> T fails { aws.Error } {
+    let texts: Vec<str> = ["${resp.status}"]
+    T.from_http(texts, .Header)?
+}
+
+priv fn blank(body: Vec<u8>) -> bool {
+    for b in body {
+        if !(b == ' ' || b == '\n' || b == '\r' || b == '\t') { return false }
+    }
+    true
+}
+
+priv fn bad_json(place: str, at: u64, expected: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: "MalformedResponse", message: "${place} is not the JSON the model describes: expected ${expected} at byte ${at}" }
+}
+
+/// The member `name` of the JSON object the response's body is; a missing or `null` member is
+/// the default value.
+pub fn get_json<T: std.Json + std.Default>(resp: aws.HttpResponse, name: str) -> T fails { aws.Error } {
+    if blank(resp.body) { return std.Default.default() }
+    try {
+        let c = std.json.Cursor.new(resp.body)
+        match c.opt_field(name)? {
+            .Some(member) => member.decode<T>()?,
+            .None => std.Default.default(),
+        }
+    } catch {
+        std.json.Bad { at, expected, .. } => fail bad_json("member `${name}` of the response body", at, expected),
+    }
+}
+
+pub fn get_payload_raw<P: aws.Payload>(resp: aws.HttpResponse) -> P {
+    P.from_payload(resp.body)
+}
+
+pub fn get_payload_json<T: std.Json + std.Default>(resp: aws.HttpResponse) -> T fails { aws.Error } {
+    if blank(resp.body) { return std.Default.default() }
+    try { std.json.decode_bytes<T>(resp.body)? } catch {
+        std.json.Bad { at, expected, .. } => fail bad_json("the response body", at, expected),
+    }
+}
+
+priv fn invalid(op: aws.RestOp, message: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: "InvalidInput", message: "${op.name}: ${message}" }
+}
+
+priv fn find_pair(pairs: Vec<aws.Header>, name: str) -> Option<str> {
+    for pair in pairs {
+        if pair.name == name { return .Some(pair.value.clone()) }
+    }
+    .None
+}
+
+/// `text` with every `{label}` replaced by the value `labels` gives it. A label written
+/// `{name+}` keeps the slashes of its value; any other value is one path segment.
+priv fn expand(op: aws.RestOp, text: str, labels: Vec<aws.Header>, host: bool) -> str fails { aws.Error } {
+    let out = ""
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let .Some(open) = (try std.text.find_from(text, "{", i)).ok() else {
+            out.push(text[i..n])
+            break
+        }
+        out.push(text[i..open])
+        i = open
+        let close = try { std.text.find_from(text, "}", i)? } catch {
+            std.NotFound { .. } => fail invalid(op, "`${text}` has a label that is not closed"),
+        }
+        let name: str = text[i + 1..close].clone()
+        let greedy = name.ends_with("+")
+        if greedy { name = name[0..name.len() - 1].clone() }
+        let value = find_pair(labels, name) ?? ""
+        if value.is_empty() { fail invalid(op, "`${name}` must not be empty: it is part of the request's address") }
+        if host {
+            for k in 0..value.len() {
+                let b = value.byte(k)
+                let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+                if !ok { fail invalid(op, "`${name}` is part of the host name and cannot hold `${value}`") }
+            }
+            out.push(value)
+        } else if greedy {
+            let segments = value.split("/")
+            for k in 0..segments.len() {
+                if k > 0 { out.push("/") }
+                std.url.encode_component(mut out, segments[k])
+            }
+        } else {
+            std.url.encode_component(mut out, value)
+        }
+        i = close + 1
+    }
+    out
+}
+
+priv fn push_query(mut query: str, name: str, value: str, bare: bool) {
+    if !query.is_empty() { query.push("&") }
+    std.url.encode_component(mut query, name)
+    if bare { return }
+    query.push("=")
+    std.url.encode_component(mut query, value)
+}
+
+priv fn has_header(headers: Vec<aws.Header>, name: str) -> bool {
+    aws.find_header(headers, name) is .Some(_)
+}
+
+priv fn has_checksum(headers: Vec<aws.Header>) -> bool {
+    for h in headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if lower == "content-md5" || lower.starts_with("x-amz-checksum-") { return true }
+    }
+    false
+}
+
+/// The request of the operation `op` whose input was bound to `parts`.
+pub fn rest_request(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts) -> aws.Request fails { aws.Error } {
+    let pattern = op.uri.clone()
+    let fixed = ""
+    if (try op.uri.find("?")).ok() is .Some(mark) {
+        pattern = op.uri[0..mark].clone()
+        fixed = op.uri[mark + 1..].clone()
+    }
+
+    // An S3 bucket leaves the path: `aws.Call.Live` decides where it goes.
+    let bucket = ""
+    if !op.bucket.is_empty() {
+        let first = "/{${op.bucket}}"
+        if !pattern.starts_with(first) { fail invalid(op, "its path `${pattern}` does not start with the bucket") }
+        pattern = pattern[first.len()..].clone()
+        bucket = find_pair(parts.labels, op.bucket) ?? ""
+        if bucket.is_empty() { fail invalid(op, "`${op.bucket}` must not be empty: it is part of the request's address") }
+    }
+    let path = expand(op, pattern, parts.labels, false)?
+    if path.is_empty() { path = "/" }
+
+    let query = ""
+    let named: Vec<str> = []
+    if !fixed.is_empty() {
+        for part in fixed.split("&") {
+            if part.is_empty() { continue }
+            if (try part.find("=")).ok() is .Some(eq) {
+                named.push(part[0..eq].clone())
+                push_query(mut query, part[0..eq], part[eq + 1..], false)
+            } else {
+                named.push(part.clone())
+                push_query(mut query, part, "", true)
+            }
+        }
+    }
+    for pair in parts.query {
+        named.push(pair.name.clone())
+        push_query(mut query, pair.name, pair.value, false)
+    }
+    for pair in parts.query_extra {
+        if !named.contains(pair.name) { push_query(mut query, pair.name, pair.value, false) }
+    }
+    if !query.is_empty() { path.push("?${query}") }
+
+    let headers: Vec<aws.Header> = []
+    for h in parts.headers {
+        // The transport writes the length of the body it is given.
+        if std.text.eq_ignore_ascii_case(h.name, "content-length") { continue }
+        headers.push(h.clone())
+    }
+    if !parts.content_type.is_empty() && !has_header(headers, "content-type") {
+        headers.push(aws.Header { name: "content-type", value: parts.content_type.clone() })
+    }
+    if op.checksum && !has_checksum(headers) {
+        headers.push(aws.Header { name: "content-md5", value: std.enc.base64_str(std.crypto.md5(parts.body), .Standard) })
+    }
+
+    aws.Request {
+        api: api.clone(),
+        operation: op.name.clone(),
+        method: op.method.clone(),
+        path,
+        headers,
+        body: parts.body.clone(),
+        host_prefix: expand(op, op.host_prefix, parts.host_labels, true)?,
+        bucket,
+    }
+}
+
+priv fn decoded<O: aws.RestOutput>(resp: aws.HttpResponse) -> O fails { aws.Error } {
+    try { O.unbind(resp)? } catch {
+        aws.Error { kind, code, message, .. } => fail aws.Error { kind, code, message, status: resp.status, request_id: request_id(resp) },
+    }
+}
+
+priv fn new_parts(api: aws.Api) -> aws.HttpParts {
+    aws.HttpParts { xml_namespace: api.xml_namespace.clone() }
+}
+
+/// An operation with an input and an output structure.
+pub fn call_rest<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I) -> O needs { aws.Call } fails { aws.Error } {
+    let parts = new_parts(api)
+    I.bind(input, mut parts)
+    let resp = aws.Call.send(rest_request(api, op, parts)?)?
+    decoded<O>(resp)?
+}
+
+/// An operation with no output.
+pub fn call_rest_unit<I: aws.RestInput>(api: aws.Api, op: aws.RestOp, input: I) needs { aws.Call } fails { aws.Error } {
+    let parts = new_parts(api)
+    I.bind(input, mut parts)
+    let _ = aws.Call.send(rest_request(api, op, parts)?)?
+}
+
+/// An operation with no input.
+pub fn call_rest_empty<O: aws.RestOutput>(api: aws.Api, op: aws.RestOp) -> O needs { aws.Call } fails { aws.Error } {
+    let resp = aws.Call.send(rest_request(api, op, new_parts(api))?)?
+    decoded<O>(resp)?
+}
+
+/// An operation with neither input nor output.
+pub fn call_rest_bare(api: aws.Api, op: aws.RestOp) needs { aws.Call } fails { aws.Error } {
+    let _ = aws.Call.send(rest_request(api, op, new_parts(api))?)?
+}
