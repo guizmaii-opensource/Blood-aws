@@ -1,0 +1,1007 @@
+namespace aws.xml
+
+priv const S3_XMLNS: str = "http://s3.amazonaws.com/doc/2006-03-01/"
+priv const DECLARATION: str = "a `<!DOCTYPE` or other declaration is not accepted"
+priv const NOT_A_CHAR: str = "a character reference to something that is not a character"
+
+/// Why `parse` refuses `doc`, as `offset: reason`; `accepted` when it does not.
+priv fn refusal(doc: [u8]) -> str {
+    let r = try parse(doc)
+    match r {
+        .Ok(_) => "accepted",
+        .Err(e) => "${e.at}: ${e.reason}",
+    }
+}
+
+/// The documents among `docs` that `parse` takes, one per line: empty when it refuses them all.
+priv fn accepted(docs: Vec<str>) -> str {
+    let taken: Vec<str> = []
+    for doc in docs {
+        if refusal(doc) == "accepted" { taken.push(doc.clone()) }
+    }
+    std.text.join(taken, "\n")
+}
+
+/// The documents among `docs` that `parse` refuses, each with why: empty when it takes them all.
+priv fn refused(docs: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for doc in docs {
+        let why = refusal(doc)
+        if why != "accepted" { out.push("${doc} (${why})") }
+    }
+    std.text.join(out, "\n")
+}
+
+/// The text of the root element of `doc`.
+priv fn text_of(doc: [u8]) -> str fails { Bad } {
+    let root = parse(doc)?
+    root.text
+}
+
+/// The text of the child of `n` called `name`, or `<none>`.
+priv fn field(n: Node, name: str) -> str {
+    n.child_text(name) ?? "<none>"
+}
+
+/// The value of the attribute of `n` called `name`, or `<none>`.
+priv fn attr_of(n: Node, name: str) -> str {
+    n.attr(name) ?? "<none>"
+}
+
+/// The names of the children of `n`, in order.
+priv fn child_names(n: Node) -> str {
+    let names: Vec<str> = []
+    for c in n.children { names.push(c.name.clone()) }
+    std.text.join(names, ",")
+}
+
+/// `before`, the bytes `raw` and `after` as one document: for what no `str` can hold.
+priv fn spliced(before: str, raw: Vec<u8>, after: str) -> Vec<u8> {
+    let out = std.bytes.of_str(before)
+    out.append_copy(raw)
+    out.append_copy(std.bytes.of_str(after))
+    out
+}
+
+/// `depth` elements inside one another around `leaf`.
+priv fn nested(depth: u64, leaf: str) -> str {
+    let doc = ""
+    for _ in 0..depth { doc.push("<d>") }
+    doc.push(leaf)
+    for _ in 0..depth { doc.push("</d>") }
+    doc
+}
+
+/// One empty element with `count` attributes `k0`, `k1`, ...
+priv fn with_attrs(count: u64) -> str {
+    let doc = "<a"
+    for i in 0..count { doc.push(" k${i}=\"${i}\"") }
+    doc.push("/>")
+    doc
+}
+
+/// What the writer makes of `text` inside an element `t`.
+priv fn written_text(text: str) -> str {
+    let w = Writer.new()
+    w.element("t", text)
+    w.finish()
+}
+
+/// What the writer makes of `value` as the attribute `a` of an element `t`.
+priv fn written_attr(value: str) -> str {
+    let w = Writer.new()
+    w.open("t")
+    w.attr("a", value)
+    w.finish()
+}
+
+/// Writes `n` and everything in it: its attributes, its text, then its children.
+priv fn write_node(mut w: Writer, n: Node) {
+    w.open(n.name)
+    for a in n.attrs { w.attr(a.name, a.value) }
+    w.text(n.text)
+    for c in n.children { write_node(mut w, c) }
+    w.close()
+}
+
+/// What is wrong with how `parse` takes `doc`, which is well formed, and its beginnings, which
+/// are not: each beginning must be refused at an offset inside it. Empty when nothing is wrong.
+priv fn cuts(doc: str) -> str {
+    let bytes = std.bytes.of_str(doc)
+    let wrong: Vec<str> = []
+    if refusal(bytes) != "accepted" { wrong.push("the whole is refused") }
+    for cut in 0..bytes.len() {
+        let r = try parse(bytes[0..cut])
+        match r {
+            .Ok(_) => wrong.push("${cut} bytes are accepted"),
+            .Err(e) => {
+                if e.at > cut { wrong.push("${cut} bytes are refused at ${e.at}") }
+            },
+        }
+    }
+    std.text.join(wrong, ", ")
+}
+
+/// Strings that a writer or a reader of XML could get wrong.
+priv fn nasty() -> Vec<str> {
+    [
+        "",
+        " ",
+        "  two spaces on each side  ",
+        "\ttabs\t",
+        "line\nfeed",
+        "carriage\rreturn",
+        "both\r\nof them\r\n",
+        "\n",
+        "\r",
+        "\r\n\r\n",
+        " \n ",
+        "]]>",
+        "<![CDATA[not a section]]>",
+        "<a b=\"c\" d='e'>&amp;</a>",
+        "&#65; &lt; &unknown; & &&",
+        "<!-- not a comment --> <?not a pi?>",
+        "\"double\" and 'single'",
+        "next line \u{85}, line separator \u{2028}, paragraph separator \u{2029}",
+        "no-break space \u{A0}, byte order mark \u{FEFF}, replacement \u{FFFD}",
+        "\u{1F600} \u{E9}moji \u{FC} \u{6F22}\u{5B57} \u{10FFFF}",
+        "controls \u{1}\u{8}\u{B}\u{C}\u{1B}\u{7F}",
+        std.text.repeat("<&>\"'\r\n\t \u{2028}\u{E9}", 500),
+    ]
+}
+
+/// A document with one of everything the reader knows.
+priv fn everything() -> str {
+    std.text.join([
+        "<?xml version=\"1.0\"?><!-- c --><r a=\"1\" b='&lt;'>",
+        "<x>t&amp;&#233;\u{E9}<![CDATA[d]]></x><y/><?p q?></r>",
+    ], "")
+}
+
+/// A listing as S3 answers `ListObjectsV2`, laid out over lines.
+priv fn listing() -> str {
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+      <Name>example-bucket</Name>
+      <Prefix>photos/</Prefix>
+      <KeyCount>3</KeyCount>
+      <MaxKeys>1000</MaxKeys>
+      <Delimiter>/</Delimiter>
+      <IsTruncated>false</IsTruncated>
+      <Contents>
+        <Key>photos/2006/January/sample.jpg</Key>
+        <LastModified>2011-02-26T01:56:20.000Z</LastModified>
+        <ETag>&quot;bf1d737a4d46a19f3bced6905cc8b902&quot;</ETag>
+        <Size>142863</Size>
+        <StorageClass>STANDARD</StorageClass>
+      </Contents>
+      <Contents>
+        <Key>photos/2006/a &amp; b &lt;draft&gt;.jpg</Key>
+        <LastModified>2011-02-26T01:56:21.000Z</LastModified>
+        <ETag>&quot;828ef3fdfa96f00ad9f27c383fc9ac7f&quot;</ETag>
+        <Size>0</Size>
+        <StorageClass>STANDARD_IA</StorageClass>
+      </Contents>
+      <Contents>
+        <Key> photos/ends with a space </Key>
+        <LastModified>2011-02-26T01:56:22.000Z</LastModified>
+        <ETag>&quot;d41d8cd98f00b204e9800998ecf8427e-2&quot;</ETag>
+        <Size>5368709120</Size>
+        <StorageClass>GLACIER</StorageClass>
+      </Contents>
+      <CommonPrefixes>
+        <Prefix>photos/2006/February/</Prefix>
+      </CommonPrefixes>
+      <CommonPrefixes>
+        <Prefix>photos/2007/</Prefix>
+      </CommonPrefixes>
+    </ListBucketResult>
+    """
+}
+
+/// An access control list as S3 answers `GetObjectAcl`.
+priv fn acl() -> str {
+    """
+    <AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+      <Owner>
+        <ID>75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a</ID>
+      </Owner>
+      <AccessControlList>
+        <Grant>
+          <Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="Group">
+            <URI>http://acs.amazonaws.com/groups/global/AllUsers</URI>
+          </Grantee>
+          <Permission>READ</Permission>
+        </Grant>
+      </AccessControlList>
+    </AccessControlPolicy>
+    """
+}
+
+test "a ListBucketResult document parses into its entries" {
+    let root = parse(listing())?
+    assert root.name == "ListBucketResult"
+    assert root.attrs.len() == 1
+    assert root.attrs[0] == Attr { name: "xmlns", value: S3_XMLNS }
+    assert attr_of(root, "xmlns") == S3_XMLNS
+    assert root.text == ""
+    let fields = "Name,Prefix,KeyCount,MaxKeys,Delimiter,IsTruncated"
+    let lists = "Contents,Contents,Contents,CommonPrefixes,CommonPrefixes"
+    assert child_names(root) == "${fields},${lists}"
+    assert field(root, "Name") == "example-bucket"
+    assert field(root, "Prefix") == "photos/"
+    assert field(root, "KeyCount") == "3"
+    assert field(root, "MaxKeys") == "1000"
+    assert field(root, "Delimiter") == "/"
+    assert field(root, "IsTruncated") == "false"
+    assert root.has_child("Contents") && root.has_child("CommonPrefixes")
+    assert !root.has_child("NextContinuationToken")
+    assert root.child_text("NextContinuationToken") is .None
+
+    let first = root.children[6].clone()
+    assert first.text == ""
+    assert child_names(first) == "Key,LastModified,ETag,Size,StorageClass"
+    assert field(first, "Key") == "photos/2006/January/sample.jpg"
+    assert field(first, "LastModified") == "2011-02-26T01:56:20.000Z"
+    assert field(first, "ETag") == "\"bf1d737a4d46a19f3bced6905cc8b902\""
+    assert field(first, "Size") == "142863"
+    assert field(first, "StorageClass") == "STANDARD"
+    let second = root.children[7].clone()
+    assert field(second, "Key") == "photos/2006/a & b <draft>.jpg"
+    assert field(second, "LastModified") == "2011-02-26T01:56:21.000Z"
+    assert field(second, "ETag") == "\"828ef3fdfa96f00ad9f27c383fc9ac7f\""
+    assert field(second, "Size") == "0"
+    assert field(second, "StorageClass") == "STANDARD_IA"
+    let third = root.children[8].clone()
+    assert field(third, "Key") == " photos/ends with a space "
+    assert field(third, "ETag") == "\"d41d8cd98f00b204e9800998ecf8427e-2\""
+    assert field(third, "Size") == "5368709120"
+    assert field(third, "StorageClass") == "GLACIER"
+    assert root.children[9].text == ""
+    assert child_names(root.children[9]) == "Prefix"
+    assert field(root.children[9], "Prefix") == "photos/2006/February/"
+    assert field(root.children[10], "Prefix") == "photos/2007/"
+}
+
+test "the line endings and the layout of a document do not change its tree" {
+    let doc = listing()
+    let root = parse(doc)?
+    assert parse(doc.replace("\n", "\r\n"))? == root
+    assert parse(doc.replace("\n", "\r"))? == root
+    assert parse(doc.replace("\n", ""))? == root
+    assert parse(doc.replace("\n", "\n\n\t"))? == root
+    assert parse(doc.replace("  <", "<"))? == root
+    // A tree written out without any layout is the same tree again.
+    let w = Writer.new()
+    write_node(mut w, root)
+    let flat = w.finish()
+    assert !flat.contains("\n")
+    assert flat.starts_with("<ListBucketResult xmlns=\"${S3_XMLNS}\"><Name>example-bucket</Name>")
+    assert parse(flat)? == root
+    // What is inside an element is not layout.
+    assert parse(doc.replace("sample.jpg", "sample.jpg "))? != root
+    assert parse(doc.replace("<Size>0</Size>", "<Size> 0</Size>"))? != root
+    assert parse(doc.replace("<Size>0</Size>", "<Size>0</Size>x"))? != root
+}
+
+test "an S3 error document gives its code and message" {
+    let doc = std.text.join([
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message>",
+        "<Key>reports/2026/missing.csv</Key><RequestId>4442587FB7D0A2F9</RequestId>",
+        "<HostId>ZDEyMzQ1Njc4OTBhYmNkZWY=/k+x</HostId></Error>",
+    ], "")
+    let root = parse(std.bytes.of_str(doc))?
+    assert root.name == "Error"
+    assert root.attrs.is_empty()
+    assert child_names(root) == "Code,Message,Key,RequestId,HostId"
+    assert field(root, "Code") == "NoSuchKey"
+    assert field(root, "Message") == "The specified key does not exist."
+    assert field(root, "Key") == "reports/2026/missing.csv"
+    assert field(root, "RequestId") == "4442587FB7D0A2F9"
+    assert field(root, "HostId") == "ZDEyMzQ1Njc4OTBhYmNkZWY=/k+x"
+    assert root.text == ""
+}
+
+test "the first child of a name answers child_text and has_child" {
+    let root = parse("<r><k>1</k><k>2</k><empty/><K>3</K><deep><in>4</in></deep></r>")?
+    assert field(root, "k") == "1"
+    assert field(root, "K") == "3"
+    assert field(root, "empty") == ""
+    assert field(root, "deep") == ""
+    // Only children count: not the element itself, not what is deeper.
+    assert field(root, "r") == "<none>"
+    assert field(root, "in") == "<none>"
+    assert root.has_child("k") && root.has_child("empty") && root.has_child("K")
+    assert !root.has_child("r") && !root.has_child("in")
+    assert !root.has_child("") && !root.has_child("e")
+}
+
+test "attributes are read in either quote style with their entities" {
+    let doc = std.text.join([
+        r#"<a one="1" two='2' q="say &quot;hi&quot; &amp; 'bye'""#,
+        r#" r='"x" &lt;&gt;&#x79;&apos;' e=""/>"#,
+    ], "")
+    let root = parse(doc)?
+    let seen: Vec<str> = []
+    for a in root.attrs { seen.push("${a.name}=[${a.value}]") }
+    let expected = r#"one=[1] two=[2] q=[say "hi" & 'bye'] r=["x" <>y'] e=[]"#
+    assert std.text.join(seen, " ") == expected
+    assert attr_of(root, "two") == "2"
+    assert attr_of(root, "e") == ""
+    assert root.attr("three") is .None
+    assert root.attr("") is .None
+    assert root.attr("on") is .None
+    assert root.attrs[0] == Attr { name: "one", value: "1" }
+
+    // Whitespace may surround `=` and separate attributes; `>` may stand in a value.
+    let spaced = parse("<a\n\tone = \"1\"\r\n  two\t=\n'a > b'  >t</a >")?
+    assert attr_of(spaced, "one") == "1"
+    assert attr_of(spaced, "two") == "a > b"
+    assert spaced.text == "t"
+}
+
+test "a Grantee keeps xsi:type and its namespace declaration as attributes" {
+    let root = parse(acl())?
+    assert child_names(root) == "Owner,AccessControlList"
+    let grant = root.children[1].children[0].clone()
+    assert child_names(grant) == "Grantee,Permission"
+    assert field(grant, "Permission") == "READ"
+    let grantee = grant.children[0].clone()
+    assert grantee.name == "Grantee"
+    assert grantee.attrs.len() == 2
+    assert grantee.attrs[0].name == "xmlns:xsi"
+    assert grantee.attrs[1] == Attr { name: "xsi:type", value: "Group" }
+    assert attr_of(grantee, "xsi:type") == "Group"
+    assert attr_of(grantee, "type") == "Group"
+    assert attr_of(grantee, "xmlns:xsi") == "http://www.w3.org/2001/XMLSchema-instance"
+    assert attr_of(grantee, "xsi") == "http://www.w3.org/2001/XMLSchema-instance"
+    assert grantee.attr("xmlns") is .None
+    assert field(grantee, "URI") == "http://acs.amazonaws.com/groups/global/AllUsers"
+    assert grantee.text == ""
+    // Written out again, the prefixed attributes are still there.
+    let w = Writer.new()
+    write_node(mut w, root)
+    assert parse(w.finish())? == root
+}
+
+test "an attribute is found by its full name first, then by its local name" {
+    let both = parse("<a p:x=\"prefixed\" x=\"plain\" q:y=\"only\" ax=\"other\"/>")?
+    assert attr_of(both, "x") == "plain"
+    assert attr_of(both, "p:x") == "prefixed"
+    assert attr_of(both, "y") == "only"
+    assert attr_of(both, "q:y") == "only"
+    assert attr_of(both, "ax") == "other"
+    // A local name is what follows the colon, not any ending or beginning of the name.
+    assert both.attr("p") is .None
+    assert both.attr("q") is .None
+    assert both.attr(":y") is .None
+    let endings = parse("<a ax=\"1\" b-x=\"2\"/>")?
+    assert endings.attr("x") is .None
+    // Of two prefixed names with one local name, the first is found.
+    let two = parse("<a p:x=\"first\" q:x=\"second\"/>")?
+    assert attr_of(two, "x") == "first"
+}
+
+test "a literal tab or line ending in an attribute value is read as a space" {
+    let root = parse("<a v=\"a\tb\nc\r\nd\re \" w='&#9;&#10;&#13;&#xD;&#xA;' x=\"\r\n\r\n\"/>")?
+    assert attr_of(root, "v") == "a b c d e "
+    assert attr_of(root, "w") == "\t\n\r\r\n"
+    assert attr_of(root, "x") == "  "
+}
+
+test "a prefix is removed from an element name and must match in the end tag" {
+    let doc = "<s3:Error xmlns:s3=\"urn:x\"><s3:Code>Denied</s3:Code><Code>plain</Code></s3:Error>"
+    let root = parse(doc)?
+    assert root.name == "Error"
+    assert root.attrs[0].name == "xmlns:s3"
+    assert child_names(root) == "Code,Code"
+    assert field(root, "Code") == "Denied"
+    assert root.children[1].text == "plain"
+    assert accepted(["<a:b></b>", "<b></a:b>", "<a:b></c:b>", "<a:b></a:c>", "<a:b></a>"]) == ""
+}
+
+test "a CDATA section is text exactly as written" {
+    assert text_of("<a><![CDATA[<b> & ]] > ]]]]><![CDATA[>]]></a>")? == "<b> & ]] > ]]>"
+    assert text_of("<a>x<![CDATA[y]]>z</a>")? == "xyz"
+    assert text_of("<a><![CDATA[]]></a>")? == ""
+    assert text_of("<a><![CDATA[&amp;&#65;<!-- c --><?p?>]]></a>")? == "&amp;&#65;<!-- c --><?p?>"
+    assert text_of("<a><![CDATA[]]]]></a>")? == "]]"
+    assert text_of("<a><![CDATA[ \t\n]]></a>")? == " \t\n"
+    assert text_of("<a><![CDATA[one\r\ntwo\rthree]]></a>")? == "one\ntwo\nthree"
+    assert refusal("<a><![CDATA[never closed]]</a>") == "3: `<![CDATA[` without `]]>`"
+    assert refusal("<a><![CDATA[]></a>") == "3: `<![CDATA[` without `]]>`"
+    assert accepted(["<a><![cdata[x]]></a>", "<a><![CDATA [x]]></a>", "<a><![CDATA[x]]</a>"]) == ""
+}
+
+test "the five entities and character references are resolved" {
+    assert text_of("<a>&lt;x&gt;y&amp;z&quot;w&apos;v</a>")? == "<x>y&z\"w'v"
+    assert text_of("<a>&amp;lt;&amp;amp;&amp;#65;</a>")? == "&lt;&amp;&#65;"
+    assert text_of("<a>&#65;&#x65;&#10;&#x10;&#9;</a>")? == "Ae\n\u{10}\t"
+    assert text_of("<a>&#0000065;&#x000041;&#xe9;&#xE9;&#233;</a>")? == "AA\u{E9}\u{E9}\u{E9}"
+    assert text_of("<a>&#xaBcD;&#xAbCd;&#43981;</a>")? == "\u{ABCD}\u{ABCD}\u{ABCD}"
+    assert text_of("<a>&#x1F600;&#128512;&#x1f600;</a>")? == "\u{1F600}\u{1F600}\u{1F600}"
+    let widths = text_of("<a>&#x7F;&#x80;&#x7FF;&#x800;&#xFFFD;&#x10000;&#x10FFFF;</a>")?
+    assert widths == "\u{7F}\u{80}\u{7FF}\u{800}\u{FFFD}\u{10000}\u{10FFFF}"
+    assert widths.len() == 1 + 2 + 2 + 3 + 3 + 4 + 4
+    assert text_of("<a>&#xD7FF;&#xE000;&#1114111;</a>")? == "\u{D7FF}\u{E000}\u{10FFFF}"
+    let emoji = text_of("<a>&#x1F600;</a>")?
+    assert emoji.len() == 4 && emoji.byte(0) == 0xF0 && emoji.byte(3) == 0x80
+    // A reference stands for one character and is not read again.
+    assert text_of("<a>&#38;lt;&#x26;#65;</a>")? == "&lt;&#65;"
+}
+
+test "a reference that is not one of XML is refused" {
+    assert refusal("<a>&nbsp;</a>") == "3: `&` does not start a known entity"
+    assert refusal("<a b=\"&copy;\"/>") == "6: `&` does not start a known entity"
+    assert refusal("<a>AT&T</a>") == "5: `&` does not start a known entity"
+    assert refusal("<a>&#;</a>") == "3: malformed character reference"
+    assert refusal("<a>x&#12a;</a>") == "4: malformed character reference"
+    assert refusal("<a>&#0;</a>") == "3: ${NOT_A_CHAR}"
+    assert refusal("<a>&#xD800;</a>") == "3: ${NOT_A_CHAR}"
+    assert refusal("<a>&#x110000;</a>") == "3: ${NOT_A_CHAR}"
+    assert accepted([
+        "<a>&</a>", "<a>& amp;</a>", "<a>&amp</a>", "<a>&lt</a>", "<a>&AMP;</a>", "<a>&Lt;</a>",
+        "<a>&amp ;</a>", "<a>&;</a>", "<a>&quot</a>", "<a>&apos</a>", "<a>&gt</a>", "<a>&lt",
+        "<a>&#x;</a>", "<a>&#xG;</a>", "<a>&#X41;</a>", "<a>&# 65;</a>", "<a>&#-1;</a>",
+        "<a>&#+65;</a>", "<a>&#65</a>", "<a>&#x41</a>", "<a>&#6 5;</a>", "<a>&#x0;</a>",
+        "<a>&#00;</a>", "<a>&#xDFFF;</a>", "<a>&#55296;</a>", "<a>&#57343;</a>",
+        "<a>&#1114112;</a>", "<a>&#99999999999999999999999999;</a>",
+        "<a>&#xFFFFFFFFFFFFFFFFFFFFFFFF;</a>", "<a>&#4294967296;</a>", "<a>&#4294967361;</a>",
+        "<a>&#x100000041;</a>", "<a b='&#0;'/>", "<a b='&bogus;'/>", "<a b='&#xD800;'/>",
+    ]) == ""
+}
+
+test "comments and processing instructions are skipped wherever they stand" {
+    let doc = """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <!-- before <the> &root; -->
+        <?xml-stylesheet type="text/xsl" href="style.xsl"?>
+        <a><!-- first -->one<!-- <b>not an element</b> -->two<?pi ?>three<!----></a>
+        <!-- after -->
+        <?done?>
+        """
+    let root = parse(doc)?
+    assert root.name == "a"
+    assert root.text == "onetwothree"
+    assert root.children.is_empty()
+    assert refused(["<a><!-- - -> --></a>", "<a><?p <a> ?></a>", "<!----><a/>", "<a/><??>"]) == ""
+    assert refusal("<a><!-- never closed</a>") == "3: `<!--` without `-->`"
+    assert refusal("<a/><!-->") == "4: `<!--` without `-->`"
+    assert refusal("<a/><!--->") == "4: `<!--` without `-->`"
+    assert refusal("<?xml version=\"1.0\"><a/>") == "0: `<?` without `?>`"
+    assert refusal("<a/><?>") == "4: `<?` without `?>`"
+    assert accepted(["<a><!- c --></a>", "<a>< !-- c --></a>", "<a><!-- c -- ></a>"]) == ""
+}
+
+test "an element may be written as one empty-element tag" {
+    let root = parse("<r><x/><y /><z a=\"1\"/><w\n/><v></v></r>")?
+    assert child_names(root) == "x,y,z,w,v"
+    for c in root.children {
+        assert c.text == ""
+        assert c.children.is_empty()
+    }
+    assert attr_of(root.children[2], "a") == "1"
+    assert parse("<only/>")? == Node { name: "only" }
+    assert parse("<only></only>")? == Node { name: "only" }
+    assert accepted(["<a/ >", "<a / >", "<a//>", "<a/></a>", "<r><x/</r>", "<a/"]) == ""
+}
+
+test "the text of an element without children is kept exactly as written" {
+    assert text_of("<Key>  two spaces on each side  </Key>")? == "  two spaces on each side  "
+    assert text_of("<Key>   </Key>")? == "   "
+    assert text_of("<Key>\n\t line \n</Key>")? == "\n\t line \n"
+    assert text_of("<Key>\n</Key>")? == "\n"
+    assert text_of("<Key></Key>")? == ""
+    assert text_of("<Key> <!-- c --> </Key>")? == "  "
+    assert text_of("<a>a > b ]]> c ' \" d</a>")? == "a > b ]]> c ' \" d"
+}
+
+test "whitespace between child elements is not text" {
+    assert text_of("<a>\n  <b>x</b>\n  <c/>\n</a>")? == ""
+    assert text_of("<a> <b/></a>")? == ""
+    assert text_of("<a><b/> </a>")? == ""
+    assert text_of("<a>\t<b/>\r\n<c/> </a>")? == ""
+    assert text_of("<a> <!-- c --> <b/> <?p?> </a>")? == ""
+    // Text that is more than whitespace keeps the whitespace around it.
+    assert text_of("<p>Hello <b>big</b> world</p>")? == "Hello  world"
+    assert text_of("<a> x <b/> </a>")? == " x "
+    assert text_of("<a> <b/> x </a>")? == " x "
+    assert text_of("<a> <b/> x <c/> </a>")? == " x "
+    assert text_of("<a>one<b/> <c/>two<d/>\n</a>")? == "onetwo"
+    assert text_of("<a> <!-- c -->x<b/></a>")? == " x"
+    // Whitespace written as a reference or in a CDATA section was meant.
+    assert text_of("<a>&#32;<b/></a>")? == " "
+    assert text_of("<a><b/>&#10;</a>")? == "\n"
+    assert text_of("<a> &#9; <b/></a>")? == " \t "
+    assert text_of("<a><![CDATA[ ]]><b/></a>")? == " "
+    assert text_of("<a> <b/>&#32;<c/> </a>")? == " "
+    // The child keeps its own text either way.
+    let root = parse("<a> <b> </b> </a>")?
+    assert root.text == ""
+    assert root.children[0].text == " "
+}
+
+test "line endings in text become one line feed" {
+    assert text_of("<a>one\r\ntwo\rthree\nfour</a>")? == "one\ntwo\nthree\nfour"
+    assert text_of("<a>\r\n\r\n</a>")? == "\n\n"
+    assert text_of("<a>\r\r\n\n\r</a>")? == "\n\n\n\n"
+    assert text_of("<a>a\r</a>")? == "a\n"
+    assert text_of("<a>\r&#10;</a>")? == "\n\n"
+    // Only a carriage return written as a reference stays one.
+    assert text_of("<a>a&#13;\nb&#xD;&#xA;c</a>")? == "a\r\nb\r\nc"
+}
+
+test "a byte order mark before the document is skipped" {
+    let root = parse("\u{FEFF}<?xml version=\"1.0\"?><a>t</a>")?
+    assert root.name == "a" && root.text == "t"
+    assert refusal(spliced("", [0xEF, 0xBB, 0xBF], "<a/>")) == "accepted"
+    // Anywhere else it is a character like any other.
+    assert text_of("<a>\u{FEFF}</a>")? == "\u{FEFF}"
+    assert refusal("\u{FEFF}\u{FEFF}<a/>") == "3: text outside the root element"
+    assert refusal("<a/>\u{FEFF}") == "4: text outside the root element"
+    assert refusal("\u{FEFF}") == "3: no root element"
+    assert refusal(spliced("", [0xEF, 0xBB], "<a/>")) == "2: invalid UTF-8"
+}
+
+test "a name is letters, digits and some punctuation, with at most one prefix" {
+    assert refused([
+        "<a1/>", "<_a/>", "<a-b/>", "<a.b/>", "<A_1-2.3/>", "<a:b/>", "<_:_/>", "<a x1=''/>",
+        "<a _x=''/>", "<a x-y.z=''/>", "<a p:q=''/>", "<\u{E9}l\u{E9}ment \u{FC}=''/>",
+    ]) == ""
+    assert parse("<\u{E9}l\u{E9}ment/>")? == Node { name: "\u{E9}l\u{E9}ment" }
+    assert parse("<a.b-c_d1/>")? == Node { name: "a.b-c_d1" }
+    assert parse("<p.q-1:a.b-c_d1/>")? == Node { name: "a.b-c_d1" }
+    assert refusal("<1a/>") == "1: malformed name"
+    assert refusal("<a 1b=\"x\"/>") == "3: malformed name"
+    assert refusal("<a:b:c/>") == "1: malformed name"
+    assert refusal("<r><x/>< y/></r>") == "8: malformed name"
+    assert accepted([
+        "<>", "</>", "< a/>", "<-a/>", "<.a/>", "<:a/>", "<a:/>", "<a:1/>", "<a:-b/>", "<a::b/>",
+        "<=/>", "<\"a\"/>", "<a -b=''/>", "<a :b=''/>", "<a b:=''/>", "<a b:c:d=''/>", "<a .=''/>",
+        "<a =''/>", "<a ''/>", "<a&b/>", "<a;/>", "<a,b/>", "<a$$/>", "<a b@c=''/>", "<a b*=''/>",
+        "<9/>", "<a 9=''/>", "<a:9b/>", "<a 1:b=''/>",
+    ]) == ""
+}
+
+test "a tag or attribute that is not well formed is refused" {
+    assert refusal("<a b=\"x<y\"/>") == "7: `<` in an attribute value"
+    assert refusal("<a b='<'/>") == "6: `<` in an attribute value"
+    assert refusal("<a b=\"1\"c=\"2\"/>") == "8: malformed tag"
+    assert refusal("<a b/>") == "4: an attribute needs `=` and a value"
+    assert refusal("<a b=1/>") == "5: an attribute value must be quoted"
+    assert refusal("<a b=\"1/>") == "5: an attribute value is not closed"
+    assert refusal("<a b=\"1\"") == "0: a tag is not closed"
+    assert refusal("<r><a b=\"1\"   ") == "3: a tag is not closed"
+    assert refusal("<a></a b=\"1\">") == "3: malformed end tag"
+    assert refusal("<a></a") == "3: malformed end tag"
+    assert accepted([
+        "<a b>", "<a b=>", "<a b=></a>", "<a b=c/>", "<a b='1\"/>", "<a b=\"1'/>", "<a b='1'/",
+        "<a b=''''/>", "<a b='1' 'c'/>", "<a b='1'='2'/>", "<a b=='1'/>", "<a 'b'='1'/>",
+        "<a b='1'", "<a b='1' c/>", "<a", "<a ", "<a b", "<a b=", "<a b='", "<a b = ", "<a></",
+        "<a></a ", "<a>< /a>", "<a></ a>", "<a></a/>", "<a x='1'></a x='1'>", "<a b='&lt;<'/>",
+    ]) == ""
+}
+
+test "an attribute given twice is refused" {
+    assert refusal("<a x=\"1\" x=\"2\"/>") == "9: an attribute is given twice"
+    assert refusal("<a x='1' y='2' z='3' x='4'></a>") == "21: an attribute is given twice"
+    assert refusal("<r><a p:x='1' p:x='1'/></r>") == "14: an attribute is given twice"
+    assert refusal("<a x='1' y='2' y='3'/>") == "15: an attribute is given twice"
+    // Names are compared as written: a prefix or another case makes another name.
+    assert refused(["<a x='1' p:x='2' X='3' xx='4' q:x='5'/>", "<a x='1'><b x='1'/></a>"]) == ""
+}
+
+test "an element may carry 256 attributes and no more" {
+    let root = parse(with_attrs(256))?
+    assert root.attrs.len() == 256
+    assert attr_of(root, "k0") == "0"
+    assert attr_of(root, "k255") == "255"
+    // The name of the attribute too many stands where `/>` stood, after one space.
+    let at = with_attrs(256).len() - 1
+    assert refusal(with_attrs(257)) == "${at}: more than 256 attributes on an element"
+    assert refusal(with_attrs(5000)) == "${at}: more than 256 attributes on an element"
+}
+
+test "a document type declaration is refused, so no entity is ever defined" {
+    assert refusal("<!DOCTYPE note SYSTEM \"note.dtd\"><note/>") == "0: ${DECLARATION}"
+    let laughs = """
+        <?xml version="1.0"?>
+        <!DOCTYPE lolz [
+          <!ENTITY lol "lol">
+          <!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
+          <!ENTITY lol3 "&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;">
+        ]>
+        <lolz>&lol3;</lolz>
+        """
+    assert refusal(laughs) == "22: ${DECLARATION}"
+    let external = "<!DOCTYPE a [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><a>&xxe;</a>"
+    assert refusal(external) == "0: ${DECLARATION}"
+    assert refusal("<a><!DOCTYPE a></a>") == "3: ${DECLARATION}"
+    assert refusal("<a/><!DOCTYPE a>") == "4: ${DECLARATION}"
+    assert accepted([
+        "<!doctype html><html></html>", "<!ENTITY lol \"lol\"><a/>", "<!ELEMENT a ANY><a/>",
+        "<!ATTLIST a b CDATA #IMPLIED><a/>", "<a><![INCLUDE[x]]></a>", "<!><a/>", "<a><!x></a>",
+        // An entity that a declaration would have defined is not known.
+        "<lolz>&lol3;</lolz>", "<a>&xxe;</a>",
+    ]) == ""
+}
+
+test "end tags must match the elements they close" {
+    assert refusal("<a><b></a></b>") == "6: an end tag that does not match its start tag"
+    assert refusal("<a></b>") == "3: an end tag that does not match its start tag"
+    assert refusal("</a>") == "0: an end tag without a start tag"
+    assert refusal("<a></a></a>") == "7: an end tag without a start tag"
+    assert refusal("<a>") == "3: an element is not closed"
+    assert refusal("<a><b></b>") == "10: an element is not closed"
+    assert refusal("<a><b>text") == "10: an element is not closed"
+    assert accepted([
+        "<a></A>", "<A></a>", "<ab></a>", "<a></ab>", "<a></a1>", "<a></a.>", "<a></a-b>",
+        "<a><b/></b></a>", "<a><b></a>", "<a></a><b>", "<a><b><c></b></c></a>", "<a/></a>",
+    ]) == ""
+}
+
+test "a document is one element with nothing but comments around it" {
+    assert refusal("") == "0: no root element"
+    assert refusal(" \n\t ") == "4: no root element"
+    assert refusal("<!-- only -->") == "13: no root element"
+    assert refusal("<?xml version=\"1.0\"?>") == "21: no root element"
+    assert refusal("x<a/>") == "0: text outside the root element"
+    assert refusal("<a/>x") == "4: text outside the root element"
+    assert refusal("<a/>\n  trailing") == "7: text outside the root element"
+    assert refusal("<a/>&amp;") == "4: text outside the root element"
+    assert refusal(" <![CDATA[x]]><a/>") == "1: text outside the root element"
+    assert refusal("<a/><![CDATA[x]]>") == "4: text outside the root element"
+    assert refusal("<a/><b/>") == "4: a second root element"
+    assert refusal("<a></a>\n<a></a>") == "8: a second root element"
+    assert refusal("<a/><!-- c --><b>") == "14: a second root element"
+    assert refused(["<a/> \r\n\t", " \n<a/>", "<a/><!-- c --> <?p?>\n", "<!-- c --><a/>"]) == ""
+}
+
+test "bytes that are not UTF-8 are refused wherever they stand" {
+    // The offset is that of the first byte that cannot stand where it does: a byte that starts
+    // no character, or the byte found where a character begun before it had to go on.
+    assert refusal(spliced("<a>", [0xFF], "</a>")) == "3: invalid UTF-8"
+    assert refusal(spliced("<a>", [0x80], "</a>")) == "3: invalid UTF-8"
+    assert refusal(spliced("<a>", [0xC0, 0xAF], "</a>")) == "3: invalid UTF-8"
+    assert refusal(spliced("<a>caf", [0xC3], "</a>")) == "7: invalid UTF-8"
+    assert refusal(spliced("<a>", [0xED, 0xA0, 0x80], "</a>")) == "4: invalid UTF-8"
+    assert refusal(spliced("<a>", [0xF4, 0x90, 0x80, 0x80], "</a>")) == "4: invalid UTF-8"
+    assert refusal(spliced("<!--", [0xFF], "--><a/>")) == "4: invalid UTF-8"
+    assert refusal(spliced("<?p ", [0xFE], "?><a/>")) == "4: invalid UTF-8"
+    assert refusal(spliced("<a b='", [0xE2, 0x82], "'/>")) == "8: invalid UTF-8"
+    assert refusal(spliced("<a", [0xF0, 0x9F], "/>")) == "4: invalid UTF-8"
+    assert refusal(spliced("<a><![CDATA[", [0xFF], "]]></a>")) == "12: invalid UTF-8"
+    assert refusal(spliced("<a/>", [0xFF], "")) == "4: invalid UTF-8"
+    assert refusal(spliced("<a/>", [0xE2, 0x82], "")) == "6: invalid UTF-8"
+    // UTF-16, with or without its byte order mark.
+    let utf16: Vec<u8> = [0xFF, 0xFE, 0x3C, 0x00, 0x61, 0x00, 0x2F, 0x00, 0x3E, 0x00]
+    assert refusal(utf16) == "0: invalid UTF-8"
+    assert refusal(utf16[2..]) == "1: a NUL character"
+    // The same places take any character that is UTF-8.
+    let root = parse(spliced("<a b='", [0xE2, 0x82, 0xAC], "'>caf\u{E9} \u{1F600}</a>"))?
+    assert attr_of(root, "b") == "\u{20AC}"
+    assert root.text == "caf\u{E9} \u{1F600}"
+}
+
+test "a NUL character is refused wherever it stands" {
+    assert refusal("<a>\u{0}</a>") == "3: a NUL character"
+    assert refusal("<a b='\u{0}'/>") == "6: a NUL character"
+    assert refusal("<a\u{0}/>") == "2: a NUL character"
+    assert refusal("<!-- \u{0} --><a/>") == "5: a NUL character"
+    assert refusal("<a><![CDATA[\u{0}]]></a>") == "12: a NUL character"
+    assert refusal("<a/>\u{0}") == "4: a NUL character"
+    assert refusal("\u{0}") == "0: a NUL character"
+}
+
+test "elements may nest 128 deep and no deeper" {
+    let root = parse(nested(128, "bottom"))?
+    let depth: u64 = 1
+    let node = root
+    while !node.children.is_empty() {
+        node = node.children[0].clone()
+        depth += 1
+    }
+    assert depth == 128
+    assert node.text == "bottom"
+    assert refusal(nested(129, "bottom")) == "384: elements nested deeper than 128"
+    // An empty-element tag is a level like any other.
+    assert refused([nested(127, "<e/>"), nested(127, "<e></e>")]) == ""
+    assert refusal(nested(128, "<e/>")) == "384: elements nested deeper than 128"
+    assert refusal(nested(100000, "")) == "384: elements nested deeper than 128"
+    // The limit is on what is open at one time, not on how many elements there are.
+    let wide = "<r>"
+    for _ in 0..1000 { wide.push(nested(127, "")) }
+    wide.push("</r>")
+    let many = parse(wide)?
+    assert many.children.len() == 1000
+}
+
+test "a document cut short anywhere is refused" {
+    let root = parse(everything())?
+    assert root.name == "r"
+    assert attr_of(root, "a") == "1" && attr_of(root, "b") == "<"
+    assert child_names(root) == "x,y"
+    assert field(root, "x") == "t&\u{E9}\u{E9}d"
+    assert cuts(everything()) == ""
+    assert cuts(listing().replace("\n", "\r\n")) == ""
+    assert cuts(acl().replace("\n", "\r")) == ""
+    assert cuts("<a b=\"&#xD;\r\n\" c='\r'>\r<![CDATA[\r]]>&#13;\r<b/>\r</a>") == ""
+    assert refusal("<a>x\r") == "5: an element is not closed"
+    assert refusal("<a><![CDATA[x\r") == "3: `<![CDATA[` without `]]>`"
+}
+
+test "a document with one byte changed is read or refused, and nothing worse" {
+    let bytes = std.bytes.of_str(everything())
+    let n = bytes.len()
+    let noise: Vec<u8> = [
+        '<', '>', '&', '"', '\'', '/', '=', ' ', '!', '?', '-', '[', ']', ';', '#', ':', 'x', '9',
+        '\r', '\n', 0, 0x80, 0xC3, 0xFF,
+    ]
+    let taken: u64 = 0
+    let wrong: Vec<str> = []
+    for i in 0..n {
+        for b in noise {
+            let changed = bytes.clone()
+            changed[i] = b
+            let r = try parse(changed)
+            match r {
+                .Ok(root) => {
+                    taken += 1
+                    // What the reader takes, the writer writes back as the same tree.
+                    let w = Writer.new()
+                    write_node(mut w, root)
+                    let again = try parse(w.finish())
+                    if !(again is .Ok(same) && same == root) {
+                        wrong.push("byte ${i} as ${b}: written back as another tree")
+                    }
+                },
+                .Err(e) => {
+                    if e.at > n { wrong.push("byte ${i} as ${b}: refused at ${e.at}") }
+                },
+            }
+        }
+    }
+    assert std.text.join(wrong, ", ") == ""
+    // Some changes leave a document, most do not.
+    assert taken > 0 && taken < n * noise.len() / 2
+}
+
+test "S3 may name any character but NUL in a key" {
+    // A key that holds a control character comes back as a reference XML 1.0 has no room for.
+    assert text_of("<Key>a&#x1;b&#x1F;c&#127;</Key>")? == "a\u{1}b\u{1F}c\u{7F}"
+    assert text_of("<Key>a\u{1}b\u{1F}c</Key>")? == "a\u{1}b\u{1F}c"
+    assert text_of("<Key>]]></Key>")? == "]]>"
+    // What a comment or a processing instruction says is not looked at, the encoding included.
+    assert refused([
+        "<a><!-- a -- b ---></a>", "<a><? ?></a>", "<a/><?xml version=\"1.0\"?>",
+        "<?xml version=\"9.9\" encoding=\"Latin-1\"?><a/>",
+    ]) == ""
+}
+
+test "text is escaped for XML and for readers that normalise it" {
+    assert written_text("a & b < c > d") == "<t>a &amp; b &lt; c &gt; d</t>"
+    assert written_text("\"double\" 'single'\ttab") == "<t>\"double\" 'single'\ttab</t>"
+    assert written_text("one\r\ntwo\rthree\nfour") == "<t>one&#xD;&#xA;two&#xD;three&#xA;four</t>"
+    assert written_text("next\u{85}line\u{2028}sep") == "<t>next&#x85;line&#x2028;sep</t>"
+    assert written_text("<<&>>") == "<t>&lt;&lt;&amp;&gt;&gt;</t>"
+    assert written_text("&amp;") == "<t>&amp;amp;</t>"
+    assert written_text("]]>") == "<t>]]&gt;</t>"
+    assert written_text("\u{85}<\u{2028}&\r") == "<t>&#x85;&lt;&#x2028;&amp;&#xD;</t>"
+    assert written_text("") == "<t></t>"
+    // Characters that share their first bytes with an escaped one are left alone.
+    let neighbours = "\u{84}\u{86}\u{A0}\u{C2}\u{2027}\u{2029}\u{2030}\u{E9}\u{20AC}\u{1F600}"
+    assert written_text(neighbours) == "<t>${neighbours}</t>"
+    assert written_text("  spaces \u{1}\u{7F} kept  ") == "<t>  spaces \u{1}\u{7F} kept  </t>"
+}
+
+test "an attribute value also escapes double quotes and tabs" {
+    assert written_attr("say \"hi\"") == "<t a=\"say &quot;hi&quot;\"></t>"
+    assert written_attr("a\tb") == "<t a=\"a&#x9;b\"></t>"
+    assert written_attr("<&>'") == "<t a=\"&lt;&amp;&gt;'\"></t>"
+    assert written_attr("\r\n\u{85}\u{2028}") == "<t a=\"&#xD;&#xA;&#x85;&#x2028;\"></t>"
+    assert written_attr("") == "<t a=\"\"></t>"
+    assert written_attr(" plain \u{E9} ") == "<t a=\" plain \u{E9} \"></t>"
+}
+
+test "nested elements are written without added whitespace" {
+    let w = Writer.new()
+    w.open("CompleteMultipartUpload")
+    w.attr("xmlns", S3_XMLNS)
+    w.open("Part")
+    w.element("PartNumber", "1")
+    w.element("ETag", "\"a54357aff0632cce46d942af68356b38\"")
+    w.close()
+    w.open("Part")
+    w.element("PartNumber", "2")
+    w.element("ETag", "\"0c78aef83f66abc1fa1e8477f296d394\"")
+    w.close()
+    w.close()
+    assert w.finish() == std.text.join([
+        "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">",
+        "<Part><PartNumber>1</PartNumber><ETag>\"a54357aff0632cce46d942af68356b38\"</ETag></Part>",
+        "<Part><PartNumber>2</PartNumber><ETag>\"0c78aef83f66abc1fa1e8477f296d394\"</ETag></Part>",
+        "</CompleteMultipartUpload>",
+    ], "")
+}
+
+test "a start tag is ended by whatever comes next" {
+    let w = Writer.new()
+    w.open("a")
+    w.open("b")
+    w.attr("x", "1")
+    w.attr("y", "2")
+    w.text("one")
+    w.text(" & two")
+    w.close()
+    w.open("c")
+    w.close()
+    w.open("d")
+    w.attr("z", "")
+    w.close()
+    w.open("e")
+    w.element("f", "")
+    w.close()
+    w.open("g")
+    w.text("")
+    w.close()
+    w.text("tail")
+    w.close()
+    assert w.finish() == std.text.join([
+        r#"<a><b x="1" y="2">one &amp; two</b><c></c><d z=""></d>"#,
+        "<e><f></f></e><g></g>tail</a>",
+    ], "")
+    assert Writer.new().finish() == ""
+}
+
+test "finish ends what is still open and close ends nothing twice" {
+    let w = Writer.new()
+    w.open("a")
+    w.open("b")
+    w.open("c")
+    w.text("t")
+    assert w.finish() == "<a><b><c>t</c></b></a>"
+
+    let bare = Writer.new()
+    bare.open("p:a")
+    assert bare.finish() == "<p:a></p:a>"
+
+    let over = Writer.new()
+    over.close()
+    over.open("a")
+    over.close()
+    over.close()
+    over.close()
+    assert over.finish() == "<a></a>"
+}
+
+test "an attribute goes into the start tag of the innermost open element whenever it is given" {
+    let late = Writer.new()
+    late.open("a")
+    late.attr("first", "1")
+    late.text("text")
+    late.attr("second", "2")
+    late.open("b")
+    late.text("inner")
+    late.attr("on-b", "<3>")
+    late.attr("also-b", "4")
+    late.close()
+    late.attr("third", "5")
+    late.element("c", "x")
+    late.attr("fourth", "6")
+    assert late.finish() == std.text.join([
+        "<a first=\"1\" second=\"2\" third=\"5\" fourth=\"6\">text",
+        "<b on-b=\"&lt;3&gt;\" also-b=\"4\">inner</b><c>x</c></a>",
+    ], "")
+
+    // With no element open there is nothing to carry an attribute.
+    let none = Writer.new()
+    none.attr("lost", "1")
+    none.open("a")
+    none.close()
+    none.attr("lost", "2")
+    assert none.finish() == "<a></a>"
+}
+
+test "text written by the writer reads back the same" {
+    for s in nasty() {
+        assert text_of(written_text(s))? == s
+    }
+}
+
+test "an attribute value written by the writer reads back the same" {
+    for s in nasty() {
+        let root = parse(written_attr(s))?
+        assert attr_of(root, "a") == s
+    }
+}
+
+test "a document written by the writer reads back as the tree it describes" {
+    let w = Writer.new()
+    w.open("Delete")
+    w.attr("xmlns", S3_XMLNS)
+    w.element("Quiet", "true")
+    w.open("Object")
+    w.attr("xsi:type", "a \"quoted\" <type>")
+    w.element("Key", " reports/a&b.csv\n")
+    w.element("VersionId", "")
+    w.close()
+    w.open("Object")
+    w.text("mixed ")
+    w.element("Key", "\u{1F600}")
+    w.text("content")
+    w.close()
+    let root = parse(w.finish())?
+    let first = Node {
+        name: "Object",
+        attrs: [Attr { name: "xsi:type", value: "a \"quoted\" <type>" }],
+        children: [Node { name: "Key", text: " reports/a&b.csv\n" }, Node { name: "VersionId" }],
+    }
+    let second = Node {
+        name: "Object",
+        children: [Node { name: "Key", text: "\u{1F600}" }],
+        text: "mixed content",
+    }
+    let expected = Node {
+        name: "Delete",
+        attrs: [Attr { name: "xmlns", value: S3_XMLNS }],
+        children: [Node { name: "Quiet", text: "true" }, first, second],
+    }
+    assert root == expected
+    assert root.children[1] != root.children[2]
+}
+
+test "text of only spaces and tabs beside a child element does not survive" {
+    let w = Writer.new()
+    w.open("a")
+    w.text(" \t ")
+    w.element("b", " \t ")
+    w.text("\n")
+    let doc = w.finish()
+    assert doc == "<a> \t <b> \t </b>&#xA;</a>"
+    // The line feed is written as a reference, so it was meant; the rest reads as layout.
+    let root = parse(doc)?
+    assert root.text == "\n"
+    assert root.children[0].text == " \t "
+}
+
+test "a listing of 5000 entries is written and read back" {
+    let w = Writer.new()
+    w.open("ListBucketResult")
+    w.attr("xmlns", S3_XMLNS)
+    w.element("Name", "example-bucket")
+    w.element("KeyCount", "5000")
+    for i in 0..5000 {
+        w.open("Contents")
+        w.element("Key", "logs/2026/12/${i}/app & <web>.log")
+        w.element("LastModified", "2026-12-23T08:30:00.000Z")
+        w.element("ETag", "\"9b2cf535f27731c974343645a3985328\"")
+        w.element("Size", "${i * 7}")
+        w.element("StorageClass", "STANDARD")
+        w.close()
+    }
+    let doc = w.finish()
+    assert doc.len() > 1000000
+    assert doc.starts_with("<ListBucketResult xmlns=\"${S3_XMLNS}\"><Name>example-bucket</Name>")
+    assert doc.ends_with("<StorageClass>STANDARD</StorageClass></Contents></ListBucketResult>")
+
+    let root = parse(doc)?
+    assert root.children.len() == 5002
+    assert field(root, "KeyCount") == "5000"
+    let index: u64 = 0
+    let total: u64 = 0
+    for c in root.children {
+        if c.name != "Contents" { continue }
+        assert c.children.len() == 5
+        assert field(c, "Key") == "logs/2026/12/${index}/app & <web>.log"
+        total += std.text.parse_u64(field(c, "Size"))?
+        index += 1
+    }
+    assert index == 5000
+    assert total == 7 * (4999 * 5000 / 2)
+    assert field(root.children[2], "Key") == "logs/2026/12/0/app & <web>.log"
+    assert field(root.children[2502], "Size") == "17500"
+    assert field(root.children[5001], "ETag") == "\"9b2cf535f27731c974343645a3985328\""
+    assert field(root.children[5001], "LastModified") == "2026-12-23T08:30:00.000Z"
+}

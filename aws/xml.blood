@@ -1,0 +1,524 @@
+/// A small XML reader and writer for the restXml protocol, which Amazon S3 speaks: `parse`
+/// reads a whole document into a tree of `Node`, `Writer` builds one as text.
+///
+/// The reader takes UTF-8 only and refuses every `<!DOCTYPE`, so no entity but the five of XML
+/// is ever expanded and nothing outside the document is read. It works in one pass without
+/// recursion, in time linear in the size of the document.
+///
+/// It is stricter than XML where a limit keeps it bounded (`MAX_DEPTH`, `MAX_ATTRS`) and where
+/// a name has a prefix (`a:b:c`, `:a` and `a:` are refused). It is looser where nothing is at
+/// stake: comments and processing instructions are skipped unread, the XML declaration
+/// included, so the encoding it names is not looked at; any character but NUL is taken, raw or
+/// as a character reference (S3 writes a key holding a control character as `&#x1;`); the
+/// letters of a name outside ASCII are not checked; `]]>` may stand in text.
+namespace aws.xml
+
+/// How deep elements may nest: the root is at depth 1.
+priv const MAX_DEPTH: u64 = 128
+
+/// How many attributes one element may carry. The bound keeps the search for an attribute
+/// given twice linear in the size of the document.
+priv const MAX_ATTRS: u64 = 256
+
+priv const OUTSIDE_ROOT: str = "text outside the root element"
+priv const NOT_A_CHARACTER: str = "a character reference to something that is not a character"
+
+/// One attribute, as written: `name` keeps its prefix (`xsi:type`), `value` is unescaped.
+@derive(Eq)
+pub struct Attr {
+    pub name: str
+    pub value: str
+}
+
+/// One element. `name` is the local name (any `prefix:` removed). `text` is the character data
+/// directly inside the element (not inside children), entities and CDATA resolved, concatenated.
+///
+/// `text` is kept exactly as written, with one exception: in an element that has child
+/// elements, character data between two tags that is nothing but literal whitespace is
+/// dropped, so the indentation of a pretty-printed document is not text. Whitespace written as
+/// a character reference or in a CDATA section always counts.
+@derive(Eq)
+pub struct Node {
+    pub name: str
+    pub attrs: Vec<Attr> = []
+    pub children: Vec<Node> = []
+    pub text: str = ""
+}
+
+/// Why a document was refused: byte offset and a short reason.
+@derive(Eq)
+pub struct Bad {
+    pub at: u64
+    pub reason: str
+}
+
+/// The value of the attribute called `name`: by its full name as written, or else by its name
+/// without the prefix, so `type` finds `xsi:type`.
+pub fn Node.attr(n: Node, name: str) -> Option<str> {
+    for a in n.attrs {
+        if a.name == name { return .Some(a.value.clone()) }
+    }
+    let local = ":${name}"
+    for a in n.attrs {
+        if a.name.ends_with(local) { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+/// The text of the first child element called `name`.
+pub fn Node.child_text(n: Node, name: str) -> Option<str> {
+    for c in n.children {
+        if c.name == name { return .Some(c.text.clone()) }
+    }
+    .None
+}
+
+/// Whether a child element is called `name`.
+pub fn Node.has_child(n: Node, name: str) -> bool {
+    for c in n.children {
+        if c.name == name { return true }
+    }
+    false
+}
+
+/// An element whose end tag has not been read yet.
+priv struct Open {
+    node: Node
+    /// Where its name lies in the document, prefix included: the end tag must repeat it.
+    name_from: u64
+    name_to: u64
+    /// The character data read since the last tag, not yet in `node.text`.
+    run: str = ""
+    /// Whether `run` is nothing but literal whitespace.
+    blank: bool = true
+}
+
+/// What has been read of a document: the elements still open, outermost first, and the root
+/// once it is complete.
+priv struct Tree {
+    open: Vec<Open> = []
+    root: Option<Node> = .None
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\n' || b == '\t' || b == '\r'
+}
+
+/// The first offset in `from..to` that does not hold whitespace, or `to`.
+priv fn skip_space(doc: str, from: u64, to: u64) -> u64 {
+    let at = from
+    while at < to && is_space(doc.byte(at)) { at += 1 }
+    at
+}
+
+/// Whether a name may start with `b`. Every byte of a character outside ASCII is taken.
+priv fn is_name_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    is_name_start(b) || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == ':'
+}
+
+/// Reads the name that starts at `at`, which is `local` or `prefix:local`: where it ends, and
+/// where its local part starts.
+priv fn read_name(doc: str, at: u64) -> (u64, u64) fails { Bad } {
+    let n = doc.len()
+    let end = at
+    let local = at
+    while end < n && is_name_byte(doc.byte(end)) {
+        if doc.byte(end) == ':' {
+            if local != at { fail Bad { at, reason: "malformed name" } }
+            local = end + 1
+        }
+        end += 1
+    }
+    if local >= end || !is_name_start(doc.byte(at)) || !is_name_start(doc.byte(local)) {
+        fail Bad { at, reason: "malformed name" }
+    }
+    (end, local)
+}
+
+/// The value of `b` as a hexadecimal digit, or 16 when it is not one.
+priv fn digit(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u32() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_u32() + 10 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_u32() + 10 }
+    16
+}
+
+/// Appends to `out` what the reference at `at` (an `&`) stands for, and returns the offset
+/// after its `;`. Only the five entities of XML and character references are known.
+priv fn read_reference(doc: str, at: u64, mut out: str) -> u64 fails { Bad } {
+    if doc.matches_at(at, "&lt;") {
+        out.push("<")
+        return at + 4
+    }
+    if doc.matches_at(at, "&gt;") {
+        out.push(">")
+        return at + 4
+    }
+    if doc.matches_at(at, "&amp;") {
+        out.push("&")
+        return at + 5
+    }
+    if doc.matches_at(at, "&quot;") {
+        out.push("\"")
+        return at + 6
+    }
+    if doc.matches_at(at, "&apos;") {
+        out.push("'")
+        return at + 6
+    }
+    if !doc.matches_at(at, "&#") { fail Bad { at, reason: "`&` does not start a known entity" } }
+    let n = doc.len()
+    let radix: u32 = if doc.matches_at(at, "&#x") { 16 } else { 10 }
+    let from = if radix == 16 { at + 3 } else { at + 2 }
+    let end = from
+    let code: u32 = 0
+    while end < n && digit(doc.byte(end)) < radix {
+        code = code * radix + digit(doc.byte(end))
+        if code > 0x10FFFF { fail Bad { at, reason: NOT_A_CHARACTER } }
+        end += 1
+    }
+    if end == from || end >= n || doc.byte(end) != ';' {
+        fail Bad { at, reason: "malformed character reference" }
+    }
+    if code == 0 || (code >= 0xD800 && code <= 0xDFFF) { fail Bad { at, reason: NOT_A_CHARACTER } }
+    std.text.push_scalar(mut out, code)
+    end + 1
+}
+
+/// Appends `doc[from..to]` with every line ending made one `\n`, as XML requires of a reader.
+priv fn push_lines(mut out: str, doc: str, from: u64, to: u64) {
+    let at = from
+    while at < to {
+        let cr = std.bytes.find_byte(doc, at, to, '\r')
+        let part: view str = doc[at..cr]
+        out.push(part)
+        if cr >= to { break }
+        out.push("\n")
+        at = cr + 1
+        if at < to && doc.byte(at) == '\n' { at += 1 }
+    }
+}
+
+/// Where `close` first stands after the `open` at `at`: the end of a comment, a processing
+/// instruction or a CDATA section.
+priv fn find_close(doc: str, at: u64, open: str, close: str) -> u64 fails { Bad } {
+    let n = doc.len()
+    let end = std.bytes.find(doc, at + open.len(), n, close)
+    if end >= n { fail Bad { at, reason: "`${open}` without `${close}`" } }
+    end
+}
+
+/// Reads character data into `o` from `from` up to the next `<` or the end of the document,
+/// and returns where it stopped.
+priv fn read_text(doc: str, from: u64, mut o: Open) -> u64 fails { Bad } {
+    let n = doc.len()
+    let at = from
+    loop {
+        let stop = std.bytes.find_byte2(doc, at, n, '<', '&')
+        if skip_space(doc, at, stop) < stop { o.blank = false }
+        push_lines(mut o.run, doc, at, stop)
+        if stop >= n || doc.byte(stop) == '<' { return stop }
+        at = read_reference(doc, stop, mut o.run)?
+        o.blank = false
+    }
+}
+
+/// Ends the character data read since the last tag: it joins `node.text`, unless it is only
+/// whitespace and `keep_blank` is false.
+priv fn end_run(mut o: Open, keep_blank: bool) {
+    let run = std.mem.take(mut o.run)
+    if !o.blank || keep_blank {
+        if o.node.text.is_empty() { o.node.text = move run } else { o.node.text.push(run) }
+    }
+    o.blank = true
+}
+
+/// Puts a complete element where it belongs: in the innermost open element, or at the root.
+priv fn attach(mut tree: Tree, move node: Node) {
+    let depth = tree.open.len()
+    if depth == 0 {
+        tree.root = .Some(move node)
+    } else {
+        tree.open[depth - 1].node.children.push(move node)
+    }
+}
+
+/// Reads the attribute value whose opening quote is at `at`, and moves `at` past its closing
+/// quote. A literal tab or line ending is read as a space, as XML requires of a reader.
+priv fn read_value(doc: str, mut at: u64) -> str fails { Bad } {
+    let n = doc.len()
+    let open = at
+    if at >= n || (doc.byte(at) != '"' && doc.byte(at) != '\'') {
+        fail Bad { at, reason: "an attribute value must be quoted" }
+    }
+    let quote = doc.byte(open)
+    let value = ""
+    at += 1
+    let from = at
+    while at < n && doc.byte(at) != quote {
+        let b = doc.byte(at)
+        if b == '<' { fail Bad { at, reason: "`<` in an attribute value" } }
+        if b != '&' && b != '\t' && b != '\n' && b != '\r' {
+            at += 1
+            continue
+        }
+        let part: view str = doc[from..at]
+        value.push(part)
+        if b == '&' {
+            at = read_reference(doc, at, mut value)?
+        } else {
+            value.push(" ")
+            at = if doc.matches_at(at, "\r\n") { at + 2 } else { at + 1 }
+        }
+        from = at
+    }
+    if at >= n { fail Bad { at: open, reason: "an attribute value is not closed" } }
+    let rest: view str = doc[from..at]
+    value.push(rest)
+    at += 1
+    value
+}
+
+/// Reads the attribute whose name starts at `at` into `attrs`, and returns the offset after it.
+priv fn read_attr(doc: str, at: u64, mut attrs: Vec<Attr>) -> u64 fails { Bad } {
+    let n = doc.len()
+    let (name_to, _) = read_name(doc, at)?
+    let name = doc[at..name_to].clone()
+    if attrs.len() >= MAX_ATTRS {
+        fail Bad { at, reason: "more than ${MAX_ATTRS} attributes on an element" }
+    }
+    for a in attrs {
+        if a.name == name { fail Bad { at, reason: "an attribute is given twice" } }
+    }
+    let eq = skip_space(doc, name_to, n)
+    if eq >= n || doc.byte(eq) != '=' {
+        fail Bad { at: eq, reason: "an attribute needs `=` and a value" }
+    }
+    let after = skip_space(doc, eq + 1, n)
+    let value = read_value(doc, mut after)?
+    attrs.push(Attr { name, value })
+    after
+}
+
+/// Reads the start tag or empty-element tag whose `<` is at `lt`.
+priv fn read_start_tag(doc: str, lt: u64, mut tree: Tree) -> u64 fails { Bad } {
+    let n = doc.len()
+    let depth = tree.open.len()
+    if depth == 0 && tree.root is .Some(_) { fail Bad { at: lt, reason: "a second root element" } }
+    if depth >= MAX_DEPTH {
+        fail Bad { at: lt, reason: "elements nested deeper than ${MAX_DEPTH}" }
+    }
+    // The element is a child of the innermost open one, whose whitespace so far was layout.
+    if depth > 0 { end_run(mut tree.open[depth - 1], false) }
+    let (name_to, local) = read_name(doc, lt + 1)?
+    let node = Node { name: doc[local..name_to].clone() }
+    let at = name_to
+    loop {
+        let next = skip_space(doc, at, n)
+        if next >= n { fail Bad { at: lt, reason: "a tag is not closed" } }
+        if doc.byte(next) == '>' {
+            tree.open.push(Open { node, name_from: lt + 1, name_to })
+            return next + 1
+        }
+        if doc.matches_at(next, "/>") {
+            attach(mut tree, move node)
+            return next + 2
+        }
+        if next == at { fail Bad { at, reason: "malformed tag" } }
+        at = read_attr(doc, next, mut node.attrs)?
+    }
+}
+
+/// Reads the end tag whose `</` is at `lt` and completes the innermost open element.
+priv fn read_end_tag(doc: str, lt: u64, mut tree: Tree) -> u64 fails { Bad } {
+    let n = doc.len()
+    let .Some(open) = (try tree.open.pop()).ok() else {
+        fail Bad { at: lt, reason: "an end tag without a start tag" }
+    }
+    let name: view str = doc[open.name_from..open.name_to]
+    let name_to = lt + 2 + name.len()
+    if !doc.matches_at(lt + 2, name) || (name_to < n && is_name_byte(doc.byte(name_to))) {
+        fail Bad { at: lt, reason: "an end tag that does not match its start tag" }
+    }
+    let gt = skip_space(doc, name_to, n)
+    if gt >= n || doc.byte(gt) != '>' { fail Bad { at: lt, reason: "malformed end tag" } }
+    end_run(mut open, open.node.children.is_empty())
+    attach(mut tree, move open.node)
+    gt + 1
+}
+
+/// The root element of a document.
+///
+/// Fails with `Bad` for anything that is not one well-formed element in UTF-8, and for what
+/// this reader chooses not to take: a `<!DOCTYPE`, elements nested deeper than 128, more than
+/// 256 attributes on one element, a NUL character.
+pub fn parse(bytes: [u8]) -> Node fails { Bad } {
+    let doc = try { std.bytes.to_str(bytes)? } catch {
+        std.Malformed { at } => fail Bad { at, reason: "invalid UTF-8" },
+    }
+    let n = doc.len()
+    let nul = std.bytes.find_byte(doc, 0, n, 0)
+    if nul < n { fail Bad { at: nul, reason: "a NUL character" } }
+    let tree = Tree {}
+    let at: u64 = if doc.starts_with("\u{FEFF}") { 3 } else { 0 }
+    loop {
+        let depth = tree.open.len()
+        if depth > 0 {
+            at = read_text(doc, at, mut tree.open[depth - 1])?
+        } else {
+            at = skip_space(doc, at, n)
+            if at < n && doc.byte(at) != '<' { fail Bad { at, reason: OUTSIDE_ROOT } }
+        }
+        if at >= n { break }
+        if doc.matches_at(at, "<!--") {
+            at = find_close(doc, at, "<!--", "-->")? + 3
+        } else if doc.matches_at(at, "<?") {
+            at = find_close(doc, at, "<?", "?>")? + 2
+        } else if doc.matches_at(at, "<![CDATA[") {
+            if depth == 0 { fail Bad { at, reason: OUTSIDE_ROOT } }
+            let end = find_close(doc, at, "<![CDATA[", "]]>")?
+            push_lines(mut tree.open[depth - 1].run, doc, at + 9, end)
+            tree.open[depth - 1].blank = false
+            at = end + 3
+        } else if doc.matches_at(at, "<!") {
+            fail Bad { at, reason: "a `<!DOCTYPE` or other declaration is not accepted" }
+        } else if doc.matches_at(at, "</") {
+            at = read_end_tag(doc, at, mut tree)?
+        } else {
+            at = read_start_tag(doc, at, mut tree)?
+        }
+    }
+    if !tree.open.is_empty() { fail Bad { at: n, reason: "an element is not closed" } }
+    let .Some(root) = tree.root else { fail Bad { at: n, reason: "no root element" } }
+    root
+}
+
+/// An element a `Writer` has started and not ended yet.
+priv struct Started {
+    name: str
+    /// Where in the output its next attribute goes: the end of its start tag, before the `>`.
+    attrs_at: u64
+}
+
+/// Builds one XML document as text, with no XML declaration and no whitespace of its own.
+///
+/// Names are written as given, text and attribute values are escaped. The caller opens one
+/// root element and puts everything else inside it; `close` ends the innermost open element
+/// and `finish` ends them all.
+///
+/// What is written reads back the same through `parse`, but for the one thing `parse` drops:
+/// text that is only spaces and tabs next to a child element.
+pub struct Writer {
+    priv out: str = ""
+    /// The elements still open, outermost first.
+    priv open: Vec<Started> = []
+}
+
+/// What the character at `text[i]` is written as, and how many bytes it takes in `text`. The
+/// first part is empty for a character that is written as it is.
+priv fn entity_at(text: str, i: u64, in_attr: bool) -> (str, u64) {
+    match text.byte(i) {
+        '&' => ("&amp;", 1),
+        '<' => ("&lt;", 1),
+        '>' => ("&gt;", 1),
+        '\r' => ("&#xD;", 1),
+        '\n' => ("&#xA;", 1),
+        '"' if in_attr => ("&quot;", 1),
+        '\t' if in_attr => ("&#x9;", 1),
+        0xC2 if text.matches_at(i, "\u{85}") => ("&#x85;", 2),
+        0xE2 if text.matches_at(i, "\u{2028}") => ("&#x2028;", 3),
+        _ => ("", 1),
+    }
+}
+
+/// Appends `text` escaped. Besides `&`, `<` and `>` (and `"` in an attribute value), what a
+/// reader would turn into something else is written as a character reference: line endings,
+/// U+0085 and U+2028, and a tab in an attribute value.
+priv fn push_escaped(mut out: str, text: str, in_attr: bool) {
+    let n = text.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let (entity, width) = entity_at(text, i, in_attr)
+        if !entity.is_empty() {
+            let plain: view str = text[from..i]
+            out.push(plain)
+            out.push(entity)
+            from = i + width
+        }
+        i += width
+    }
+    let rest: view str = text[from..]
+    out.push(rest)
+}
+
+/// Ends the start tag that is still being written, if there is one.
+priv fn seal(mut w: Writer) {
+    let depth = w.open.len()
+    if depth > 0 && w.open[depth - 1].attrs_at == w.out.len() { w.out.push(">") }
+}
+
+pub fn Writer.new() -> Writer {
+    Writer {}
+}
+
+/// Starts the element `name` inside the innermost open element.
+pub fn Writer.open(mut w: Writer, name: str) {
+    seal(mut w)
+    w.out.push("<${name}")
+    w.open.push(Started { name: name.clone(), attrs_at: w.out.len() })
+}
+
+/// Adds an attribute to the innermost open element, after the ones it already has. It may
+/// come after that element's text or children: it is still written in the start tag. With no
+/// element open there is nothing to carry an attribute and the call does nothing. Giving one
+/// element the same attribute twice is the caller's mistake: `parse` refuses such a document.
+pub fn Writer.attr(mut w: Writer, name: str, value: str) {
+    if w.open.is_empty() { return }
+    let top = w.open.len() - 1
+    let at = w.open[top].attrs_at
+    let attr = " ${name}=\""
+    push_escaped(mut attr, value, true)
+    attr.push("\"")
+    if at == w.out.len() {
+        w.out.push(attr)
+    } else {
+        let rest = w.out[at..].clone()
+        w.out = w.out[0..at].clone()
+        w.out.push(attr)
+        w.out.push(rest)
+    }
+    w.open[top].attrs_at = at + attr.len()
+}
+
+/// Adds character data to the innermost open element.
+pub fn Writer.text(mut w: Writer, text: str) {
+    seal(mut w)
+    push_escaped(mut w.out, text, false)
+}
+
+/// Ends the innermost open element; one with nothing in it is written `<a></a>`. With no
+/// element open the call does nothing.
+pub fn Writer.close(mut w: Writer) {
+    let .Some(top) = (try w.open.pop()).ok() else { return }
+    if top.attrs_at == w.out.len() { w.out.push(">") }
+    w.out.push("</${top.name}>")
+}
+
+/// Writes `<name>text</name>` inside the innermost open element.
+pub fn Writer.element(mut w: Writer, name: str, text: str) {
+    seal(mut w)
+    w.out.push("<${name}>")
+    push_escaped(mut w.out, text, false)
+    w.out.push("</${name}>")
+}
+
+/// Ends every element still open and returns the document.
+pub fn Writer.finish(move w: Writer) -> str {
+    while !w.open.is_empty() { w.close() }
+    w.out
+}
