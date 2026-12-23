@@ -1,0 +1,176 @@
+/// The generated `aws.scheduler` and `aws.lambda` at work, without a network: restJson1
+/// clients whose calls go through the derived `Live` layer into a fake `aws.Call`, which
+/// records the request it is sent and answers with a canned response.
+namespace aws.codegen
+
+/// What the fake `aws.Call` was sent, and what it answers.
+priv struct RestWire {
+    /// One line per request: method, path, headers and body.
+    priv sent: Vec<str>
+    priv answer: aws.HttpResponse
+}
+
+priv fn rest_wire(status: u16, headers: Vec<aws.Header>, body: str) -> std.sync.Shared<std.sync.Mutex<RestWire>> {
+    std.sync.Shared.new_mutex<RestWire>(RestWire { sent: [], answer: aws.HttpResponse { status, headers: headers.clone(), body: std.bytes.of_str(body) } })
+}
+
+priv fn rest_sent(w: std.sync.Shared<std.sync.Mutex<RestWire>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<RestWire, Vec<str>>(w, |mut state: RestWire| -> Vec<str> { state.sent.clone() })
+}
+
+priv fn rest_hang_up(move w: std.sync.Shared<std.sync.Mutex<RestWire>>) {
+    std.sync.Shared.release_mutex<RestWire>(move w)
+}
+
+/// Stands in for AWS: no signing, no HTTP. An answer that is not a 2xx fails the call the way
+/// the real `aws.Call.Live` does.
+priv layer RestFake(w: std.sync.Shared<std.sync.Mutex<RestWire>>): aws.Call {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let line = "${req.method} ${req.path}"
+        for h in req.headers {
+            line.push(" [${h.name}: ${h.value}]")
+        }
+        if !req.host_prefix.is_empty() { line.push(" (host ${req.host_prefix})") }
+        if !req.body.is_empty() { line.push(" ${std.text.from_utf8_lossy(req.body)}") }
+        let resp = std.sync.Shared.with_mutex<RestWire, aws.HttpResponse>(w, |mut state: RestWire| -> aws.HttpResponse {
+            state.sent.push(line)
+            state.answer.clone()
+        })
+        if resp.status >= 300 { fail aws.internal.error_of(req.api.protocol, resp) }
+        resp
+    }
+}
+
+test "Scheduler create_schedule puts the name in the path and the rest in a JSON body" {
+    let w = rest_wire(200, [], "{\"ScheduleArn\":\"arn:aws:scheduler:eu-west-1:123456789012:schedule/default/nightly\"}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.scheduler.Scheduler.Live } {
+        let out = aws.scheduler.Scheduler.create_schedule(aws.scheduler.CreateScheduleInput {
+            name: "nightly",
+            schedule_expression: "rate(1 day)",
+            start_date: .Some(aws.Timestamp.from_epoch_seconds(1_700_000_000)),
+            target: aws.scheduler.Target { arn: "arn:aws:sqs:eu-west-1:123456789012:jobs", role_arn: "arn:aws:iam::123456789012:role/run", input: .Some("{}") },
+            flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: "OFF" },
+        })?
+        assert out.schedule_arn == "arn:aws:scheduler:eu-west-1:123456789012:schedule/default/nightly"
+    }
+    // A timestamp in a JSON body is epoch seconds; unset members are left out.
+    assert rest_sent(w) == [
+        "POST /schedules/nightly [content-type: application/json] {\"ScheduleExpression\":\"rate(1 day)\",\"StartDate\":1700000000,\"Target\":{\"Arn\":\"arn:aws:sqs:eu-west-1:123456789012:jobs\",\"RoleArn\":\"arn:aws:iam::123456789012:role/run\",\"Input\":\"{}\"},\"FlexibleTimeWindow\":{\"Mode\":\"OFF\"}}",
+    ]
+}
+
+test "Scheduler list_schedules sends its input as query parameters and decodes the page" {
+    let w = rest_wire(200, [], "{\"NextToken\":\"t-2\",\"Schedules\":[{\"Name\":\"nightly\",\"GroupName\":\"default\",\"State\":\"ENABLED\",\"CreationDate\":1700000000.5,\"Target\":{\"Arn\":\"arn:aws:sqs:eu-west-1:123456789012:jobs\"}}]}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.scheduler.Scheduler.Live } {
+        let page = aws.scheduler.Scheduler.list_schedules(aws.scheduler.ListSchedulesInput {
+            group_name: .Some("default"),
+            name_prefix: .Some("night & day"),
+            max_results: .Some(10),
+        })?
+        assert page.next_token == .Some("t-2")
+        assert page.schedules.len() == 1
+        let first = page.schedules[0]
+        assert first.name == .Some("nightly")
+        assert (first.creation_date ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
+        assert (first.target ?? aws.scheduler.TargetSummary { arn: "" }).arn == "arn:aws:sqs:eu-west-1:123456789012:jobs"
+    }
+    // No body members: no body, and no content type.
+    assert rest_sent(w) == ["GET /schedules?ScheduleGroup=default&NamePrefix=night%20%26%20day&MaxResults=10"]
+}
+
+test "Scheduler puts an ARN in a label whole, and a list in one query parameter each" {
+    let w = rest_wire(200, [], "{}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.scheduler.Scheduler.Live } {
+        let _ = aws.scheduler.Scheduler.untag_resource(aws.scheduler.UntagResourceInput {
+            resource_arn: "arn:aws:scheduler:eu-west-1:123456789012:schedule-group/night shift",
+            tag_keys: ["team", "cost centre"],
+        })?
+        let _ = aws.scheduler.Scheduler.delete_schedule(aws.scheduler.DeleteScheduleInput { name: "nightly", group_name: .Some("default") })?
+    }
+    assert rest_sent(w) == [
+        "DELETE /tags/arn%3Aaws%3Ascheduler%3Aeu-west-1%3A123456789012%3Aschedule-group%2Fnight%20shift?TagKeys=team&TagKeys=cost%20centre",
+        "DELETE /schedules/nightly?groupName=default",
+    ]
+}
+
+test "a Scheduler error is matched by its generated code" {
+    let w = rest_wire(404, [aws.Header { name: "x-amzn-ErrorType", value: "ResourceNotFoundException:http://internal.amazon.com/coral/com.amazon.coral.service/" }, aws.Header { name: "x-amzn-RequestId", value: "req-7" }], "{\"Message\":\"Schedule nightly does not exist.\"}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.scheduler.Scheduler.Live } {
+        let missing = try aws.scheduler.Scheduler.get_schedule(aws.scheduler.GetScheduleInput { name: "nightly" })
+        let .Err(e) = missing else {
+            assert false
+            return
+        }
+        assert e.is(aws.scheduler.error.RESOURCE_NOT_FOUND_EXCEPTION)
+        assert e.kind == .Service
+        assert e.status == 404
+        assert e.message == "Schedule nightly does not exist."
+        assert e.request_id == "req-7"
+        assert !e.retryable
+    }
+}
+
+test "Lambda invoke sends the payload as the body and reads the answer from everywhere" {
+    let w = rest_wire(200, [
+        aws.Header { name: "X-Amz-Function-Error", value: "Unhandled" },
+        aws.Header { name: "X-Amz-Executed-Version", value: "$$LATEST" },
+        aws.Header { name: "X-Amz-Log-Result", value: "bG9n" },
+    ], "{\"errorMessage\":\"boom\"}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let out = aws.lambda.Lambda.invoke(aws.lambda.InvocationRequest {
+            function_name: "resize:image",
+            invocation_type: .Some(aws.lambda.InvocationType.REQUEST_RESPONSE),
+            log_type: .Some(aws.lambda.LogType.TAIL),
+            payload: .Some(aws.Blob.from_text("{\"width\":64}")),
+            qualifier: .Some("live"),
+        })?
+        assert out.status_code == .Some(200)
+        assert out.function_error == .Some("Unhandled")
+        assert out.executed_version == .Some("$$LATEST")
+        assert out.log_result == .Some("bG9n")
+        assert (out.payload ?? aws.Blob { bytes: [] }).to_text()? == "{\"errorMessage\":\"boom\"}"
+        assert out.durable_execution_arn == .None
+    }
+    // Enums travel as their values in headers; the payload is the body as it is.
+    assert rest_sent(w) == [
+        "POST /2015-03-31/functions/resize%3Aimage/invocations?Qualifier=live [X-Amz-Invocation-Type: RequestResponse] [X-Amz-Log-Type: Tail] [content-type: application/octet-stream] {\"width\":64}",
+    ]
+}
+
+test "Lambda list_functions decodes a page of nested structures" {
+    let w = rest_wire(200, [], "{\"Functions\":[{\"FunctionName\":\"resize\",\"Runtime\":\"python3.13\",\"MemorySize\":128,\"CodeSize\":9007199254740993,\"LastModified\":\"2024-01-02T03:04:05.000+0000\",\"Environment\":{\"Variables\":{\"STAGE\":\"prod\"}},\"Architectures\":[\"arm64\"]}],\"NextMarker\":\"m-2\"}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let page = aws.lambda.Lambda.list_functions(aws.lambda.ListFunctionsRequest { max_items: .Some(50), function_version: .Some(aws.lambda.FunctionVersion.ALL) })?
+        assert page.next_marker == .Some("m-2")
+        let functions = page.functions ?? []
+        assert functions.len() == 1
+        let f = functions[0]
+        assert f.function_name == .Some("resize")
+        assert f.runtime == .Some(aws.lambda.Runtime { value: "python3.13" })
+        assert f.memory_size == .Some(128)
+        assert f.code_size == .Some(9_007_199_254_740_993)
+        let variables = (f.environment ?? aws.lambda.EnvironmentResponse {}).variables ?? []
+        assert variables.get_cloned("STAGE") == .Some("prod")
+        assert (f.architectures ?? []).len() == 1
+    }
+    assert rest_sent(w) == ["GET /2015-03-31/functions?FunctionVersion=ALL&MaxItems=50"]
+}
+
+test "the generated REST services describe themselves" {
+    let scheduler = aws.scheduler.Scheduler.api()
+    assert scheduler.protocol == "restJson1"
+    assert scheduler.endpoint_prefix == "scheduler"
+    assert scheduler.signing_name == "scheduler"
+    assert scheduler.target_prefix == ""
+    assert scheduler.version == "2021-06-30"
+    let lambda = aws.lambda.Lambda.api()
+    assert lambda.sdk_id == "Lambda"
+    assert lambda.protocol == "restJson1"
+    assert lambda.endpoint_prefix == "lambda"
+}

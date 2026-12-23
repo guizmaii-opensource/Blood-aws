@@ -1,0 +1,113 @@
+/// A schedule's life with the generated EventBridge Scheduler client: a restJson1 service,
+/// where the members of a request go to the path, the query string and a JSON body.
+///
+///     AWS_REGION=us-east-1 blood run examples.scheduler.main
+///
+/// It creates and deletes a schedule group named `blood-aws-example`, and its schedule
+/// targets a queue and a role that need not exist, so point it at an emulator
+/// (`scripts/integration.sh scheduler`): the real service checks the role.
+namespace examples.scheduler
+
+priv const GROUP: str = "blood-aws-example"
+priv const SCHEDULE: str = "every-hour"
+priv const QUEUE_ARN: str = "arn:aws:sqs:us-east-1:123456789012:blood-aws-example"
+priv const ROLE_ARN: str = "arn:aws:iam::123456789012:role/blood-aws-example"
+
+priv fn target() -> aws.scheduler.Target {
+    aws.scheduler.Target { arn: QUEUE_ARN, role_arn: ROLE_ARN, input: .Some("{\"from\":\"Blood\"}") }
+}
+
+priv fn run(group_arn: str) needs { aws.scheduler.Scheduler, std.sys.Stdio } fails { aws.Error } {
+    // `name` fills `{Name}` of `POST /schedules/{Name}`; everything else is the JSON body.
+    let created = aws.scheduler.Scheduler.create_schedule(aws.scheduler.CreateScheduleInput {
+        name: SCHEDULE,
+        group_name: .Some(GROUP),
+        schedule_expression: "rate(1 hour)",
+        description: .Some("made by examples.scheduler"),
+        state: .Some("DISABLED"),
+        target: target(),
+        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: "OFF" },
+    })?
+    examples.say("created ${created.schedule_arn}")
+
+    // `group_name` is the query parameter `groupName` here: `GET /schedules/{Name}?groupName=`.
+    let found = aws.scheduler.Scheduler.get_schedule(aws.scheduler.GetScheduleInput { name: SCHEDULE, group_name: .Some(GROUP) })?
+    examples.say("it runs at ${found.schedule_expression ?? "?"}, is ${found.state ?? "?"} and sends ${(found.target ?? target()).input ?? ""}")
+    if found.creation_date is .Some(at) {
+        examples.say("created at ${std.time.format_rfc3339(at.to_time())}")
+    }
+
+    let _ = aws.scheduler.Scheduler.update_schedule(aws.scheduler.UpdateScheduleInput {
+        name: SCHEDULE,
+        group_name: .Some(GROUP),
+        schedule_expression: "rate(2 hours)",
+        state: .Some("DISABLED"),
+        target: target(),
+        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: "FLEXIBLE", maximum_window_in_minutes: .Some(15) },
+    })?
+    let page = aws.scheduler.Scheduler.list_schedules(aws.scheduler.ListSchedulesInput { group_name: .Some(GROUP), max_results: .Some(10) })?
+    for schedule in page.schedules {
+        examples.say("listed ${schedule.name ?? "?"} in ${schedule.group_name ?? "?"}")
+    }
+
+    // An ARN is one label of the path, slashes and colons included: `/tags/{ResourceArn}`.
+    let _ = aws.scheduler.Scheduler.tag_resource(aws.scheduler.TagResourceInput {
+        resource_arn: group_arn.clone(),
+        tags: [aws.scheduler.Tag { key: "made-by", value: "blood-aws" }],
+    })?
+    let tagged = aws.scheduler.Scheduler.list_tags_for_resource(aws.scheduler.ListTagsForResourceInput { resource_arn: group_arn.clone() })?
+    for tag in tagged.tags ?? [] {
+        examples.say("tag ${tag.key}=${tag.value}")
+    }
+
+    let _ = aws.scheduler.Scheduler.delete_schedule(aws.scheduler.DeleteScheduleInput { name: SCHEDULE, group_name: .Some(GROUP) })?
+    examples.say("deleted the schedule")
+
+    // A failure is a value: match it by the error codes the generator took from the model.
+    let missing = try aws.scheduler.Scheduler.get_schedule(aws.scheduler.GetScheduleInput { name: SCHEDULE, group_name: .Some(GROUP) })
+    match missing {
+        .Ok(_) => examples.say("unexpected: the schedule is still there"),
+        .Err(e) => {
+            if e.is(aws.scheduler.error.RESOURCE_NOT_FOUND_EXCEPTION) {
+                examples.say("no such schedule, as expected: ${e.code} (HTTP ${e.status})")
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+priv fn with_group() needs { aws.scheduler.Scheduler, std.sys.Stdio } fails { aws.Error } {
+    let created = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: GROUP })?
+    examples.say("created ${created.schedule_group_arn}")
+
+    // The group goes away whether or not the middle part worked.
+    let outcome = try run(created.schedule_group_arn)
+    let _ = aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: GROUP })?
+    examples.say("deleted the group")
+    match outcome {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.scheduler.Scheduler.Live,
+        } {
+            with_group()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

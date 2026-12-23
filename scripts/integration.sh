@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the examples end to end against moto, an AWS emulator, on localhost:
 #
-#     scripts/integration.sh [EXAMPLE...]      # default: handwritten sqs dynamodb list
+#     scripts/integration.sh [EXAMPLE...]      # default: handwritten sqs dynamodb list scheduler
 #
 # moto accepts any signature, so the examples reach it through scripts/sigv4_check_proxy.py,
 # which recomputes the Signature Version 4 of every request with botocore (the signer of
@@ -52,7 +52,7 @@ done
 if [ ! -x "$VENV/bin/moto_server" ]; then
   echo "== installing moto into $VENV"
   python3 -m venv "$VENV"
-  "$VENV/bin/pip" install --quiet --disable-pip-version-check 'moto[server,sqs,dynamodb]==5.2.7'
+  "$VENV/bin/pip" install --quiet --disable-pip-version-check 'moto[server,sqs,dynamodb,scheduler]==5.2.7'
 fi
 
 moto=
@@ -78,7 +78,7 @@ export AWS_SECRET_ACCESS_KEY=testing
 unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_REGION
 
 cd "$ROOT"
-[ "$#" -gt 0 ] || set -- handwritten sqs dynamodb list
+[ "$#" -gt 0 ] || set -- handwritten sqs dynamodb list scheduler
 status=0
 for example in "$@"; do
   echo "== examples.$example"
