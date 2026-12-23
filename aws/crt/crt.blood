@@ -1,0 +1,402 @@
+/// The AWS Common Runtime (CRT) behind the `aws` services.
+///
+/// `aws` is pure Blood and knows nothing about sockets or keys: it asks `aws.Transport` to move
+/// bytes, `aws.Signer` to authenticate a request and `aws.CredentialsProvider` for credentials.
+/// This package answers all three with the C libraries every official AWS SDK outside Go and Rust
+/// is built on: aws-c-http over s2n-tls and AWS-LC, aws-c-auth for Signature Version 4 and for the
+/// default credential provider chain.
+///
+/// ```blood
+/// provide {
+///     aws.crt.Native,
+///     aws.crt.Live(aws.crt.Options.from_env()),
+///     aws.Call.Live(aws.Config.from_env()?),
+///     aws.sqs.Sqs.Live,
+/// } {
+///     let queues = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})?
+/// }
+/// ```
+///
+/// The CRT is callback driven; `shim.c` turns each operation into one blocking call with a
+/// deadline, so a call holds the worker it runs on until the CRT answers.
+namespace aws.crt
+
+priv const ERR_INVALID_ARG: i32 = -1
+priv const ERR_TIMEOUT: i32 = -2
+priv const ERR_IO: i32 = -3
+priv const ERR_CREDENTIALS: i32 = -4
+priv const ERR_SIGNING: i32 = -5
+
+priv const ERR_CAP: u64 = 512
+/// Longer than any access key, secret key or session token AWS issues.
+priv const KEY_CAP: u64 = 8192
+
+/// The C symbols of `shim.c`. Provide it next to a layer of this package:
+/// `provide { aws.crt.Native, aws.crt.Live(options), .. }`.
+pub shareable extern service Native {
+    priv fn runtime_new(
+        ca_file: [u8],
+        proxy_from_env: u32,
+        connect_timeout_ms: u32,
+        max_connections: u32,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_runtime_new"
+
+    priv fn runtime_free(runtime: std.ffi.MutPtr<u8>) = "blood_aws_runtime_free"
+
+    priv fn http_send(
+        runtime: std.ffi.MutPtr<u8>,
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        body: [u8],
+        timeout_ms: u64,
+        mut code: i32,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_http_send"
+
+    priv fn sign(
+        runtime: std.ffi.MutPtr<u8>,
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        body: [u8],
+        signing_region: [u8],
+        signing_name: [u8],
+        epoch_ms: u64,
+        access_key: [u8],
+        secret_key: [u8],
+        token: [u8],
+        timeout_ms: u64,
+        mut code: i32,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_sign"
+
+    priv fn credentials_get(
+        runtime: std.ffi.MutPtr<u8>,
+        timeout_ms: u64,
+        mut access_key: [u8],
+        mut access_key_len: std.ffi.CSize,
+        mut secret_key: [u8],
+        mut secret_key_len: std.ffi.CSize,
+        mut token: [u8],
+        mut token_len: std.ffi.CSize,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> i32 = "blood_aws_credentials_get"
+
+    priv fn result_status(result: std.ffi.MutPtr<u8>) -> u32 = "blood_aws_result_status"
+
+    priv fn result_headers_len(result: std.ffi.MutPtr<u8>) -> std.ffi.CSize = "blood_aws_result_headers_len"
+
+    priv fn result_body_len(result: std.ffi.MutPtr<u8>) -> std.ffi.CSize = "blood_aws_result_body_len"
+
+    priv fn result_copy_headers(result: std.ffi.MutPtr<u8>, mut out: [u8]) -> std.ffi.CSize = "blood_aws_result_copy_headers"
+
+    priv fn result_copy_body(result: std.ffi.MutPtr<u8>, mut out: [u8]) -> std.ffi.CSize = "blood_aws_result_copy_body"
+
+    priv fn result_free(result: std.ffi.MutPtr<u8>) = "blood_aws_result_free"
+
+    priv fn error_text(code: i32, mut out: [u8]) -> std.ffi.CSize = "blood_aws_error_text"
+}
+
+/// How the CRT is set up.
+pub struct Options {
+    /// A PEM bundle that replaces the system trust store. Empty keeps the system store.
+    pub ca_file: str = ""
+    /// Honour `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
+    pub proxy_from_env: bool = true
+    pub connect_timeout_ms: u32 = 10_000
+    /// Bounds one HTTP exchange, from taking a connection to the last byte of the body.
+    pub request_timeout_ms: u64 = 60_000
+    /// Bounds credential resolution, which may call IMDS, STS or SSO.
+    pub credentials_timeout_ms: u64 = 30_000
+    /// Connections kept per endpoint.
+    pub max_connections: u32 = 16
+}
+
+/// The defaults, trusting the bundle `AWS_CA_BUNDLE` names when it is set.
+pub fn Options.from_env() -> Options needs { std.sys.Env } {
+    Options { ca_file: std.sys.Env.var_non_empty("AWS_CA_BUNDLE") ?? "" }
+}
+
+/// A running CRT: event loops, a DNS cache, a TLS context, one connection pool per endpoint and
+/// the default credential provider chain. Safe to use from several workers at once.
+pub struct Runtime {
+    priv ptr: std.ffi.MutPtr<u8>
+}
+
+priv fn err_text(buf: [u8], len: u64, fallback: str) -> str {
+    if len == 0 || len > buf.len() { return fallback.clone() }
+    std.text.from_utf8_lossy(buf[0..len])
+}
+
+/// What a failed shim call means to `aws`. `resolving` says the call was after credentials.
+priv fn failure(code: i32, message: str, resolving: bool) -> aws.Error {
+    if code == ERR_CREDENTIALS || (resolving && code == ERR_TIMEOUT) {
+        return aws.Error { kind: .Credentials, code: "NoCredentials", message: message.clone() }
+    }
+    if code == ERR_SIGNING {
+        return aws.Error { kind: .Signing, code: "SigningFailed", message: message.clone() }
+    }
+    if code == ERR_TIMEOUT {
+        return aws.Error { kind: .Transport, code: "Timeout", message: message.clone(), retryable: true }
+    }
+    if code == ERR_IO {
+        return aws.Error { kind: .Transport, code: "ConnectionError", message: message.clone(), retryable: true }
+    }
+    if code == ERR_INVALID_ARG {
+        return aws.Error { kind: .Config, code: "InvalidRequest", message: message.clone() }
+    }
+    aws.Error { kind: .Transport, code: "CrtFailure", message: message.clone() }
+}
+
+/// `name\nvalue\n` per header: the shape `shim.c` reads and writes.
+priv fn pack_headers(headers: Vec<aws.Header>) -> Vec<u8> fails { aws.Error } {
+    let out = ""
+    for h in headers {
+        if h.name.is_empty() || std.text.contains(h.name, "\n") || std.text.contains(h.value, "\n") {
+            fail aws.Error { kind: .Config, code: "InvalidHeader", message: "a header has an empty name or holds a line break" }
+        }
+        out.push(h.name)
+        out.push("\n")
+        out.push(h.value)
+        out.push("\n")
+    }
+    std.bytes.of_str(out)
+}
+
+priv fn unpack_headers(blob: [u8]) -> Vec<aws.Header> {
+    let lines = std.text.split(std.text.from_utf8_lossy(blob), "\n")
+    let out: Vec<aws.Header> = []
+    loop (i: u64 = 0) {
+        if i + 1 >= lines.len() { break }
+        out.push(aws.Header { name: lines[i].clone(), value: lines[i + 1].clone() })
+        continue(i + 2)
+    }
+    out
+}
+
+priv fn result_headers(result: std.ffi.MutPtr<u8>) -> Vec<aws.Header> needs { Native } {
+    let len = Native.result_headers_len(result).to_u64()
+    if len == 0 { return [] }
+    let out = std.Vec.zeroed_u8(len)
+    let n = Native.result_copy_headers(result, mut out.slice_mut(0, len)).to_u64()
+    unpack_headers(out[0..n])
+}
+
+priv fn result_body(result: std.ffi.MutPtr<u8>) -> Vec<u8> needs { Native } {
+    let len = Native.result_body_len(result).to_u64()
+    if len == 0 { return [] }
+    let out = std.Vec.zeroed_u8(len)
+    let n = Native.result_copy_body(result, mut out.slice_mut(0, len)).to_u64()
+    out.truncate(n)
+    out
+}
+
+/// Starts a CRT. Close it with `Runtime.close`; the layers of this package do both.
+pub fn Runtime.open(options: Options) -> Runtime needs { Native } fails { aws.Error } {
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let .Some(ptr) = Native.runtime_new(
+        options.ca_file,
+        if options.proxy_from_env { 1u32 } else { 0u32 },
+        options.connect_timeout_ms,
+        options.max_connections,
+        mut err_buf.slice_mut(0, ERR_CAP),
+        mut err_len,
+    ) else {
+        fail aws.Error { kind: .Config, code: "CrtStartFailed", message: err_text(err_buf, err_len.to_u64(), "the CRT did not start") }
+    }
+    Runtime { ptr }
+}
+
+/// Closes every pooled connection and stops the CRT's threads, returning once they are gone
+/// (or after ten seconds, if a call abandoned at its deadline still holds them).
+pub fn Runtime.close(move rt: Runtime) needs { Native } {
+    Native.runtime_free(rt.ptr)
+}
+
+/// Sends `req` over a pooled connection and returns the whole response.
+pub fn Runtime.send(rt: Runtime, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native } fails { aws.Error } {
+    let headers = pack_headers(req.headers)?
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let code: i32 = 0
+    let .Some(result) = Native.http_send(
+        rt.ptr,
+        req.method,
+        req.url,
+        headers,
+        req.body,
+        timeout_ms,
+        mut code,
+        mut err_buf.slice_mut(0, ERR_CAP),
+        mut err_len,
+    ) else {
+        fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
+    }
+    defer Native.result_free(result)
+    aws.HttpResponse {
+        status: Native.result_status(result).to_u16(),
+        headers: result_headers(result),
+        body: result_body(result),
+    }
+}
+
+priv fn sign_request(
+    rt: Runtime,
+    req: aws.HttpRequest,
+    signing_region: str,
+    signing_name: str,
+    now: std.time.Timestamp,
+    creds: aws.Credentials,
+    timeout_ms: u64,
+) -> aws.HttpRequest needs { Native } fails { aws.Error } {
+    if now.ns < 0 {
+        fail aws.Error { kind: .Signing, code: "SigningFailed", message: "the signing time is before 1970" }
+    }
+    let headers = pack_headers(req.headers)?
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let code: i32 = 0
+    let .Some(result) = Native.sign(
+        rt.ptr,
+        req.method,
+        req.url,
+        headers,
+        req.body,
+        signing_region,
+        signing_name,
+        (now.ns / 1_000_000).to_u64(),
+        creds.access_key_id,
+        creds.secret_access_key,
+        creds.session_token,
+        timeout_ms,
+        mut code,
+        mut err_buf.slice_mut(0, ERR_CAP),
+        mut err_len,
+    ) else {
+        fail failure(code, err_text(err_buf, err_len.to_u64(), "the request was not signed"), true)
+    }
+    defer Native.result_free(result)
+    aws.HttpRequest {
+        method: req.method.clone(),
+        url: req.url.clone(),
+        headers: result_headers(result),
+        body: req.body.clone(),
+    }
+}
+
+/// Signs `req` with Signature Version 4 as of `now`, using `creds`.
+///
+/// Returns the request with `Authorization`, `X-Amz-Date` and, for temporary credentials,
+/// `X-Amz-Security-Token` set; a `host` header is added when the request has none. A request that
+/// was signed before is signed afresh.
+pub fn Runtime.sign(
+    rt: Runtime,
+    req: aws.HttpRequest,
+    signing_region: str,
+    signing_name: str,
+    now: std.time.Timestamp,
+    creds: aws.Credentials,
+) -> aws.HttpRequest needs { Native } fails { aws.Error } {
+    if creds.access_key_id.is_empty() {
+        fail aws.Error { kind: .Credentials, code: "NoCredentials", message: "the access key id is empty" }
+    }
+    sign_request(rt, req, signing_region, signing_name, now, creds, 0)?
+}
+
+/// As `Runtime.sign`, with the credentials the default provider chain resolves. They are used
+/// inside the CRT and never copied into Blood memory.
+pub fn Runtime.sign_with_chain(
+    rt: Runtime,
+    req: aws.HttpRequest,
+    signing_region: str,
+    signing_name: str,
+    now: std.time.Timestamp,
+    timeout_ms: u64,
+) -> aws.HttpRequest needs { Native } fails { aws.Error } {
+    let from_chain = aws.Credentials { access_key_id: "", secret_access_key: "" }
+    sign_request(rt, req, signing_region, signing_name, now, from_chain, timeout_ms)?
+}
+
+/// The credentials the default provider chain resolves: environment, shared config and
+/// credentials files, web identity, ECS and EC2 instance metadata, in that order.
+pub fn Runtime.credentials(rt: Runtime, timeout_ms: u64) -> aws.Credentials needs { Native } fails { aws.Error } {
+    let access_key = std.Vec.zeroed_u8(KEY_CAP)
+    let secret_key = std.Vec.zeroed_u8(KEY_CAP)
+    let token = std.Vec.zeroed_u8(KEY_CAP)
+    let access_key_len = std.ffi.CSize.from_u64(0)
+    let secret_key_len = std.ffi.CSize.from_u64(0)
+    let token_len = std.ffi.CSize.from_u64(0)
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let code = Native.credentials_get(
+        rt.ptr,
+        timeout_ms,
+        mut access_key.slice_mut(0, KEY_CAP),
+        mut access_key_len,
+        mut secret_key.slice_mut(0, KEY_CAP),
+        mut secret_key_len,
+        mut token.slice_mut(0, KEY_CAP),
+        mut token_len,
+        mut err_buf.slice_mut(0, ERR_CAP),
+        mut err_len,
+    )
+    if code != 0 {
+        fail failure(code, err_text(err_buf, err_len.to_u64(), "no credentials were found"), true)
+    }
+    aws.Credentials {
+        access_key_id: std.text.from_utf8_lossy(access_key[0..access_key_len.to_u64()]),
+        secret_access_key: std.text.from_utf8_lossy(secret_key[0..secret_key_len.to_u64()]),
+        session_token: std.text.from_utf8_lossy(token[0..token_len.to_u64()]),
+    }
+}
+
+/// The CRT's name and description of one of its error codes, as in `AWS_ERROR_SUCCESS: Success.`
+pub fn error_text(code: i32) -> str needs { Native } {
+    let out = std.Vec.zeroed_u8(ERR_CAP)
+    let n = Native.error_text(code, mut out.slice_mut(0, ERR_CAP)).to_u64()
+    std.text.from_utf8_lossy(out[0..n])
+}
+
+/// The CRT as transport, signer and credentials provider.
+///
+/// Requests go over HTTP/1.1 on pooled TLS connections, are signed with Signature Version 4 by
+/// aws-c-auth, and the default credential provider chain supplies the keys.
+pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider needs { Native, std.sys.Clock } fails { aws.Error } {
+    let rt: Runtime = Runtime.open(options)?
+    defer Runtime.close(move rt)
+
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        rt.send(req, options.request_timeout_ms)?
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        rt.sign_with_chain(req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
+    }
+
+    fn credentials() -> aws.Credentials fails { aws.Error } {
+        rt.credentials(options.credentials_timeout_ms)?
+    }
+}
+
+/// The CRT as transport and signer, signing with whatever `aws.CredentialsProvider` is provided:
+/// `aws.CredentialsProvider.Static(creds)` for an emulator, or a provider of your own.
+pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock } fails { aws.Error } {
+    let rt: Runtime = Runtime.open(options)?
+    defer Runtime.close(move rt)
+
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        rt.send(req, options.request_timeout_ms)?
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let creds = aws.CredentialsProvider.credentials()?
+        rt.sign(req, signing_region, signing_name, std.sys.Clock.wall(), creds)?
+    }
+}

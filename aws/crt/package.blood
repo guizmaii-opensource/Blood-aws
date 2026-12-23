@@ -1,0 +1,15 @@
+Package {
+    name: "aws.crt"
+    version: "0.1.0"
+    deps: [Dep { name: "aws" }]
+    ffi: Ffi {
+        symbols: ["blood_aws_*"]
+        linux: Link {
+            c_sources: ["shim.c"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["aws-c-auth", "aws-c-http", "aws-c-sdkutils", "aws-c-io", "s2n", "aws-c-compression", "aws-c-cal", "crypto", "aws-c-common", "dl", "m", "pthread"]
+        }
+    }
+}

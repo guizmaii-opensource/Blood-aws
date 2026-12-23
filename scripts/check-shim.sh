@@ -1,0 +1,60 @@
+#!/bin/sh
+# Runs aws/crt/shim_check.c, a C program that drives the CRT shim directly, three
+# times: plain, under AddressSanitizer + UndefinedBehaviorSanitizer, and under
+# ThreadSanitizer.
+#
+# The sanitizer runs link their own copies of the CRT, built with the same
+# sanitizer, so that the checks reach into the CRT: AddressSanitizer then sees a
+# CRT object used after the shim released it, and ThreadSanitizer sees the
+# reference counts that order the CRT's teardown (without them it reports that
+# teardown as races). The copies are built on first use, about a minute each, into
+# $SHIM_CHECK_CACHE (default ~/.cache/blood-aws/sanitized).
+#
+# Needs clang with its sanitizer runtimes (Debian/Ubuntu: libclang-rt-dev) and
+# what scripts/build-crt.sh needs.
+set -eu
+
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+CRT=$ROOT/aws/crt
+CACHE=${SHIM_CHECK_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/blood-aws/sanitized}
+CC=${CC:-clang}
+LIBS='-laws-c-auth -laws-c-http -laws-c-sdkutils -laws-c-io -ls2n -laws-c-compression -laws-c-cal -lcrypto -laws-c-common -ldl -lm -lpthread'
+
+mkdir -p "$CACHE"
+
+# crt_copy NAME FLAGS: prints the prefix of a CRT built with FLAGS, building it if missing.
+crt_copy() {
+  prefix=$CACHE/crt-$1
+  if [ ! -f "$prefix/lib/libaws-c-auth.a" ]; then
+    echo "== building the CRT with $2 into $prefix" >&2
+    CRT_PREFIX=$prefix CRT_CFLAGS="$2 -g -fno-omit-frame-pointer" CC=$CC \
+      sh "$ROOT/scripts/build-crt.sh" >"$CACHE/crt-$1.log" 2>&1 ||
+      { tail -40 "$CACHE/crt-$1.log" >&2; exit 1; }
+  fi
+  printf '%s\n' "$prefix"
+}
+
+# run NAME PREFIX FLAGS...: builds shim.c + shim_check.c against the CRT in PREFIX and runs it.
+run() {
+  name=$1
+  prefix=$2
+  shift 2
+  [ -f "$prefix/lib/libaws-c-auth.a" ] || { echo "no CRT in $prefix: run scripts/build-crt.sh" >&2; exit 1; }
+  # $LIBS is a list of flags, split on purpose.
+  # shellcheck disable=SC2086
+  "$CC" -std=c11 -Wall -Wextra -Werror -g -O1 -fno-omit-frame-pointer "$@" \
+    -I"$prefix/include" "$CRT/shim.c" "$CRT/shim_check.c" \
+    -L"$prefix/lib" $LIBS -o "$CACHE/shim_check_$name"
+  printf '== %s: ' "$name"
+  "$CACHE/shim_check_$name"
+}
+
+run plain "$CRT/vendor"
+
+asan=$(crt_copy asan -fsanitize=address)
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  run asan "$asan" -fsanitize=address,undefined -fno-sanitize-recover=undefined
+
+tsan=$(crt_copy tsan -fsanitize=thread)
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 \
+  run tsan "$tsan" -fsanitize=thread

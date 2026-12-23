@@ -1,0 +1,278 @@
+namespace aws.crt
+
+priv fn example_creds() -> aws.Credentials {
+    // The key pair AWS publishes with its Signature Version 4 test suite; it opens nothing.
+    aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+}
+
+/// 2015-08-30T12:36:00Z, the instant every vector of the suite is signed at.
+priv fn suite_time() -> std.time.Timestamp {
+    std.time.parse_rfc3339("2015-08-30T12:36:00Z") ?? std.time.Timestamp { ns: 0 }
+}
+
+priv fn authorization(req: aws.HttpRequest) -> str {
+    req.header("authorization") ?? "(no authorization header)"
+}
+
+test "the CRT is linked and names its error codes" {
+    provide { Native } {
+        assert error_text(0) == "AWS_ERROR_SUCCESS: Success."
+    }
+}
+
+test "a runtime starts and stops" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        Runtime.close(move rt)
+    }
+}
+
+test "the CRT signs the get-vanilla vector of the AWS suite" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        let req = aws.HttpRequest {
+            method: "GET",
+            url: "https://example.amazonaws.com/",
+            headers: [aws.Header { name: "Host", value: "example.amazonaws.com" }],
+        }
+        let signed = rt.sign(req, "us-east-1", "service", suite_time(), example_creds())?
+        assert authorization(signed) == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+        assert (signed.header("x-amz-date") ?? "") == "20150830T123600Z"
+        Runtime.close(move rt)
+    }
+}
+
+priv fn content_length(head: str) -> u64 {
+    for line in std.text.split(head, "\r\n") {
+        let lower = std.text.ascii_lower_str(line)
+        if std.text.starts_with(lower, "content-length:") {
+            return std.text.parse_u64(std.text.trim(lower[15..lower.len()])) ?? 0
+        }
+    }
+    0
+}
+
+/// Reads one HTTP/1.1 request off `conn` and answers 201 with the raw request as the body.
+priv fn echo_request(conn: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let seen = std.bytes.Bytes.new()
+    loop {
+        let text = std.text.from_utf8_lossy(seen.view_of())
+        let head_end = try std.text.find(text, "\r\n\r\n")
+        if head_end is .Ok(end) {
+            if seen.len() >= end + 4 + content_length(text[0..end]) { break }
+        }
+        if std.sys.Net.recv_upto(conn, mut seen, 4096)? == 0 { break }
+    }
+    std.sys.Net.send(conn, "HTTP/1.1 201 Created\r\ncontent-type: text/plain\r\nx-served-by: blood\r\ncontent-length: ${seen.len()}\r\n\r\n")?
+    std.sys.Net.send(conn, seen.view_of())?
+}
+
+priv fn serve_once(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let served = try echo_request(conn)
+            std.sys.Net.close(move conn) ?? ()
+            served is .Ok(_)
+        },
+        .Err(_) => false,
+    }
+}
+
+test "the CRT transport exchanges a request with a local server" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks, Native } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let rt = Runtime.open(Options { proxy_from_env: false })?
+        defer Runtime.close(move rt)
+        let req = aws.HttpRequest {
+            method: "POST",
+            url: "http://127.0.0.1:${port}/echo?x=1",
+            headers: [aws.Header { name: "x-test", value: "yes" }],
+            body: std.bytes.of_str("{\"a\":1}"),
+        }
+        let outcome = scope {
+            let client: std.tasks.Task<aws.HttpResponse, aws.Error> = fork { rt.send(req, 10_000)? }
+            let served = serve_once(listener)
+            assert served
+            std.tasks.Task.join(move client)
+        }
+        let resp = outcome?
+        assert resp.status == 201
+        assert (resp.header("X-Served-By") ?? "") == "blood"
+        let seen = resp.text()
+        assert std.text.starts_with(seen, "POST /echo?x=1 HTTP/1.1\r\n")
+        assert std.text.contains(seen, "\r\nhost: 127.0.0.1:${port}\r\n")
+        assert std.text.contains(seen, "\r\nx-test: yes\r\n")
+        assert std.text.contains(seen, "\r\ncontent-length: 7\r\n")
+        assert std.text.ends_with(seen, "\r\n\r\n{\"a\":1}")
+    }
+}
+
+/// Signs with the CRT and with `aws.sigv4`, checks that they agree and returns the authorization.
+priv fn both_sign(rt: Runtime, method: str, url: str, headers: Vec<aws.Header>, body: str, token: str) -> str needs { Native } fails { aws.Error } {
+    let creds = aws.Credentials {
+        access_key_id: "AKIDEXAMPLE",
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        session_token: token.clone(),
+    }
+    let req = aws.HttpRequest { method: method.clone(), url: url.clone(), headers: headers.clone(), body: std.bytes.of_str(body) }
+    let by_crt = rt.sign(req, "us-east-1", "service", suite_time(), creds)?
+    let by_blood = aws.sigv4.sign(req, creds, "us-east-1", "service", suite_time())?
+    let seen = authorization(by_crt)
+    assert std.text.starts_with(seen, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=")
+    assert seen == authorization(by_blood)
+    assert (by_crt.header("x-amz-date") ?? "") == "20150830T123600Z"
+    assert (by_crt.header("x-amz-security-token") ?? "") == token
+    assert (by_crt.header("host") ?? "crt") == (by_blood.header("host") ?? "blood")
+    seen
+}
+
+priv fn signature_of(authorization: str) -> str {
+    let at = std.text.find(authorization, "Signature=") ?? 0
+    authorization[at + 10..authorization.len()].clone()
+}
+
+test "the CRT signer and the Blood signer agree on the AWS suite" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
+        let none: Vec<aws.Header> = []
+
+        // get-vanilla, get-vanilla-query-order-key-case, post-vanilla-query, get-unreserved
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/", none, "", "")?) == "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/?Param2=value2&Param1=value1", none, "", "")?) == "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"
+        assert signature_of(both_sign(rt, "POST", "https://example.amazonaws.com/?Param1=value1", none, "", "")?) == "28038455d6de14eafc1f9222cf5aa6f1a96197d7deb8263271d420d138af7f11"
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", none, "", "")?) == "07ef7494c76fa4850883e2b006601f940f8a34d404d0cfa977f52a65bbf5f24f"
+
+        // get-header-value-trim
+        let trim: Vec<aws.Header> = [
+            aws.Header { name: "My-Header1", value: " value1" },
+            aws.Header { name: "My-Header2", value: " \"a   b   c\"" },
+        ]
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/", trim, "", "")?) == "acc3ed3afb60bb290fc8d2dd0098b9911fcaa05412b367055dee359757a9c736"
+
+        // get-header-key-duplicate
+        let duplicate: Vec<aws.Header> = [
+            aws.Header { name: "My-Header1", value: "value2" },
+            aws.Header { name: "My-Header1", value: "value2" },
+            aws.Header { name: "My-Header1", value: "value1" },
+        ]
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/", duplicate, "", "")?) == "c9d5ea9f3f72853aea855b47ea873832890dbdd183b4468f858259531a5138ea"
+
+        // get-vanilla-with-session-token
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/", none, "", "6e86291e8372ff2a2260956d9b8aae1d763fbf315fa00fa31553b73ebf194267")?) == "07ec1639c89043aa0e3e2de82b96708f198cceab042d4a97044c66dd9f74e7f8"
+    }
+}
+
+test "the CRT signer and the Blood signer agree on requests an SDK sends" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
+
+        // An awsJson call: a body, a target, a header the signature leaves out.
+        let json: Vec<aws.Header> = [
+            aws.Header { name: "Content-Type", value: "application/x-amz-json-1.0" },
+            aws.Header { name: "X-Amz-Target", value: "DynamoDB_20120810.GetItem" },
+            aws.Header { name: "User-Agent", value: "blood-aws/0.1.0" },
+            aws.Header { name: "host", value: "dynamodb.us-east-1.amazonaws.com" },
+        ]
+        let body = "{\"TableName\":\"T\",\"Key\":{\"pk\":{\"S\":\"caf\u{e9} \u{1F600}\"}}}"
+        both_sign(rt, "POST", "https://dynamodb.us-east-1.amazonaws.com/", json, body, "")?
+        both_sign(rt, "POST", "https://dynamodb.us-east-1.amazonaws.com/", json, body, "FwoGZXIvYXdzEBYaD-token/with+chars==")?
+
+        // An emulator endpoint: plain http, a port, no host header given.
+        let bare: Vec<aws.Header> = [aws.Header { name: "x-amz-target", value: "AmazonSQS.ListQueues" }]
+        both_sign(rt, "POST", "http://127.0.0.1:4566/", bare, "{}", "")?
+        both_sign(rt, "POST", "http://localhost:4566", bare, "{}", "")?
+
+        // REST shapes: escaped path segments, a query that needs sorting and escaping.
+        let none: Vec<aws.Header> = []
+        both_sign(rt, "GET", "https://example.amazonaws.com/a%20b/c%2Fd/caf%C3%A9?b=2&a=1&a=0&space=x%20y&empty=&plus=a%2Bb", none, "", "")?
+        both_sign(rt, "PUT", "https://example.amazonaws.com/path/to/key.txt?versionId=3%2FL4kqtJlcpXroDTDmJ%2BrmSpXd3dIbrHY", none, "payload", "")?
+        let last = both_sign(rt, "DELETE", "https://example.amazonaws.com/a/b/?list-type=2&prefix=photos%2F", none, "", "")?
+        assert std.text.contains(last, "SignedHeaders=host;x-amz-date, Signature=")
+    }
+}
+
+test "the CRT signs a request again without keeping the old signature" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
+        let req = aws.HttpRequest { method: "GET", url: "https://example.amazonaws.com/" }
+        let once = rt.sign(req, "us-east-1", "service", suite_time(), example_creds())?
+        let twice = rt.sign(once, "us-east-1", "service", suite_time(), example_creds())?
+        assert once.headers.len() == 3
+        assert twice.headers.len() == 3
+        assert authorization(twice) == authorization(once)
+    }
+}
+
+test "the CRT refuses what it cannot sign or send" {
+    provide { Native } {
+        let rt = Runtime.open(Options { proxy_from_env: false })?
+        defer Runtime.close(move rt)
+
+        let no_keys = try rt.sign(aws.HttpRequest { method: "GET", url: "https://example.amazonaws.com/" }, "us-east-1", "service", suite_time(), aws.Credentials { access_key_id: "", secret_access_key: "" })
+        assert no_keys is .Err(e) && e.kind == .Credentials
+
+        let split: Vec<aws.Header> = [aws.Header { name: "x-evil", value: "a\nx-injected: b" }]
+        let injected = try rt.send(aws.HttpRequest { method: "GET", url: "http://127.0.0.1:1/", headers: split }, 2_000)
+        assert injected is .Err(e) && e.kind == .Config && e.code == "InvalidHeader"
+
+        let scheme = try rt.send(aws.HttpRequest { method: "GET", url: "ftp://127.0.0.1/" }, 2_000)
+        assert scheme is .Err(e) && e.kind == .Config
+
+        // Port 1 on loopback: nothing listens there, so the connection is refused.
+        let refused = try rt.send(aws.HttpRequest { method: "GET", url: "http://127.0.0.1:1/" }, 5_000)
+        assert refused is .Err(e) && e.kind == .Transport && e.retryable
+    }
+}
+
+test "a bad CA bundle stops the runtime from starting" {
+    provide { Native } {
+        let started = try Runtime.open(Options { ca_file: "/nonexistent/ca-bundle.pem" })
+        match started {
+            .Ok(rt) => {
+                Runtime.close(move rt)
+                assert false
+            },
+            .Err(e) => assert e.kind == .Config && e.code == "CrtStartFailed",
+        }
+    }
+}
+
+test "Live.WithProvider signs with the provided credentials and sends over the CRT" {
+    provide {
+        std.sys.Net.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest {
+            method: "POST",
+            url: "http://127.0.0.1:${port}/",
+            headers: [aws.Header { name: "x-amz-target", value: "AmazonSQS.ListQueues" }],
+            body: std.bytes.of_str("{}"),
+        }
+        let signed = aws.Signer.sign(req, "eu-west-1", "sqs")?
+        let auth = authorization(signed)
+        assert std.text.starts_with(auth, "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/")
+        assert std.text.contains(auth, "/eu-west-1/sqs/aws4_request, SignedHeaders=host;x-amz-date;x-amz-target, Signature=")
+
+        let outcome = scope {
+            let client: std.tasks.Task<aws.HttpResponse, aws.Error> = fork { aws.Transport.send(signed)? }
+            assert serve_once(listener)
+            std.tasks.Task.join(move client)
+        }
+        let resp = outcome?
+        assert resp.status == 201
+        assert std.text.contains(std.text.ascii_lower_str(resp.text()), "\r\nauthorization: aws4-hmac-sha256 credential=akidexample/")
+    }
+}
