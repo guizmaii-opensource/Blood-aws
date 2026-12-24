@@ -465,7 +465,7 @@ request into a start, a wait and a take. The points that needed care:
   Without that, a program that exits right after its last call races the CRT's own exit-time
   cleanup.
 - A runtime is a linear value in Blood: the compiler sees to it that it is closed exactly
-  once, which is what keeps a freed C pointer from being used or freed again.
+  once.
 
 **Two signers.** `aws.crt.Live` signs with the CRT. `aws.Signer.SigV4` signs in pure Blood
 with `std`'s SHA-256 and HMAC. The tests sign the same requests with both and require
