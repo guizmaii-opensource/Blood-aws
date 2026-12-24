@@ -26,6 +26,8 @@ export default {
         protocols: coverage.protocols,
         refusals: coverage.refusals,
         skips: coverage.skips,
+        auth: coverage.auth,
+        written_out: coverage.written_out,
       },
     }
   },

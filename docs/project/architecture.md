@@ -53,8 +53,10 @@ next to what they test.
 4. **`aws.Call.Live`** asks the endpoint rule set of the service where the call goes and what it is
    signed for, with its `aws.Config` as the parameters (<SourceLink path="aws/rules.blood" />; see
    [Where a call goes](/guide/endpoints)). It adds `host` and `user-agent`, and asks **`aws.Signer`**
-   to sign the request with Signature Version 4.
-5. **`aws.Transport`** sends the signed request and returns the whole response.
+   to sign the request with Signature Version 4. A request of a service that takes a bearer token, or
+   of an operation the model leaves unsigned, is not signed: see
+   [Credentials](/guide/credentials#unsigned).
+5. **`aws.Transport`** sends the request and returns the whole response.
 6. With `aws.crt.Live`, steps 4 and 5 are each one blocking call into
    <SourceLink path="aws/crt/shim.c" />, which starts the CRT's asynchronous operation and waits for
    it. See [The C shim](/reference/shim).

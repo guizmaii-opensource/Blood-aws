@@ -127,17 +127,18 @@ scripts/generate.sh --all api-models-aws/models /tmp/all-aws
 
 On the models of {{ $facts.measured.models.date }} that is {{ $n($t.generated_services) }} services
 and {{ $n($t.generated_lines) }} lines of Blood. Generating takes
-{{ $facts.measured.timings.generate_all }}; type-checking takes a few minutes, which CI spreads over
-four machines. `/tmp/all-aws/report.tsv` says what became of each model.
+{{ $facts.measured.timings.generate_all }}; type-checking all of it is what takes time, and CI spreads
+it over {{ $word($facts.ci.shards) }} machines. `/tmp/all-aws/report.tsv` says what became of each model.
 
 <ProtocolBars />
 
 ## Very large services
 
 A client is a `service` declaration that `@derive(aws.Client)` implements. Blood bounds the work of one
-derive, and that deriver looks at every type its operations reach. For the largest services (EC2,
-SageMaker, Connect) the generator writes the implementation out instead: the same code the deriver
-would have written. Nothing changes for the caller. See
+derive, and that deriver looks at every type its operations reach. For the largest services
+({{ $list($facts.coverage.written_out.clients.map((c) => c.title)) }}) the generator writes the
+implementation out instead: the same code the deriver would have written. It does the same for the
+JSON of a structure too wide for `@derive(std.Json)`. Nothing changes for the caller. See
 [Generated packages](/reference/generated-packages#written-out).
 
 ## Updating the models

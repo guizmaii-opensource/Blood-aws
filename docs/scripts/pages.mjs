@@ -283,7 +283,7 @@ function clientPage(client) {
     out.push('What `@aws.api(...)` says on the declaration, which is all the client knows about the service:', '')
   }
   out.push('| Key | Value |', '|---|---|')
-  for (const key of ['sdk_id', 'endpoint_prefix', 'signing_name', 'protocol', 'version', 'target_prefix', 'xml_namespace', 'endpoint_rules']) {
+  for (const key of ['sdk_id', 'endpoint_prefix', 'signing_name', 'protocol', 'version', 'target_prefix', 'xml_namespace', 'auth', 'endpoint_rules']) {
     if (api[key] !== undefined) out.push(`| \`${key}\` | \`${String(api[key]).replace(/\|/g, '\\|')}\` |`)
   }
   out.push('')
@@ -338,6 +338,11 @@ function clientPage(client) {
     if (op.host_prefix !== '') out.push(`<dt>Host prefix</dt><dd><code>${escapeHtml(op.host_prefix)}</code></dd>`)
     if (op.endpoint_params !== '') {
       out.push(`<dt>Endpoint</dt><dd><code>${escapeHtml(op.endpoint_params)}</code> gives the endpoint rules members of the request</dd>`)
+    }
+    if (op.auth === 'none') {
+      out.push('<dt>Signature</dt><dd>none: the model leaves this operation unsigned, and it is <a href="../guide/credentials#unsigned">sent as it is</a></dd>')
+    } else if (op.auth !== '') {
+      out.push(`<dt>Authentication</dt><dd><code>${escapeHtml(op.auth)}</code>, which is not the service's way</dd>`)
     }
     if (op.checksum) out.push('<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body</dd>')
     if (errorList !== '') out.push(`<dt>Error codes</dt><dd class="op-errors">${errorList}</dd>`)

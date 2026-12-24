@@ -42,11 +42,11 @@ derivers write the implementation when it is compiled. See [Generating a service
 
 ## Which services are supported?
 
-{{ $n($t.generated_services) }} of {{ $n($t.services) }}: the services that speak
-{{ $list($spoken) }}, but for a few the generator
-[refuses for another reason](/services/#services-that-are-refused).
-{{ $facts.clients.length }} are checked into the repository, and the others are two commands away.
-[Coverage](/services/) has the table.
+{{ $n($t.generated_services) }} of {{ $n($t.services) }}. The runtime speaks {{ $list($spoken) }},
+and the generator writes a client for every model it can serve whole and
+[says why](/services/#services-that-are-refused) it refuses the others.
+{{ $facts.clients.length }} clients are checked into the repository, and any other can be
+[generated](/guide/generating). [Coverage](/services/) has the table.
 
 ## How much of it is actually tested?
 

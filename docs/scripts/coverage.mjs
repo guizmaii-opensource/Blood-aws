@@ -239,7 +239,7 @@ function measurePackage(root, name) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
   }
-  const out = { lines: 0, bytes: 0, rules: 0 }
+  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0 }
   for (const file of readdirSync(dir).sort()) {
     if (!file.endsWith('.blood')) continue
     const text = readFileSync(join(dir, file))
@@ -247,8 +247,30 @@ function measurePackage(root, name) {
     // Lines as `wc -l` counts them.
     for (const byte of text) if (byte === 10) out.lines += 1
     if (file === 'endpoint_rules.blood') out.rules += text.length
+    if (file === 'service.blood') {
+      const service = text.toString('utf8')
+      Object.assign(out, authOf(service, join(dir, file)))
+      // A client too large for one derive has `{Service}.api` and `{Service}.Live` written out.
+      out.writtenOut = /^pub fn \w+\.api\(\) -> aws\.Api \{$/m.test(service)
+    }
+    // A structure too wide for `@derive(std.Json)` has its `impl std.Json` written out, under
+    // a comment that says so.
+    out.wideJson += (text.toString('utf8').match(/^\/\/ \d+ members are more than `@derive\(std\.Json\)` expands within its step budget\.$/gm) ?? []).length
   }
   return out
+}
+
+// How a generated client authenticates, read from its service.blood: what `auth` says for the
+// service (`sigv4` when it says nothing) and how many operations say `auth: "none"`. Both forms
+// the generator writes are read: the attributes of a derived client, and the `aws.Api` value
+// and `aws.internal.with_auth` calls of a client that is written out.
+function authOf(text, path) {
+  const api = /^@aws\.api\((.*)\)$/m.exec(text) ?? /\baws\.Api \{([^}]*)\}/.exec(text)
+  if (!api) fail(`${path}: found neither @aws.api(...) nor an aws.Api value`)
+  const said = /\bauth: "([^"]*)"/.exec(api[1])
+  const ops = text.match(/^\s*@aws\.op\(.*\bauth: "none".*\)$/gm) ?? []
+  const calls = text.match(/\baws\.internal\.with_auth\([^\n]*, "none"\)/g) ?? []
+  return { auth: said ? said[1] : 'sigv4', unsigned: ops.length + calls.length }
 }
 
 function main() {
@@ -316,6 +338,10 @@ function main() {
       written.bytes += measured.bytes
       written.rules += measured.rules
       written.endpointTests += model.endpointTests
+      if (measured.auth !== 'sigv4') entry.auth = measured.auth
+      if (measured.unsigned > 0) entry.unsigned = measured.unsigned
+      if (measured.writtenOut) entry.written_out = true
+      if (measured.wideJson > 0) entry.wide_json = measured.wideJson
       entry.protocol = s.protocol
       entry.package = s.package
       entry.service = s.service
@@ -367,7 +393,19 @@ function main() {
     endpoint_tests: modelStats.endpointTests,
     generated_endpoint_tests: written.endpointTests,
     generated_endpoint_rules_bytes: written.rules,
+    // Authentication other than a signature, as the generated clients say it: the services
+    // that take a bearer token, and the operations sent without a signature.
+    bearer_services: 0,
+    unsigned_operations: 0,
+    services_with_unsigned: 0,
+    // What the generator writes out because one derive cannot do it: whole clients, and the
+    // JSON of single structures.
+    written_out_clients: 0,
+    wide_json_structures: 0,
+    services_with_wide_json: 0,
   }
+  const auth = { bearer: [], unsigned: [] }
+  const writtenOut = { clients: [], json: [] }
   const perProtocol = new Map()
   const perRefusal = new Map()
   const perSkip = new Map()
@@ -385,6 +423,26 @@ function main() {
       totals.generated_operations += s.generated
       totals.skipped_operations += s.skipped.length
       if (s.skipped.length > 0) totals.services_with_skipped += 1
+      if (s.auth === 'bearer') {
+        totals.bearer_services += 1
+        auth.bearer.push({ model: s.model, title: s.title })
+      } else if (s.auth) {
+        fail(`${s.model}: the generated client says auth: "${s.auth}", which this script does not know`)
+      }
+      if (s.unsigned) {
+        totals.unsigned_operations += s.unsigned
+        totals.services_with_unsigned += 1
+        auth.unsigned.push({ model: s.model, title: s.title, operations: s.unsigned })
+      }
+      if (s.written_out) {
+        totals.written_out_clients += 1
+        writtenOut.clients.push({ model: s.model, title: s.title, operations: s.generated })
+      }
+      if (s.wide_json) {
+        totals.wide_json_structures += s.wide_json
+        totals.services_with_wide_json += 1
+        writtenOut.json.push({ model: s.model, title: s.title, structures: s.wide_json })
+      }
       totals.structures += s.structures
       totals.enums += s.enums
       totals.errors += s.errors
@@ -432,6 +490,8 @@ function main() {
     protocols,
     refusals,
     skips,
+    auth,
+    written_out: writtenOut,
     services,
   }
   writeFileSync(outPath, `${JSON.stringify(out, null, 2)}\n`)

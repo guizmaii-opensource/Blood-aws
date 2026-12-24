@@ -1,6 +1,6 @@
 ---
 title: The example programs
-description: Nine programs that run end to end against AWS Emulator in CI - what each one shows and what it creates.
+description: The programs that run end to end against AWS Emulator in CI - what each one shows and what it creates.
 ---
 
 # The example programs

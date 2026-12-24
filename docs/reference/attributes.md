@@ -106,7 +106,8 @@ types as [the form their name says](/guide/calling-services#timestamps).
 ## Why derivers, and where they stop
 
 A deriver is pure: it sees the declaration and nothing else. It cannot read a file, so it cannot read a
-Smithy model; that is the generator's job. And Blood bounds the work of one derive, which is why three
-services have their client written out, and why three others, with a JSON structure too wide for
-`std.Json`, are refused. [Research](/research#what-blood-made-easy-and-what-it-made-hard) has the
-longer account.
+Smithy model; that is the generator's job. And Blood bounds the work of one derive, which is why
+{{ $word($t.written_out_clients) }} services have their client written out, and why a structure too
+wide for `@derive(std.Json)` has its JSON written out as well: see
+[Generated packages](/reference/generated-packages#written-out).
+[Research](/research#what-blood-made-easy-and-what-it-made-hard) has the longer account.

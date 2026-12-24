@@ -18,6 +18,7 @@ description: Every environment variable the library, the AWS Common Runtime, the
 | `AWS_ACCESS_KEY_ID` | `aws.Credentials.from_env()` | The access key |
 | `AWS_SECRET_ACCESS_KEY` | `aws.Credentials.from_env()` | The secret key |
 | `AWS_SESSION_TOKEN` | `aws.Credentials.from_env()` | The session token of temporary credentials |
+| `AWS_BEARER_TOKEN_` and the name a service signs as, such as `AWS_BEARER_TOKEN_BEDROCK` | `aws.bearer_token_from_env(name)` | The [bearer token](/guide/credentials#bearer) of that service. The name is in capitals, with `_` for every `-` and space |
 
 Nothing is read behind your back: each variable is read by the function named next to it, and a
 program that builds its `aws.Config` and its `aws.crt.Options` itself reads none of them. In a test,

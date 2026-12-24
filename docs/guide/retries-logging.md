@@ -7,7 +7,8 @@ description: Layers that wrap every AWS call at once - aws.Call.Retry, aws.Call.
 
 Every client of every service sends its calls through one service, `aws.Call`. A layer that provides
 `aws.Call` and also needs it wraps whatever was provided before it, and so sees every call of every
-client. zio-aws calls this an aspect. Two come with the runtime, and writing one takes a dozen lines.
+client. zio-aws calls this an aspect. Retries and logging come with the runtime, and writing one of your own
+takes a dozen lines.
 
 <<< @/.vitepress/excerpts/call.blood
 

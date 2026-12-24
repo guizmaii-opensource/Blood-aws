@@ -203,8 +203,16 @@ function writtenOut(lines, from, service) {
       const m = /^fn ([\w#]+)\(/.exec(trimmed)
       current = m ? byFn.get(m[1]) || null : null
     } else if (inLayer && current && current.name === '') {
-      // `aws.internal.call_query<In, Out>(Ec2.api(), "AcceptAddressTransfer", ...)`
-      const m = /\.api\(\), "([^"]+)"/.exec(trimmed)
+      // `aws.internal.call_query<In, Out>(Ec2.api(), "AcceptAddressTransfer", ...)`, where an
+      // operation that authenticates its own way has
+      // `aws.internal.with_auth(Ec2.api(), "none")` for `Ec2.api()`.
+      let call = trimmed
+      const how = /aws\.internal\.with_auth\((\w+\.api\(\)), "([^"]+)"\)/.exec(call)
+      if (how) {
+        current.auth = how[2]
+        call = call.replace(how[0], how[1])
+      }
+      const m = /\.api\(\), "([^"]+)"/.exec(call)
       if (m) current.name = m[1]
       const rest = /method: "([^"]*)", uri: "([^"]*)"/.exec(trimmed)
       if (rest) {
@@ -280,6 +288,7 @@ export function parseService(text) {
         bucket: o.bucket || '',
         checksum: o.checksum === true,
         endpoint_params: o.endpoint_params || '',
+        auth: o.auth || '',
         token: o.token === true ? 'in the request' : o.token || '',
         input: m[2] || '',
         output: m[3] || '',
@@ -421,6 +430,20 @@ export function serviceExcerpt(text, fns) {
 }
 
 /**
+ * The lines of a comment as one text. An item of a list (`- ...`) starts on a line of its
+ * own, so that whoever renders the text can keep the list.
+ */
+function joinDoc(lines) {
+  let out = ''
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (line === '') continue
+    out += out === '' ? line : line.startsWith('- ') ? `\n${line}` : ` ${line}`
+  }
+  return out
+}
+
+/**
  * The fields of a structure's declaration: `{ name, type, default, doc, attrs }` each.
  */
 export function structFields(code) {
@@ -433,7 +456,7 @@ export function structFields(code) {
     else if (trimmed.startsWith('@')) attrs.push(trimmed)
     else {
       const m = /^(?:pub )?((?:r#)?\w+): (.+?)(?: = (.+))?$/.exec(trimmed)
-      if (m) fields.push({ name: m[1], type: m[2], default: m[3] === undefined ? '' : m[3], doc: doc.join(' '), attrs })
+      if (m) fields.push({ name: m[1], type: m[2], default: m[3] === undefined ? '' : m[3], doc: joinDoc(doc), attrs })
       doc = []
       attrs = []
     }

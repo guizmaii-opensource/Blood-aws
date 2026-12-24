@@ -21,6 +21,7 @@ Written innermost first. Each layer may use what the layers before it provide.
 | `aws.Call.Live(config)` | `aws.Call` | `aws.Signer`, `aws.Transport`, `std.sys.Random` | Sends one call: works out the URL, adds `host` and `user-agent`, signs, sends, and turns an error response into an `aws.Error` |
 | `aws.Call.Retry(policy)` | `aws.Call` | `aws.Call`, `std.sys.Clock` | Sends a failed call again when its error says a retry can succeed |
 | `aws.Call.Logged` | `aws.Call` | `aws.Call`, `std.Log`, `std.sys.Clock` | Logs every call: service, operation, status, duration |
+| `aws.Call.Bearer(signing_name, token)` | `aws.Call` | `aws.Call` | Gives the calls of one service their [bearer token](/guide/credentials#bearer) |
 | `aws.s3.S3.Live`, `aws.sqs.Sqs.Live`, ... | the client | `aws.Call` | Encodes each operation for the service's protocol and decodes the answer. Written by `@derive(aws.Client)` |
 
 `std.sys.Host`, which `main` needs, brings the clock, the random numbers, the environment and standard
@@ -124,7 +125,9 @@ run. [Testing your code](/guide/testing) shows the layers to swap.
 2. `aws.sqs.Sqs.Live` encodes the request for the service's protocol and hands an `aws.Request` to
    `aws.Call.send`.
 3. The wrapping layers see it, outermost first.
-4. `aws.Call.Live` works out the URL, adds `host` and `user-agent`, and asks `aws.Signer` to sign.
+4. `aws.Call.Live` works out the URL, adds `host` and `user-agent`, and asks `aws.Signer` to sign,
+   unless the service takes a [bearer token](/guide/credentials#bearer) or the model leaves the
+   operation [unsigned](/guide/credentials#unsigned).
 5. `aws.Transport` sends it. With `aws.crt.Live`, both are one blocking call each into the CRT.
 6. A 2xx answer goes back up and the client decodes it into the response structure. Anything else
    becomes an [`aws.Error`](/guide/errors).

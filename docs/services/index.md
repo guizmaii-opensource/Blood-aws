@@ -17,13 +17,13 @@ of them, and [every one of those clients type-checks](/project/testing).
 
 <ProtocolBars />
 
-Three things are worth knowing before reading the table:
+Worth knowing before reading the table:
 
 - **Generated** means the client is written by the generator and compiles together with the runtime.
   CI does that for all of them on every push. It does not mean each operation was called:
   {{ $facts.clients.length }} clients are exercised by tests and examples.
-- **Checked in** clients are in the repository, ready to depend on. Any other generated service is
-  [two commands away](/guide/generating).
+- **Checked in** clients are in the repository, ready to depend on. Any other generated service
+  [takes a moment to generate](/guide/generating).
 - The numbers are those of AWS's models of {{ $facts.measured.models.date }}, the snapshot
   `scripts/fetch-models.sh` pins.
 

@@ -50,7 +50,7 @@ The package's manifest says which symbols may be bound, which C file is compiled
 
 ## Errors
 
-The shim has six codes. The binding turns each failure into an [`aws.Error`](/guide/errors) with a
+The shim has {{ $word($facts.shim.error_codes) }} codes. The binding turns each failure into an [`aws.Error`](/guide/errors) with a
 kind, a code of its own and the CRT's message:
 
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
@@ -61,9 +61,9 @@ kind, a code of its own and the CRT's message:
 
 | Limit | Value |
 |---|---|
-| A response body | at most 1 GiB; a larger one is refused instead of buffered |
-| Any wait | at most one day, whatever timeout it is given |
-| Stopping a runtime | waits up to 10 seconds for the CRT's threads, then leaves them to finish alone |
+| A response body | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one is refused instead of buffered |
+| Any wait | at most {{ $n($facts.shim.max_wait_hours) }} hours, whatever timeout it is given |
+| Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's threads, then leaves them to finish alone |
 
 ## Starting and stopping
 

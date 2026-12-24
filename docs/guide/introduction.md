@@ -45,9 +45,9 @@ The full write-up is on the [Research](/research) page. In brief:
 - **C is the right target, but there is no AWS SDK for C.** The thing to bind is the AWS Common
   Runtime: the C libraries under most official AWS SDKs. It provides HTTP, TLS, SigV4 signing and the
   default credential chain.
-- **Not the Rust SDK, and not the C++ one.** Neither has a C ABI. Each of their roughly 21,000
-  operations would need a C wrapper and then a Blood binding, to reuse code that is itself generated
-  from models. Generating Blood from the models directly is less work.
+- **Not the Rust SDK, and not the C++ one.** Neither has a C ABI. Each of the
+  {{ $n($t.operations) }} operations in AWS's models would need a C wrapper and then a Blood binding,
+  to reuse code that is itself generated from those models. Generating Blood from the models directly is less work.
 - **Service clients come from AWS's Smithy models**, the way they do in the AWS SDKs for Swift and
   Kotlin. A generator written in Blood turns a model into a Blood package.
 - **Blood's derivers do the rest.** A generated package holds only declarations: types, and a

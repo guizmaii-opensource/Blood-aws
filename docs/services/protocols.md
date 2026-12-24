@@ -1,6 +1,6 @@
 ---
 title: Protocols
-description: The six AWS protocols the runtime speaks - what each puts on the wire, and what a generated declaration looks like.
+description: The AWS protocols the runtime speaks - what each puts on the wire, and what a generated declaration looks like.
 ---
 
 <script setup>
@@ -177,7 +177,9 @@ with the one above. See [Roadmap](/project/roadmap).
 
 ## What every protocol shares
 
-- **Signing.** Every request is signed with Signature Version 4, after the client has built it.
+- **Signing.** A request is signed with Signature Version 4 after the client has built it, unless
+  its service takes a [bearer token](/guide/credentials#bearer) or the model leaves the operation
+  [unsigned](/guide/credentials#unsigned).
 - **Errors.** A response that is not 2xx becomes an `aws.Error` with the service's code:
   [Errors](/guide/errors).
 - **Idempotency tokens.** The client fills in the token the caller left unset:

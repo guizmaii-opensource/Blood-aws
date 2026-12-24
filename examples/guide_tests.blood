@@ -655,18 +655,26 @@ test "two wrapping layers without arguments stack the same way whichever is writ
 
 // #region test-endpoints
 priv shareable service Route {
-    /// The requests that left, in order: `METHOD URL, signed for REGION/NAME`.
+    /// The requests that left, in order: `METHOD URL, signed for REGION/NAME`, or what else
+    /// they said of their sender.
     fn taken() -> Vec<str>
 }
 
 /// A signer that stamps what it is asked to sign for and a transport that notes where each
-/// request goes, under the real `aws.Call.Live`: the endpoint rules of the service decide
-/// both.
+/// request goes and how it says who sends it, under the real `aws.Call.Live`: the endpoint
+/// rules of the service decide the address and the scope of the signature.
 priv layer Signpost: aws.Transport, aws.Signer, Route {
     let seen: std.sync.Mutex<Vec<str>> = no_lines()
 
     fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
-        let line = "${req.method} ${req.url}, signed for ${req.header("x-signed-for") ?? "nobody"}"
+        let how = if req.header("x-signed-for") is .Some(scope) {
+            "signed for ${scope}"
+        } else if req.header("authorization") is .Some(token) {
+            "sent with ${token}"
+        } else {
+            "not signed"
+        }
+        let line = "${req.method} ${req.url}, ${how}"
         seen.with { mut all => all.push(line.clone()) }
         aws.HttpResponse { status: 200 }
     }
@@ -759,3 +767,75 @@ test "a call the rules have no endpoint for fails before anything is sent" {
     }
 }
 // #endregion test-no-endpoint
+
+// #region test-unsigned
+test "an operation the model leaves unsigned is sent as it is" {
+    let config = aws.Config { region_name: "eu-west-1" }
+    provide { std.sys.Random.Fixed, Signpost, aws.Call.Live(config), aws.sts.Sts.Live } {
+        // Asking who the caller is: signed, as nearly every call is.
+        let _me = try aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})
+
+        // Trading the token of an identity provider for credentials. The
+        // caller has nothing to sign with yet: the model says so, and the
+        // generated client passes it on.
+        let request = aws.sts.AssumeRoleWithWebIdentityRequest {
+            role_arn: "arn:aws:iam::123456789012:role/web",
+            role_session_name: .Some("guide"),
+            web_identity_token: "the-token-of-the-provider",
+        }
+        let _keys = try aws.sts.Sts.assume_role_with_web_identity(request)
+
+        let taken = Route.taken()
+        assert taken.len() == 2
+        assert taken[0] == "POST https://sts.eu-west-1.amazonaws.com/, signed for eu-west-1/sts"
+        assert taken[1] == "POST https://sts.eu-west-1.amazonaws.com/, not signed"
+    }
+}
+// #endregion test-unsigned
+
+// #region test-bearer
+/// A service that takes a token instead of a signature, declared by hand
+/// the way the generator declares Amazon CodeCatalyst: `auth: "bearer"`.
+@derive(aws.Client)
+@aws.api(sdk_id: "Ledger", endpoint_prefix: "ledger", signing_name: "ledger", protocol: "restJson1", version: "2024-01-01", auth: "bearer")
+priv shareable service Ledger {
+    @aws.op(name: "CloseBooks", method: "POST", uri: "/books/close")
+    fn close_books() fails { aws.Error }
+}
+
+test "a service that takes a bearer token gets it from Call.Bearer" {
+    let config = aws.Config { region_name: "eu-west-1" }
+    provide { std.sys.Random.Fixed, std.sys.Env.Test } {
+        // The token is the caller's to find. The AWS SDKs read it from a
+        // variable named after the service, and so does
+        // `aws.bearer_token_from_env`.
+        std.sys.Env.Test.set("AWS_BEARER_TOKEN_LEDGER", "secret-token")
+        let token = aws.bearer_token_from_env("ledger")?
+
+        // The layer names the service by the name it signs as, and gives
+        // its calls the token.
+        provide { Signpost, aws.Call.Live(config), aws.Call.Bearer("ledger", token), Ledger.Live } {
+            Ledger.close_books()?
+            let taken = Route.taken()
+            assert taken.len() == 1
+            assert taken[0] == "POST https://ledger.eu-west-1.amazonaws.com/books/close, sent with Bearer secret-token"
+        }
+
+        // A token for another service is not this one's: the call fails
+        // before anything is sent, as it does without the layer.
+        provide { Signpost, aws.Call.Live(config), aws.Call.Bearer("codecatalyst", "another-token"), Ledger.Live } {
+            let answer = try Ledger.close_books()
+            assert answer is .Err(e) && e.kind == .Credentials && e.code == "NoToken"
+            assert Route.taken().len() == 0
+        }
+
+        // A token never travels in the clear.
+        let plain = aws.Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566" }
+        provide { Signpost, aws.Call.Live(plain), aws.Call.Bearer("ledger", "secret-token"), Ledger.Live } {
+            let answer = try Ledger.close_books()
+            assert answer is .Err(e) && e.kind == .Config && e.code == "InvalidEndpoint"
+            assert Route.taken().len() == 0
+        }
+    }
+}
+// #endregion test-bearer

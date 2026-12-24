@@ -143,6 +143,24 @@ export function examples() {
 }
 
 /** The numbers and versions the site quotes that a checked-in file settles. */
+/** A constant of the shim: `#define NAME ((type)1 << 30)` or `#define NAME ((type)10 * 1000)`. */
+function shimConstant(text, name) {
+  const m = new RegExp(`^#define ${name} \\(\\(\\w+\\)([0-9 *<]+)\\)$`, 'm').exec(text)
+  if (!m) throw new Error(`aws/crt/shim.c: no "#define ${name} ((type)number ...)"`)
+  const shift = /^(\d+) << (\d+)$/.exec(m[1].trim())
+  if (shift) return Number(shift[1]) * 2 ** Number(shift[2])
+  const factors = m[1].split('*').map((f) => f.trim())
+  if (!factors.every((f) => /^\d+$/.test(f))) throw new Error(`aws/crt/shim.c: cannot read the value of ${name}`)
+  return factors.reduce((product, f) => product * Number(f), 1)
+}
+
+/** How many shards the workflow type-checks the generated clients in: `shard: [1, 2, 3, 4]`. */
+function ciShards() {
+  const m = /^\s*shard: \[([0-9, ]+)\]$/m.exec(read('.github/workflows/ci.yml'))
+  if (!m) throw new Error('.github/workflows/ci.yml: no "shard: [1, 2, ...]"')
+  return m[1].split(',').length
+}
+
 export function repoFacts() {
   const awsAll = files('aws', isBlood)
   const crtAll = files('aws/crt', isBlood)
@@ -191,6 +209,15 @@ export function repoFacts() {
       examples: linesOf(examples().map((e) => e.path)),
     },
     native_functions: native.length,
+    // The limits and the error codes the C shim is built with, from its `#define`s.
+    shim: {
+      max_body_bytes: shimConstant(shim, 'BA_MAX_BODY'),
+      stop_wait_seconds: shimConstant(shim, 'BA_STOP_WAIT_NS') / 1e9,
+      max_wait_hours: shimConstant(shim, 'BA_MAX_TIMEOUT_MS') / 3600000,
+      error_codes: (shim.match(/^#define BA_ERR_\w+ /gm) || []).length,
+    },
+    // The machines CI spreads the type-check of every generated client over.
+    ci: { shards: ciShards() },
     // The files of a generated package, as the smallest checked-in one has them.
     package_files: files('aws/sqs', isBlood).map((path) => path.slice('aws/sqs/'.length)),
     clients: generated.map((c) => ({

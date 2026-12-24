@@ -3,33 +3,39 @@
   "totals": {
     "services": 459,
     "operations": 20978,
-    "generated_services": 446,
-    "generated_operations": 20028,
+    "generated_services": 451,
+    "generated_operations": 20622,
     "skipped_operations": 36,
     "services_with_skipped": 20,
-    "refused_services": 13,
-    "refused_operations": 914,
-    "structures": 64973,
-    "enums": 10844,
-    "errors": 5915,
+    "refused_services": 8,
+    "refused_operations": 320,
+    "structures": 68289,
+    "enums": 11347,
+    "errors": 5972,
     "shapes": 154086,
     "paginated_operations": 4088,
     "waitable_operations": 262,
     "model_bytes": 186716630,
-    "generated_lines": 1433850,
-    "generated_bytes": 73951652,
+    "generated_lines": 1508015,
+    "generated_bytes": 77925531,
     "endpoint_rule_sets": 459,
     "endpoint_tests": 14917,
-    "generated_endpoint_tests": 14700,
-    "generated_endpoint_rules_bytes": 2046638
+    "generated_endpoint_tests": 14823,
+    "generated_endpoint_rules_bytes": 2061885,
+    "bearer_services": 2,
+    "unsigned_operations": 49,
+    "services_with_unsigned": 6,
+    "written_out_clients": 4,
+    "wide_json_structures": 5,
+    "services_with_wide_json": 3
   },
   "protocols": [
     {
       "name": "awsJson1_0",
       "services": 55,
       "operations": 1720,
-      "generated_services": 54,
-      "generated_operations": 1631,
+      "generated_services": 55,
+      "generated_operations": 1719,
       "skipped_operations": 1
     },
     {
@@ -44,8 +50,8 @@
       "name": "restJson1",
       "services": 274,
       "operations": 10755,
-      "generated_services": 270,
-      "generated_operations": 10219,
+      "generated_services": 274,
+      "generated_operations": 10725,
       "skipped_operations": 30
     },
     {
@@ -83,17 +89,6 @@
   ],
   "refusals": [
     {
-      "kind": "wide-structure",
-      "detail": "",
-      "services": 3,
-      "operations": 554,
-      "models": [
-        "odb",
-        "quicksight",
-        "securityhub"
-      ]
-    },
-    {
       "kind": "protocol",
       "detail": "rpcv2Cbor",
       "services": 8,
@@ -107,16 +102,6 @@
         "partnercentral-marketing",
         "partnercentral-revenue-measurement",
         "startups"
-      ]
-    },
-    {
-      "kind": "auth",
-      "detail": "",
-      "services": 2,
-      "operations": 40,
-      "models": [
-        "account-access-runtime",
-        "codecatalyst"
       ]
     }
   ],
@@ -146,6 +131,91 @@
       "services": 1
     }
   ],
+  "auth": {
+    "bearer": [
+      {
+        "model": "account-access-runtime",
+        "title": "Account Access Runtime"
+      },
+      {
+        "model": "codecatalyst",
+        "title": "Amazon CodeCatalyst"
+      }
+    ],
+    "unsigned": [
+      {
+        "model": "cognito-identity",
+        "title": "Amazon Cognito Identity",
+        "operations": 4
+      },
+      {
+        "model": "cognito-identity-provider",
+        "title": "Amazon Cognito Identity Provider",
+        "operations": 34
+      },
+      {
+        "model": "signin",
+        "title": "AWS Sign-In Service",
+        "operations": 2
+      },
+      {
+        "model": "sso",
+        "title": "AWS Single Sign-On",
+        "operations": 4
+      },
+      {
+        "model": "sso-oidc",
+        "title": "AWS SSO OIDC",
+        "operations": 3
+      },
+      {
+        "model": "sts",
+        "title": "AWS Security Token Service",
+        "operations": 2
+      }
+    ]
+  },
+  "written_out": {
+    "clients": [
+      {
+        "model": "connect",
+        "title": "Amazon Connect Service",
+        "operations": 419
+      },
+      {
+        "model": "ec2",
+        "title": "Amazon Elastic Compute Cloud",
+        "operations": 869
+      },
+      {
+        "model": "quicksight",
+        "title": "Amazon QuickSight",
+        "operations": 327
+      },
+      {
+        "model": "sagemaker",
+        "title": "Amazon SageMaker Service",
+        "operations": 454
+      }
+    ],
+    "json": [
+      {
+        "model": "odb",
+        "title": "odb",
+        "structures": 2
+      },
+      {
+        "model": "quicksight",
+        "title": "Amazon QuickSight",
+        "structures": 1
+      },
+      {
+        "model": "securityhub",
+        "title": "AWS SecurityHub",
+        "structures": 2
+      }
+    ]
+  },
   "services": [
     {
       "model": "abuse-signal",
@@ -233,11 +303,15 @@
         "restJson1"
       ],
       "operations": 2,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `AWSAccountAccessRuntime` has no `aws.auth#sigv4` name: it is not signed with SigV4",
-      "reason_kind": "auth",
-      "reason_detail": "not signed with SigV4"
+      "status": "generated",
+      "auth": "bearer",
+      "package": "aws.accountaccessruntime",
+      "service": "AccountAccessRuntime",
+      "generated": 2,
+      "structures": 7,
+      "enums": 1,
+      "errors": 5,
+      "skipped": []
     },
     {
       "model": "acm",
@@ -2042,11 +2116,15 @@
         "restJson1"
       ],
       "operations": 38,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `CodeCatalyst` has no `aws.auth#sigv4` name: it is not signed with SigV4",
-      "reason_kind": "auth",
-      "reason_detail": "not signed with SigV4"
+      "status": "generated",
+      "auth": "bearer",
+      "package": "aws.codecatalyst",
+      "service": "CodeCatalyst",
+      "generated": 38,
+      "structures": 105,
+      "enums": 0,
+      "errors": 6,
+      "skipped": []
     },
     {
       "model": "codecommit",
@@ -2233,6 +2311,7 @@
       ],
       "operations": 23,
       "status": "generated",
+      "unsigned": 4,
       "package": "aws.cognitoidentity",
       "service": "CognitoIdentity",
       "generated": 23,
@@ -2252,6 +2331,7 @@
       ],
       "operations": 153,
       "status": "generated",
+      "unsigned": 34,
       "package": "aws.cognitoidentityprovider",
       "service": "CognitoIdentityProvider",
       "generated": 153,
@@ -2389,6 +2469,7 @@
       ],
       "operations": 419,
       "status": "generated",
+      "written_out": true,
       "package": "aws.connect",
       "service": "Connect",
       "generated": 419,
@@ -3178,6 +3259,7 @@
       ],
       "operations": 869,
       "status": "generated",
+      "written_out": true,
       "package": "aws.ec2",
       "service": "Ec2",
       "generated": 869,
@@ -6075,11 +6157,15 @@
         "awsJson1_0"
       ],
       "operations": 88,
-      "status": "refused",
-      "generated": 0,
-      "reason": "structure `AutonomousDatabase` has 104 members: `@derive(std.Json)` runs out of steps on a structure wider than 90",
-      "reason_kind": "wide-structure",
-      "reason_detail": "AutonomousDatabase has 104 members"
+      "status": "generated",
+      "wide_json": 2,
+      "package": "aws.odb",
+      "service": "Odb",
+      "generated": 88,
+      "structures": 269,
+      "enums": 58,
+      "errors": 7,
+      "skipped": []
     },
     {
       "model": "omics",
@@ -6780,11 +6866,16 @@
         "restJson1"
       ],
       "operations": 327,
-      "status": "refused",
-      "generated": 0,
-      "reason": "structure `Capabilities` has 659 members: `@derive(std.Json)` runs out of steps on a structure wider than 90",
-      "reason_kind": "wide-structure",
-      "reason_detail": "Capabilities has 659 members"
+      "status": "generated",
+      "written_out": true,
+      "wide_json": 1,
+      "package": "aws.quicksight",
+      "service": "QuickSight",
+      "generated": 327,
+      "structures": 1845,
+      "enums": 332,
+      "errors": 24,
+      "skipped": []
     },
     {
       "model": "ram",
@@ -7397,6 +7488,7 @@
       ],
       "operations": 454,
       "status": "generated",
+      "written_out": true,
       "package": "aws.sagemaker",
       "service": "SageMaker",
       "generated": 454,
@@ -7753,11 +7845,15 @@
         "restJson1"
       ],
       "operations": 139,
-      "status": "refused",
-      "generated": 0,
-      "reason": "structure `AwsSecurityFindingFilters` has 107 members: `@derive(std.Json)` runs out of steps on a structure wider than 90",
-      "reason_kind": "wide-structure",
-      "reason_detail": "AwsSecurityFindingFilters has 107 members"
+      "status": "generated",
+      "wide_json": 2,
+      "package": "aws.securityhub",
+      "service": "SecurityHub",
+      "generated": 139,
+      "structures": 1090,
+      "enums": 112,
+      "errors": 15,
+      "skipped": []
     },
     {
       "model": "securitylake",
@@ -8001,6 +8097,7 @@
       ],
       "operations": 16,
       "status": "generated",
+      "unsigned": 2,
       "package": "aws.signin",
       "service": "Signin",
       "generated": 16,
@@ -8250,6 +8347,7 @@
       ],
       "operations": 4,
       "status": "generated",
+      "unsigned": 4,
       "package": "aws.sso",
       "service": "Sso",
       "generated": 4,
@@ -8288,6 +8386,7 @@
       ],
       "operations": 4,
       "status": "generated",
+      "unsigned": 3,
       "package": "aws.ssooidc",
       "service": "SsoOidc",
       "generated": 4,
@@ -8342,6 +8441,7 @@
       ],
       "operations": 15,
       "status": "generated",
+      "unsigned": 2,
       "package": "aws.sts",
       "service": "Sts",
       "generated": 15,

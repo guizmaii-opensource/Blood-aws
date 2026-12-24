@@ -41,7 +41,7 @@ The kind says which stage failed, and so who has to act:
 |---|---|
 | `Service` | AWS answered, with a status that is not 2xx. `code`, `message`, `status` and `request_id` are the service's |
 | `Transport` | No answer: the connection could not be opened, broke, or ran out of time |
-| `Credentials` | No credentials were found, or they could not be resolved in time |
+| `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
 | `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors) |

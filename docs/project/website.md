@@ -49,24 +49,40 @@ describe, the same way.
 
 ### Numbers are computed {#numbers}
 
-No count on this site was typed in either.
+A count that the sources, the models or a program settle is not typed into a page.
 
-- **Coverage.** `scripts/generate.sh --all` writes a report with one line for each model.
-  <SourceLink path="docs/scripts/coverage.mjs" /> joins it with the models themselves and writes
-  <SourceLink path="docs/data/coverage.json" />: every service, its protocol, its operations, and what
-  the generator made of it. That file is checked in, so the site builds without the models.
+- **Coverage.** `scripts/generate.sh --all` writes a package for each model it can serve, and a report
+  with one line for each model. <SourceLink path="docs/scripts/coverage.mjs" /> joins the report with
+  the models and with the packages next to it, and writes
+  <SourceLink path="docs/data/coverage.json" />: every service, its protocol, its operations, what the
+  generator made of it, and how much it wrote. That file is checked in, so the site builds without the
+  models.
 
   ```sh
   scripts/fetch-models.sh api-models-aws
   scripts/generate.sh --all --no-check api-models-aws/models /tmp/all-aws
-  cd docs && npm run coverage -- ../api-models-aws/models /tmp/all-aws/report.tsv
+  (cd docs && npm run coverage -- ../api-models-aws/models /tmp/all-aws/report.tsv)
   ```
 
-- **The repository.** The number of tests, of lines, of clients and of operations, the pinned versions
-  and the commit of the models are read from the sources each time the site is built
-  (<SourceLink path="docs/scripts/lib/repo.mjs" />).
+- **Endpoint tests.** <SourceLink path="docs/scripts/conformance.mjs" /> reads what
+  [`aws.conformance.main`](/project/testing#endpoints) prints about the same models and packages, and
+  writes <SourceLink path="docs/data/conformance.json" />, checked in as well:
+
+  ```sh
+  blood build aws.conformance.main --release -o /tmp/conformance
+  /tmp/conformance api-models-aws/models /tmp/all-aws > /tmp/conformance.txt
+  (cd docs && npm run conformance -- /tmp/conformance.txt)
+  ```
+
+- **The repository.** The number of tests, of lines, of clients and of operations, the pinned versions,
+  the commit of the models, the limits the C shim is built with and the shards of CI are read from the
+  sources each time the site is built (<SourceLink path="docs/scripts/lib/repo.mjs" />).
 - **What no file settles**, such as how long a build takes, is in
   <SourceLink path="docs/data/facts.json" />, each with where it was measured.
+
+Two texts are shown as the repository has them, numbers included: the
+[research write-up](/research), and the table of the README's section "Where a call goes", which
+[the page of that name](/guide/endpoints) quotes.
 
 A page quotes them as expressions: this sentence's source says <code v-pre>{{ $n($t.generated_services) }}</code> where
 you read {{ $n($t.generated_services) }}. The names a page may use are in
@@ -95,8 +111,8 @@ Those pages are not checked in.
 | `docs/index.md` | The landing page |
 | `docs/guide/`, `docs/services/`, `docs/reference/`, `docs/project/` | The hand-written pages |
 | `docs/research.md` | The research write-up, as it is in the repository |
-| `docs/data/` | `coverage.json` and `facts.json` |
-| `docs/scripts/` | `pages.mjs`, `excerpts.mjs`, `coverage.mjs`, and what they share |
+| `docs/data/` | `coverage.json`, `conformance.json` and `facts.json` |
+| `docs/scripts/` | `pages.mjs`, `excerpts.mjs`, `coverage.mjs`, `conformance.mjs`, and what they share |
 | `docs/.vitepress/config.mts` | Navigation, search, highlighting, and the imports every page gets |
 | `docs/.vitepress/theme/` | The theme: colours, the landing page, the components the pages use |
 | `docs/.vitepress/languages/` | Blood's grammar for the highlighter |

@@ -176,6 +176,9 @@ export const SOURCES = {
     decl('aws/dynamodb/endpoint_rules.blood', 'fn', 'create_table'),
   ],
   'config-target.blood': [decl('aws/call.blood', 'struct', 'Target')],
+
+  // Authentication other than a signature.
+  'unsigned-operation.blood': [comment('aws/sts/service.blood'), service('aws/sts/service.blood', ['assume_role_with_web_identity'])],
 }
 
 /**
@@ -271,6 +274,7 @@ export const TABLES = {
     notes: { method: 'The HTTP method of a REST operation: `GET`, `PUT`.' },
     more: [
       ['token', 'text', 'In an awsJson, awsQuery or ec2Query service: the key of the input member that is the idempotency token. A REST input marks the member itself, with `@aws.Http(token: true)`.'],
+      ['auth', 'text', 'How the operation is authenticated when that is not the service\'s way: `auth: "none"` for one sent without a signature. See `auth` of `@aws.api`.'],
       [
         'endpoint_params',
         'the path of a function',
@@ -284,6 +288,9 @@ export const TABLES = {
 }
 
 const cell = (text) => text.replace(/\|/g, '\\|')
+
+/** A comment in a table cell: the items of a list in it each start a line. */
+const cellText = (text) => cell(prose(text)).replace(/\n- /g, '<br>– ').replace(/\n/g, ' ')
 
 /** The prose of a `///` comment, safe in a table cell: nothing in it is read as HTML or as a template. */
 function prose(text) {
@@ -326,13 +333,13 @@ function fieldsTable({ file, struct, as, notes = {}, more = [], omit = [], kinds
     out.push('| Key | Value | Meaning |', '|---|---|---|')
     fields.forEach((f, at) => {
       const value = kinds[f.name] !== undefined ? kinds[f.name] : f.type === 'bool' ? '`true`' : f.type === 'str' ? 'text' : `\`${f.type}\``
-      out.push(`| \`${f.name}\` | ${value} | ${cell(prose(meaning(fields, at, notes)))} |`)
+      out.push(`| \`${f.name}\` | ${value} | ${cellText(meaning(fields, at, notes))} |`)
     })
-    for (const [key, value, text] of more) out.push(`| \`${key}\` | ${value} | ${cell(prose(text))} |`)
+    for (const [key, value, text] of more) out.push(`| \`${key}\` | ${value} | ${cellText(text)} |`)
   } else {
     out.push('| Field | Type | Default | Meaning |', '|---|---|---|---|')
     fields.forEach((f, at) => {
-      out.push(`| \`${f.name}\` | \`${cell(f.type)}\` | ${f.default === '' ? 'required' : `\`${cell(f.default)}\``} | ${cell(prose(meaning(fields, at, notes)))} |`)
+      out.push(`| \`${f.name}\` | \`${cell(f.type)}\` | ${f.default === '' ? 'required' : `\`${cell(f.default)}\``} | ${cellText(meaning(fields, at, notes))} |`)
     })
   }
   return out.join('\n') + '\n'

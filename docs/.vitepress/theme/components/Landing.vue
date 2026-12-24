@@ -14,6 +14,8 @@ const spoken = computed(() => facts.coverage.protocols.filter((p: any) => p.gene
 const missing = computed(() => facts.coverage.protocols.filter((p: any) => p.generated_services === 0))
 // The services whose model names a protocol the runtime implements.
 const speaking = computed(() => spoken.value.reduce((sum: number, p: any) => sum + p.services, 0))
+// Whether the services without a client are exactly those of the protocols not spoken.
+const onlyMissing = computed(() => missing.value.reduce((sum: number, p: any) => sum + p.services, 0) === totals.refused_services)
 const share = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`
 // The operations left out for want of streaming: the ones with an event stream.
 const streams = facts.coverage.skips.filter((s: any) => s.kind.startsWith('event-stream')).reduce((sum: number, s: any) => sum + s.operations, 0)
@@ -284,8 +286,8 @@ const mapping = [
         <h2>{{ n(totals.generated_services) }} of {{ n(totals.services) }} services, checked by the compiler.</h2>
         <p class="lead">
           {{ n(speaking) }} services speak {{ spoken.map((p: any) => p.name).join(', ') }}. The generator writes a client for
-          {{ n(totals.generated_services) }} of them and says why it refuses the others. Every client it writes type-checks,
-          together with the runtime, in CI.
+          {{ speaking === totals.generated_services ? 'every one of them' : `${n(totals.generated_services)} of them and says why it refuses the others` }}.
+          Every client it writes type-checks, together with the runtime, in CI.
           <template v-if="missing.length > 0">
             {{ missing.map((p: any) => p.name).join(', ') }}
             {{ missing.length === 1 ? 'is' : 'are' }} not implemented yet.
@@ -339,7 +341,7 @@ const mapping = [
               {{ n(streams) }} operations with an event stream are not generated.
             </li>
             <li v-if="missing.length > 0">
-              <b>{{ n(totals.refused_services) }} services have no client yet</b>, among them the ones that speak
+              <b>{{ n(totals.refused_services) }} services have no client yet</b>{{ onlyMissing ? ': the ones that speak' : ', among them the ones that speak' }}
               {{ missing.map((p: any) => p.name).join(', ') }}.
             </li>
             <li>

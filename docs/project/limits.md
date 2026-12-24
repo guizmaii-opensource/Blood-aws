@@ -28,28 +28,26 @@ Blood itself is early pre-alpha and makes no compatibility promise. This was wri
 
 <CoverageNumbers show="refusals" />
 
-The same table shows the other two reasons a service is refused: it is not signed with SigV4, or it has
-a JSON structure wider than Blood's JSON deriver expands within its step budget.
+The table has every service the generator refuses, with the reason.
 
-## Every request is signed {#signing}
+## Only SigV4, and tokens you bring {#sigv4}
 
-The few operations a caller makes without credentials, such as STS `AssumeRoleWithWebIdentity`, need
-credentials here all the same.
+A request is signed with Signature Version 4, carries a bearer token, or is sent as it is: the model of
+its service says which, and [Credentials](/guide/credentials#unsigned) shows each. What is missing:
 
-## Only SigV4 {#sigv4}
-
-Every request is signed with Signature Version 4. An endpoint that can be signed with nothing else is
-refused before anything is sent, with a `Config` error whose code is `UnsupportedAuth`:
-
-- every operation of CloudFront KeyValueStore, the global endpoints of EventBridge (`PutEvents` with
-  an `EndpointId`), the multi-region endpoints of SES and the Multi-Region Access Points of S3, which
-  all want SigV4A, the signature for more than one region;
-- the directory buckets of S3 Express, which sign with a session.
+- **Other signatures.** An endpoint that can be signed with nothing but SigV4A or a session is refused
+  before anything is sent, with a `Config` error whose code is `UnsupportedAuth`:
+  - every operation of CloudFront KeyValueStore, the global endpoints of EventBridge (`PutEvents`
+    with an `EndpointId`), the multi-region endpoints of SES and the Multi-Region Access Points of
+    S3, which all want SigV4A, the signature for more than one region;
+  - the directory buckets of S3 Express, which sign with a session.
+- **Finding a bearer token.** `aws.Call.Bearer` sends the token the program gives it and never
+  refreshes it. Nothing reads one from an IAM Identity Center session.
 
 ## Nothing streams {#streaming}
 
 A request or response body is whole in memory, an S3 object included (`aws.Blob`). An answer larger
-than 1 GiB is refused.
+than {{ $size($facts.shim.max_body_bytes) }} is refused.
 
 The generator skips the operations it cannot get right, {{ $n($t.skipped_operations) }} in
 {{ $t.services_with_skipped }} services:

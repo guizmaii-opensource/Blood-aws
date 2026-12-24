@@ -121,7 +121,8 @@ at its operation:
 A client is normally a `service` that `@derive(aws.Client)` implements. Blood bounds the work of one
 derive, and that deriver looks at every type its operations reach. Past a size, the generator writes
 the implementation out instead: the function that describes the service, and the layer with one line
-for each operation. Today that is the case for EC2, SageMaker and Connect.
+for each operation. Today that is the case for
+{{ $list($facts.coverage.written_out.clients.map((c) => c.title)) }}.
 
 The two forms are the same code: what is written out is what the deriver would have written. For the
 caller nothing changes. `aws.ec2.Ec2.Live` is provided like any other client, and the page of the
@@ -137,6 +138,15 @@ Each operation is one call into the runtime: the description of the service, the
 the model, and the types of its input and output. That is all a client layer ever is, derived or
 written out.
 
+### Structures too wide to derive {#wide-json}
+
+The same bound stops `@derive(std.Json)` on a structure of about a hundred members. For such a
+structure the generator writes `impl std.Json` out, one line for a member each way, with the functions
+of <SourceLink path="aws/json_object.blood" />. It reads and writes the JSON the deriver's code would.
+Today that is {{ $word($t.wide_json_structures) }} structures in
+{{ $word($t.services_with_wide_json) }} services:
+{{ $list($facts.coverage.written_out.json.map((s) => s.title)) }}.
+
 ## Determinism
 
 The same model always gives the same bytes. After a model update, `git diff` shows what changed in
@@ -145,8 +155,8 @@ the API.
 ## What the generator checks
 
 Before it writes anything, the generator refuses a model it cannot serve whole and says why: a protocol
-the runtime does not speak, a service that is not signed with SigV4, a JSON structure too wide for
-Blood's JSON deriver. [Coverage](/services/#services-that-are-refused) lists them.
+the runtime does not speak, or a service that takes neither a SigV4 signature nor a bearer token.
+[Coverage](/services/#services-that-are-refused) lists them.
 
 CI regenerates the checked-in packages from the pinned models on every push and fails when the result
 differs from what is checked in: see [Contributing and CI](/project/contributing#ci).

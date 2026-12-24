@@ -1,13 +1,14 @@
 ---
 title: Credentials
-description: The default credential chain, static keys, a provider of your own, and the workaround for SSO profiles.
+description: The default credential chain, static keys, a provider of your own, the workaround for SSO profiles, operations sent without a signature and services that take a bearer token.
 ---
 
 # Credentials
 
-Every request is signed with Signature Version 4, so every stack needs something that provides
+Almost every request is signed with Signature Version 4, so a stack needs something that provides
 `aws.CredentialsProvider`. There are two ready-made answers, and the service is small enough to write
-a third.
+a third. The exceptions come last: the operations [sent without a signature](#unsigned), and the
+services that take [a bearer token](#bearer).
 
 <<< @/.vitepress/excerpts/credentials.blood
 
@@ -26,8 +27,8 @@ Nothing in the program names a source. The same binary runs on a laptop with a p
 container with a role.
 
 Resolution is bounded by `credentials_timeout_ms` of [`aws.crt.Options`](/guide/configuration#aws-crt-options),
-30 seconds by default, because it may have to ask a metadata service or STS. When the chain finds
-nothing, a call fails with a `Credentials` error, code `NoCredentials`.
+because it may have to ask a metadata service or STS. When the chain finds nothing, a call fails with
+a `Credentials` error, code `NoCredentials`.
 
 ### IAM Identity Center (SSO) profiles {#sso}
 
@@ -82,6 +83,53 @@ Whatever provides the service can be asked for the credentials it resolves:
 To ask AWS who the credentials belong to, call STS `GetCallerIdentity`, as
 <SourceLink path="examples/iam.blood" /> does.
 
+## Operations without a signature {#unsigned}
+
+Some operations are called before there is anything to sign with: trading the token of an identity
+provider for credentials, signing a user in. The models say which. The generator passes it on, as
+`auth: "none"` on the operation:
+
+<<< @/.vitepress/excerpts/unsigned-operation.blood
+
+`aws.Call.Live` sends such a request as it is, and does not ask the signer. Nothing changes in the
+code that calls it:
+
+<<< @/../examples/guide_tests.blood#test-unsigned{blood}
+
+`Signpost` is the recording signer and transport of [Where a call goes](/guide/endpoints#tested).
+In the generated clients, {{ $n($t.unsigned_operations) }} operations of
+{{ $word($t.services_with_unsigned) }} services are sent this way:
+
+<ul>
+  <li v-for="s in $facts.coverage.auth.unsigned" :key="s.model">{{ s.title }}: {{ $n(s.operations) }} {{ s.operations === 1 ? 'operation' : 'operations' }}</li>
+</ul>
+
+## A bearer token {#bearer}
+
+A service can take a token in the `Authorization` header instead of a signature. The generator
+declares such a service with `auth: "bearer"`, and today writes that for:
+
+<ul>
+  <li v-for="s in $facts.coverage.auth.bearer" :key="s.model">{{ s.title }}</li>
+</ul>
+
+The layer `aws.Call.Bearer(signing_name, token)` gives the calls of one service their token. Provide it
+after `aws.Call.Live`. The test below declares a service by hand the way the generator declares those:
+
+<<< @/../examples/guide_tests.blood#test-bearer{blood}
+
+- **One layer for each service.** The layer names a service by the name it signs as,
+  `{Service}.api().signing_name`. Every other request passes untouched, so one scope can hold clients
+  that sign and clients that take a token, and no token goes to a service it is not for.
+- **Services that take either.** A service that takes a signature or a token, as Amazon Bedrock does
+  with its API keys, is signed unless an `aws.Call.Bearer` names it.
+- **Where the token comes from** is the program's business. `aws.bearer_token_from_env("bedrock")`
+  reads `AWS_BEARER_TOKEN_BEDROCK`, the variable the AWS SDKs read: the name the service signs as, in
+  capitals, with `_` for every `-` and space.
+- **What is refused.** A call to such a service without a token fails with a `Credentials` error, code
+  `NoToken`. A token is only sent over HTTPS: to any other address the call fails with a `Config`
+  error, code `InvalidEndpoint`. Nothing is sent in either case.
+
 ## Against an emulator
 
 AWS Emulator makes an access key for each run and writes it to a shared credentials file. The examples
@@ -90,9 +138,9 @@ the emulator's files: see <SourceLink path="scripts/integration.sh" />.
 
 ## What is not there
 
-- **Unsigned operations.** A few operations are meant to be called without credentials, such as STS
-  `AssumeRoleWithWebIdentity`. Every request is signed here, so they need credentials all the same.
 - **SSO and login profiles** in the default chain: see the workaround above.
+- **Finding and refreshing a bearer token.** `aws.Call.Bearer` sends the token it is given, as it is,
+  for as long as it is provided. Nothing reads one from an IAM Identity Center session.
 - **SigV4A**, the signature for more than one region. An endpoint that accepts nothing else is
   refused before anything is sent: see [Limits: only SigV4](/project/limits#sigv4).
 
