@@ -1,0 +1,80 @@
+/// The deriver behind `aws.Query`.
+namespace aws.internal
+
+/// The call that writes the member `value`, laid out as `m` says, under the key `key`.
+priv fn query_put(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, w: std.meta.Expr, key: std.meta.Expr, value: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let optional = m.kind.starts_with("opt")
+    let over = m.over
+    let name = std.meta.str_lit(mut b, m.name)
+    if m.kind == "plain" || m.kind == "opt" {
+        let f = std.meta.declared_use(s, if optional { "aws.internal.put_form_opt" } else { "aws.internal.put_form" })?
+        return quote { $f::<$(over)>(mut $w, $key, $name, $value) }
+    }
+    let flattened = std.meta.bool_lit(mut b, m.flattened)
+    if m.kind == "map" || m.kind == "opt_map" {
+        let f = std.meta.declared_use(s, if optional { "aws.internal.put_form_opt_map" } else { "aws.internal.put_form_map" })?
+        let key_name = std.meta.str_lit(mut b, m.key)
+        let value_name = std.meta.str_lit(mut b, m.value)
+        return quote { $f::<$(over)>(mut $w, $key, $name, $flattened, $key_name, $value_name, $value) }
+    }
+    let f = std.meta.declared_use(s, if optional { "aws.internal.put_form_opt_list" } else { "aws.internal.put_form_list" })?
+    let item = std.meta.str_lit(mut b, m.item)
+    quote { $f::<$(over)>(mut $w, $key, $name, $item, $flattened, $value) }
+}
+
+/// What `@aws.Query(...)` on a field makes of it.
+priv fn query_field(s: std.meta.Schema, f: std.meta.Field) -> XmlMember fails { std.meta.Refused } {
+    let given = std.meta.attr_str(f.attrs, "name", "")?
+    let name = if given.is_empty() { f.name.clone() } else { given }
+    let list = std.meta.attr_str(f.attrs, "list", "")?
+    let flattened = std.meta.attr_bool(f.attrs, "flattened")?
+    let key = std.meta.attr_str(f.attrs, "key", "key")?
+    let value = std.meta.attr_str(f.attrs, "value", "value")?
+    if std.meta.attr_bool(f.attrs, "text")? {
+        fail refused(f.name, "`text` goes on the structure: `@aws.Query(text: true)` above a structure with one field")
+    }
+    let m = xml_member(s, f.ty, name, list, flattened)
+    let is_list = m.kind == "list" || m.kind == "opt_list" || m.kind == "flat" || m.kind == "opt_flat"
+    let is_map = m.kind == "map" || m.kind == "opt_map"
+    if !list.is_empty() && !is_list { fail refused(f.name, "`list` names the part of the key before the number of an item of a `Vec`, and `${f.name}` is not one") }
+    if flattened && !is_list && !is_map { fail refused(f.name, "only a `Vec` or a `Map<str, V>` can be flattened") }
+    if flattened && !list.is_empty() { fail refused(f.name, "a flattened list has nothing before the number of an item: give `flattened` or `list`, not both") }
+    XmlMember { kind: m.kind, over: m.over, name: m.name, item: m.item, flattened, key, value }
+}
+
+priv fn build_query(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let fields = s.fields()
+    let header = std.meta.def_attrs(s, s.target)
+    let b = std.meta.builder(s)
+    let x = std.meta.param(mut b, 0)
+    let key = std.meta.param(mut b, 1)
+    let w = std.meta.param(mut b, 2)
+
+    // A structure with one field that travels as that field does.
+    if std.meta.attr_bool(header, "text")? {
+        if fields.len() != 1 {
+            fail refused("", "`@aws.Query(text: true)` is for a structure with one field, which it travels as")
+        }
+        let put_inner = std.meta.declared_use(s, "aws.internal.put_form_inner")?
+        let ty = fields[0].ty
+        let inner = std.meta.field_expr(mut b, x, fields[0].name)
+        let body: std.meta.Expr = quote { $put_inner::<$(ty)>($inner, $key, mut $w) }
+        return std.meta.emit(b, [std.meta.ImplFn { name: "to_query", overflow: .Default, body }])
+    }
+
+    let stmts: Vec<std.meta.Expr> = []
+    for f in fields {
+        let m = query_field(s, f)?
+        let value = std.meta.field_expr(mut b, x, f.name)
+        stmts.push(query_put(s, mut b, m, w, key, value)?)
+    }
+    let body = std.meta.block_stmts(mut b, stmts)
+    std.meta.emit(b, [std.meta.ImplFn { name: "to_query", overflow: .Default, body }])
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_query(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_query(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}
