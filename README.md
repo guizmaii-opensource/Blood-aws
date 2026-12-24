@@ -35,7 +35,8 @@
 > **Early days, on a pre-alpha language.** Blood makes no compatibility promise, and this is
 > written against 0.0.22. No request has been accepted by AWS itself yet: the project has no
 > AWS credentials, so the signatures rest on AWS's published test vectors and on AWS Emulator
-> checking every request. Linux and macOS only. [Limits](#limits) has the rest.
+> checking every request. Linux and macOS, and Windows inside a clone only. [Limits](#limits)
+> has the rest.
 
 ## What it looks like
 
@@ -332,7 +333,8 @@ the region and `AWS_ENDPOINT_URL`.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, on Linux
 x86-64, in about five minutes once its caches are warm. The type check, the tests, the build of
 the examples, the request to AWS itself and the program outside the workspace run again on
-Linux arm64 and on macOS arm64. [What is tested][site-testing] and
+Linux arm64 and on macOS arm64, and all of those but the last on Windows x86-64.
+[What is tested][site-testing] and
 [Contributing and CI][site-contributing] have the details.
 
 One thing is **not** verified: a signed request accepted by AWS itself. The project has no AWS
@@ -357,7 +359,9 @@ only reads, with real credentials would close that gap.
 - **No futures.** A call returns when AWS has answered. The wait keeps no worker of Blood's
   pool, but signing and resolving credentials do.
 - **rpcv2Cbor has met no service**: neither AWS nor AWS Emulator has answered a request of it.
-- **No Windows**: it runs on Linux and macOS, and the CRT is built from source by a script.
+- **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
+  of your own cannot depend on the packages yet. Everywhere, the CRT is built from source by a
+  script.
 
 [Limits][site-limits] has every one of them in detail, and the [roadmap][site-roadmap] says
 what comes next.

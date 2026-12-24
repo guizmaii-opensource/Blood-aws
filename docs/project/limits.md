@@ -241,9 +241,23 @@ adaptive retry strategies of the official SDKs, with their retry quotas, are not
 Linux on x86-64 and arm64, and macOS on arm64. CI runs the tests on each of them. macOS came after
 `v{{ $facts.library_version }}`, which links on Linux only.
 
-There is no Windows. Blood has published a toolchain for it since 0.0.21 and calls it experimental.
-There the CRT rests on Windows's own TLS and cryptography, Schannel and BCrypt, which `aws.crt` has no
-link settings for, and the script that builds the CRT has never run there.
+Windows on x86-64, inside a clone of this repository only. Blood has published a toolchain for it
+since 0.0.21 and calls it experimental. CI builds the CRT there in Git Bash, type-checks the
+workspace, runs the tests, builds the examples and sends [one request to the real Amazon
+SQS](/project/testing#not-verified). Three things are different there:
+
+- **A program of your own does not link.** A package that is fetched from Git holds no CRT, and finds
+  one under `/usr/local` on Linux and macOS. The directories outside itself that Blood lets a package
+  name are six trees of those two systems, and Windows has none of them. A package inside a clone of
+  this repository links: the clone has `aws/crt/vendor`.
+- **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
+  and AWS-LC. What this site says about s2n, such as [a failed handshake that is reported
+  late](/reference/shim#tls-failure), was not looked at there.
+- **A request waits for its response inside a C call**, because Blood's poller takes sockets only on
+  Windows: see [what blocks](/guide/pagination-concurrency#what-blocks-and-for-how-long).
+
+Three checks do not run on Windows: the shim's own, under sanitizers, the examples against AWS
+Emulator, and the program outside the workspace.
 
 The CRT is built from source by a script, into the repository's own directory.
 

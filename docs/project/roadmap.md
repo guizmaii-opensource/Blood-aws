@@ -83,10 +83,12 @@ real credentials would say whether the two agree. See [Limits](/project/limits#p
 
 ### Windows
 
-Linux and macOS are covered: see [Limits](/project/limits#platform). Blood has published a Windows
-toolchain since 0.0.21, an experimental one. The CRT supports Windows, with Schannel and BCrypt in
-place of s2n-tls and AWS-LC. What it takes is a build of the CRT there, link settings for `aws.crt`,
-and a job in CI.
+Linux and macOS are covered, and on Windows the workspace builds and its tests pass in CI: see
+[Limits](/project/limits#platform). Two things are missing there. A program that depends on `aws.crt`
+from Git has no place to find the CRT, because Blood lets a package name directories outside itself
+only under trees that Windows has not. And a request waits for its response inside a C call, because
+Blood's poller takes sockets only on Windows. Both are Blood's to change: the first with a tree of
+Windows among those a package may name, or a way for a package to build what it links.
 
 ### Distribution
 

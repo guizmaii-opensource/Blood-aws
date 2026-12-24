@@ -665,7 +665,10 @@ number of the generator.
   made at once on four CPUs, four come back after one second on either version, and the
   last after two. On 0.0.22 the pool starts a thread for a task that waits behind them, the
   first after 0.2 seconds, so the fifth call is back after 1.2 seconds.
-- **Blood publishes a Windows toolchain**, since 0.0.21. This project does not build there.
+- **Blood publishes a Windows toolchain**, since 0.0.21, and calls it experimental. The
+  workspace builds there and its tests pass, with the CRT on Schannel and BCrypt. A program
+  that depends on `aws.crt` from Git does not link there: the directories outside itself
+  that a package may name are trees of Linux and macOS.
 
 Three things were looked at again and are as they were: the fetcher reads no SHA-256
 repository, the compiler's bound on the work of one derive is the same number, so the four
@@ -705,8 +708,9 @@ documentation website. What remains, in rough order of value:
    aws-c-auth 1.2.1 marks SSO and login profiles "not yet supported".
 8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Reading
    one from an IAM Identity Center session, and refreshing it, is not there.
-9. **Windows.** `aws.crt` has link settings for Linux and macOS. The CRT supports Windows
-   too, with Schannel and BCrypt, and Blood publishes a toolchain for it from 0.0.21 on.
+9. **Windows for a program of your own.** The workspace builds there. A package fetched
+   from Git has no place to find the CRT, and a request waits inside a C call: Blood's
+   poller takes sockets only on Windows.
 10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` is
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
     rest of the clients. Only ten of the 459 are checked in: a repository or a branch

@@ -79,6 +79,10 @@ jobs:
             runner: macos-15
           - name: Linux (arm64)
             runner: ubuntu-24.04-arm
+          # Blood calls its toolchain for Windows experimental. The steps run in Git Bash.
+          - name: Windows (x86-64)
+            runner: windows-2025
+            exe: .exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -91,92 +95,26 @@ jobs:
       - name: Build the examples
         run: |
           for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2; do
-            blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
+            blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example${{ matrix.exe }}"
           done
       # The examples meet AWS Emulator in a job of their own, on Linux x86-64. Here this is the
       # one exchange over TLS: with AWS itself, verified against this system's trust store.
       - name: One request to the real Amazon SQS, without an account
-        run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list"
+        run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list${{ matrix.exe }}"
+      # A package fetched from Git holds no CRT, and finds one under /usr/local. Windows has no
+      # such place that Blood lets a package name, so the steps below are not for it.
       - name: Install the CRT where a fetched package finds it
+        if: runner.os != 'Windows'
         run: sudo scripts/install-crt.sh
       - name: A program outside the workspace depends on the packages from Git
+        if: runner.os != 'Windows'
         run: scripts/check-consumer.sh
       - name: The same program depends on this commit as GitHub serves it
-        if: github.event_name == 'push'
+        if: runner.os != 'Windows' && github.event_name == 'push'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
       - name: The same program depends on this release by its tag
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+        if: runner.os != 'Windows' && github.event_name == 'push' && github.ref_type == 'tag'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
-
-  # A trial: Blood calls its Windows toolchain experimental. Every step goes on after a
-  # failure, so that one run shows all of them, and the gate at the end does not wait for it.
-  windows:
-    name: Windows (x86-64), a trial
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
-    runs-on: windows-2025
-    timeout-minutes: 90
-    steps:
-      - name: Keep the line endings of the repository
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read the Blood version from workspace.blood
-        id: blood
-        run: |
-          version=$(sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' workspace.blood)
-          test -n "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Install Blood ${{ steps.blood.outputs.version }}
-        shell: pwsh
-        env:
-          BLOOD_VERSION: ${{ steps.blood.outputs.version }}
-        run: |
-          # The installer of the same release; it verifies the archive against SHA256SUMS.txt.
-          $installer = Join-Path $env:RUNNER_TEMP 'blood-install.ps1'
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $installer
-          $root = Join-Path $env:RUNNER_TEMP 'blood'
-          & pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot $root -NoPathUpdate
-          if ($LASTEXITCODE -ne 0) { throw "the installer failed ($LASTEXITCODE)" }
-          Get-ChildItem $root | Select-Object -ExpandProperty Name
-          Join-Path $root 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: What the machine has
-        continue-on-error: true
-        run: |
-          blood --version
-          clang --version | head -2
-          command -v lld-link && lld-link --version
-          cmake --version | head -1
-          uname -s
-      - name: Type-check the runtime
-        continue-on-error: true
-        run: blood check aws
-      - name: Test the runtime
-        continue-on-error: true
-        run: blood test aws
-      - name: Test the generator
-        continue-on-error: true
-        run: blood test codegen
-      - name: Build the CRT
-        continue-on-error: true
-        run: |
-          scripts/build-crt.sh || { for log in "$HOME"/.cache/blood-aws/crt/build/*/*.log; do echo "== $log"; tail -30 "$log"; done; exit 1; }
-          ls aws/crt/vendor/lib aws/crt/vendor/include
-      - name: Type-check the workspace
-        continue-on-error: true
-        run: blood check
-      - name: Test the binding to the CRT
-        continue-on-error: true
-        run: blood test aws/crt
-      - name: Run the unit tests
-        continue-on-error: true
-        run: blood test
-      - name: Build one example
-        continue-on-error: true
-        run: blood build examples.list.main --release -o "$RUNNER_TEMP/example-list.exe"
-      - name: One request to the real Amazon SQS, without an account
-        continue-on-error: true
-        run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list.exe"
 
   shim:
     name: C shim under sanitizers

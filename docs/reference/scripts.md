@@ -36,6 +36,10 @@ under a few system trees, and nothing else: this is the one inside. The director
 It needs `git`, `cmake` 3.15 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
 Perl. It takes {{ $facts.measured.timings.build_crt }}, once.
 
+On Windows it runs in Git Bash and leaves the generator to CMake, which takes Visual Studio's: that
+one finds the compiler itself. Seven of the libraries below are built there. The CRT uses Windows's
+own TLS and cryptography, so s2n-tls and AWS-LC are left out.
+
 The libraries it builds. Each is pinned by its tag and by the commit that tag named when it was pinned
 here:
 
