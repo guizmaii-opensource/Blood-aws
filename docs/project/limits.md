@@ -111,7 +111,8 @@ Where a call goes is decided by the endpoint rule set of its service:
   {{ $facts.measured.endpoints.cost.at(-1).kilobytes }} KB.
 
 A service [declared by hand](/guide/endpoints#by-hand) without rules gets the regional pattern, which
-knows no global service, no FIPS and no dual stack.
+knows no global service, no FIPS and no dual stack: a call that asks for a FIPS or a dual-stack
+endpoint there is refused with `NoEndpoint` before anything is sent.
 
 ## No pagination helpers or waiters {#pagination}
 

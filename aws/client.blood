@@ -300,9 +300,12 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             }
         } else {
             for key in ["method", "uri", "bucket"] {
-                if texts.contains(key) { fail refused(op_name, "`${key}` has no meaning in an ${protocol} service: every operation is a `POST /`") }
+                if texts.contains(key) { fail refused(op_name, "`${key}` has no meaning in an ${protocol} service: the protocol fixes the method and the path of every operation") }
             }
             if checksum { fail refused(op_name, "`checksum` has no meaning in an ${protocol} service") }
+            if std.text.contains(texts.get_cloned("host_prefix") ?? "", "{") {
+                fail refused(op_name, "a `host_prefix` with a label needs a REST service: an ${protocol} operation has no member to fill it from")
+            }
             if !token.is_empty() && op.sig.params.len() == 0 {
                 fail refused(op_name, "`token` names a member of the input, and the operation has no input")
             }

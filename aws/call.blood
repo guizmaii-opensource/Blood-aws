@@ -118,6 +118,11 @@ priv fn with_host_prefix(url: str, in_front: str) -> str fails { Error } {
 /// The URL of a call to a service without endpoint rules: the regional endpoint, the
 /// request's host prefix and bucket, its path and query.
 priv fn patterned(config: Config, req: Request) -> str fails { Error } {
+    // The pattern knows one endpoint for a region. Asked for another it says so, and nothing
+    // is sent to the one it knows.
+    if config.use_fips || config.use_dual_stack {
+        fail Error { kind: .Config, code: aws.rules.NO_ENDPOINT, message: "${req.api.sdk_id} has no endpoint rules, so its FIPS and dual-stack endpoints are not known" }
+    }
     let base = config.endpoint(req.api.endpoint_prefix)?
     let custom = !config.endpoint_url.is_empty()
     let path = req.path.clone()

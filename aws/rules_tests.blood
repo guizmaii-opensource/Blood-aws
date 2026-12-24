@@ -194,34 +194,40 @@ test "aws.isVirtualHostableS3Bucket knows which names can lead a host name" {
 }
 
 test "aws.partition places a region, a pseudo-region and a name nobody knows" {
-    let cases: Vec<[str; 4]> = [
-        ["us-east-1", "aws", "amazonaws.com", "api.aws"],
-        ["eu-central-2", "aws", "amazonaws.com", "api.aws"],
-        ["mx-central-1", "aws", "amazonaws.com", "api.aws"],
-        ["aws-global", "aws", "amazonaws.com", "api.aws"],
-        ["cn-north-1", "aws-cn", "amazonaws.com.cn", "api.amazonwebservices.com.cn"],
-        ["aws-cn-global", "aws-cn", "amazonaws.com.cn", "api.amazonwebservices.com.cn"],
-        ["us-gov-west-1", "aws-us-gov", "amazonaws.com", "api.aws"],
-        ["us-iso-east-1", "aws-iso", "c2s.ic.gov", "api.aws.ic.gov"],
-        ["us-isob-east-1", "aws-iso-b", "sc2s.sgov.gov", "api.aws.scloud"],
-        ["eu-isoe-west-1", "aws-iso-e", "cloud.adc-e.uk", "api.cloud-aws.adc-e.uk"],
-        ["us-isof-south-1", "aws-iso-f", "csp.hci.ic.gov", "api.aws.hci.ic.gov"],
-        ["eusc-de-east-1", "aws-eusc", "amazonaws.eu", "api.amazonwebservices.eu"],
+    // The name, its partition, the two DNS suffixes, and the region that stands for the whole
+    // partition.
+    let cases: Vec<[str; 5]> = [
+        ["us-east-1", "aws", "amazonaws.com", "api.aws", "us-east-1"],
+        ["eu-central-2", "aws", "amazonaws.com", "api.aws", "us-east-1"],
+        ["mx-central-1", "aws", "amazonaws.com", "api.aws", "us-east-1"],
+        ["aws-global", "aws", "amazonaws.com", "api.aws", "us-east-1"],
+        ["cn-north-1", "aws-cn", "amazonaws.com.cn", "api.amazonwebservices.com.cn", "cn-northwest-1"],
+        ["aws-cn-global", "aws-cn", "amazonaws.com.cn", "api.amazonwebservices.com.cn", "cn-northwest-1"],
+        ["us-gov-east-1", "aws-us-gov", "amazonaws.com", "api.aws", "us-gov-west-1"],
+        ["aws-us-gov-global", "aws-us-gov", "amazonaws.com", "api.aws", "us-gov-west-1"],
+        ["us-iso-east-1", "aws-iso", "c2s.ic.gov", "api.aws.ic.gov", "us-iso-east-1"],
+        ["aws-iso-global", "aws-iso", "c2s.ic.gov", "api.aws.ic.gov", "us-iso-east-1"],
+        ["us-isob-east-1", "aws-iso-b", "sc2s.sgov.gov", "api.aws.scloud", "us-isob-east-1"],
+        ["aws-iso-b-global", "aws-iso-b", "sc2s.sgov.gov", "api.aws.scloud", "us-isob-east-1"],
+        ["eu-isoe-west-1", "aws-iso-e", "cloud.adc-e.uk", "api.cloud-aws.adc-e.uk", "eu-isoe-west-1"],
+        ["aws-iso-e-global", "aws-iso-e", "cloud.adc-e.uk", "api.cloud-aws.adc-e.uk", "eu-isoe-west-1"],
+        ["us-isof-south-1", "aws-iso-f", "csp.hci.ic.gov", "api.aws.hci.ic.gov", "us-isof-south-1"],
+        ["aws-iso-f-global", "aws-iso-f", "csp.hci.ic.gov", "api.aws.hci.ic.gov", "us-isof-south-1"],
+        ["eusc-de-east-1", "aws-eusc", "amazonaws.eu", "api.amazonwebservices.eu", "eusc-de-east-1"],
         // A new area, a name of another shape and no name at all fall back on `aws`.
-        ["zz-north-1", "aws", "amazonaws.com", "api.aws"],
-        ["us-east-1-fips", "aws", "amazonaws.com", "api.aws"],
-        ["", "aws", "amazonaws.com", "api.aws"],
+        ["zz-north-1", "aws", "amazonaws.com", "api.aws", "us-east-1"],
+        ["us-east-1-fips", "aws", "amazonaws.com", "api.aws", "us-east-1"],
+        ["", "aws", "amazonaws.com", "api.aws", "us-east-1"],
     ]
     for c in cases {
         let p = aws.rules.partition(c[0])
         assert (p.member("name").as_text() ?? "") == c[1]
         assert (p.member("dnsSuffix").as_text() ?? "") == c[2]
         assert (p.member("dualStackDnsSuffix").as_text() ?? "") == c[3]
+        assert (p.member("implicitGlobalRegion").as_text() ?? "") == c[4]
         assert (p.member("supportsFIPS").as_flag() ?? false)
         assert (p.member("supportsDualStack").as_flag() ?? false)
     }
-    assert (aws.rules.partition("us-gov-east-1").member("implicitGlobalRegion").as_text() ?? "") == "us-gov-west-1"
-    assert (aws.rules.partition("cn-north-1").member("implicitGlobalRegion").as_text() ?? "") == "cn-northwest-1"
     assert dns_suffix("cn-northwest-1") == "amazonaws.com.cn"
 }
 

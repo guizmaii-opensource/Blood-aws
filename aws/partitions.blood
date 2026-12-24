@@ -101,6 +101,8 @@ pub fn partition_of(region_name: str) -> Partition {
     if region_name == "aws-us-gov-global" { return us_gov() }
     if region_name == "aws-iso-global" { return iso() }
     if region_name == "aws-iso-b-global" { return iso_b() }
+    // Smithy's table has no such name for this partition; the SDKs' copies of it do.
+    if region_name == "aws-iso-e-global" { return iso_e() }
     if region_name == "aws-iso-f-global" { return iso_f() }
 
     let parts = std.text.split(region_name, "-")

@@ -347,6 +347,32 @@ test "Config.from_env reads the region and the endpoint override" {
         let config = Config.from_env()?
         assert config.region_name == "eu-west-1"
         assert config.endpoint_url == "http://127.0.0.1:5000"
+        assert !config.use_fips && !config.use_dual_stack
+
+        // The two switches are `true` in upper or lower case, and nothing else is.
+        std.sys.Env.Test.set("AWS_USE_FIPS_ENDPOINT", "TRUE")
+        std.sys.Env.Test.set("AWS_USE_DUALSTACK_ENDPOINT", "yes")
+        let fips = Config.from_env()?
+        assert fips.use_fips && !fips.use_dual_stack
+        std.sys.Env.Test.set("AWS_USE_FIPS_ENDPOINT", "1")
+        std.sys.Env.Test.set("AWS_USE_DUALSTACK_ENDPOINT", "true")
+        let dual = Config.from_env()?
+        assert !dual.use_fips && dual.use_dual_stack
+    }
+}
+
+test "without endpoint rules a FIPS or a dual-stack endpoint is refused, and nothing is sent" {
+    let asked: Vec<Config> = [
+        Config { region_name: "eu-west-1", use_fips: true },
+        Config { region_name: "eu-west-1", use_dual_stack: true },
+        Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566", use_fips: true },
+    ]
+    for config in asked {
+        provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(config.clone()), Demo.Live } {
+            let out = try Demo.echo(EchoInput { message: "ping" })
+            assert out is .Err(e) && e.kind == .Config && e.code == aws.rules.NO_ENDPOINT
+            assert TapeCtl.sent().len() == 0
+        }
     }
 }
 

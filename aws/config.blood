@@ -4,18 +4,19 @@ namespace aws
 pub struct Config {
     /// For example `eu-west-1`.
     pub region_name: str
-    /// Replaces the computed endpoint, e.g. `http://127.0.0.1:5000` for a local emulator.
+    /// Replaces the computed endpoint, e.g. `https://localhost:9297` for a local emulator.
     pub endpoint_url: str = ""
     /// Appended to the `user-agent` header.
     pub app_id: str = ""
     /// Call the FIPS 140 endpoints. A service that has none in the region refuses the call
-    /// before anything is sent.
+    /// before anything is sent, and so does a service written by hand without endpoint rules.
     pub use_fips: bool = false
-    /// Call the endpoints that answer over IPv6 as well as IPv4.
+    /// Call the endpoints that answer over IPv6 as well as IPv4. Refused like `use_fips` where
+    /// there is none.
     pub use_dual_stack: bool = false
 }
 
-/// Whether the environment variable `name` says `true`, in any case.
+/// Whether the environment variable `name` says `true`, in upper or lower case.
 priv fn env_flag(name: str) -> bool needs { std.sys.Env } {
     std.text.ascii_lower_str(std.sys.Env.var_non_empty(name) ?? "") == "true"
 }
