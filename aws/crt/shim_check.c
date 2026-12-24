@@ -14,6 +14,8 @@
  *     body's, an address the machine cannot reach, a response past the limits;
  *   - a response that comes after an interim one, and one in chunks that ends in a trailer;
  *   - a peer that answers one request with two responses: never one answer made of both;
+ *   - a caller that leaves at the moment its exchange ends, with a status line behind the
+ *     response: the connection is let go of behind its closing;
  *   - the pools: more servers than a runtime keeps pools for, from one thread and from many;
  *   - proxies named by the environment: forwarding, the switch, no_proxy, a URL without a port,
  *     and the variable that would turn off the verification of a proxy;
@@ -140,6 +142,12 @@ static uint64_t s_now_ms(void) {
     return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
+static uint64_t s_now_us(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000 + (uint64_t)now.tv_nsec / 1000;
+}
+
 /* ---- a tiny server: answers every request on a connection, or never answers ---- */
 
 #define SERVER_MAX_OPEN 256
@@ -248,15 +256,25 @@ static bool s_reply_headers_of(int fd, size_t total) {
 static atomic_int s_holding;
 
 /*
+ * A request header for an answer that is surely not there before the CRT has noted the request
+ * as written. A connection whose response is that early is not used again, and on one machine
+ * that is how a good part of the answers come: a check that counts connections asks for its
+ * answers late.
+ */
+#define LATE "x-check-late\n50\n"
+
+/*
  * Answers one request, whose head (with its empty line) is `head`. A request says what it wants
  * back with a header of this program's own:
  *   x-check-hold: no answer before s_holding is cleared;
+ *   x-check-late: no answer before that many milliseconds have passed;
  *   x-check-early: an interim response (103, with a header x-early) before the answer;
  *   x-check-echo: the head as it arrived, as the body;
  *   x-check-body: full or over: a body of exactly the shim's limit, or one byte more;
  *   x-check-headers: full or over: the same for the headers;
- *   x-check-chunked: a body in two chunks, with a trailer (x-trailer) after them;
- *   x-check-twice: answered already, with two responses, when its head came (s_reply_twice).
+ *   x-check-chunked: a body in two chunks, with a trailer (x-trailer) after them; "mixed" says
+ *     so in capital and small letters, "coded" names another coding before the chunks;
+ *   x-check-twice: answered already, when its head came (s_reply_twice).
  * A request for /creds gets credentials, as the container endpoint gives them. Anything else gets
  * a short JSON document.
  */
@@ -276,12 +294,25 @@ static bool s_reply(int fd, const char *head, size_t head_len) {
             s_pause_ms(1);
         }
     }
+    if ((value = s_head_value(lower, "x-check-late:")) != NULL) {
+        s_pause_ms(strtol(value, NULL, 10));
+    }
     if (s_head_value(lower, "x-check-twice:") != NULL) {
         return true;
     }
-    if (s_head_value(lower, "x-check-chunked:") != NULL) {
-        const char *chunked = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nx-amzn-requestid: chunks\r\n\r\n"
-                              "6\r\n{\"ok\":\r\n5\r\ntrue}\r\n0\r\nx-trailer: last\r\n\r\n";
+    if ((value = s_head_value(lower, "x-check-chunked:")) != NULL) {
+        const char *announced = "transfer-encoding: chunked";
+        if (s_starts(value, "mixed")) {
+            announced = "Transfer-Encoding: Chunked";
+        } else if (s_starts(value, "coded")) {
+            announced = "transfer-encoding: gzip, chunked";
+        }
+        char chunked[256];
+        snprintf(
+            chunked, sizeof(chunked),
+            "HTTP/1.1 200 OK\r\n%s\r\nx-amzn-requestid: chunks\r\n\r\n"
+            "6\r\n{\"ok\":\r\n5\r\ntrue}\r\n0\r\nx-trailer: last\r\n\r\n",
+            announced);
         return s_send_all(fd, chunked, strlen(chunked));
     }
     if (s_head_value(lower, "x-check-early:") != NULL) {
@@ -319,27 +350,60 @@ static bool s_reply(int fd, const char *head, size_t head_len) {
 }
 
 /*
- * Two responses to one request, in one write, sent as soon as the head of the request is here:
- * with a body of megabytes behind that head, the client is still writing when both arrive.
+ * What a request is answered with as soon as its head is here, in one write: with a body of
+ * megabytes behind that head, the client is still writing when it all arrives. Two responses:
  *   plain: the second with its own status, headers and body;
- *   chunked: the first in chunks with a trailer, the second with the same status;
+ *   chunked: the first in chunks with a trailer, the second with the same status and a length;
+ *   again: the first in chunks with a trailer, the second in chunks too;
+ *   chunks0: the same, and the second has no body;
+ *   length0: the first in chunks with a trailer, the second with a length of zero;
+ *   after: the first in chunks with a trailer, the second its status and a body, no header;
  *   same: the second with the status of the first, and one header that says nothing of a body;
- *   bare: the second a status line and nothing else.
+ *   bare: the second a status line and nothing else, with another status;
+ *   headless: the second the status of the first and a body, no header;
+ *   zero: the same, after a first response whose body is empty;
+ *   empty: the second the status of the first and nothing else.
+ * And one response, as a server gives it that will not have the body:
+ *   once: a response, and nothing behind it.
  */
 static bool s_reply_twice(int fd, const char *kind) {
-    const char *both = "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nx-first: 1\r\n\r\n{\"n\":1}"
-                       "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 7\r\nx-second: 1\r\n\r\n{\"n\":2}";
+    static const char first[] = "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nx-first: 1\r\n\r\n{\"n\":1}";
+    static const char in_chunks[] = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nx-first: 1\r\n\r\n"
+                                    "7\r\n{\"n\":1}\r\n0\r\nx-trailer: last\r\n\r\n";
+    const char *one = first;
+    const char *two = "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 7\r\nx-second: 1\r\n\r\n{\"n\":2}";
     if (s_starts(kind, "chunked")) {
-        both = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nx-first: 1\r\n\r\n7\r\n{\"n\":1}\r\n0\r\nx-trailer: last\r\n\r\n"
-               "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nx-second: 1\r\n\r\n{\"n\":2}";
+        one = in_chunks;
+        two = "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nx-second: 1\r\n\r\n{\"n\":2}";
+    } else if (s_starts(kind, "again")) {
+        one = in_chunks;
+        two = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n7\r\n{\"n\":2}\r\n0\r\n\r\n";
+    } else if (s_starts(kind, "chunks0")) {
+        one = in_chunks;
+        two = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n";
+    } else if (s_starts(kind, "length0")) {
+        one = in_chunks;
+        two = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+    } else if (s_starts(kind, "after")) {
+        one = in_chunks;
+        two = "HTTP/1.1 200 OK\r\n\r\n{\"n\":2}";
     } else if (s_starts(kind, "same")) {
-        both = "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nx-first: 1\r\n\r\n{\"n\":1}"
-               "HTTP/1.1 200 OK\r\nx-second: 1\r\n\r\n";
+        two = "HTTP/1.1 200 OK\r\nx-second: 1\r\n\r\n";
     } else if (s_starts(kind, "bare")) {
-        both = "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nx-first: 1\r\n\r\n{\"n\":1}"
-               "HTTP/1.1 204 No Content\r\n\r\n";
+        two = "HTTP/1.1 204 No Content\r\n\r\n";
+    } else if (s_starts(kind, "headless")) {
+        two = "HTTP/1.1 200 OK\r\n\r\n{\"n\":2}";
+    } else if (s_starts(kind, "zero")) {
+        one = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nx-first: 1\r\n\r\n";
+        two = "HTTP/1.1 200 OK\r\n\r\n{\"n\":2}";
+    } else if (s_starts(kind, "empty")) {
+        two = "HTTP/1.1 200 OK\r\n\r\n";
+    } else if (s_starts(kind, "once")) {
+        two = "";
     }
-    return s_send_all(fd, both, strlen(both));
+    char both[512];
+    int len = snprintf(both, sizeof(both), "%s%s", one, two);
+    return s_send_all(fd, both, (size_t)len);
 }
 
 static void *s_serve_connection(void *arg) {
@@ -529,6 +593,20 @@ static int s_crt_threads(void) {
 }
 
 /* A joined thread can stay listed for an instant, so a non-zero count is given a moment. */
+/*
+ * The requests that calls hold, once the callbacks of calls that have just returned are through:
+ * a caller is told that its exchange is over a moment before the callback that tells it lets go
+ * of the call, and of its request with it.
+ */
+static size_t s_requests_held_settled(void) {
+    size_t held = blood_aws_requests_held();
+    for (int i = 0; i < 100 && held > 0; ++i) {
+        s_pause_ms(2);
+        held = blood_aws_requests_held();
+    }
+    return held;
+}
+
 static int s_crt_threads_settled(void) {
     int count = s_crt_threads();
     for (int i = 0; i < 100 && count > 0; ++i) {
@@ -1127,7 +1205,12 @@ static void s_check_calls(uint64_t rt, uint16_t port, uint16_t silent_port) {
     /* Its time runs out while it waits inside the shim. */
     call = s_start(rt, silent_url, 100, false, &fd);
     CHECK(fd == -1, "a call that asked for no descriptor has one: %d", fd);
-    CHECK(blood_aws_http_wait(call, 20000) == 1, "a wait that outlasts the call's own time says that it is over");
+    wait_started = s_now_ms();
+    ended = blood_aws_http_wait(call, 20000);
+    waited = s_now_ms() - wait_started;
+    CHECK(
+        ended == 1 && waited < 5000, "a wait that outlasts the call's own time ends with it, and says that it is over: %u after %llu ms",
+        ended, (unsigned long long)waited);
     CHECK(blood_aws_http_left_ns(call) == 0, "time left after the wait of a call that timed out");
     r = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
     CHECK(
@@ -1291,7 +1374,7 @@ static void s_check_urls(struct server *server) {
 
     /* The scheme in capitals is the same scheme. */
     snprintf(url, sizeof(url), "HTTP://127.0.0.1:%u/upper", port);
-    x = s_request(rt, "GET", url, echo, 5000);
+    x = s_request(rt, "GET", url, "x-check-echo\n1\n" LATE, 5000);
     CHECK(x.ok && s_starts(x.body, "GET /upper HTTP/1.1\r\n"), "the scheme in capitals: code %d: %s%s", x.code, x.err, x.body);
 
     /* Refused before anything is sent: user information, whose password stays out of the message;
@@ -1312,8 +1395,8 @@ static void s_check_urls(struct server *server) {
         CHECK(!x.ok && x.code == -1 && x.err[0] != '\0', "%s: code %d: %s", refused[i], x.code, x.err);
     }
 
-    /* What the CRT will not write is the caller's mistake, not the connection's: the one
-     * connection of this runtime is still the one the server saw first. */
+    /* What the CRT will not write is the caller's mistake, not the connection's: the connection
+     * of this runtime is still the one the server saw last. */
     int before = s_server_accepted(server);
     snprintf(url, sizeof(url), "http://127.0.0.1:%u/a b", port);
     x = s_request(rt, "GET", url, NULL, 5000);
@@ -1348,7 +1431,7 @@ static void s_check_urls(struct server *server) {
         /* The right length, written by the caller, is sent once. */
         uint8_t body[1024];
         r = s_http_send(
-            rt, B("POST"), (const uint8_t *)url, strlen(url), B("Content-Length\n5\nx-check-echo\n1\n"), B("hello"), 5000,
+            rt, B("POST"), (const uint8_t *)url, strlen(url), B("Content-Length\n5\nx-check-echo\n1\n" LATE), B("hello"), 5000,
             &code, err, sizeof(err), &err_len);
         size_t n = r == NULL ? 0 : blood_aws_result_copy_body(r, body, sizeof(body) - 1);
         body[n] = '\0';
@@ -1526,7 +1609,7 @@ static void s_check_proxies(struct server *server) {
     setenv("HTTP_PROXY", "http://127.0.0.1:1", 1);
     setenv("http_proxy", proxy, 1);
     rt = s_runtime_with(1, 2000, 8);
-    struct exchange x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/through?x=1", echo, 5000);
+    struct exchange x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/through?x=1", "x-check-echo\n1\n" LATE, 5000);
     CHECK(
         x.ok && s_starts(x.body, "GET http://blood-aws-check.invalid:8080/through?x=1 HTTP/1.1\r\n"),
         "through the proxy: code %d: %s%s",
@@ -1547,7 +1630,7 @@ static void s_check_proxies(struct server *server) {
         x.code, x.err, x.body);
     x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/bucket/folder:/file", echo, 5000);
     CHECK(!x.ok && x.code == -1, "a colon and a slash in a path, through the proxy: code %d: %s%s", x.code, x.err, x.body);
-    x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/at?t=12:30&next=http://other.invalid/x", echo, 5000);
+    x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/at?t=12:30&next=http://other.invalid/x", "x-check-echo\n1\n" LATE, 5000);
     CHECK(
         x.ok && s_starts(x.body, "GET http://blood-aws-check.invalid:8080/at?t=12:30&next=http://other.invalid/x HTTP/1.1\r\n"),
         "a later colon, through the proxy: code %d: %s%s",
@@ -1956,7 +2039,9 @@ static void s_check_busy_pool(struct server *server) {
     }
     CHECK(s_server_accepted(server) == before + 1, "the call that holds the connection never reached the server");
 
-    struct waiting_call patient = {.rt = rt, .url = url, .headers = NULL, .timeout_ms = 20000};
+    /* Answered late, like the last one: a connection whose response is there before the CRT has
+     * noted the request as written is not used again, and this check counts connections. */
+    struct waiting_call patient = {.rt = rt, .url = url, .headers = LATE, .timeout_ms = 20000};
     pthread_t patient_thread;
     pthread_create(&patient_thread, NULL, s_waiting_call, &patient);
     s_pause_ms((long)(BA_ACQUIRE_WAIT_MS) + (long)(BA_ACQUIRE_WAIT_MS) / 5);
@@ -1974,7 +2059,7 @@ static void s_check_busy_pool(struct server *server) {
     }
     CHECK(left == THREADS * EACH, "callers that left a busy pool: %d of %d", left, THREADS * EACH);
 
-    struct waiting_call last = {.rt = rt, .url = url, .headers = NULL, .timeout_ms = 20000};
+    struct waiting_call last = {.rt = rt, .url = url, .headers = LATE, .timeout_ms = 20000};
     pthread_t last_thread;
     pthread_create(&last_thread, NULL, s_waiting_call, &last);
     s_pause_ms(20); /* in the queue, behind the row */
@@ -1995,7 +2080,7 @@ static void s_check_busy_pool(struct server *server) {
     CHECK(
         s_server_accepted(server) == before + 1, "the queue cost connections: %d more than the one",
         s_server_accepted(server) - before - 1);
-    CHECK(blood_aws_requests_held() == 0, "requests still held after the busy pool: %zu", blood_aws_requests_held());
+    CHECK(s_requests_held_settled() == 0, "requests still held after the busy pool: %zu", blood_aws_requests_held());
 
     blood_aws_runtime_free(rt);
     CHECK(s_crt_threads_settled() == 0, "threads left after the busy pool: %d", s_crt_threads());
@@ -2009,10 +2094,14 @@ static void s_check_busy_pool(struct server *server) {
  * Whether a caller gets to ask that early is a matter of which thread runs first, so this runs
  * on one processor: there the thread that was woken is often the one that goes on, ahead of the
  * thread that woke it. The runtime is started under the same restriction, which its threads keep.
+ *
+ * Every answer is asked for a little late. On one processor a good part of the answers would
+ * otherwise be there before the CRT has noted the request as written, and such a connection is
+ * not used again (LATE).
  */
 static void s_check_one_connection_in_a_row(struct server *server) {
 #ifdef __linux__
-    enum { ROUNDS = 300 };
+    enum { ROUNDS = 210 }; /* a multiple of three */
     cpu_set_t usual;
     cpu_set_t one;
     CPU_ZERO(&usual);
@@ -2040,7 +2129,7 @@ static void s_check_one_connection_in_a_row(struct server *server) {
     int answered = 0;
     int refused = 0;
     for (int i = 0; i < ROUNDS; ++i) {
-        struct exchange x = s_request(rt, "GET", url, NULL, 5000);
+        struct exchange x = s_request(rt, "GET", url, "x-check-late\n10\n", 5000);
         answered += x.ok && x.status == 200 ? 1 : 0;
         /* A request the CRT will not write hands its connection back too. */
         if (i % 3 == 0) {
@@ -2276,7 +2365,9 @@ static void *s_closer(void *arg) {
  * Closing waits for a call that holds the runtime on another thread: here a lookup of
  * credentials that a container endpoint never answers, and that gives up at its deadline. Until
  * then the runtime is neither freed under the lookup nor open to a new call. That it is not freed
- * is what AddressSanitizer sees: the lookup lets go of the runtime when it ends.
+ * is what AddressSanitizer and ThreadSanitizer see: the lookup lets go of the runtime when it
+ * ends. Without them, a closing that did not wait for the lookup would still wait for the CRT's
+ * threads, which the lookup's request keeps, and end no sooner: the times below cannot tell.
  */
 static void s_check_closed_runtime(uint16_t port) {
     char url[64];
@@ -2364,9 +2455,36 @@ static void s_check_closed_runtime(uint16_t port) {
  * What a caller got then was one answer made of both: the status of the second, the headers of
  * both, the bodies one after the other.
  */
+static void *s_answered_at_the_head(uint64_t rt, const char *url, const char *kind, const uint8_t *body, size_t len, int32_t *code, char *err, size_t err_cap) {
+    char headers[64];
+    snprintf(headers, sizeof(headers), "x-check-twice\n%s\n", kind);
+    size_t err_len = 0;
+    *code = 1;
+    void *r = s_http_send(
+        rt, B("PUT"), (const uint8_t *)url, strlen(url), (const uint8_t *)headers, strlen(headers), body, len, 20000,
+        code, (uint8_t *)err, err_cap - 1, &err_len);
+    err[err_len] = '\0';
+    return r;
+}
+
+/* The next request after such an answer: answered, and over a connection of its own. */
+static void s_check_next_on_a_new_connection(struct server *server, uint64_t rt, const char *url, const char *kind) {
+    int before = s_server_accepted(server);
+    struct exchange x = s_request(rt, "GET", url, NULL, 5000);
+    CHECK(
+        x.ok && x.status == 200 && strcmp(x.body, "{\"ok\":true}") == 0, "the request after (%s): code %d, status %u: %s%s",
+        kind, x.code, x.status, x.err, x.body);
+    CHECK(
+        s_server_accepted(server) == before + 1, "new connections for the request after (%s): %d", kind,
+        s_server_accepted(server) - before);
+}
+
 static void s_check_two_responses(struct server *server) {
     enum { BODY = 24 * 1024 * 1024 };
-    static const char *const kinds[] = {"plain", "chunked", "same", "bare"};
+    static const char *const refused[] = {"plain",  "chunked", "again", "chunks0",  "length0",
+                                          "after",  "same",    "bare",  "headless", "zero"};
+    static const char *const first_alone[] = {"empty", "once"};
+    static const char *const chunks[] = {"plain", "mixed", "coded"};
     char url[64];
     snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)server->port);
     uint8_t *body = malloc(BODY);
@@ -2375,60 +2493,148 @@ static void s_check_two_responses(struct server *server) {
         return;
     }
     memset(body, 'b', BODY);
+    char err[256];
+    int32_t code = 1;
 
     uint64_t rt = s_runtime_with(0, 2000, 1);
-    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
-        char headers[64];
-        snprintf(headers, sizeof(headers), "x-check-twice\n%s\n", kinds[k]);
-        uint8_t err[256];
-        size_t err_len = 0;
-        int32_t code = 1;
-        void *r = s_http_send(
-            rt, B("PUT"), (const uint8_t *)url, strlen(url), (const uint8_t *)headers, strlen(headers), body, BODY, 20000,
-            &code, err, sizeof(err) - 1, &err_len);
-        err[err_len] = '\0';
+    for (size_t k = 0; k < sizeof(refused) / sizeof(refused[0]); ++k) {
+        void *r = s_answered_at_the_head(rt, url, refused[k], body, BODY, &code, err, sizeof(err));
         CHECK(
-            r == NULL && code == -3 && strstr((char *)err, "answered one request with two responses") != NULL,
-            "two responses (%s): %s, code %d, status %u, a body of %zu bytes: %s", kinds[k],
+            r == NULL && code == -3 && strstr(err, "answered one request with two responses") != NULL,
+            "two responses (%s): %s, code %d, status %u, a body of %zu bytes: %s", refused[k],
             r == NULL ? "no response" : "a response", code, blood_aws_result_status(r), blood_aws_result_body_len(r), err);
         blood_aws_result_free(r);
-
-        /* The connection went with it, whatever the CRT made of the second response: the next
-         * request has one of its own. */
-        int before = s_server_accepted(server);
-        struct exchange x = s_request(rt, "GET", url, NULL, 5000);
-        CHECK(x.ok && x.status == 200 && strcmp(x.body, "{\"ok\":true}") == 0, "the request after two responses (%s): code %d: %s", kinds[k], x.code, x.err);
-        CHECK(
-            s_server_accepted(server) == before + 1, "new connections for the request after two responses (%s): %d",
-            kinds[k], s_server_accepted(server) - before);
+        /* The connection went with it, whatever the CRT made of the second response. */
+        s_check_next_on_a_new_connection(server, rt, url, refused[k]);
     }
 
-    /* A body in chunks may end in a trailer, which the CRT hands over like a header: that is one
-     * response, and its trailer stands among its headers. */
-    uint8_t err[256];
-    size_t err_len = 0;
-    int32_t code = 1;
-    void *r = s_http_send(
-        rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-chunked\n1\n"), NULL, 0, 5000, &code, err,
-        sizeof(err) - 1, &err_len);
-    err[err_len] = '\0';
-    CHECK(r != NULL && code == 0, "a response in chunks with a trailer: code %d: %s", code, err);
-    if (r != NULL) {
-        char text[1024];
-        char value[64];
+    /*
+     * A status line behind the response, with the status of the first, shows nowhere in the
+     * exchange: the caller has the first response, which is right. The CRT is left waiting on that
+     * connection for a body without an end. And a response that is alone, but there before its
+     * request is written, looks the same from here. Neither connection is used again.
+     */
+    for (size_t k = 0; k < sizeof(first_alone) / sizeof(first_alone[0]); ++k) {
+        void *r = s_answered_at_the_head(rt, url, first_alone[k], body, BODY, &code, err, sizeof(err));
         char got[64] = {0};
-        size_t n = blood_aws_result_copy_headers(r, (uint8_t *)text, sizeof(text) - 1);
-        text[n] = '\0';
-        size_t got_len = blood_aws_result_copy_body(r, (uint8_t *)got, sizeof(got) - 1);
+        size_t got_len = r == NULL ? 0 : blood_aws_result_copy_body(r, (uint8_t *)got, sizeof(got) - 1);
         got[got_len] = '\0';
-        CHECK(blood_aws_result_status(r) == 200 && strcmp(got, "{\"ok\":true}") == 0, "the chunks: status %u, body %s", blood_aws_result_status(r), got);
-        CHECK(s_header(text, n, "x-trailer", value, sizeof(value)) == 1 && strcmp(value, "last") == 0, "the trailer: %s", text);
+        CHECK(
+            r != NULL && code == 0 && blood_aws_result_status(r) == 200 && strcmp(got, "{\"n\":1}") == 0,
+            "a response before the request is written (%s): code %d, status %u, body %s: %s", first_alone[k], code,
+            blood_aws_result_status(r), got, err);
         blood_aws_result_free(r);
+        s_check_next_on_a_new_connection(server, rt, url, first_alone[k]);
+    }
+
+    /* A response that comes after its request is written leaves its connection to the next one. */
+    struct exchange x = s_request(rt, "GET", url, LATE, 5000);
+    CHECK(x.ok && x.status == 200, "a request that is answered late: code %d: %s", x.code, x.err);
+    int before = s_server_accepted(server);
+    x = s_request(rt, "GET", url, NULL, 5000);
+    CHECK(
+        x.ok && x.status == 200 && s_server_accepted(server) == before,
+        "new connections for the request after one that was answered late: %d (code %d: %s)",
+        s_server_accepted(server) - before, x.code, x.err);
+
+    /* A body in chunks may end in a trailer, which the CRT hands over like a header: that is one
+     * response, and its trailer stands among its headers. However the chunks are announced. */
+    for (size_t k = 0; k < sizeof(chunks) / sizeof(chunks[0]); ++k) {
+        char headers[64];
+        snprintf(headers, sizeof(headers), "x-check-chunked\n%s\n", chunks[k]);
+        size_t err_len = 0;
+        code = 1;
+        void *r = s_http_send(
+            rt, B("GET"), (const uint8_t *)url, strlen(url), (const uint8_t *)headers, strlen(headers), NULL, 0, 5000, &code,
+            (uint8_t *)err, sizeof(err) - 1, &err_len);
+        err[err_len] = '\0';
+        CHECK(r != NULL && code == 0, "a response in chunks with a trailer (%s): code %d: %s", chunks[k], code, err);
+        if (r != NULL) {
+            char text[1024];
+            char value[64];
+            char got[64] = {0};
+            size_t n = blood_aws_result_copy_headers(r, (uint8_t *)text, sizeof(text) - 1);
+            text[n] = '\0';
+            size_t got_len = blood_aws_result_copy_body(r, (uint8_t *)got, sizeof(got) - 1);
+            got[got_len] = '\0';
+            CHECK(
+                blood_aws_result_status(r) == 200 && strcmp(got, "{\"ok\":true}") == 0, "the chunks (%s): status %u, body %s",
+                chunks[k], blood_aws_result_status(r), got);
+            CHECK(
+                s_header(text, n, "x-trailer", value, sizeof(value)) == 1 && strcmp(value, "last") == 0,
+                "the trailer (%s): %s", chunks[k], text);
+            blood_aws_result_free(r);
+        }
     }
     blood_aws_runtime_free(rt);
     free(body);
     CHECK(s_crt_threads_settled() == 0, "threads left after the two responses: %d", s_crt_threads());
-    CHECK(blood_aws_requests_held() == 0, "requests still held after the two responses: %zu", blood_aws_requests_held());
+    CHECK(s_requests_held_settled() == 0, "requests still held after the two responses: %zu", blood_aws_requests_held());
+}
+
+/* ---- a caller that leaves as its exchange ends ---- */
+
+/*
+ * The server answers at the head of a request and puts a status line behind its response, and
+ * the caller leaves at about the time the CRT has written the body. A caller that leaves asks
+ * for the closing of its connection from its own thread, where the closing only waits its turn.
+ * When the exchange ends first, on the connection's thread, the connection must not lose its
+ * last holder before that turn has come: it would go down with the CRT still reading, which
+ * aws-c-http 1.3.2 does not survive after such a status line (s_mark_head_done).
+ *
+ * So nothing here shows by a count. Without the task that lets go behind the closing (s_let_go
+ * in shim.c) the program ends here in a crash: in most of its runs, and not in all of them.
+ */
+static void s_check_leaving_as_the_exchange_ends(struct server *server) {
+    enum { ROUNDS = 3000, MEASURED = 8, BODY = 256 * 1024 };
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)server->port);
+    uint8_t *body = malloc(BODY);
+    if (body == NULL) {
+        CHECK(false, "no memory for the body of the request whose caller leaves");
+        return;
+    }
+    memset(body, 'b', BODY);
+    uint64_t rt = s_runtime();
+
+    /* How long such an exchange takes on this machine and in this build. Where the response
+     * came after the request was written, its connection is in the pool when the CRT reads the
+     * status line and closes it: the next of these may find it closing, and fail. */
+    uint64_t began = s_now_us();
+    for (int i = 0; i < MEASURED; ++i) {
+        char err[256];
+        int32_t code = 1;
+        blood_aws_result_free(s_answered_at_the_head(rt, url, "empty", body, BODY, &code, err, sizeof(err)));
+    }
+    uint64_t each_us = (s_now_us() - began) / MEASURED;
+    /* The callers leave after up to twice that, and after no more than five milliseconds. */
+    uint64_t longest_us = each_us < 100 ? 200 : (each_us > 2500 ? 5000 : 2 * each_us);
+
+    uint32_t dice = 1;
+    int started = 0;
+    for (int i = 0; i < ROUNDS; ++i) {
+        uint8_t err[256];
+        size_t err_len = 0;
+        int32_t code = 1;
+        int32_t fd = -1;
+        void *call = blood_aws_http_start(
+            rt, B("PUT"), (const uint8_t *)url, strlen(url), B("x-check-twice\nempty\n"), body, BODY, 20000, 0, &fd, &code,
+            err, sizeof(err), &err_len);
+        started += call != NULL ? 1 : 0;
+        dice = dice * 1103515245u + 12345u;
+        uint64_t until = s_now_us() + (dice >> 8) % (longest_us + 1);
+        while (s_now_us() < until) {
+            struct timespec pause = {.tv_sec = 0, .tv_nsec = 20 * 1000};
+            nanosleep(&pause, NULL);
+        }
+        blood_aws_http_drop(call);
+    }
+    CHECK(started == ROUNDS, "requests whose caller leaves: %d of %d started", started, (int)ROUNDS);
+    blood_aws_runtime_free(rt);
+    free(body);
+    CHECK(s_crt_threads_settled() == 0, "threads left after the callers that left: %d", s_crt_threads());
+    CHECK(
+        s_requests_held_settled() == 0, "requests still held after the callers that left: %zu", blood_aws_requests_held());
 }
 
 /* ---- a row of requests the CRT will not write ---- */
@@ -2505,7 +2711,7 @@ static void s_check_refused_in_a_row(struct server *server) {
     CHECK(
         s_server_accepted(server) == before + 1, "the row cost connections: %d more than the one",
         s_server_accepted(server) - before - 1);
-    CHECK(blood_aws_requests_held() == 0, "requests still held after the row: %zu", blood_aws_requests_held());
+    CHECK(s_requests_held_settled() == 0, "requests still held after the row: %zu", blood_aws_requests_held());
     blood_aws_runtime_free(rt);
     CHECK(s_crt_threads_settled() == 0, "threads left after the row: %d", s_crt_threads());
 }
@@ -2559,6 +2765,7 @@ int main(void) {
     s_check_one_connection_in_a_row(&answering);
     s_check_refused_in_a_row(&answering);
     s_check_two_responses(&answering);
+    s_check_leaving_as_the_exchange_ends(&answering);
     s_check_closed_runtime(answering.port);
     s_check_abandoned_acquisition();
 
@@ -2577,7 +2784,7 @@ int main(void) {
         blood_aws_runtime_free(again);
     }
     CHECK(s_crt_threads_settled() == 0, "threads left after abandoned calls: %d", s_crt_threads());
-    CHECK(blood_aws_requests_held() == 0, "requests still held at the end: %zu", blood_aws_requests_held());
+    CHECK(s_requests_held_settled() == 0, "requests still held at the end: %zu", blood_aws_requests_held());
 
     /* And one stopped right after a call was dropped that had only just started. */
     for (int i = 0; i < 6; ++i) {

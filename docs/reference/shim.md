@@ -57,7 +57,8 @@ So the binding does not wait for a response inside C:
    on the CRT's event loop threads.
 2. The task waits with `std.sys.Poll` on the descriptor of the call, for as long as `http_left_ns` says.
    The shim writes to that descriptor once, when the response is whole or the exchange has failed, and
-   only after the connection has gone back to the pool: a task that asks again at once finds it there.
+   only after the connection has gone back to the pool, or has left it for good where it is
+   [not used again](#answered-early): a task that asks again at once finds it there, or room for another.
 3. `http_take` hands over the response. If the exchange is still going, it closes the connection and
    reports a `Timeout` when the time of the call is up, and `Cancelled` when it is not: the task was
    cancelled, or a `with_timeout` around the call ran out.
@@ -202,9 +203,9 @@ taken for: a row of waiting calls with such requests is the same row.
 ### A peer that answers twice {#two-responses}
 
 HTTP/1.1 has one response for each request. When a peer sends two, and the second is there before the
-CRT has noted that the request was written, which is likely behind a request with a large body, the
-CRT reads the second into the same exchange: the status of the second, the headers of both, the bodies
-one after the other.
+CRT has noted that the request was written, the CRT reads the second into the same exchange: the
+status of the second, the headers of both, the bodies one after the other. Behind a request with a
+large body that is likely, and behind any request it can happen.
 
 The shim hands no such answer over. The call fails as `ConnectionError`, with the message
 `the peer answered one request with two responses`, and the connection is closed, because what
@@ -216,9 +217,52 @@ The CRT does not say where a response begins, so the shim goes by what a second 
   trailers, which the CRT hands over like any header, and which are kept among the headers of the
   response;
 - among such trailers, a `Content-Length` or a `Transfer-Encoding`, which no trailer may be;
-- another status than the one the headers came with.
+- another status than the one the headers came with;
+- more body than `Content-Length` announced, or a body after the trailers of a chunked one.
 
-A second response to a chunked first, with the same status and without such a header, is not seen.
+Three second responses are not seen, each with the status of the first:
+
+- after a chunked response, one that brings a body and no header. It reads as more chunks, and the
+  caller gets both bodies as one;
+- after a chunked response, one that brings headers that say nothing of a body, and no body. Its
+  headers read as trailers;
+- a status line and nothing else. The caller gets the first response, which is the right one.
+
+### A response that is there before its request is written {#answered-early}
+
+What the CRT reads behind a response can stay with the connection. After a status line that no header
+follows, it waits for a body that ends when the connection does, and it would take the answer to the
+next request on that connection for that body. aws-c-http
+{{ $facts.crt.find((l) => l.name === 'aws-c-http').tag }} also reads through a null pointer when such
+a connection goes down while no request waits on it, which ends the process.
+
+So a connection is used again only if the CRT had noted the request as written before the response
+ended. The CRT keeps both times for every exchange, and the shim reads them. In that order the CRT has
+read nothing behind the response, and it takes whatever comes while no request waits as the end of the
+connection. In the other order the shim closes the connection the moment the exchange is over, on the
+connection's own thread. The caller gets its response either way.
+
+How many connections that costs depends on how soon the peer answers. Measured three times with a C
+program on Linux x86-64 with four processors, against a server on the same machine, for requests with
+a body of 200 bytes whose callers wait on the descriptor, the connections that were opened beyond one
+for each caller:
+
+- one caller, 400 requests: 1 to 4 where the server answers at once, none where it takes 0.2 ms;
+- 8 callers at once, 1,600 requests: 703 to 752 where it answers at once, none where it takes 0.2 ms,
+  up to 6 where it takes 1 ms, none where it takes 5 ms;
+- 64 callers at once, 3,840 requests: 2,110 to 2,219 where it answers at once, 1,230 to 1,668 where it
+  takes 0.2 ms, 153 to 226 where it takes 1 ms, at most one where it takes 5 ms.
+
+Over a network, where an answer takes several milliseconds or more, that is next to nothing. Against a
+server on the same machine that answers at once, with several callers at once, about half of the
+requests open a connection of their own.
+
+One way to that null pointer is left, and it is the peer's. It sends a status line behind its response
+while the request is still being written, and it ends the connection in the very turn of the event loop
+in which the CRT notes the request as written. The CRT then takes the connection down before it gets to
+the shim's closing. The check that is missing there is aws-c-http's: that a request waits before the
+body it is reading is ended.
+
 [Limits](/project/limits#http) has what else HTTP/1.1 leaves open.
 
 ### A failed TLS handshake is reported late {#tls-failure}
@@ -312,8 +356,13 @@ It covers:
   runtime then stops in time and leaves no thread;
 - six thousand calls that wait for the only connection with requests the CRT will not write, on CRT
   threads with a small stack;
-- a peer that answers a request with a body of megabytes twice, at its head, in four shapes, and a
-  response in chunks that ends in a trailer, which is one response;
+- a peer that answers a request with a body of megabytes at its head: twice, in ten shapes that are
+  refused; with a status line behind its response, or with one response, where the caller gets that
+  response and the connection is not used again; and, for a response that comes late, that it is;
+- three thousand callers that leave at about the moment such an exchange ends, with a status line
+  behind the response: the connection is let go of behind its closing. Taken out, that ends the program
+  in a crash, in most of its runs;
+- a response in chunks that ends in a trailer, which is one response, however the chunks are announced;
 - a body and headers at exactly their limit, and one byte past it;
 - URLs: what is sent for each shape, and what is refused;
 - a `Content-Length` that is not the body's, and an interim response before the real one;
