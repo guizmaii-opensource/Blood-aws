@@ -9,6 +9,7 @@
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
 import { data as facts } from '../data/facts.data'
+import { share as shareOf } from '../share'
 
 const props = defineProps<{ show: 'protocols' | 'refusals' | 'skips' | 'unsupported' }>()
 const number = new Intl.NumberFormat('en-US')
@@ -16,7 +17,8 @@ const n = (value: number) => number.format(value)
 const coverage = facts.coverage
 const totals = coverage.totals
 
-const share = (part: number, whole: number) => (whole === 0 ? '0%' : `${((part / whole) * 100).toFixed(1)}%`)
+// In a table every share has its decimal, so the small ones can be told apart.
+const share = (part: number, whole: number) => shareOf(part, whole, 1)
 
 function reasonText(refusal: any): string {
   if (refusal.kind === 'protocol') return `Speaks ${refusal.detail}, which is not implemented`

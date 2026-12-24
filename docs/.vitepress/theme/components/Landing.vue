@@ -4,6 +4,7 @@
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
 import { data as facts } from '../data/facts.data'
+import { share } from '../share'
 import ArchitectureDiagram from './ArchitectureDiagram.vue'
 import ProtocolBars from './ProtocolBars.vue'
 
@@ -16,7 +17,6 @@ const missing = computed(() => facts.coverage.protocols.filter((p: any) => p.gen
 const speaking = computed(() => spoken.value.reduce((sum: number, p: any) => sum + p.services, 0))
 // Whether the services without a client are exactly those of the protocols not spoken.
 const onlyMissing = computed(() => missing.value.reduce((sum: number, p: any) => sum + p.services, 0) === totals.refused_services)
-const share = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`
 // The operations left out for want of streaming: the ones with an event stream.
 const streams = facts.coverage.skips.filter((s: any) => s.kind.startsWith('event-stream')).reduce((sum: number, s: any) => sum + s.operations, 0)
 const millions = (value: number) => `${(value / 1_000_000).toFixed(2)}M`

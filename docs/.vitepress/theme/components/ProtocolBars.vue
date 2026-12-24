@@ -4,13 +4,14 @@
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
 import { data as facts } from '../data/facts.data'
+import { share } from '../share'
 
 const number = new Intl.NumberFormat('en-US')
 const n = (value: number) => number.format(value)
 const totals = facts.coverage.totals
 
+// The width of a bar. The figure beside it is `share`, which never rounds up to all.
 const percent = (part: number, whole: number) => (whole === 0 ? 0 : (part / whole) * 100)
-const label = (value: number) => (value > 0 && value < 1 ? '<1%' : value > 99 && value < 100 ? '99%' : `${Math.round(value)}%`)
 
 const rows = computed(() => [
   {
@@ -52,7 +53,7 @@ const rows = computed(() => [
         >
           <span class="fill" :style="{ width: `${row.value}%` }"></span>
         </span>
-        <b class="figure">{{ row.generated === 0 ? 'not yet' : label(row.value) }}</b>
+        <b class="figure">{{ row.generated === 0 ? 'not yet' : share(row.generated, row.operations) }}</b>
         <span class="detail">
           {{ n(row.generated) }} of {{ n(row.operations) }} operations · {{ n(row.generatedServices) }} of {{ n(row.services) }} {{ row.services === 1 ? 'service' : 'services' }}
         </span>
@@ -79,7 +80,7 @@ const rows = computed(() => [
 
 a {
   display: grid;
-  grid-template-columns: 8.5rem minmax(120px, 1fr) 3.8rem max-content;
+  grid-template-columns: 8.5rem minmax(120px, 1fr) 4.2rem max-content;
   grid-template-areas: 'name track figure detail';
   align-items: center;
   gap: 6px 16px;
