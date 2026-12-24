@@ -36,7 +36,8 @@ These are the variables of the AWS SDKs. With no region it fails with a `Config`
   the whole of it.
 - **`use_fips`** asks for the FIPS 140 endpoints, and **`use_dual_stack`** for the endpoints that
   answer over IPv6 as well as IPv4. A service that has no such endpoint in the region refuses the call
-  before anything is sent, with a `Config` error whose code is `NoEndpoint`.
+  before anything is sent, with a `Config` error whose code is `NoEndpoint`, and so does a service
+  [declared by hand](/guide/endpoints#by-hand) without endpoint rules.
 - **`endpoint_url`** replaces AWS's address for every service of the stack. It is how a program is
   pointed at an emulator. An S3 bucket then goes in the path, and the request is signed for
   `region_name`.

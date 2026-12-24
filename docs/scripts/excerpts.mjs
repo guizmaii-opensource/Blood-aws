@@ -358,13 +358,20 @@ function fieldsTable({ file, struct, as, notes = {}, more = [], omit = [], kinds
 function errorCodes() {
   const kinds = [...declaration(read('aws/error.blood'), 'enum', 'ErrorKind').matchAll(/^ {4}(\w+)$/gm)].map((m) => m[1])
   const found = new Map()
+  // A code is written out, or it is a text constant of the runtime, named as it is in its own
+  // file (`code: NO_ENDPOINT`) or by its path from another (`code: aws.rules.NO_ENDPOINT`).
+  const constants = new Map()
+  for (const path of runtimeSources()) {
+    for (const m of read(path).matchAll(/^pub const (\w+): str = "(\w+)"$/gm)) {
+      if (constants.has(m[1]) && constants.get(m[1]) !== m[2]) throw new Error(`${path}: the constant ${m[1]} has two values in the runtime`)
+      constants.set(m[1], m[2])
+    }
+  }
   for (const path of runtimeSources()) {
     const text = read(path)
-    // A code is written out, or it is a constant of the same file: `code: NO_ENDPOINT`.
-    const constants = new Map([...text.matchAll(/^pub const (\w+): str = "(\w+)"$/gm)].map((m) => [m[1], m[2]]))
-    for (const m of text.matchAll(/kind: \.(\w+),\s*code: (?:"(\w+)"|([A-Z][A-Z0-9_]*)\b)/g)) {
+    for (const m of text.matchAll(/kind: \.(\w+),\s*code: (?:"(\w+)"|(?:[a-z][a-z0-9_.]*\.)?([A-Z][A-Z0-9_]*)\b)/g)) {
       const code = m[2] !== undefined ? m[2] : constants.get(m[3])
-      if (code === undefined) throw new Error(`${path}: an error has the code ${m[3]}, which is not a text constant of the file`)
+      if (code === undefined) throw new Error(`${path}: an error has the code ${m[3]}, which is not a text constant of the runtime`)
       const key = `${m[1]} ${code}`
       if (!found.has(key)) found.set(key, { kind: m[1], code, files: [] })
       const entry = found.get(key)

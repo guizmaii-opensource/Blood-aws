@@ -149,7 +149,7 @@ scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
 ```
 
 The first form regenerates the service packages checked into the workspace, then type-checks it. To add
-a service, add a `generate` line at the end of the script: see
+a service, add a `generate` line to the list near the end of the script: see
 [Generating a service](/guide/generating).
 
 The second form generates every service the generator supports into a scratch workspace at `OUT_DIR`,

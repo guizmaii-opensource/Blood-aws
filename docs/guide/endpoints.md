@@ -99,7 +99,7 @@ A call the rules have no endpoint for fails before anything is sent, with an `aw
 
 | Code | When |
 |---|---|
-| `NoEndpoint` | The rules end in an error. The message is the rule set's own: `Invalid Configuration: Missing Region`, or that a service has no FIPS endpoint in a partition. The constant is `aws.rules.NO_ENDPOINT` |
+| `NoEndpoint` | The rules end in an error. The message is the rule set's own: `Invalid Configuration: Missing Region`, or that a service has no FIPS endpoint in a partition. Or a service [declared without rules](#by-hand) is asked for a FIPS or a dual-stack endpoint. The constant is `aws.rules.NO_ENDPOINT` |
 | `UnsupportedAuth` | The endpoint exists, and can only be signed in a way this client does not know: SigV4A, or the session of S3 Express. See [Limits: only SigV4](/project/limits#sigv4) |
 | `InvalidRegion` | `region_name` is not made of lower-case letters, digits and dashes, and no `endpoint_url` is set |
 | `InvalidEndpointRules` | The rule set cannot be evaluated: it is not the rules language this interpreter knows. The constant is `aws.rules.INVALID_RULES` |
@@ -113,6 +113,9 @@ A call the rules have no endpoint for fails before anything is sent, with an `aw
 pattern: `https://{endpoint_prefix}.{region}.{suffix of the region's partition}`, or `endpoint_url`
 when that is set. To give it rules, name a function that returns the rule set as JSON text, the way a
 generated package does in its `endpoint_rules.blood`.
+
+The pattern knows one endpoint for a region. With `use_fips` or `use_dual_stack` set, a call to a
+service without rules is refused with `NoEndpoint` before anything is sent, with `endpoint_url` too.
 
 ## What it costs {#cost}
 

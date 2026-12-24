@@ -3,7 +3,7 @@
 #
 #     scripts/generate.sh MODELS_DIR
 #         Regenerates the service packages checked into this workspace, then type-checks it.
-#         To add a service, add a `generate` line at the end of this file;
+#         To add a service, add a `generate` line to the list near the end of this file;
 #         `workspace.blood` picks up every package under aws/ by itself.
 #
 #     scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
