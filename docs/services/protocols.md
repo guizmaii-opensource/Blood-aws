@@ -6,16 +6,14 @@ description: The AWS protocols the runtime speaks - what each puts on the wire, 
 <script setup>
 import { data as facts } from '../.vitepress/theme/data/facts.data'
 const p = Object.fromEntries(facts.coverage.protocols.map((x) => [x.name, x]))
-// The services whose model names one of the protocols the runtime implements.
-const speaking = facts.coverage.protocols.filter((x) => x.generated_services > 0).reduce((sum, x) => sum + x.services, 0)
 </script>
 
 # Protocols
 
 An AWS service speaks one or more wire protocols, and its Smithy model says which. The runtime
-implements {{ $spoken.length }}: {{ $list($spoken) }}. {{ $n(speaking) }} of AWS's
-{{ $n($t.services) }} services speak one of them, and {{ $n($t.generated_services) }} have a
-generated client: [the coverage page](./#services-that-are-refused) says why the others do not.
+implements {{ $word($spoken.length) }}: {{ $list($spoken) }}. Every one of AWS's
+{{ $n($t.services) }} service models names at least one of them, and
+{{ $n($t.generated_services) }} have a generated client: [Coverage](./) has the table.
 
 <CoverageNumbers show="protocols" />
 
@@ -160,20 +158,67 @@ It is awsQuery with habits of its own:
 | A list in an answer | a set of `<item>` elements |
 | Error | the `Code` and `Message` of `<Response><Errors><Error>` |
 
-The EC2 client is the largest of all, and one of the three whose implementation the generator
-[writes out](/reference/generated-packages#written-out) instead of leaving it to the deriver.
+The EC2 client is the largest of all, and one of the {{ $word($t.written_out_clients) }} whose
+implementation the generator [writes out](/reference/generated-packages#written-out) instead of
+leaving it to the deriver.
 
 ::: details One exchange, from the generator's tests
 <<< @/.vitepress/excerpts/wire-ec2.blood
 :::
 
-## What is not spoken
+## rpcv2Cbor {#rpcv2cbor}
+
+{{ $n(p.rpcv2Cbor.generated_services) }} services, the newest: EventBridgeV2, CloudWatch Omni, AWS
+Context, AWS Assurance and Elastic Load Balancing for Envoy among them.
+
+Smithy's own RPC protocol, with bodies in [CBOR](https://www.rfc-editor.org/rfc/rfc8949), a binary
+encoding of what JSON can say. The operation is named in the path, and nothing travels in a header or
+in the query string:
+
+| | |
+|---|---|
+| Request line | `POST /service/{service}/operation/{operation}`, the service by the name of its shape in the model: `POST /service/AWSEventsV2/operation/CreateEventBus` |
+| `smithy-protocol` | `rpc-v2-cbor`, on the request and on the answer. An answer without it was written by something else, a proxy say, and is not read |
+| `accept` | `application/cbor` |
+| `content-type` | `application/cbor`, when the operation has an input |
+| Body | the input as one CBOR map, with the member names of the model. An operation without an input sends no body |
+| A timestamp | tag 1 on the seconds since the Unix epoch, whatever format the model names for another protocol |
+| A blob | a byte string, where JSON has base64 text |
+| Answer | the output as one CBOR map. Pairs come in any order, and a pair no member names is skipped |
+| Error | the `__type` of the body, without its namespace, and its `message` |
+
+A structure derives `aws.Cbor`, and each member carries its key. An enum is the text of its value:
+
+<<< @/.vitepress/excerpts/generated-cbor.blood
+
+<<< @/.vitepress/excerpts/generated-service-cbor.blood
+
+<!--@include: @/.vitepress/excerpts/keys-cbor.md-->
+
+The CBOR reader and writer are the runtime's own, in pure Blood (<SourceLink path="aws/cbor.blood" />).
+They are tested with the examples of RFC 8949 and the cases of Smithy's protocol test suite, and not
+against a service: no request of this protocol has been sent to AWS, and AWS Emulator has none of
+these services. See [Limits](/project/limits#protocols).
+
+::: details One exchange, from the generator's tests
+<<< @/.vitepress/excerpts/wire-cbor.blood
+:::
+
+## A service that speaks more than one {#several}
+
+A model may name several protocols. The generator takes the first of its own list that the model
+names: {{ $list($spoken) }}. So rpcv2Cbor is its last choice: of the
+{{ $n(p.rpcv2Cbor.offered_by) }} services that offer it,
+{{ $n(p.rpcv2Cbor.offered_by - p.rpcv2Cbor.services) }} also speak awsJson, CloudWatch and CodeBuild
+among them, and their clients speak awsJson.
+
+<template v-if="$missing.length > 0">
+
+The models also name protocols the runtime does not speak:
 
 <CoverageNumbers show="unsupported" />
 
-`rpcv2Cbor` is Smithy's newer RPC protocol, with bodies in CBOR. The services that speak only it are
-refused by the generator today. A service that speaks it and one of the protocols above is generated
-with the one above. See [Roadmap](/project/roadmap).
+</template>
 
 ## What every protocol shares
 
@@ -186,5 +231,5 @@ with the one above. See [Roadmap](/project/roadmap).
   [Idempotency tokens](/guide/idempotency).
 - **No streams.** Every body is whole in memory, in both directions: [Limits](/project/limits#streaming).
 
-The tests of each protocol include Smithy's own protocol test cases for awsQuery and ec2Query, and
-answers recorded in botocore's test suite: see [What is tested](/project/testing).
+The tests of each protocol include Smithy's own protocol test cases for awsQuery, ec2Query and
+rpcv2Cbor, and answers recorded in botocore's test suite: see [What is tested](/project/testing).

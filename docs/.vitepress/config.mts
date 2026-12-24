@@ -90,6 +90,7 @@ const guide = [
     items: [
       { text: 'Introduction', link: '/guide/introduction' },
       { text: 'Getting started', link: '/guide/getting-started' },
+      { text: 'In a project of your own', link: '/guide/your-project' },
       { text: 'Blood in ten minutes', link: '/guide/blood-concepts' },
     ],
   },

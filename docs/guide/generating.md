@@ -70,7 +70,7 @@ It prints one line that sums up the package, or the reason it refuses the model.
 
 | File | Holds |
 |---|---|
-| `package.blood` | The package's name and its one dependency, `aws` |
+| `package.blood` | The package's name, its one dependency, `aws`, and the capabilities it hands on to it |
 | `service.blood` | The `service`, one function for each operation, with the model's documentation |
 | `types.blood` | Every structure and union the operations reach |
 | `enums.blood` | Every enum, as a structure with one `value` and a constant for each value |
@@ -102,10 +102,10 @@ Two members or two operations that would get the same name are told apart with a
 
 ## What the generator does not generate
 
-**Whole services.** It refuses a model it cannot serve whole, with the reason:
-{{ $t.refused_services }} of {{ $n($t.services) }} today.
-
-<CoverageNumbers show="refusals" />
+**Whole services.** It refuses a model it cannot serve whole, and says why. Among its reasons: a
+protocol it does not speak, a service that takes neither a SigV4 signature nor a bearer token, a big
+number in a CBOR body. On the models of {{ $facts.measured.models.date }} it refuses
+{{ $t.refused_services === 0 ? 'none' : $n($t.refused_services) }} of {{ $n($t.services) }}.
 
 **Single operations.** An operation that needs a stream is left out and the rest of the service is
 generated. The service file says so in a comment where the operation would be, and the client's page on

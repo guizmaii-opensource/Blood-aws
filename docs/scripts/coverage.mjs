@@ -25,8 +25,8 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_OUT = resolve(HERE, '../data/coverage.json')
 
 // A service that declares several protocols is counted under the first of these it has.
-// This is the generator's own order of preference (PROTOCOLS in codegen/plan.blood), then
-// the protocols it does not speak, so that "rpcv2Cbor" means "nothing but".
+// This is the generator's own order of preference (PROTOCOLS in codegen/plan.blood).
+// rpcv2Cbor is its last choice, so a service counted under it speaks nothing else.
 const PREFERENCE = ['awsJson1_0', 'awsJson1_1', 'restJson1', 'restXml', 'awsQuery', 'ec2Query', 'rpcv2Cbor']
 
 // The operations a resource binds besides `operations` and `collectionOperations`
@@ -167,17 +167,6 @@ function skipKind(shapes, opId) {
       if (isStreaming(target) && target.type === 'union') return key === 'input' ? 'event-stream-input' : 'event-stream-output'
     }
   }
-  const context = op.traits && op.traits['smithy.rules#staticContextParams']
-  if (context && context.UseObjectLambdaEndpoint) return 'object-lambda'
-  for (const key of ['input', 'output']) {
-    const shape = role(shapes, op, key)
-    if (!shape) continue
-    for (const member of Object.values(shape.members || {})) {
-      const inHeader = member.traits && 'smithy.api#httpHeader' in member.traits
-      const target = shapes[member.target]
-      if (inHeader && target && target.traits && 'smithy.api#mediaType' in target.traits) return 'document-header'
-    }
-  }
   for (const key of ['input', 'output']) {
     const shape = role(shapes, op, key)
     if (!shape) continue
@@ -192,8 +181,6 @@ function skipKind(shapes, opId) {
 const SKIP_LABELS = {
   'event-stream-output': 'an event stream in the output',
   'event-stream-input': 'an event stream in the input',
-  'document-header': 'a JSON document in a header',
-  'object-lambda': 'sent to S3 Object Lambda, a host of its own',
   stream: 'a stream the client cannot hold in memory',
   other: 'another reason',
 }
@@ -412,7 +399,7 @@ function main() {
   for (const s of services) {
     let p = perProtocol.get(s.protocol)
     if (!p) {
-      p = { name: s.protocol, services: 0, operations: 0, generated_services: 0, generated_operations: 0, skipped_operations: 0 }
+      p = { name: s.protocol, services: 0, offered_by: 0, operations: 0, generated_services: 0, generated_operations: 0, skipped_operations: 0 }
       perProtocol.set(s.protocol, p)
     }
     totals.operations += s.operations
@@ -478,6 +465,9 @@ function main() {
     return at < 0 ? PREFERENCE.length : at
   }
   const protocols = [...perProtocol.values()].sort((a, b) => order(a.name) - order(b.name) || (a.name < b.name ? -1 : 1))
+  // `services` counts a service under one protocol; `offered_by` counts every service whose
+  // model names the protocol, whichever one its client speaks.
+  for (const p of protocols) p.offered_by = services.filter((s) => s.protocols.includes(p.name)).length
   const refusals = [...perRefusal.values()].sort((a, b) => b.operations - a.operations || (a.kind + a.detail < b.kind + b.detail ? -1 : 1))
   const skipOrder = Object.keys(SKIP_LABELS)
   const skips = [...perSkip.values()]

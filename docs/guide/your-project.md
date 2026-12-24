@@ -1,0 +1,140 @@
+---
+title: In a project of your own
+description: How Blood packages are published and fetched - no registry, Git, source, a lock file, capabilities - and how a program outside this repository depends on the AWS packages.
+---
+
+# In a project of your own
+
+[Getting started](/guide/getting-started) runs everything inside this repository. This page is about a
+program that lives somewhere else. It starts with how Blood distributes packages, because that decides
+the rest.
+
+## How Blood packages travel {#packages}
+
+- **There is no registry.** Blood has no Maven Central, no crates.io, no npm. A dependency is a Git
+  repository at a tag, a branch or a commit, and publishing a library is pushing it and tagging it.
+  `blood pkg add github:owner/repo@v1.0.0` adds one, with `--path` for a package in a folder of a
+  larger repository.
+- **Packages travel as source.** `blood pkg` puts the files of a package under `.blood/pkgs/` of your
+  project, and the compiler builds them with your program. Nothing is distributed compiled.
+  `package.lock` pins each package to a commit and to a BLAKE3 hash of its files.
+- **Blood's own packages come the same way.** About a hundred live in Blood's repository: `http`,
+  `tls`, `csv`, `cbor` and others. `blood pkg add csv` writes `Dep { name: "csv", source: .Blood }`,
+  which is that repository at the tag of your compiler. Only the standard library comes with the
+  compiler, already compiled.
+- **A fetched package may do nothing it was not allowed.** Reading the clock, the environment, the
+  network or the file system takes a capability, and a package from outside your workspace has none
+  unless the `Dep` that names it lists them. `blood pkg add` does not add a package that wants some
+  until you pass them, and prints the line to pass.
+- **C code is compiled on your machine.** A package with C sources needs `allow_ffi: true` from you,
+  and the libraries it links have to be there already: inside the package, or under a few system trees
+  such as `/usr/local/include` and `/usr/local/lib`.
+
+`blood guide packages` is Blood's own page on all of this.
+
+## What these packages ask for {#capabilities}
+
+Every package of this repository declares the same three capabilities, because every one of them
+depends on the runtime and has to hand them on:
+
+| Capability | What it is used for |
+|---|---|
+| `.Clock` | The date a request is signed with, the pauses between retries, the duration in a log line |
+| `.Env` | The region, the endpoint override, the credentials and bearer tokens of the environment, and `AWS_CA_BUNDLE`, which the binding reads |
+| `.Random` | [Idempotency tokens](/guide/idempotency) |
+
+<<< @/.vitepress/excerpts/runtime-package.blood
+
+A generated client says the same and nothing more:
+
+<<< @/.vitepress/excerpts/generated-package.blood
+
+None of them asks for `.Net` or `.Fs`. The connections, and the files the credential chain reads, are
+the work of the AWS Common Runtime, which is C: that is what `allow_ffi: true` on `aws.crt` lets in,
+and it is the grant that counts. C code runs with everything the process may do.
+
+<<< @/.vitepress/excerpts/crt-package.blood
+
+## Depending on them from Git {#from-git}
+
+### 1. Put the CRT where a fetched package finds it
+
+A fetched package holds what its repository holds, so it cannot carry libraries built on the spot.
+Build them in a checkout of this repository and copy them to the two directories
+`aws/crt/package.blood` names:
+
+<div class="language-sh"><pre><code>git clone {{ $facts.repository }}.git
+cd {{ $facts.repository.split('/').pop() }}
+scripts/build-crt.sh
+sudo scripts/install-crt.sh</code></pre></div>
+
+The headers go to `/usr/local/include/blood-aws-crt` and the archives to
+`/usr/local/lib/blood-aws-crt`: directories of their own, because the headers of AWS-LC are named like
+OpenSSL's and would otherwise be found by every other build on the machine.
+[Scripts](/reference/scripts#install-crt) has the details.
+
+### 2. Add the packages
+
+In your project, with `REPO` for the URL of the repository and `TAG` for the version (read
+[what is missing](#missing) first: today neither is what you would expect):
+
+```sh
+blood pkg add REPO --tag TAG --path aws     --caps Clock,Env,Random
+blood pkg add REPO --tag TAG --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
+blood pkg add REPO --tag TAG --path aws/sqs --name aws.sqs --caps Clock,Env,Random
+```
+
+One line for the runtime, one for the binding to the CRT, one for each service. `--name` is the name
+the package gives itself, which differs from its folder. Without `--caps`, Blood answers with what the
+package wants and changes nothing:
+
+```text
+pkg: authority approval required (no files modified)
+  direct dependency 'aws' requires caps: [.Clock, .Env, .Random]
+    flags:    --caps Clock,Env,Random
+```
+
+Afterwards `package.blood` has three lines like this one, and `package.lock` the commit and the hash
+of each package:
+
+```blood
+Dep { name: "aws.sqs", source: .Git { url: "REPO", tag: "TAG", path: "aws/sqs" }, caps: [.Clock, .Env, .Random] }
+```
+
+Take every package at the same tag. The packages name each other without a version, and Blood takes
+such a neighbour from the same commit.
+
+### 3. Write the program
+
+Nothing changes in the code: the program of [Getting started](/guide/getting-started#_6-a-first-program-of-your-own)
+compiles as it is, minus the helper of the examples.
+
+```sh
+blood check
+blood build app.main -o app
+```
+
+`scripts/check-consumer.sh` does all of this on every push: it makes a repository out of the checkout,
+makes a program next to it, adds the three packages, and checks, builds and runs the program.
+
+## What is missing {#missing}
+
+- **Blood {{ $facts.blood_version }} cannot fetch this repository from GitHub.** Its commits are named
+  by SHA-256 ids, Blood reads ids of forty hexadecimal digits, and `blood pkg add` answers
+  `Git revision ... not found`. The same files in a repository with SHA-1 ids are fetched without
+  complaint, which is how the check above works. Until the repository or Blood changes, `REPO` has to
+  be such a copy. The history converts as it is:
+
+  <div class="language-sh"><pre><code>git clone {{ $facts.repository }}.git
+  git init --object-format=sha1 blood-aws-sha1
+  git -C {{ $facts.repository.split('/').pop() }} fast-export --all | git -C blood-aws-sha1 fast-import</code></pre></div>
+
+- **There is no release.** No tag exists yet, and every package says `0.1.0`. Name a commit with
+  `--rev` in place of `--tag`.
+- **Only the checked-in clients can be named.** The other services are
+  [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
+  like these.
+- **Linux only**, and the CRT is built from source: see [Limits](/project/limits).
+
+Inside this repository none of this applies: a package next to `examples` is a member of the
+workspace, and [Getting started](/guide/getting-started#in-a-package-of-your-own) shows that way.

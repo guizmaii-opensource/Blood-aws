@@ -1,6 +1,6 @@
 ---
 title: Attributes and derivers
-description: Every deriver of the runtime and every key of its attributes - aws.Client, aws.RestInput, aws.RestOutput, aws.Xml, aws.Query, aws.HttpValue.
+description: Every deriver of the runtime and every key of its attributes - aws.Client, aws.RestInput, aws.RestOutput, aws.Xml, aws.Query, aws.Cbor, aws.HttpValue.
 ---
 
 # Attributes and derivers
@@ -18,6 +18,7 @@ lists each deriver of the runtime, what it writes, and every key of the attribut
 | [`aws.RestOutput`](#rest) | the output of a REST operation | how each member is read from the response |
 | [`aws.Xml`](#xml) | a structure in an XML body | its elements, written and read |
 | [`aws.Query`](#query) | a structure in an awsQuery or ec2Query form | its pairs |
+| [`aws.Cbor`](#cbor) | a structure in an rpcv2Cbor body | its map, written and read |
 | [`aws.HttpValue`](#httpvalue) | a structure with one text field | how it travels in a header, a query parameter or a path |
 | `std.Json` | a structure in a JSON body | Blood's own deriver, used as it is |
 
@@ -84,6 +85,18 @@ A union is a structure whose members are all optional, with the same attributes:
 <!--@include: @/.vitepress/excerpts/keys-query.md-->
 
 <<< @/.vitepress/excerpts/generated-query.blood
+
+## `aws.Cbor` {#cbor}
+
+<<< @/.vitepress/excerpts/cbor-deriver.blood
+
+<!--@include: @/.vitepress/excerpts/keys-cbor.md-->
+
+<<< @/.vitepress/excerpts/generated-cbor.blood
+
+This deriver runs with a step budget of its own, which a structure of two thousand members stays
+within, so the generator never writes a CBOR structure out the way it does a
+[wide JSON one](/reference/generated-packages#wide-json).
 
 ## `aws.HttpValue` {#httpvalue}
 

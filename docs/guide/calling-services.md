@@ -88,7 +88,7 @@ A timestamp holds nanoseconds since the epoch, in a type that says how it is wri
 
 | Type | How it travels |
 |---|---|
-| `aws.Timestamp` | In the default form of where it is: epoch seconds in a JSON body, RFC 3339 in an XML body, in a query parameter and in a path, an HTTP date in a header |
+| `aws.Timestamp` | In the default form of where it is: epoch seconds in a JSON body, RFC 3339 in an XML body, in a query parameter and in a path, an HTTP date in a header, epoch seconds under tag 1 in a CBOR body, where it is the only one of the four |
 | `aws.DateTime` | RFC 3339 text, wherever it is |
 | `aws.HttpDate` | An HTTP date, wherever it is |
 | `aws.EpochSeconds` | A number of seconds, wherever it is |

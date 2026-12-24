@@ -34,7 +34,8 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
 | `error_text` | The text of an error code |
 
-The package's manifest says which symbols may be bound, which C file is compiled and what is linked:
+The package's manifest says which symbols may be bound, which C file is compiled, what is linked, and
+where the libraries are looked for:
 
 <<< @/.vitepress/excerpts/crt-package.blood
 

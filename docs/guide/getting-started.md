@@ -103,7 +103,8 @@ The simplest way to write your own program today is as one more package of this 
 
 1. Make a directory next to `examples`, say `myapp`, with a `package.blood` like the one of the
    examples. Name the package `myapp`, and keep the dependencies you use: `aws`, `aws.crt` with
-   `allow_ffi: true`, and one package for each service.
+   `allow_ffi: true`, and one package for each service. Each line hands on the
+   [capabilities](/guide/your-project#capabilities) the packages declare.
 
    <<< @/.vitepress/excerpts/examples-package.blood
 
@@ -111,8 +112,8 @@ The simplest way to write your own program today is as one more package of this 
 3. Put your code in a file of that directory, in the namespace `myapp`, and run its `main` with
    `blood run myapp.main`.
 
-Depending on these packages from another repository has not been tried: `aws.crt` links the C libraries
-that `scripts/build-crt.sh` puts inside its own directory.
+A program in a repository of its own depends on the packages through `blood pkg`, from Git:
+[In a project of your own](/guide/your-project) shows how, and what is still in the way.
 
 ## 7. Against a real account
 

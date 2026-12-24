@@ -7,9 +7,10 @@ the language. And if so, which AWS native library to wrap: the C one, or the Rus
 Short answers:
 
 - **Yes.** The proof of concept in this repository calls S3, EC2, IAM, STS, SQS, SNS,
-  DynamoDB, Lambda and EventBridge Scheduler from Blood through clients generated from AWS's
-  Smithy models, and KMS through a client declared by hand. The same generator writes a client
-  for 446 of AWS's 459 services, 95% of all operations, and all 446 type-check.
+  DynamoDB, Lambda, EventBridge Scheduler and EventBridgeV2 from Blood through clients
+  generated from AWS's Smithy models, and KMS through a client declared by hand. The same
+  generator writes a client for every one of AWS's 459 services, with 99.8% of all
+  operations, and all 459 type-check.
 - **Wrap C, but not an "AWS SDK for C": there is none.** The right target is the **AWS Common
   Runtime (CRT)**, the C libraries most official AWS SDKs sit on. It supplies the transport,
   TLS, request signing and credential resolution.
@@ -30,7 +31,7 @@ WebAssembly. Its README opens with a warning that matters for any decision made 
 *early pre-alpha*, will change with no backward compatibility before 1.0, its ownership checker
 has known gaps, and its own cryptography and TLS are unaudited.
 
-Three features carry this project.
+Three features carry this project, and a fourth decides how it can be handed out.
 
 **Services and layers.** A function lists the services it uses and the errors it can fail
 with. A `service` declares operations, a `layer` implements them, and `provide` wires layers
@@ -67,6 +68,18 @@ bind, its C sources and its link flags, and a program must grant the capability 
 (`Dep { name: "aws.crt", allow_ffi: true }`). Slices cross as pointer and length, handles as
 `std.ffi.MutPtr<u8>`. A layer of an FFI package can only be provided from `main` or a test of
 a package that granted the capability. A blocking C call holds the worker thread it runs on.
+
+**Packages.** Blood has no registry. A dependency is a Git repository at a tag, a branch or
+a commit (`blood pkg add github:owner/repo@v1.0.0`, with `--path` for a folder of it), and
+publishing a library is pushing it and tagging it. Packages travel as source: `blood pkg`
+puts the files under `.blood/pkgs/` of the program, `package.lock` pins the commit and a
+BLAKE3 hash of them, and the compiler builds them with the program. The hundred or so
+packages of Blood's own repository (`http`, `tls`, `cbor`, `csv`) come the same way, at the
+tag of the compiler; only the standard library ships compiled. A fetched package has no
+capability it was not handed: reading the clock or the environment takes a `caps` entry on
+the `Dep` that names the package, on every edge of the dependency graph, and C code takes
+`allow_ffi`. C sources are compiled on the user's machine, against libraries that have to
+be there already, inside the package or under a few system trees such as `/usr/local/lib`.
 
 Blood also ships an HTTP client (`pkg/http`). It was not used: it has no proxy support, and
 its TLS stack is the unaudited one the README warns about.
@@ -124,19 +137,20 @@ AWS publishes the model of every service as Smithy JSON in
   41 event stream unions, 26 streaming blobs, 36 operations with HTTP checksums
 - authentication: SigV4 for 457 services, SigV4a for 6, bearer tokens for 5
 
-A client has to speak the wire protocol its service declares. Taking each service's preferred
-protocol for an SDK without CBOR support:
+A client has to speak the wire protocol its service declares. Taking for each service the
+protocol the generator prefers, which leaves rpcv2Cbor to the services that speak nothing
+else:
 
 | Protocol | Services | Operations | Generated here |
 |---|---:|---:|---|
-| restJson1 | 274 (59.7%) | 10,755 (51.3%) | **270 services, 10,219 operations** |
+| restJson1 | 274 (59.7%) | 10,755 (51.3%) | **274 services, 10,729 operations** |
 | awsJson1_1 | 102 (22.2%) | 5,655 (27.0%) | **102 services, 5,652 operations** |
-| awsJson1_0 | 55 (12.0%) | 1,720 (8.2%) | **54 services, 1,631 operations** |
-| restXml | 4 (0.9%) | 462 (2.2%) | **4 services, 460 operations** |
+| awsJson1_0 | 55 (12.0%) | 1,720 (8.2%) | **55 services, 1,719 operations** |
+| restXml | 4 (0.9%) | 462 (2.2%) | **4 services, 461 operations** |
 | awsQuery | 15 (3.3%) | 1,197 (5.7%) | **15 services, 1,197 operations** |
 | ec2Query | 1 (0.2%) | 869 (4.1%) | **1 service, 869 operations** |
-| rpcv2Cbor only | 8 (1.7%) | 320 (1.5%) | no |
-| **All** | **459** | **20,978** | **446 services (97.2%), 20,028 operations (95.5%)** |
+| rpcv2Cbor only | 8 (1.7%) | 320 (1.5%) | **8 services, 318 operations** |
+| **All** | **459** | **20,978** | **459 services, 20,945 operations (99.8%)** |
 
 The two awsJson protocols are one protocol with two content types: every operation is a
 `POST /` with an `X-Amz-Target` header and a JSON body. The two REST protocols share everything
@@ -151,7 +165,13 @@ structures, lists and maps spelled into the keys (`Tags.member.1.Key`, `Filter.1
 The answer is XML, which the restXml reader already reads. The two differ in how they name
 keys and number lists, and in the document an error comes in.
 
-What is left is the eight services that speak only rpcv2Cbor.
+The newest is rpcv2Cbor, Smithy's own RPC protocol: a `POST` to
+`/service/{Service}/operation/{Operation}` with one CBOR map each way, and nothing in a
+header or the query string. 49 services offer it, 41 of them next to awsJson, and the eight
+that speak nothing else are new ones: EventBridgeV2, CloudWatch Omni, AWS Context.
+
+The 33 operations that are not generated all have an event stream, which no protocol here
+carries yet.
 
 ## The design
 
@@ -253,6 +273,27 @@ and a writer (`aws/xml.blood`) and an `aws.Xml` deriver that does for XML what `
 for JSON: element names, attributes, namespaces, lists with or without an element around them,
 maps. With the restXml protocol on top it comes to about 1,200 lines.
 
+**CBOR is the body format of rpcv2Cbor, and the standard library has none of that either.**
+`aws/cbor.blood` reads and writes it (RFC 8949: the integers, floats of 16, 32 and 64 bits,
+byte and text strings of definite and indefinite length, arrays, maps, tags, the simple
+values, with a bound on nesting), and an `aws.Cbor` deriver makes a structure a map with one
+pair for each member. A timestamp is tag 1 on epoch seconds and a blob a byte string, so the
+`@http*`, `timestampFormat` and `jsonName` traits of a model mean nothing here, and the
+generator ignores them for such a service. A thousand lines with the protocol, which is
+small: one request shape, and an error named by the `__type` of its body. The protocol
+cannot carry a document, and a model with a `bigInteger` or `bigDecimal` in a body would be
+refused; no model of a CBOR service has either.
+
+**How a call is authenticated is the model's to say.** `@aws.api(auth: ...)` carries it:
+`sigv4`, which is what nearly every service takes; `bearer`, for the two services that take
+a token in the `Authorization` header and nothing else, CodeCatalyst among them; and `none`
+on the 49 operations a caller makes before having credentials (STS
+`AssumeRoleWithWebIdentity`, the sign-in operations of Cognito and IAM Identity Center),
+which are sent without a signature and without asking for credentials. A token comes from a
+layer, `aws.Call.Bearer(signing_name, token)`, provided after `Call.Live` for one service: it
+can also hand a token to a service that takes either a signature or a token, as Amazon
+Bedrock does with its API keys. A token is only sent over HTTPS.
+
 **S3 is where the general rules stop.** What it needed beyond restXml:
 
 - The bucket is part of the address, not of the path: `bucket.s3.eu-west-1.amazonaws.com`
@@ -292,7 +333,7 @@ evaluates them:
 - **The rule set travels with the client.** The generator writes it into the package as a
   function returning the JSON document, without its documentation
   (`aws/sqs/endpoint_rules.blood`), and `@aws.api(..., endpoint_rules: aws.sqs.endpoint_rules)`
-  names it. The 446 rule sets come to 2 MB; a program carries those of the services it uses.
+  names it. The 459 rule sets come to 2 MB; a program carries those of the services it uses.
 - **`aws.Call.Live` asks the rules for every call.** `aws.Config` supplies what the SDKs call
   built-ins: the region, `use_fips`, `use_dual_stack` and `endpoint_url`. The answer is the
   URL, the region and the name to sign for when the endpoint names them, and headers.
@@ -300,7 +341,7 @@ evaluates them:
   (`smithy.rules#staticContextParams`: 413 values on 396 operations of 11 services, such as
   the control or the data plane of a Kinesis operation) the generator adds to the document,
   under `operationParams`. What it binds to a member of the input
-  (`smithy.rules#contextParam`: 439 members in 13 services, all strings) becomes a generated
+  (`smithy.rules#contextParam`: 438 members in 12 services, all strings) becomes a generated
   function from the input to the parameters, which `@aws.op(..., endpoint_params: ...)` names
   and the client calls. A parameter no rule looks at is not passed: S3 binds `Key` and
   `Prefix`, and its rules use neither.
@@ -316,7 +357,7 @@ evaluates them:
 Two choices differ from the SDKs. With `endpoint_url` an S3 bucket always goes in the path,
 because an emulator or a proxy seldom answers under `bucket.its-host`; the SDKs would need
 `forcePathStyle` for that. And the rules never get the account of the credentials or an
-account endpoint mode, so DynamoDB stays on its regional endpoints.
+account endpoint mode, so DynamoDB and EventBridgeV2 stay on their regional endpoints.
 
 The cost is the JSON parser's: the document is parsed again for every call. Measured on a
 release build, resolving takes 7 microseconds for SQS (4 KB of rules), 21 for IAM (17 KB),
@@ -327,7 +368,7 @@ yet.
 ### Idempotency tokens
 
 Many operations take an idempotency token, a `ClientToken` the service uses to tell the retry
-of a call from a second call. The models mark 1,667 such members, never more than one in an
+of a call from a second call. The models mark 1,668 such members, never more than one in an
 input. An SDK fills the token in when the caller leaves it unset, and some services insist on
 one. [AWS Emulator](#aws-emulator) refuses to create an EventBridge Scheduler schedule group
 without it, as its source says the service does, and that is how the gap was found.
@@ -341,7 +382,8 @@ the request is retried or where it is serialized:
   that answers `token` itself.
 - In an awsJson service the operation names the member's JSON key,
   `@aws.op(name: "TransactWriteItems", token: "ClientRequestToken")`, and the client adds the
-  member to the body when the input does not have it.
+  member to the body when the input does not have it. A query and an rpcv2Cbor service do
+  the same, with the key of the form or of the CBOR map.
 - In a REST service the member says it is the token (`token: true` above), wherever it
   travels: a body, the query, a header or the path. `bind` is a trait method, and a trait
   method cannot ask a service for anything. So `bind` notes in the request parts that a token
@@ -406,18 +448,19 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 The README lists the commands. In summary:
 
-- 358 unit tests: the runtime against a scripted transport, the binding against an in-test
-  server, the generator, and the nine generated clients against a fake `aws.Call` with the
-  requests and responses of the API references, and with answers of STS, SNS and EC2 recorded
-  in botocore's test suite. The awsQuery and ec2Query tests of the runtime are Smithy's own
-  protocol tests, and the tests of the rules language's functions are Smithy's too. No
-  network.
+- 455 unit tests: the runtime against a scripted transport, the binding against an in-test
+  server, the generator, the snippets of the website, and the ten generated clients against a
+  fake `aws.Call` with the requests and responses of the API references, with answers of STS,
+  SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
+  from its model. The awsQuery, ec2Query and rpcv2Cbor tests of the runtime are Smithy's own
+  protocol tests, the CBOR reader also reads the examples of RFC 8949, and the tests of the
+  rules language's functions are Smithy's too. No network.
 - The endpoint tests the models carry (`smithy.rules#endpointTests`), 14,917 cases: all pass
-  on the rule sets of the 459 models, and the 14,700 cases of the generated services pass
-  again on the rule sets the generated packages carry. A copy of two models with six
-  expectations changed by hand fails in exactly those six.
+  on the rule sets of the 459 models, and all pass again on the rule sets the 459 generated
+  packages carry. A copy of two models with six expectations changed by hand fails in exactly
+  those six.
 - Every operation of every generated service asked where it goes, the way `aws.Call.Live`
-  asks, with a region and nothing else: 445 of 446 services reach an endpoint for every
+  asks, with a region and nothing else: 458 of 459 services reach an endpoint for every
   operation. 94 operations of S3 Control and S3 Tables do so only with the member of their
   input the rules ask for, with the values the models' tests use. The one service that
   reaches nothing is CloudFront KeyValueStore, whose endpoints are signed with SigV4A.
@@ -425,7 +468,11 @@ The README lists the commands. In summary:
 - The shim driven from C under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer, linked against CRT builds instrumented the same way. ThreadSanitizer is what
   found the exit-time race described above.
-- All 446 generated clients type-check with the runtime.
+- All 459 generated clients type-check with the runtime.
+- A program outside the workspace (`scripts/check-consumer.sh`): it adds the runtime, the
+  binding and the SQS client with `blood pkg add` from a tag of a scratch repository made of
+  the checkout, is refused until it grants their capabilities, type-checks, builds against a
+  CRT installed under `/usr/local`, and sends a signed request to a closed port.
 - Nine examples end to end against AWS's own local emulator, below.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
 - GitHub Actions runs all but the last on every push, in about two and a half minutes once
@@ -468,41 +515,49 @@ part of the runs.
 
 ## How far the generator carries
 
-Nine clients are checked in. `scripts/generate.sh --all` generates every service the generator
-supports into a scratch workspace, and `scripts/check-clients.sh` type-checks them. On the
-model snapshot above:
+Ten clients are checked in. `scripts/generate.sh --all` generates every service into a
+scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
+above:
 
-- **446 of the 459 services generate**: 20,028 operations, 64,973 structures and unions,
-  10,844 enums and 5,915 error codes, in 1.43 million lines of Blood. Going through all 459
-  models, 187 MB of JSON, takes a few seconds.
-- **All 446 type-check**, together with the runtime, split over four jobs in CI. One package
+- **All 459 services generate**: 20,945 operations, 69,386 structures and unions, 11,582
+  enums and 6,039 error codes, in 1.54 million lines of Blood. Going through all 459 models,
+  187 MB of JSON, takes a few seconds.
+- **All 459 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
-- **13 services are refused**, each with its reason: 8 speak only rpcv2Cbor; 2 are not signed
-  with SigV4; and 3 have a JSON structure too wide for Blood's JSON deriver, as below.
-- **Three clients are written out instead of derived.** `@derive(aws.Client)` looks at every
+- **No service is refused.** The generator still refuses a model it cannot serve whole, with
+  the reason: a protocol it does not speak, a way of authenticating other than a signature
+  or a bearer token, a shape the protocol of the service cannot carry.
+- **Four clients are written out instead of derived.** `@derive(aws.Client)` looks at every
   type the operations of a service reach, and Blood bounds the work of one derive
   (`schema impl work limit`, a constant of the compiler that `@budget` does not move). EC2,
-  with 869 operations over 2,731 structures and 540 enums, is past it; SageMaker and Connect
-  are near it. Past 6,000 operations, structures, enums and members together, the generator
-  writes the `Live` layer itself: the same calls into the runtime the deriver would write.
-- **36 operations are skipped** in 20 services: 31 have an event stream (21 in the output, 10
-  in the input), 4 carry a JSON document in a header, and S3's `WriteGetObjectResponse` goes
-  to S3 Object Lambda, a host of its own.
-- **201 services have idempotency tokens**: 1,029 members of REST inputs (901 in a body, 79 in
-  the query, 47 in a header, 2 in the path) and 441 awsJson operations.
+  with 869 operations over 2,731 structures and 540 enums, is past it, and so is QuickSight;
+  SageMaker and Connect are near it. Past 6,000 operations, structures, enums and members
+  together, the generator writes the `Live` layer itself: the same calls into the runtime
+  the deriver would write.
+- **33 operations are skipped** in 20 services, all for an event stream: 23 have one in the
+  output, 10 in the input.
+- **214 services have idempotency tokens**: 1,046 members of REST inputs (916 in a body, 81 in
+  the query, 47 in a header, 2 in the path) and 619 operations of the other protocols (451
+  awsJson, 120 awsQuery and ec2Query, 48 rpcv2Cbor).
 - 37 members in 23 services close a cycle of structures and are boxed.
-- 108 services have timestamps written as RFC 3339 text; they get `aws.DateTime`.
-- AWS member names often collide with Blood keywords: `type` 1,545 times, `region` 222,
-  `scope` 195, `namespace` 169, `service` 110, `from` 24. They are written as raw identifiers
-  (`r#type`).
+- 111 services have timestamps written as RFC 3339 text; they get `aws.DateTime`.
+- 13 members, of IoT Data Plane and Lex Runtime Service, are JSON documents in a header.
+  Smithy sends such a string in base64, and `@aws.Http(header: ..., base64: true)` says so.
+- AWS member names often collide with Blood keywords: `type` 1,777 times, `region` 260,
+  `namespace` 244, `scope` 224, `service` 117, `return` 66, `from` 36. They are written as raw
+  identifiers (`r#type`).
 
 **Wide structures.** Expanding `@derive(std.Json)` for a structure of about a hundred members
 runs past the step budget of Blood's JSON deriver (`@budget(max_steps: 2000000)` in
-`std/meta/json.blood`), and no attribute in generated code can raise it. The generator refuses
-a service with a JSON structure wider than 90 members instead of writing a package that does
-not compile. That costs three services: QuickSight (`Capabilities`, 659 members), Security Hub
-(`AwsSecurityFindingFilters`, 107) and Oracle Database@AWS (`AutonomousDatabase`, 104). An SDK
-needs either a larger budget upstream or hand-written JSON code for wide structures.
+`std/meta/json.blood`), and no attribute in generated code can raise it. For a JSON structure
+wider than 90 members the generator therefore writes `impl std.Json` out, one line for a
+member each way, with a few functions of the runtime (`aws/json_object.blood`) that read and
+write what the deriver's code would. Five structures in three services need it: QuickSight
+(`Capabilities`, 659 members), Security Hub (`AwsSecurityFindingFilters`, 107, and
+`ResourceDetails`, 102) and Oracle Database@AWS (`AutonomousDatabase` and its summary, 104
+each). The derivers of this
+project run with a budget of their own, so a structure of two thousand members derives
+`aws.Cbor`.
 
 Known gaps in what is generated, beyond the protocols:
 
@@ -523,8 +578,8 @@ Easy:
   Adding restJson1 and restXml changed what the generator writes by a few attributes.
 - The C FFI was uneventful: slices, out-parameters and opaque handles map directly, and the
   manifest lists exactly which symbols a package may bind.
-- The generator, a 2,300-line Blood program, turns the largest model it supports (SageMaker,
-  4.3 MB, 454 operations) into a package in 55 milliseconds.
+- The generator, a 2,900-line Blood program, turns the largest model (EC2, 7.4 MB, 869
+  operations) into a package in 115 milliseconds.
 
 Hard:
 
@@ -532,10 +587,13 @@ Hard:
   generator, and the `aws.Call` service underneath every derived client.
 - **A trait method cannot need a service.** Binding a REST input is a trait method, so it
   cannot ask for a random token. Hence the second binding pass described above.
-- **The JSON deriver's step budget** rules out structures of about a hundred members, as above.
+- **The JSON deriver's step budget** rules out structures of about a hundred members, as
+  above, and the bound on one derive rules out the largest clients. Both are written out by
+  the generator instead, which works and is code a deriver was meant to save.
 - **`Box<T>` has neither `std.Json` nor `std.Default`**, so recursive structures needed a
   wrapper type in the runtime, `aws.Boxed<T>`.
-- **There is no XML in the standard library.** S3 needed a reader, a writer and a deriver.
+- **There is no XML and no CBOR in the standard library.** S3 needed a reader, a writer and a
+  deriver for the first, the rpcv2Cbor services for the second.
 - **A blocking C call holds its worker thread.** The CRT is asynchronous underneath, but the
   shim has to block until the CRT answers.
 - **An FFI layer can only be provided from `main` or a test** of a package that was granted
@@ -546,17 +604,29 @@ Hard:
   its own for that reason.
 - **`blood test` only type-checks what its tests reach.** `blood check` is the gate, and the
   scripts and CI run it.
+- **A library is only usable from outside once it says what it needs.** Inside a workspace a
+  package may use whatever its code asks for. Fetched from Git it gets nothing, so every
+  manifest here declares `caps: [.Clock, .Env, .Random]` and hands them on to the runtime:
+  the generated ones too, although their own code needs none. And a fetched package cannot
+  carry libraries built on the spot, so `aws.crt` names two places for the CRT: `vendor/`
+  inside itself for this workspace, and `/usr/local/{include,lib}/blood-aws-crt` for everyone
+  else, which `scripts/install-crt.sh` fills.
+- **Blood's fetcher reads SHA-1 commit ids only.** This repository has SHA-256 ids, so
+  `blood pkg add` cannot fetch it from GitHub: it lists the remote, finds no id of forty
+  hexadecimal digits and answers `Git revision ... not found`. The same files in a SHA-1
+  repository are fetched without complaint.
 
 ## From proof of concept to SDK
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
-ec2Query, idempotency tokens, endpoint rules, CI, and the runs against AWS's own emulator.
-What remains, in rough order of value:
+ec2Query, rpcv2Cbor, idempotency tokens, endpoint rules, bearer tokens and operations
+without a signature, wide JSON structures, CI, the runs against AWS's own emulator, and a
+documentation website. What remains, in rough order of value:
 
-1. **Operations without a signature.** A handful of operations are called without credentials
-   (STS `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML`, marked `smithy.api#optionalAuth`).
-   Every request is signed here, so they need credentials all the same.
-2. **Streaming.** S3 objects travel whole in memory today, and the 31 operations with event
+1. **A request accepted by AWS.** Nothing here has been run with real credentials, and
+   rpcv2Cbor has not met a service at all: AWS Emulator has none that speaks it. A read-only
+   call for each protocol would settle it.
+2. **Streaming.** S3 objects travel whole in memory today, and the 33 operations with event
    streams are skipped (Bedrock Runtime `ConverseStream`, Amazon Transcribe's streaming,
    Kinesis `SubscribeToShard`). The transport has to hand over bytes as they arrive. The CRT
    has `aws-c-event-stream`, and `aws-c-s3` for parallel transfers.
@@ -575,11 +645,16 @@ What remains, in rough order of value:
    presigned URLs, flexible checksums, and the SSO and login credential providers. The CRT
    has both providers, but its default chain does not reach them yet: the profile provider in
    aws-c-auth 1.2.1 marks SSO and login profiles "not yet supported".
-8. **rpcv2Cbor**, for the eight services that speak nothing else, and wide JSON structures
-   for the three refused above.
+8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Reading
+   one from an IAM Identity Center session, and refreshing it, is not there.
 9. **macOS and Windows.** Only the Linux link settings exist. The CRT supports all three.
-10. **Distribution.** The CRT is built from source by a script today. Blood's package story
-    for prebuilt native libraries is still forming.
+10. **Distribution.** There is no registry to publish to: a release is a tag. Three things
+    are in the way of `blood pkg add` on this repository. Blood cannot fetch it while its
+    commit ids are SHA-256, so either the repository is made anew with SHA-1 ids or Blood
+    learns the other format. Nothing is tagged. And only ten of the 459 clients are checked
+    in: a repository or a branch holding every generated package of a release would put each
+    service one command away, for 1.54 million lines in Git. The CRT stays a build from
+    source on the user's machine until Blood can ship native libraries with a package.
 
 Smaller things known to be missing are listed under Limits in the README.
 
@@ -591,7 +666,8 @@ them.
 ## Sources
 
 - Blood: <https://github.com/anomalyco/blood> at tag `v0.0.19` (README, `docs/`, `std/`,
-  `pkg/`, and the toolchain's bundled language reference)
+  `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
+  fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,
   and `.github/workflows/ci.yml`, which the CI here is modelled on)
 - AWS service models: <https://github.com/aws/api-models-aws>
@@ -601,6 +677,13 @@ them.
   `partitions.json`) and its tests (`smithy-rules-engine-tests`), in
   <https://github.com/smithy-lang/smithy>; and botocore's `handlers.py`, for what an SDK does
   with S3 Control's host prefix
+- The Smithy protocols, for what each one puts on the wire: the specifications of the AWS
+  protocols, of Smithy RPC v2 CBOR and of the HTTP bindings under `docs/source-2.0/`, and the
+  protocol tests (`smithy-aws-protocol-tests`, `smithy-protocol-tests`), which the tests of
+  the awsQuery, ec2Query and rpcv2Cbor code here are taken from, in
+  <https://github.com/smithy-lang/smithy>
+- CBOR: RFC 8949, <https://www.rfc-editor.org/rfc/rfc8949>, whose appendix A is the reader's
+  and the writer's test data
 - AWS CRT: <https://github.com/awslabs/aws-c-common>, <https://github.com/awslabs/aws-c-cal>,
   <https://github.com/awslabs/aws-c-io>, <https://github.com/awslabs/aws-c-compression>,
   <https://github.com/awslabs/aws-c-http>, <https://github.com/awslabs/aws-c-sdkutils>,

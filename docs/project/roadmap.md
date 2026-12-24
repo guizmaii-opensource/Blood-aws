@@ -10,9 +10,10 @@ rough order of value, as the [research write-up](/research#from-proof-of-concept
 
 ## Done so far
 
-The awsJson protocols, restJson1, restXml with Amazon S3, awsQuery and ec2Query; idempotency tokens;
-endpoint rules; bearer tokens and operations without a signature; CI; the runs against AWS's own
-emulator; a client generated for {{ $n($t.generated_services) }} of {{ $n($t.services) }} services.
+Every protocol of AWS's models: the awsJson protocols, restJson1, restXml with Amazon S3, awsQuery,
+ec2Query and rpcv2Cbor; idempotency tokens; endpoint rules; bearer tokens and operations without a
+signature; CI; the runs against AWS's own emulator; a client generated for
+{{ $n($t.generated_services) }} of {{ $n($t.services) }} services.
 
 ## What remains
 
@@ -63,11 +64,12 @@ reach them yet: the profile provider in aws-c-auth
 {{ $facts.crt.find((l) => l.name === 'aws-c-auth').tag }} marks SSO and login profiles as not yet
 supported.
 
-### The services without a client
+### rpcv2Cbor against a service
 
-The generator refuses a model it cannot serve whole. rpcv2Cbor is the protocol still to write:
-
-<CoverageNumbers show="refusals" />
+The protocol is written and tested against Smithy's protocol tests, and has never met a service: AWS
+Emulator has none that speaks it, and the project has no AWS credentials. One read-only call to
+EventBridgeV2 with real credentials would say whether the two agree. See
+[Limits](/project/limits#protocols).
 
 ### macOS and Windows
 
@@ -75,8 +77,20 @@ Only the Linux link settings exist. The CRT supports all three.
 
 ### Distribution
 
-The CRT is built from source by a script today. Blood's package story for prebuilt native libraries is
-still forming.
+Blood has no registry: a package is published by pushing a Git repository and tagging it, and it is
+fetched as source. Three things stand between this repository and `blood pkg add`:
+
+- **A repository Blood can fetch.** This one has SHA-256 commit ids, which Blood
+  {{ $facts.blood_version }} does not read. Either the repository is made anew with SHA-1 ids, which
+  changes every commit id once, or Blood learns SHA-256.
+- **A release.** A tag, and with it a decision on what a version covers: the runtime, the generator
+  and the models the clients were generated from.
+- **All the clients.** Ten are checked in. A repository, or a branch, that holds every generated
+  package for a release would make each of the {{ $n($t.generated_services) }} services one
+  `blood pkg add` away, at the price of {{ $n($t.generated_lines) }} lines in Git.
+
+The CRT stays a build from source on the user's machine until Blood has a way to ship native
+libraries with a package. [In a project of your own](/guide/your-project) is what works today.
 
 ## The main risk
 

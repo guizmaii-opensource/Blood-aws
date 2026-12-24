@@ -27,7 +27,7 @@ once, where the program starts:
 
 <ClientList />
 
-- **A runtime**, in Blood: errors, configuration, the protocols, an XML reader and writer, retries,
+- **A runtime**, in Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, retries,
   idempotency tokens, a Signature Version 4 signer, and the derivers that write a client from a
   declaration. See the [runtime API](/reference/api/).
 - **A binding to the AWS Common Runtime (CRT)**, the C libraries under most official AWS SDKs. It does

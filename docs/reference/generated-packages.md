@@ -22,7 +22,9 @@ Every generated file starts with the same line, naming the model it came from:
 <<< @/.vitepress/excerpts/generated-package.blood
 
 The name is `aws.` and the service's id in lower case. The only dependency is the runtime, `aws`: a
-client package does not depend on `aws.crt`, so it contains and links no C.
+client package does not depend on `aws.crt`, so it contains and links no C. `caps` is the runtime's
+own list, declared and handed on. The client's code needs none of it, but a program outside this
+workspace [could not depend on the package](/guide/your-project#capabilities) otherwise.
 
 ## `service.blood`
 
@@ -42,6 +44,10 @@ For a REST service, each operation has its method and its path:
 For a query service:
 
 <<< @/.vitepress/excerpts/generated-service-query.blood
+
+For a CBOR service, where `target_prefix` is the name the path of every operation calls the service by:
+
+<<< @/.vitepress/excerpts/generated-service-cbor.blood
 
 An operation the generator leaves out is a comment where it would be, with the reason:
 
@@ -69,6 +75,11 @@ XML (restXml bodies, and the answers of awsQuery and ec2Query):
 Query forms:
 
 <<< @/.vitepress/excerpts/generated-query.blood
+
+CBOR (the bodies of rpcv2Cbor), with an enum of such a service, which travels as the text of its
+value:
+
+<<< @/.vitepress/excerpts/generated-cbor.blood
 
 In all of them:
 
@@ -155,8 +166,9 @@ the API.
 ## What the generator checks
 
 Before it writes anything, the generator refuses a model it cannot serve whole and says why: a protocol
-the runtime does not speak, or a service that takes neither a SigV4 signature nor a bearer token.
-[Coverage](/services/#services-that-are-refused) lists them.
+the runtime does not speak, a service that takes neither a SigV4 signature nor a bearer token, a shape
+the protocol of the service cannot carry. [Coverage](/services/#services-that-are-refused) lists the
+models it refuses; on today's there are none.
 
 CI regenerates the checked-in packages from the pinned models on every push and fails when the result
 differs from what is checked in: see [Contributing and CI](/project/contributing#ci).

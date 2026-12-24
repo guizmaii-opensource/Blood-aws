@@ -42,9 +42,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 ```
 
-Clients for **S3, EC2, IAM, STS, SQS, SNS, DynamoDB, Lambda and EventBridge Scheduler** are
-checked in, and the generator writes one for **446 of AWS's 459 services**. It is a proof of
-concept: see [Limits](#limits).
+Clients for **S3, EC2, IAM, STS, SQS, SNS, DynamoDB, Lambda, EventBridge Scheduler and
+EventBridgeV2** are checked in, and the generator writes one for **every one of AWS's 459
+services**. It is a proof of concept: see [Limits](#limits).
+
+The guide and the reference are a website, in [`docs/`](docs/): see [Documentation](#documentation).
 
 ## What the research found
 
@@ -81,12 +83,13 @@ The full write-up is in [docs/research.md](docs/research.md). In brief:
 
 | Path | Package | What it is |
 |---|---|---|
-| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the awsJson, restJson1, restXml, awsQuery and ec2Query protocols, an XML reader and writer, the endpoint rules engine (`aws.rules`), retries, idempotency tokens, a SigV4 signer, and the derivers (`aws.Client`, `aws.RestInput`, `aws.RestOutput`, `aws.Xml`, `aws.Query`, `aws.HttpValue`) |
+| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the awsJson, restJson1, restXml, awsQuery, ec2Query and rpcv2Cbor protocols, an XML and a CBOR reader and writer, the endpoint rules engine (`aws.rules`), retries, idempotency tokens, a SigV4 signer, bearer tokens, and the derivers (`aws.Client`, `aws.RestInput`, `aws.RestOutput`, `aws.Xml`, `aws.Query`, `aws.Cbor`, `aws.HttpValue`) |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c` and the layers that provide transport, signing and credentials |
-| `aws/s3/`, `aws/ec2/`, `aws/iam/`, `aws/sts/`, `aws/sqs/`, `aws/sns/`, `aws/dynamodb/`, `aws/lambda/`, `aws/scheduler/` | `aws.s3`, ... | Generated clients. Do not edit |
+| `aws/s3/`, `aws/ec2/`, `aws/iam/`, `aws/sts/`, `aws/sqs/`, `aws/sns/`, `aws/dynamodb/`, `aws/lambda/`, `aws/scheduler/`, `aws/eventbridgev2/` | `aws.s3`, ... | Generated clients. Do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests the AWS models carry: see [What is tested](#what-is-tested) |
-| `examples/` | `examples` | Nine runnable programs |
+| `examples/` | `examples` | Nine runnable programs, and the snippets the website shows |
+| `docs/` | | The research write-up, and the [documentation website](#documentation) |
 | `scripts/` | | Building the CRT, generating, and the checks below |
 | `.github/` | | [CI](#ci) |
 
@@ -194,20 +197,47 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 | `examples.sns.main` | Subscribes a queue to a topic, publishes with message attributes, receives the message from the queue, lists the subscription | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | `examples.ec2.main` | Lists regions and zones; creates a VPC, a subnet and a security group with two ingress rules, finds them by tag and filter | Creates and deletes them. Starts no instance |
 
+## In a project of your own
+
+Blood has no registry. A package is a folder of a Git repository, `blood pkg add` fetches it
+as source at a tag or a commit, `package.lock` pins the commit and a hash of the files, and
+nothing is distributed compiled. A fetched package also gets no capability it was not handed:
+every package here declares `.Clock`, `.Env` and `.Random`, and `aws.crt` needs `allow_ffi`.
+
+```sh
+scripts/build-crt.sh && sudo scripts/install-crt.sh   # the CRT, where a fetched package finds it
+
+blood pkg add REPO --tag TAG --path aws     --caps Clock,Env,Random
+blood pkg add REPO --tag TAG --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
+blood pkg add REPO --tag TAG --path aws/sqs --name aws.sqs --caps Clock,Env,Random
+```
+
+`scripts/check-consumer.sh` does this on every push, with a program of its own. Three things
+are missing for `REPO` to be this repository on GitHub:
+
+- Blood 0.0.19 does not fetch it: its commits have SHA-256 ids, and Blood reads SHA-1 ids only
+  (`Git revision ... not found`). A copy with SHA-1 ids works, and the history converts with
+  `git fast-export --all | git fast-import`.
+- There is no release tag yet.
+- Only the ten checked-in clients can be named; another service is generated into the
+  repository first.
+
 ## What is tested
 
-`blood test` runs 358 tests. With the other checks:
+`blood test` runs 455 tests. With the other checks:
 
 | Check | Command | What it shows |
 |---|---|---|
-| Runtime | `blood test aws` | Endpoint rules (Smithy's own tests of the rules language's functions among them), headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON or an XML body, payloads, forms), the XML reader and writer, the derivers, clients called from parallel tasks. The awsQuery and ec2Query tests are Smithy's own protocol tests. All against a scripted transport, with no network |
+| Runtime | `blood test aws` | Endpoint rules (Smithy's own tests of the rules language's functions among them), headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON, an XML or a CBOR body, payloads, forms), the XML and the CBOR reader and writer, the derivers, clients called from parallel tasks. The awsQuery, ec2Query and rpcv2Cbor tests are Smithy's own protocol tests, and the CBOR reader also reads the examples of RFC 8949. All against a scripted transport, with no network |
 | SigV4 test vectors | `blood test aws` | The pure Blood signer and the CRT signer both reproduce AWS's published signatures, including the Amazon S3 examples, and agree with each other on SDK-shaped requests |
 | CRT binding | `blood test aws/crt` | Requests over a real socket to an in-test server, error mapping, refusal of malformed input |
-| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering, and the generated SQS, DynamoDB, Scheduler, Lambda, S3, STS, SNS, IAM and EC2 clients called against a fake `aws.Call` with the requests and responses of the API references, and with service answers recorded in botocore's test suite; and where the nine clients send their calls and what they sign for, through the real `aws.Call.Live` |
+| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering, and the generated SQS, DynamoDB, Scheduler, Lambda, S3, STS, SNS, IAM, EC2 and EventBridgeV2 clients called against a fake `aws.Call` with the requests and responses of the API references, with service answers recorded in botocore's test suite and, for EventBridgeV2, with answers written from its model; and where the ten clients send their calls and what they sign for, through the real `aws.Call.Live` |
 | C shim under sanitizers | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, under ASan + UBSan and under TSan, linked against CRT builds instrumented the same way. No reports, and no CRT thread left after a runtime is freed |
-| Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 446 generated services type-check together with the runtime |
-| Endpoint rules | `blood run aws.conformance.main -- MODELS GENERATED` | The 14,917 endpoint tests the AWS models carry pass on the rule set of each of the 459 models, and the 14,700 of the generated services pass again on the rule set each generated package carries. Every generated operation is then asked where it goes, the way `aws.Call.Live` asks: 445 of the 446 services reach an endpoint for every operation (see [Limits](#limits) for the one that does not) |
+| Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 459 generated services type-check together with the runtime |
+| Endpoint rules | `blood run aws.conformance.main -- MODELS GENERATED` | The 14,917 endpoint tests the AWS models carry pass on the rule set of each of the 459 models, and pass again on the rule set each of the 459 generated packages carries. Every generated operation is then asked where it goes, the way `aws.Call.Live` asks: 458 of the 459 services reach an endpoint for every operation (see [Limits](#limits) for the one that does not) |
 | End to end | `scripts/integration.sh` | The nine examples against AWS Emulator: see below |
+| From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add` from a Git tag, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request |
+| The website's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions it shows do what the pages say |
 
 ### End to end
 
@@ -239,20 +269,23 @@ generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, `blood lint`, and the nine examples built against the CRT |
+| Check, test, lint | `blood check`, `blood test`, `blood lint`, the nine examples built against the CRT, and `scripts/check-consumer.sh` |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
-| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all 446 services are generated, and the models' endpoint tests are run on the models and on the generated packages |
+| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all 459 services are generated, and the models' endpoint tests are run on the models and on the generated packages |
 | Type-check all clients (1 to 4) | Four shards that type-check them |
 | CI | Succeeds when every job above did: the one check to require on a branch |
 
 Blood's version comes from `workspace.blood`, AWS's models from the commit in
 `scripts/fetch-models.sh`, and the actions are pinned by commit, which Dependabot keeps current.
 
+A second workflow, [`.github/workflows/website.yml`](.github/workflows/website.yml), builds the
+[documentation website](#documentation) on every push.
+
 ## Adding a service
 
-Any service that speaks awsJson 1.0 or 1.1, restJson1, restXml, awsQuery or ec2Query can be
-generated:
+Every service can be generated: the runtime speaks awsJson 1.0 and 1.1, restJson1, restXml,
+awsQuery, ec2Query and rpcv2Cbor, which are all the protocols of AWS's models.
 
 ```sh
 scripts/fetch-models.sh api-models-aws    # AWS's models at the pinned commit
@@ -275,35 +308,50 @@ On the models of 2026-12-22:
 
 | Protocol | Services | Operations | Among them |
 |---|---:|---:|---|
-| restJson1 | 270 | 10,219 | Lambda, API Gateway, EKS, Bedrock, IoT, EventBridge Scheduler |
+| restJson1 | 274 | 10,729 | Lambda, API Gateway, EKS, Bedrock, IoT, EventBridge Scheduler |
 | awsJson1_1 | 102 | 5,652 | KMS, ECS, Kinesis, Secrets Manager, SSM, CloudWatch Logs |
-| awsJson1_0 | 54 | 1,631 | DynamoDB, SQS, Step Functions |
+| awsJson1_0 | 55 | 1,719 | DynamoDB, SQS, Step Functions |
 | awsQuery | 15 | 1,197 | IAM, STS, SNS, RDS, CloudFormation, Auto Scaling, ELB, SES, Redshift, ElastiCache |
 | ec2Query | 1 | 869 | EC2 |
-| restXml | 4 | 460 | S3, S3 Control, CloudFront, Route 53 |
-| **Generated** | **446 of 459** | **20,028 of 20,978** | 1.43 million lines of Blood, all of which type-check |
+| restXml | 4 | 461 | S3, S3 Control, CloudFront, Route 53 |
+| rpcv2Cbor | 8 | 318 | EventBridgeV2, CloudWatch Omni, AWS Context, AWS Assurance |
+| **Generated** | **459 of 459** | **20,945 of 20,978** | 1.54 million lines of Blood, all of which type-check |
 
-The other 13 services are refused with the reason: 8 speak only rpcv2Cbor, 2 are not signed
-with SigV4, and 3 have a JSON structure wider than Blood's JSON deriver expands within its step
-budget (QuickSight, Security Hub, Oracle Database@AWS).
+No service is refused. A service that offers several protocols is generated with the one the
+generator prefers, and rpcv2Cbor is its last choice: the 41 services that offer it next to
+awsJson speak awsJson. The 33 operations that are left out all have an event stream: see
+[Limits](#limits).
 
 A client is a `service` declaration that `@derive(aws.Client)` implements. Blood bounds the
 work of one derive, and that deriver looks at every type its operations reach, so for the
-largest services (EC2 with its 869 operations, SageMaker, Connect) the generator writes the
-implementation out instead. The two forms are the same code.
+largest services (EC2 with its 869 operations, SageMaker, Connect, QuickSight) the generator
+writes the implementation out instead. The two forms are the same code. Blood's own JSON
+deriver has such a bound too, which a structure of about a hundred members exhausts: for the
+five such structures, in QuickSight, Security Hub and Oracle Database@AWS, the generator
+writes `impl std.Json` out the same way.
+
+How a call is authenticated comes from the model as well. Nearly all are signed with SigV4.
+The 49 operations a caller makes before having credentials, STS `AssumeRoleWithWebIdentity`
+and the sign-in operations of Cognito and IAM Identity Center among them, are sent without a
+signature. The two services that take a bearer token and nothing else, CodeCatalyst among
+them, get it from the layer `aws.Call.Bearer(signing_name, token)`, which can also hand a
+token to a service that takes either, as Amazon Bedrock does with its API keys.
 
 ## Limits
 
-- **No rpcv2Cbor.** That leaves out the 8 services that speak nothing else: the models
-  `assurance`, `cloudwatchomni`, `context`, `elb-proxy`, `eventbridgev2`,
-  `partnercentral-marketing`, `partnercentral-revenue-measurement` and `startups`.
-- **Every request is signed.** The few operations a caller makes without credentials, such as
-  STS `AssumeRoleWithWebIdentity`, need credentials here all the same.
+- **rpcv2Cbor has met no service.** Its CBOR reader and writer pass the examples of RFC 8949
+  and the cases of Smithy's protocol tests, and the EventBridgeV2 client is called against a
+  scripted transport. But no request of this protocol has been sent to AWS, and AWS Emulator
+  has none of the 8 services that speak nothing else (the models `assurance`,
+  `cloudwatchomni`, `context`, `elb-proxy`, `eventbridgev2`, `partnercentral-marketing`,
+  `partnercentral-revenue-measurement` and `startups`). A model with a `bigInteger` or a
+  `bigDecimal` in a CBOR body would be refused; none has one.
+- **Bearer tokens are brought, not found.** `aws.Call.Bearer` sends the token the program
+  gives it and never refreshes it. Nothing reads one from an IAM Identity Center session.
 - **Nothing streams.** A request or response body is whole in memory, an S3 object included
-  (`aws.Blob`). The generator skips the operations it cannot get right, 36 in 20 services: 31
-  with an event stream (S3 `SelectObjectContent`, Lambda `InvokeWithResponseStream`, Bedrock
-  Runtime `ConverseStream`), 4 with a JSON document in a header, and S3's
-  `WriteGetObjectResponse`, which goes to S3 Object Lambda.
+  (`aws.Blob`). The generator skips the operations it cannot get right, 33 in 20 services, all
+  with an event stream: S3 `SelectObjectContent`, Lambda `InvokeWithResponseStream`, Kinesis
+  `SubscribeToShard`, Bedrock Runtime `ConverseStream`, the operations of Transcribe Streaming.
 - **S3 is the plain path.** Requests to a bucket or an access point, addressed the way S3's
   endpoint rules say (virtual-hosted, path-style, FIPS, dual stack), signed the way S3 wants,
   with `Content-MD5` where S3 requires a checksum. Not there: presigned URLs, the flexible
@@ -312,16 +360,19 @@ implementation out instead. The two forms are the same code.
   acceleration, following a redirect to the bucket's region, and a transfer manager. Access
   points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the
   way the SDKs do. An error S3 sends after answering 200 fails the call, but `Call.Retry`
-  does not send the request again: it has seen a 200.
+  does not send the request again: it has seen a 200. `WriteGetObjectResponse`, the answer
+  of an S3 Object Lambda function, goes to the host S3's rules name for it, with a signed
+  hash of its body where the model would let the body travel unsigned; it is tested against a
+  scripted transport only.
 - **Only SigV4.** An endpoint that can be signed with nothing else is refused with
   `UnsupportedAuth`: the six operations of CloudFront KeyValueStore, the global endpoints of
   EventBridge (`PutEvents` with an `EndpointId`) and the multi-region ones of SES, all SigV4A.
 - **Endpoints follow the rule sets, with three gaps.** The rules never learn the account of
-  the credentials, so DynamoDB stays on its regional endpoints and never uses the ones per
-  account. DynamoDB's batch and transaction operations do not hand the rules their table
-  ARNs (`smithy.rules#operationContextParams`). And the rule set is parsed again for every
-  call, which costs 7 microseconds for SQS and 150 for S3, whose rules are 120 KB: there is
-  no cache.
+  the credentials, so DynamoDB and EventBridgeV2 stay on their regional endpoints and never
+  use the ones per account. DynamoDB's batch and transaction operations do not hand the rules
+  their table ARNs (`smithy.rules#operationContextParams`). And the rule set is parsed again
+  for every call, which costs 7 microseconds for SQS and 150 for S3, whose rules are 120 KB:
+  there is no cache.
 - With `Config.endpoint_url` an S3 bucket always goes in the path, the way emulators and most
   proxies want it, where the SDKs would put it in the host name unless told otherwise.
 - No pagination helpers or waiters.
@@ -333,10 +384,30 @@ implementation out instead. The two forms are the same code.
 - Credentials come from the CRT's default chain or from static keys. SSO profiles need the
   workaround above.
 - Linux only. The CRT is built from source by a script.
+- Blood cannot fetch this repository from GitHub yet, and there is no release: see
+  [In a project of your own](#in-a-project-of-your-own).
 - Blood itself is early pre-alpha and makes no compatibility promise. This was written against
   0.0.19.
 
 [docs/research.md](docs/research.md) lists what it would take to turn this into an SDK.
+
+## Documentation
+
+[`docs/`](docs/) is a website, built with VitePress: a guide, a page for each checked-in
+client and for each file of the runtime, a searchable table of all 459 services, and the
+research write-up. Its numbers are computed from the sources and from the generator's report,
+and its code is quoted from files the Blood compiler checks.
+
+```sh
+cd docs
+npm ci
+npm run dev      # or: npm run build && npm run preview
+```
+
+[`.github/workflows/website.yml`](.github/workflows/website.yml) builds it on every push,
+which checks its links, and publishes it from the default branch to GitHub Pages, at
+<https://guizmaii-opensource.github.io/Blood-aws/>, once Pages is switched on for the
+repository (Settings, Pages, Source: GitHub Actions).
 
 ## License
 

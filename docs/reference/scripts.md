@@ -12,6 +12,8 @@ repository.
 | Script | What it does |
 |---|---|
 | [`build-crt.sh`](#build-crt) | Builds the AWS Common Runtime into `aws/crt/vendor` |
+| [`install-crt.sh`](#install-crt) | Copies that build to where a program outside the workspace finds it |
+| [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
 | [`generate.sh`](#generate) | Generates the checked-in clients, or every client |
 | [`check-clients.sh`](#check-clients) | Type-checks a workspace of generated clients, whole or in shards |
@@ -27,8 +29,8 @@ CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
 ```
 
 Builds the C libraries that the package `aws.crt` binds, as static libraries, into `aws/crt/vendor`:
-headers in `include/`, archives in `lib/`. Blood only links C code that lives inside the package that
-declares it, which is why they are installed there. The directory is not checked in.
+headers in `include/`, archives in `lib/`. Blood lets a package name directories inside itself and
+under a few system trees, and nothing else: this is the one inside. The directory is not checked in.
 
 It needs `git`, `cmake` 3.9 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
 Perl. It takes {{ $facts.measured.timings.build_crt }}, once.
@@ -53,6 +55,41 @@ CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt
 ```
 
 Sources and build trees go to `CRT_WORK_DIR`, `~/.cache/blood-aws/crt` by default.
+
+## `install-crt.sh` {#install-crt}
+
+```sh
+scripts/build-crt.sh && sudo scripts/install-crt.sh
+sudo scripts/install-crt.sh --remove
+```
+
+Copies the build of `build-crt.sh` to `/usr/local/include/blood-aws-crt` and
+`/usr/local/lib/blood-aws-crt`, replacing what is there. A program that
+[depends on `aws.crt` from Git](/guide/your-project) needs it: a fetched package holds only what its
+repository holds, and these are the two directories outside itself that `aws/crt/package.blood` names.
+They are directories of their own because the headers of AWS-LC are named like OpenSSL's.
+
+Work on this workspace does not need it. `aws/crt/vendor` is named first, so the workspace builds
+against its own copy even when another one is installed.
+
+`CRT_PREFIX` names another build to copy.
+
+## `check-consumer.sh` {#check-consumer}
+
+```sh
+scripts/check-consumer.sh
+```
+
+Checks that a program outside this workspace can depend on the packages the way a user would. It
+commits the tracked files of the checkout to a repository in a scratch directory, tags it, makes a
+program with `blood new`, and adds the runtime, the binding to the CRT and the SQS client with
+`blood pkg add`: first without capabilities, which Blood has to refuse while naming them, then with.
+The program is checked, built and run with made-up credentials against a local port nothing listens
+on, so it gets as far as a signed request and a refused connection.
+
+The scratch repository has SHA-1 ids whatever the checkout has:
+[Blood does not fetch a SHA-256 repository](/guide/your-project#missing). It needs the CRT that
+`install-crt.sh` installs.
 
 ## `fetch-models.sh` {#fetch-models}
 

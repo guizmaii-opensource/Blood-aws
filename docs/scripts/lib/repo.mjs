@@ -170,6 +170,7 @@ export function repoFacts() {
   const runtime = awsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const codegen = codegenAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const generated = clients()
+  const exampleSources = examples().map((e) => read(e.path))
 
   const tests = {
     aws: testsIn(awsAll),
@@ -227,6 +228,8 @@ export function repoFacts() {
       sdk_id: c.service.api.sdk_id || c.service.name,
       title: c.title,
       protocol: c.service.api.protocol || '',
+      // Whether one of the example programs, which run against AWS Emulator, calls the client.
+      in_examples: exampleSources.some((text) => text.includes(`${c.package}.`)),
       operations: c.service.operations.length,
       // The operations that hand the endpoint rules members of their input.
       endpoint_params: c.service.operations.filter((op) => op.endpoint_params !== '').length,

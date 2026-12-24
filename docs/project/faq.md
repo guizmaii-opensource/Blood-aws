@@ -43,8 +43,9 @@ derivers write the implementation when it is compiled. See [Generating a service
 ## Which services are supported?
 
 {{ $n($t.generated_services) }} of {{ $n($t.services) }}. The runtime speaks {{ $list($spoken) }},
-and the generator writes a client for every model it can serve whole and
-[says why](/services/#services-that-are-refused) it refuses the others.
+which is every protocol of AWS's models, and the generator writes a client for every model it can
+serve whole: on today's models, {{ $t.refused_services === 0 ? 'all of them' : 'all but ' + $n($t.refused_services) }}.
+What is left out is single operations, the {{ $n($t.skipped_operations) }} with an event stream.
 {{ $facts.clients.length }} clients are checked into the repository, and any other can be
 [generated](/guide/generating). [Coverage](/services/) has the table.
 
@@ -52,8 +53,9 @@ and the generator writes a client for every model it can serve whole and
 
 The runtime has unit tests for every protocol, the signer is checked against AWS's test vectors, the C
 shim runs under sanitizers, every generated client is type-checked, and the endpoint rules of every
-service pass the tests its model carries. {{ $facts.clients.length }} clients are called by tests and
-by examples against AWS Emulator. The others are known to compile and to find their endpoints.
+service pass the tests its model carries. {{ $facts.clients.length }} clients are called by tests, and
+{{ $word($facts.clients.filter((c) => c.in_examples).length) }} of them by examples against AWS
+Emulator. The others are known to compile and to find their endpoints.
 [What is tested](/project/testing) is precise about the difference.
 
 ## Has it been run against real AWS?
@@ -121,6 +123,14 @@ writes the same code out for them. See
 | The endpoint conformance program | {{ $n($facts.lines.conformance) }} |
 | The {{ $facts.clients.length }} checked-in clients, generated | {{ $n($facts.lines.clients) }} |
 | All {{ $n($t.generated_services) }} clients, generated | {{ $n($t.generated_lines) }} |
+
+## Is it published somewhere? Is there a registry?
+
+Blood has no registry. A package is a folder of a Git repository, `blood pkg add` fetches it as
+source at a tag or a commit, and `package.lock` pins what was fetched. So "published" means pushed and
+tagged, and nothing is distributed compiled. This repository has no release tag yet, and Blood
+{{ $facts.blood_version }} cannot fetch it from GitHub as it is:
+[In a project of your own](/guide/your-project) says why, and what works today.
 
 ## Which version of Blood?
 

@@ -20,8 +20,10 @@ of them, and [every one of those clients type-checks](/project/testing).
 Worth knowing before reading the table:
 
 - **Generated** means the client is written by the generator and compiles together with the runtime.
-  CI does that for all of them on every push. It does not mean each operation was called:
-  {{ $facts.clients.length }} clients are exercised by tests and examples.
+  CI does that for all of them on every push. It does not mean each operation was called: the
+  {{ $facts.clients.length }} checked-in clients are called by tests, and
+  {{ $word($facts.clients.filter((c) => c.in_examples).length) }} of them by the example programs
+  against AWS Emulator as well.
 - **Checked in** clients are in the repository, ready to depend on. Any other generated service
   [takes a moment to generate](/guide/generating).
 - The numbers are those of AWS's models of {{ $facts.measured.models.date }}, the snapshot
@@ -42,16 +44,16 @@ name in [aws/api-models-aws](https://github.com/aws/api-models-aws), which is wh
 ## By protocol
 
 A service's model says which protocols it speaks. The generator takes the first of its own list that
-the service speaks: awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query.
-[Protocols](/services/protocols) describes each.
+the service speaks: {{ $list($spoken) }}. [Protocols](/services/protocols) describes each.
 
 <CoverageNumbers show="protocols" />
 
-## Services that are refused
+## Services that are refused {#services-that-are-refused}
 
 The generator refuses a model it cannot serve whole, and says why.
+<template v-if="$t.refused_services === 0">On these models it refuses none.</template>
 
-<CoverageNumbers show="refusals" />
+<CoverageNumbers v-if="$t.refused_services > 0" show="refusals" />
 
 ## Operations that are skipped
 

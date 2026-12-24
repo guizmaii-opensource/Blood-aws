@@ -24,7 +24,7 @@ each can be replaced without the others noticing.
 
 | Path | Package | What it is | Lines |
 |---|---|---|---:|
-| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the protocols, an XML reader and writer, an interpreter of the endpoint rules, retries, idempotency tokens, a SigV4 signer, and the derivers | {{ $n($facts.lines.runtime) }} |
+| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, an interpreter of the endpoint rules, retries, idempotency tokens, a SigV4 signer, and the derivers | {{ $n($facts.lines.runtime) }} |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `crt.blood` and `shim.c` | {{ $n($facts.lines.crt_binding) }} of Blood, {{ $n($facts.lines.shim) }} of C |
 | `aws/s3/`, `aws/ec2/`, ... | `aws.s3`, ... | {{ $facts.clients.length }} generated clients. Do not edit | {{ $n($facts.lines.clients) }} |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out | {{ $n($facts.lines.generator) }} |

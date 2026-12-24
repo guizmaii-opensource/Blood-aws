@@ -30,6 +30,7 @@ Depending on what you touched:
 | The generator, `codegen/` | `scripts/generate.sh MODELS_DIR`, and commit what it writes |
 | The runtime's protocols | `scripts/generate.sh --all MODELS_DIR OUT_DIR`, which type-checks every client |
 | An example, or anything they exercise | `scripts/integration.sh` |
+| A `package.blood`, or the C flags of `aws.crt` | `scripts/check-consumer.sh` |
 | This website, `docs/` | `cd docs && npm ci && npm run build` |
 
 [Scripts](/reference/scripts) describes each of them.
@@ -73,7 +74,7 @@ every generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, `blood lint`, and the {{ $facts.examples.length }} examples built against the CRT |
+| Check, test, lint | `blood check`, `blood test`, `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, and `scripts/check-consumer.sh`: a program outside the workspace that depends on the packages from Git |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages |

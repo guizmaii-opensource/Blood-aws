@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - protocols, signing other than SigV4, streaming, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
+description: What blood-aws does not do - a protocol that has met no service, signing other than SigV4, streaming, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
 ---
 
 # Limits
@@ -24,11 +24,18 @@ Blood itself is early pre-alpha and makes no compatibility promise. This was wri
 
 ## Protocols {#protocols}
 
-**No rpcv2Cbor.** That leaves out the services that speak nothing else:
+Every protocol of AWS's models is spoken, and no service is left without a client. One protocol is less
+proven than the others:
 
-<CoverageNumbers show="refusals" />
-
-The table has every service the generator refuses, with the reason.
+- **rpcv2Cbor has met no service.** Its CBOR reader and writer pass the examples of RFC 8949 and the
+  cases of Smithy's protocol tests, and the EventBridgeV2 client is called against a scripted
+  transport. But no request of this protocol has been sent to AWS, and AWS Emulator has none of the
+  {{ $word($facts.coverage.protocols.find((x) => x.name === 'rpcv2Cbor').services) }} services that
+  speak nothing else. Each of the other protocols is spoken to the emulator by at least one of the
+  [examples](/guide/examples).
+- **No big numbers in CBOR.** The generator refuses a model with a `bigInteger` or a `bigDecimal` in a
+  CBOR body. No model has one today. A document cannot travel in this protocol at all, by its
+  specification.
 
 ## Only SigV4, and tokens you bring {#sigv4}
 
@@ -54,9 +61,9 @@ The generator skips the operations it cannot get right, {{ $n($t.skipped_operati
 
 <CoverageNumbers show="skips" />
 
-Among the operations with an event stream are S3 `SelectObjectContent`, Lambda
-`InvokeWithResponseStream` and Bedrock Runtime `ConverseStream`. The operation sent somewhere else is
-S3's `WriteGetObjectResponse`, which goes to S3 Object Lambda.
+Every one of them has an event stream: S3 `SelectObjectContent`, Lambda `InvokeWithResponseStream`,
+Kinesis `SubscribeToShard`, Bedrock Runtime `ConverseStream` and the operations of Transcribe
+Streaming among them.
 
 ## Amazon S3 is the plain path {#s3}
 
@@ -76,6 +83,11 @@ Not there:
 
 Access points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the way the
 SDKs do.
+
+`WriteGetObjectResponse`, the answer of an S3 Object Lambda function, is generated and goes to the host
+S3's rules name for it. Its model lets the body travel unsigned, and this client signs a hash of it
+all the same, as it does for every request. No test has sent it to AWS, and AWS Emulator has no Object
+Lambda.
 
 With `aws.Config.endpoint_url` a bucket always goes in the path, the way emulators and most proxies
 want it, where the SDKs would put it in the host name unless told otherwise.
@@ -137,8 +149,17 @@ adaptive retry strategies of the official SDKs, with their retry quotas, are not
 
 Linux only. The CRT is built from source by a script, into the repository's own directory.
 
+## Not fetchable from GitHub yet {#distribution}
+
+Blood has no registry: a library is a Git repository, fetched as source. This one cannot be fetched
+from GitHub by Blood {{ $facts.blood_version }}, because its commits are named by SHA-256 ids and
+Blood's fetcher reads SHA-1 ids only. A copy with SHA-1 ids is fetched, checked, built and run on
+every push. There is no release tag either, and of the generated clients only the checked-in ones can
+be named. [In a project of your own](/guide/your-project#missing) has the details and the way around.
+
 ## Very large services {#large}
 
 Not a limit for a caller, but worth knowing: Blood bounds the work of one derive, so for the largest
-services (EC2, SageMaker, Connect) the generator writes the client's implementation out instead of
-leaving it to the deriver. See [Generated packages](/reference/generated-packages#written-out).
+services ({{ $list($facts.coverage.written_out.clients.map((c) => c.title)) }}) the generator writes
+the client's implementation out instead of leaving it to the deriver. See
+[Generated packages](/reference/generated-packages#written-out).

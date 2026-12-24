@@ -54,6 +54,7 @@ Which derives a structure needs depends on the protocol, because the protocol de
 | restJson1 | `aws.RestInput` | `aws.RestOutput` | `@aws.Http(...)`, and `std.Json` on what travels in the body |
 | restXml | `aws.RestInput` | `aws.RestOutput` | `@aws.Http(...)`, and `aws.Xml` on what travels in the body |
 | awsQuery, ec2Query | `aws.Query` | `aws.Xml` | `@aws.Query(...)` and `@aws.Xml(...)` |
+| rpcv2Cbor | `aws.Cbor` | `aws.Cbor` | `@aws.Cbor(name: "...")` |
 
 All of them also derive `Default`, and give optional members the default `.None`, so that a request
 names only what it sets.
@@ -66,8 +67,9 @@ is a REST input, where each member says where it travels:
 
 <<< @/.vitepress/excerpts/generated-rest.blood
 
-[Attributes and derivers](/reference/attributes) lists every key of `@aws.Http`, `@aws.Xml` and
-`@aws.Query`, and [Protocols](/services/protocols) what each protocol puts on the wire.
+[Attributes and derivers](/reference/attributes) lists every key of `@aws.Http`, `@aws.Xml`,
+`@aws.Query` and `@aws.Cbor`, and [Protocols](/services/protocols) what each protocol puts on the
+wire.
 
 ## Wiring it
 

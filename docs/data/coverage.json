@@ -3,25 +3,25 @@
   "totals": {
     "services": 459,
     "operations": 20978,
-    "generated_services": 451,
-    "generated_operations": 20622,
-    "skipped_operations": 36,
+    "generated_services": 459,
+    "generated_operations": 20945,
+    "skipped_operations": 33,
     "services_with_skipped": 20,
-    "refused_services": 8,
-    "refused_operations": 320,
-    "structures": 68289,
-    "enums": 11347,
-    "errors": 5972,
+    "refused_services": 0,
+    "refused_operations": 0,
+    "structures": 69386,
+    "enums": 11582,
+    "errors": 6039,
     "shapes": 154086,
     "paginated_operations": 4088,
     "waitable_operations": 262,
     "model_bytes": 186716630,
-    "generated_lines": 1508015,
-    "generated_bytes": 77925531,
+    "generated_lines": 1536066,
+    "generated_bytes": 79281297,
     "endpoint_rule_sets": 459,
     "endpoint_tests": 14917,
-    "generated_endpoint_tests": 14823,
-    "generated_endpoint_rules_bytes": 2061885,
+    "generated_endpoint_tests": 14917,
+    "generated_endpoint_rules_bytes": 2088933,
     "bearer_services": 2,
     "unsigned_operations": 49,
     "services_with_unsigned": 6,
@@ -33,6 +33,7 @@
     {
       "name": "awsJson1_0",
       "services": 55,
+      "offered_by": 55,
       "operations": 1720,
       "generated_services": 55,
       "generated_operations": 1719,
@@ -41,6 +42,7 @@
     {
       "name": "awsJson1_1",
       "services": 102,
+      "offered_by": 102,
       "operations": 5655,
       "generated_services": 102,
       "generated_operations": 5652,
@@ -49,22 +51,25 @@
     {
       "name": "restJson1",
       "services": 274,
+      "offered_by": 274,
       "operations": 10755,
       "generated_services": 274,
-      "generated_operations": 10725,
-      "skipped_operations": 30
+      "generated_operations": 10729,
+      "skipped_operations": 26
     },
     {
       "name": "restXml",
       "services": 4,
+      "offered_by": 4,
       "operations": 462,
       "generated_services": 4,
-      "generated_operations": 460,
-      "skipped_operations": 2
+      "generated_operations": 461,
+      "skipped_operations": 1
     },
     {
       "name": "awsQuery",
       "services": 15,
+      "offered_by": 16,
       "operations": 1197,
       "generated_services": 15,
       "generated_operations": 1197,
@@ -73,6 +78,7 @@
     {
       "name": "ec2Query",
       "services": 1,
+      "offered_by": 1,
       "operations": 869,
       "generated_services": 1,
       "generated_operations": 869,
@@ -81,54 +87,26 @@
     {
       "name": "rpcv2Cbor",
       "services": 8,
+      "offered_by": 49,
       "operations": 320,
-      "generated_services": 0,
-      "generated_operations": 0,
-      "skipped_operations": 0
+      "generated_services": 8,
+      "generated_operations": 318,
+      "skipped_operations": 2
     }
   ],
-  "refusals": [
-    {
-      "kind": "protocol",
-      "detail": "rpcv2Cbor",
-      "services": 8,
-      "operations": 320,
-      "models": [
-        "assurance",
-        "cloudwatchomni",
-        "context",
-        "elb-proxy",
-        "eventbridgev2",
-        "partnercentral-marketing",
-        "partnercentral-revenue-measurement",
-        "startups"
-      ]
-    }
-  ],
+  "refusals": [],
   "skips": [
     {
       "kind": "event-stream-output",
       "label": "an event stream in the output",
-      "operations": 21,
-      "services": 12
+      "operations": 23,
+      "services": 14
     },
     {
       "kind": "event-stream-input",
       "label": "an event stream in the input",
       "operations": 10,
       "services": 7
-    },
-    {
-      "kind": "document-header",
-      "label": "a JSON document in a header",
-      "operations": 4,
-      "services": 2
-    },
-    {
-      "kind": "object-lambda",
-      "label": "sent to S3 Object Lambda, a host of its own",
-      "operations": 1,
-      "services": 1
     }
   ],
   "auth": {
@@ -973,11 +951,19 @@
         "rpcv2Cbor"
       ],
       "operations": 91,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `Assurance` speaks rpcv2Cbor; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported",
-      "reason_kind": "protocol",
-      "reason_detail": "rpcv2Cbor"
+      "status": "generated",
+      "package": "aws.assurance",
+      "service": "Assurance",
+      "generated": 90,
+      "structures": 253,
+      "enums": 44,
+      "errors": 7,
+      "skipped": [
+        {
+          "operation": "Chat",
+          "kind": "event-stream-output"
+        }
+      ]
     },
     {
       "model": "athena",
@@ -2023,11 +2009,14 @@
         "rpcv2Cbor"
       ],
       "operations": 90,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `CloudWatchOmniFrontend` speaks rpcv2Cbor; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported",
-      "reason_kind": "protocol",
-      "reason_detail": "rpcv2Cbor"
+      "status": "generated",
+      "package": "aws.cloudwatchomni",
+      "service": "CloudWatchOmni",
+      "generated": 90,
+      "structures": 345,
+      "enums": 73,
+      "errors": 8,
+      "skipped": []
     },
     {
       "model": "coda",
@@ -2626,11 +2615,19 @@
         "rpcv2Cbor"
       ],
       "operations": 52,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `Context` speaks rpcv2Cbor; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported",
-      "reason_kind": "protocol",
-      "reason_detail": "rpcv2Cbor"
+      "status": "generated",
+      "package": "aws.context",
+      "service": "Context",
+      "generated": 51,
+      "structures": 183,
+      "enums": 37,
+      "errors": 7,
+      "skipped": [
+        {
+          "operation": "AgenticRetrieveStream",
+          "kind": "event-stream-output"
+        }
+      ]
     },
     {
       "model": "continuum",
@@ -3506,11 +3503,14 @@
         "rpcv2Cbor"
       ],
       "operations": 18,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `ELBProxy` speaks rpcv2Cbor; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported",
-      "reason_kind": "protocol",
-      "reason_detail": "rpcv2Cbor"
+      "status": "generated",
+      "package": "aws.elbproxy",
+      "service": "ElbProxy",
+      "generated": 18,
+      "structures": 63,
+      "enums": 8,
+      "errors": 9,
+      "skipped": []
     },
     {
       "model": "elementalinference",
@@ -3655,11 +3655,14 @@
         "rpcv2Cbor"
       ],
       "operations": 26,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `AWSEventsV2` speaks rpcv2Cbor; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported",
-      "reason_kind": "protocol",
-      "reason_detail": "rpcv2Cbor"
+      "status": "generated",
+      "package": "aws.eventbridgev2",
+      "service": "EventBridgeV2",
+      "generated": 26,
+      "structures": 106,
+      "enums": 26,
+      "errors": 15,
+      "skipped": []
     },
     {
       "model": "evs",
@@ -4348,20 +4351,11 @@
       "status": "generated",
       "package": "aws.iotdataplane",
       "service": "IoTDataPlane",
-      "generated": 9,
-      "structures": 19,
-      "enums": 0,
-      "errors": 11,
-      "skipped": [
-        {
-          "operation": "Publish",
-          "kind": "document-header"
-        },
-        {
-          "operation": "SendDirectMessage",
-          "kind": "document-header"
-        }
-      ]
+      "generated": 11,
+      "structures": 22,
+      "enums": 1,
+      "errors": 12,
+      "skipped": []
     },
     {
       "model": "iot-jobs-data-plane",
@@ -5058,20 +5052,11 @@
       "status": "generated",
       "package": "aws.lexruntimeservice",
       "service": "LexRuntimeService",
-      "generated": 3,
-      "structures": 16,
+      "generated": 5,
+      "structures": 20,
       "enums": 6,
-      "errors": 8,
-      "skipped": [
-        {
-          "operation": "PostContent",
-          "kind": "document-header"
-        },
-        {
-          "operation": "PutSession",
-          "kind": "document-header"
-        }
-      ]
+      "errors": 11,
+      "skipped": []
     },
     {
       "model": "lex-runtime-v2",
@@ -6386,11 +6371,14 @@
         "rpcv2Cbor"
       ],
       "operations": 23,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `AWSPartnerDemandGenerator` speaks rpcv2Cbor; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported",
-      "reason_kind": "protocol",
-      "reason_detail": "rpcv2Cbor"
+      "status": "generated",
+      "package": "aws.partnercentralmarketing",
+      "service": "PartnerCentralMarketing",
+      "generated": 23,
+      "structures": 79,
+      "enums": 31,
+      "errors": 7,
+      "skipped": []
     },
     {
       "model": "partnercentral-revenue-measurement",
@@ -6402,11 +6390,14 @@
         "rpcv2Cbor"
       ],
       "operations": 19,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `PartnerCentralRevenueMeasurement` speaks rpcv2Cbor; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported",
-      "reason_kind": "protocol",
-      "reason_detail": "rpcv2Cbor"
+      "status": "generated",
+      "package": "aws.partnercentralrevenuemeasurement",
+      "service": "PartnerCentralRevenueMeasurement",
+      "generated": 19,
+      "structures": 51,
+      "enums": 13,
+      "errors": 7,
+      "skipped": []
     },
     {
       "model": "partnercentral-selling",
@@ -7367,18 +7358,14 @@
       "status": "generated",
       "package": "aws.s3",
       "service": "S3",
-      "generated": 113,
-      "structures": 343,
+      "generated": 114,
+      "structures": 344,
       "enums": 79,
       "errors": 22,
       "skipped": [
         {
           "operation": "SelectObjectContent",
           "kind": "event-stream-output"
-        },
-        {
-          "operation": "WriteGetObjectResponse",
-          "kind": "object-lambda"
         }
       ]
     },
@@ -8405,11 +8392,14 @@
         "rpcv2Cbor"
       ],
       "operations": 1,
-      "status": "refused",
-      "generated": 0,
-      "reason": "service `Startups` speaks rpcv2Cbor; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported",
-      "reason_kind": "protocol",
-      "reason_detail": "rpcv2Cbor"
+      "status": "generated",
+      "package": "aws.startups",
+      "service": "Startups",
+      "generated": 1,
+      "structures": 9,
+      "enums": 2,
+      "errors": 3,
+      "skipped": []
     },
     {
       "model": "storage-gateway",

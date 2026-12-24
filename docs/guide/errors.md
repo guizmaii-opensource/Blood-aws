@@ -62,6 +62,8 @@ the service's protocol writes it:
   `__type` or `code` of the body, without its namespace: `com.amazonaws.sqs#QueueDoesNotExist` is
   `QueueDoesNotExist`. The message is the body's `message`, `Message` or `errorMessage`.
 - **XML protocols** (restXml, awsQuery, ec2Query): the `Code` and `Message` of the `Error` element.
+- **rpcv2Cbor**: the `__type` of the CBOR body, without its namespace, and its `message`. The header
+  and the `code` member that name an error in the JSON protocols are not read here.
 - **A response with no body to read**, as the answer to a `HEAD` request is: a code that names the
   status. 404 is `NotFound`, 403 is `Forbidden`, 412 is `PreconditionFailed`.
 

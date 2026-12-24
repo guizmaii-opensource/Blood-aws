@@ -150,6 +150,8 @@ export const SOURCES = {
   'generated-token-rest.blood': [decl('aws/scheduler/types.blood', 'struct', 'CreateScheduleGroupInput')],
   'generated-query.blood': [decl('aws/sns/types.blood', 'struct', 'Tag'), decl('aws/sts/types.blood', 'struct', 'GetCallerIdentityResponse')],
   'generated-service-query.blood': [comment('aws/sts/service.blood'), service('aws/sts/service.blood', ['get_caller_identity'])],
+  'generated-cbor.blood': [decl('aws/eventbridgev2/types.blood', 'struct', 'DescribeEventBusRequest'), stringEnum('aws/eventbridgev2/enums.blood', 'BusState')],
+  'generated-service-cbor.blood': [comment('aws/eventbridgev2/service.blood'), service('aws/eventbridgev2/service.blood', ['create_event_bus'])],
   'generated-package.blood': [() => read('aws/sqs/package.blood').trimEnd()],
   'generated-errors.blood': [() => read('aws/scheduler/errors.blood').trimEnd()],
   'generated-endpoint-rules.blood': [rulesHead('aws/sqs/endpoint_rules.blood')],
@@ -159,12 +161,15 @@ export const SOURCES = {
   'wire-rest-xml.blood': [test('codegen/generated_s3_tests.blood', 'S3 delete_objects sends an XML document with its checksum, and reads what went wrong')],
   'wire-query.blood': [test('codegen/generated_query_tests.blood', 'STS get_caller_identity has an input without members, and a failure has a code')],
   'wire-ec2.blood': [test('codegen/generated_query_tests.blood', 'EC2 says what went wrong in a document of its own')],
+  'wire-cbor.blood': [test('codegen/generated_cbor_tests.blood', 'EventBridgeV2 create_event_bus posts a CBOR map to the path of its operation')],
   'rest-derivers.blood': [trait('aws/rest.blood', 'RestInput'), trait('aws/rest.blood', 'RestOutput')],
   'xml-deriver.blood': [trait('aws/xml_value.blood', 'Xml')],
   'http-value-deriver.blood': [trait('aws/http_value.blood', 'HttpValue')],
   'crt-package.blood': [() => read('aws/crt/package.blood').trimEnd()],
+  'runtime-package.blood': [() => read('aws/package.blood').trimEnd()],
   'written-out.blood': [comment('aws/ec2/service.blood'), writtenOutLayer('aws/ec2/service.blood', 'Ec2', 2)],
   'query-deriver.blood': [trait('aws/query.blood', 'Query')],
+  'cbor-deriver.blood': [trait('aws/cbor.blood', 'Cbor')],
   'examples-package.blood': [() => read('examples/package.blood').trimEnd()],
   'workspace.blood': [() => read('workspace.blood').trimEnd()],
   'say.blood': [decl('examples/examples.blood', 'fn', 'say')],
@@ -285,6 +290,7 @@ export const TABLES = {
   'keys-http.md': { file: 'aws/rest.blood', struct: 'HttpAttrs', as: 'keys' },
   'keys-xml.md': { file: 'aws/xml_value.blood', struct: 'XmlAttrs', as: 'keys' },
   'keys-query.md': { file: 'aws/query.blood', struct: 'QueryAttrs', as: 'keys' },
+  'keys-cbor.md': { file: 'aws/cbor.blood', struct: 'CborAttrs', as: 'keys' },
 }
 
 const cell = (text) => text.replace(/\|/g, '\\|')

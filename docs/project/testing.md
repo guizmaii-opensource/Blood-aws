@@ -18,14 +18,15 @@ With the other checks:
 
 | Check | Command | What it shows |
 |---|---|---|
-| Runtime | `blood test aws` | Endpoint rules (Smithy's own tests of the rules language's functions among them), headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON or an XML body, payloads, forms), the XML reader and writer, the derivers, clients called from parallel tasks. The awsQuery and ec2Query tests are Smithy's own protocol tests. All against a scripted transport, with no network |
+| Runtime | `blood test aws` | Endpoint rules (Smithy's own tests of the rules language's functions among them), headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON, an XML or a CBOR body, payloads, forms), the XML and the CBOR reader and writer, the derivers, clients called from parallel tasks. The awsQuery, ec2Query and rpcv2Cbor tests are Smithy's own protocol tests, and the CBOR reader also reads the examples of RFC 8949. All against a scripted transport, with no network |
 | SigV4 test vectors | `blood test aws` | The signer written in Blood and the CRT's signer both reproduce AWS's published signatures, including the Amazon S3 examples, and agree with each other on SDK-shaped requests |
 | CRT binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input |
-| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering; the generated {{ $list($facts.clients.map((c) => c.sdk_id)) }} clients called against a fake `aws.Call`, with the requests and responses of the API references and with service answers recorded in botocore's test suite; and where those clients send their calls and what they sign for, through the real `aws.Call.Live` |
+| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering; the generated {{ $list($facts.clients.map((c) => c.sdk_id)) }} clients called against a fake `aws.Call`, with the requests and responses of the API references, with service answers recorded in botocore's test suite and, for EventBridgeV2, with answers written from its model; and where those clients send their calls and what they sign for, through the real `aws.Call.Live` |
 | C shim under sanitizers | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, under ASan with UBSan and under TSan, linked against CRT builds instrumented the same way. No reports, and no CRT thread left after a runtime is freed |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All {{ $n($t.generated_services) }} generated services type-check together with the runtime |
 | Endpoint rules | `aws.conformance.main` | The {{ $n($facts.conformance.model_tests) }} endpoint tests the AWS models carry pass on the rule set of each of the {{ $n($facts.conformance.models) }} models, and the {{ $n($facts.conformance.package_tests) }} of the generated services pass again on the rule set each generated package carries. Every generated operation is then asked where it goes: [see below](#endpoints) |
 | End to end | `scripts/integration.sh` | The {{ $facts.examples.length }} examples against AWS Emulator |
+| From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add` from a Git tag, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
 
 CI runs all of it on every push: see [Contributing and CI](/project/contributing#ci).
@@ -115,7 +116,9 @@ AWS_REGION=eu-west-1 blood run examples.list.main
 ## What "generated" does and does not mean
 
 {{ $n($t.generated_services) }} clients are generated and type-check. {{ $facts.clients.length }} of
-them are called by tests with recorded requests and answers, and by the examples against the emulator.
+them are called by tests, against a scripted `aws.Call`, and
+{{ $word($facts.clients.filter((c) => c.in_examples).length) }} of those by the examples against the
+emulator: {{ $list($facts.clients.filter((c) => c.in_examples).map((c) => c.sdk_id)) }}.
 For the others, what is known is that the declarations compile against the runtime, that the
 runtime's handling of each protocol is tested, and that [their endpoint rules](#endpoints) give the
 endpoints the models' own tests expect. Whether every member of every operation of every service
