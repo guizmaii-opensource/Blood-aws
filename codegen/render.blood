@@ -47,51 +47,135 @@ priv fn errors_line(names: Vec<str>) -> str {
     out
 }
 
-priv fn render_op(op: OpDef) -> str {
-    if !op.skipped.is_empty() {
-        return "    // skipped: ${op.wire}: ${op.skipped}\n"
-    }
+/// The operation's documentation, with the errors it can fail with.
+priv fn op_doc(op: OpDef) -> str {
     let out = doc_comment(op.doc, "    ")
     if !op.errors.is_empty() {
         if !out.is_empty() { out.push("    ///\n") }
         out.push(doc_lines(errors_line(op.errors), "    "))
     }
-    let how = "name: ${string_literal(op.wire)}"
-    if !op.method.is_empty() { how.push(", method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}") }
-    if !op.host_prefix.is_empty() { how.push(", host_prefix: ${string_literal(op.host_prefix)}") }
-    if !op.bucket.is_empty() { how.push(", bucket: ${string_literal(op.bucket)}") }
-    if op.checksum { how.push(", checksum: true") }
-    if !op.token.is_empty() { how.push(", token: ${string_literal(op.token)}") }
-    out.push("    @aws.op(${how})\n")
+    out
+}
+
+/// `fn send_message(input: SendMessageRequest) -> SendMessageResult fails { aws.Error }`
+priv fn op_signature(op: OpDef) -> str {
     let input = if op.input.is_empty() { "" } else { "input: ${op.input}" }
     let output = if op.output.is_empty() { "" } else { " -> ${op.output}" }
-    out.push("    fn ${op.name}(${input})${output} fails { aws.Error }\n")
+    "fn ${op.name}(${input})${output} fails { aws.Error }"
+}
+
+/// The operation as the service declares it. `derived` says `@derive(aws.Client)` writes the
+/// client: the operation then tells it how it travels, with `@aws.op(...)`.
+priv fn render_op(op: OpDef, derived: bool = true) -> str {
+    if !op.skipped.is_empty() {
+        return "    // skipped: ${op.wire}: ${op.skipped}\n"
+    }
+    let out = op_doc(op)
+    if derived {
+        let how = "name: ${string_literal(op.wire)}"
+        if !op.method.is_empty() { how.push(", method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}") }
+        if !op.host_prefix.is_empty() { how.push(", host_prefix: ${string_literal(op.host_prefix)}") }
+        if !op.bucket.is_empty() { how.push(", bucket: ${string_literal(op.bucket)}") }
+        if op.checksum { how.push(", checksum: true") }
+        if !op.token.is_empty() { how.push(", token: ${string_literal(op.token)}") }
+        out.push("    @aws.op(${how})\n")
+    }
+    out.push("    ${op_signature(op)}\n")
+    out
+}
+
+/// How much of a service `@derive(aws.Client)` has to look at: its operations, and every
+/// structure, member and enum they reach.
+priv fn client_size(p: Plan) -> u64 {
+    let n = generated_ops(p) + p.structs.len() + p.enums.len()
+    for d in p.structs {
+        n = n + d.fields.len()
+    }
+    n
+}
+
+/// The largest `client_size` a client is derived for. The compiler bounds the work one derive
+/// may do on what its target reaches (`schema impl work limit`): on EC2's model, the derive
+/// of a client stopped working between a size of 10,486 and one of 10,766. Past this bound,
+/// which leaves room for the models to differ, the generator writes out what the derive
+/// would have.
+priv const MAX_DERIVED_CLIENT: u64 = 6000
+
+priv fn is_derived_client(p: Plan) -> bool {
+    client_size(p) <= MAX_DERIVED_CLIENT
+}
+
+/// The body of the operation in a `Live` layer that is written out: the call
+/// `@derive(aws.Client)` would write.
+priv fn op_call(p: Plan, op: OpDef) -> str {
+    let api = "${p.service}.api()"
+    let both = !op.input.is_empty() && !op.output.is_empty()
+    let types = if both { "<${op.input}, ${op.output}>" } else if !op.input.is_empty() { "<${op.input}>" } else if !op.output.is_empty() { "<${op.output}>" } else { "" }
+    let shape = if both { "" } else if !op.input.is_empty() { "_unit" } else if !op.output.is_empty() { "_empty" } else { "_bare" }
+    let input = if op.input.is_empty() { "" } else { ", input" }
+    if is_rest(p.protocol) {
+        let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum} }"
+        return "aws.internal.call_rest${shape}${types}(${api}, ${how}${input})?"
+    }
+    let family = if is_query(p.protocol) { "query" } else { "json" }
+    // Only an operation with an input can have a token in it.
+    let token = if op.input.is_empty() { "" } else { ", ${string_literal(op.token)}" }
+    "aws.internal.call_${family}${shape}${types}(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}${input})?"
+}
+
+/// `fn {Service}.api` and `layer {Service}.Live`, as `@derive(aws.Client)` writes them.
+priv fn render_client(p: Plan) -> str {
+    let out = "\n"
+    out.push(doc_lines("What `aws.Call` needs to know of the service. `@derive(aws.Client)` writes this function and the layer below for a smaller service; this one reaches more types than the compiler lets one derive look at, so the generator writes them out.", ""))
+    out.push("pub fn ${p.service}.api() -> aws.Api {\n")
+    out.push("    aws.Api { sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}, version: ${string_literal(p.version)}, target_prefix: ${string_literal(p.target_prefix)}, xml_namespace: ${string_literal(p.xml_namespace)} }\n")
+    out.push("}\n\n")
+    out.push(doc_lines("Each operation encodes its input for ${p.protocol}, sends it through `aws.Call` and decodes the answer.", ""))
+    out.push("pub layer ${p.service}.Live: ${p.service} needs { aws.Call } {\n")
+    let first = true
+    for op in p.ops {
+        if !op.skipped.is_empty() { continue }
+        if !first { out.push("\n") }
+        first = false
+        out.push("    ${op_signature(op)} {\n")
+        out.push("        ${op_call(p, op)}\n")
+        out.push("    }\n")
+    }
+    out.push("}\n")
     out
 }
 
 /// The service is `shareable`, so that a client can be captured by parallel tasks
-/// (`std.tasks.par_map`); its derived `Live` layer needs only `aws.Call`, which is shareable.
+/// (`std.tasks.par_map`); its `Live` layer needs only `aws.Call`, which is shareable.
 priv fn render_service(p: Plan) -> str {
+    render_service_as(p, is_derived_client(p))
+}
+
+/// `derived` says the client comes from `@derive(aws.Client)`; otherwise it is written out.
+priv fn render_service_as(p: Plan, derived: bool) -> str {
     let out = header(p)
     out.push("namespace ${p.package}\n\n")
     out.push(doc_comment(p.doc, ""))
-    out.push("@derive(aws.Client)\n")
-    let api = "sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}"
-    // Only an awsJson operation is named in a header, with this in front.
-    if !is_rest(p.protocol) { api.push(", target_prefix: ${string_literal(p.target_prefix)}") }
-    api.push(", version: ${string_literal(p.version)}")
-    if !p.xml_namespace.is_empty() { api.push(", xml_namespace: ${string_literal(p.xml_namespace)}") }
-    out.push("@aws.api(${api})\n")
+    if derived {
+        out.push("@derive(aws.Client)\n")
+        let api = "sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}"
+        // Only an awsJson operation is named in a header, with this in front.
+        if !is_rest(p.protocol) && !is_query(p.protocol) { api.push(", target_prefix: ${string_literal(p.target_prefix)}") }
+        api.push(", version: ${string_literal(p.version)}")
+        if !p.xml_namespace.is_empty() { api.push(", xml_namespace: ${string_literal(p.xml_namespace)}") }
+        out.push("@aws.api(${api})\n")
+    }
     if p.ops.is_empty() {
         out.push("pub shareable service ${p.service} {}\n")
-        return out
+    } else {
+        out.push("pub shareable service ${p.service} {\n")
+        for i in 0..p.ops.len() {
+            if i > 0 { out.push("\n") }
+            out.push(render_op(p.ops[i], derived))
+        }
+        out.push("}\n")
     }
-    out.push("pub shareable service ${p.service} {\n")
-    for i in 0..p.ops.len() {
-        if i > 0 { out.push("\n") }
-        out.push(render_op(p.ops[i]))
-    }
-    out.push("}\n")
+    if !derived { out.push(render_client(p)) }
     out
 }
 
@@ -140,11 +224,25 @@ priv fn xml_attr(f: Field) -> str {
     "    @aws.Xml(${what})\n"
 }
 
+/// `@aws.Query(...)`: the member's key in the form of a request. A list and a map are laid
+/// out as in an XML body, but for ec2Query, where a list says nothing more.
+priv fn query_attr(f: Field, ec2: bool) -> str {
+    let what = "name: ${string_literal(f.query)}"
+    if !ec2 {
+        if !f.xml_list.is_empty() && f.xml_list != "member" { what.push(", list: ${string_literal(f.xml_list)}") }
+        if f.xml_flattened { what.push(", flattened: true") }
+    }
+    if !f.xml_key.is_empty() { what.push(", key: ${string_literal(f.xml_key)}") }
+    if !f.xml_value.is_empty() { what.push(", value: ${string_literal(f.xml_value)}") }
+    "    @aws.Query(${what})\n"
+}
+
 priv fn render_field(f: Field, d: StructDef) -> str {
     let out = doc_comment(f.doc, "    ")
     let key = string_literal(f.wire)
     if d.is_input || d.is_output { out.push(http_attr(f, d.xml)) }
     let json = d.in_body && !d.xml
+    if d.query { out.push(query_attr(f, d.ec2)) }
     if d.in_body && d.xml { out.push(xml_attr(f)) }
     if !f.required {
         if json { out.push("    @std.Json(rename: ${key}, omit_empty: true)\n") }
@@ -175,6 +273,7 @@ priv fn render_struct(d: StructDef) -> str {
         out.push("/// A union: exactly one member is set.\n")
     }
     let derives: Vec<str> = []
+    if d.query { derives.push("aws.Query") }
     if d.in_body { derives.push(if d.xml { "aws.Xml" } else { "std.Json" }) }
     if d.is_input { derives.push("aws.RestInput") }
     if d.is_output { derives.push("aws.RestOutput") }
@@ -213,7 +312,17 @@ priv fn render_types(p: Plan) -> str {
 /// text there too. The protocol says what a body is, and so what an enum derives for it.
 priv fn render_enum(d: EnumDef, protocol: str) -> str {
     let out = doc_comment(d.doc, "")
-    if protocol == "restXml" {
+    if is_query(protocol) {
+        // It is its value in the form of a request, in the XML of an answer, or in both.
+        let derives: Vec<str> = []
+        if d.query { derives.push("aws.Query") }
+        if d.xml { derives.push("aws.Xml") }
+        derives.push("Eq")
+        derives.push("Default")
+        out.push("@derive(${join_names(derives)})\n")
+        if d.query { out.push("@aws.Query(text: true)\n") }
+        if d.xml { out.push("@aws.Xml(text: true)\n") }
+    } else if protocol == "restXml" {
         out.push("@derive(aws.Xml, aws.HttpValue, Eq, Default)\n")
         out.push("@aws.Xml(text: true)\n")
     } else {

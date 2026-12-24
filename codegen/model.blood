@@ -102,6 +102,8 @@ priv struct Member {
     /// `smithy.api#xmlNamespace` on the member.
     priv xml_ns_prefix: str = ""
     priv xml_ns_uri: str = ""
+    /// `aws.protocols#ec2QueryName`: the member's key in the form of an ec2Query request.
+    priv ec2_query_name: str = ""
 }
 
 priv struct Shape {
@@ -152,6 +154,9 @@ priv struct Shape {
     priv element_xml_name: str = ""
     /// `smithy.api#xmlName` on the `key` of a map.
     priv key_xml_name: str = ""
+    /// The `code` of `aws.protocols#awsQueryError` on an error: what an awsQuery service
+    /// calls the error on the wire, where that is not the shape's name.
+    priv query_error_code: str = ""
 }
 
 /// What the service shape's traits say.
@@ -273,6 +278,7 @@ priv fn read_members(node: std.json.DocNode, mut into: Vec<Member>) {
             xml_attribute: has_trait(traits, "smithy.api#xmlAttribute"),
             xml_ns_prefix: trait_field(traits, "smithy.api#xmlNamespace", "prefix"),
             xml_ns_uri: trait_field(traits, "smithy.api#xmlNamespace", "uri"),
+            ec2_query_name: trait_text(traits, "aws.protocols#ec2QueryName"),
         }
         for (name, place) in HTTP_BINDINGS {
             if m.http_place.is_empty() && has_trait(traits, name) {
@@ -306,6 +312,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         timestamp_format: trait_text(traits, "smithy.api#timestampFormat"),
         media_type: trait_text(traits, "smithy.api#mediaType"),
         xml_name: trait_text(traits, "smithy.api#xmlName"),
+        query_error_code: trait_field(traits, "aws.protocols#awsQueryError", "code"),
     }
     if kind == .Structure || kind == .Union || kind == .Enum {
         read_members(node, mut shape.members)

@@ -349,7 +349,7 @@ namespace aws.tiny.error
 
 test "a model that cannot be generated gives no files" {
     assert generated_text("{}", "empty.json") == "refused: it has no `shapes`: not a Smithy JSON AST model"
-    assert generated_text(std.text.replace(TINY_MODEL, "awsJson1_0", "awsQuery"), "tiny.json") == "refused: service `Tiny` speaks awsQuery; only awsJson1_0, awsJson1_1, restJson1 and restXml are supported"
+    assert generated_text(std.text.replace(TINY_MODEL, "awsJson1_0", "restJson2"), "tiny.json") == "refused: service `Tiny` speaks restJson2; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported"
 }
 
 test "the header keeps the model's name on one line" {
