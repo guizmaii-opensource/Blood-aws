@@ -1,0 +1,167 @@
+import { defineConfig } from 'vitepress'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+// @ts-ignore: a plain JavaScript module, shared with the page generator.
+import { clients, runtimeSources } from '../scripts/lib/repo.mjs'
+
+// Where the site is served from. GitHub Pages serves a project's site under its repository's
+// name, so the workflow passes `/<repository>/`; a site at the root of a domain passes `/`.
+const base = normalizeBase(process.env.DOCS_BASE ?? '/Blood-aws/')
+const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/blood-aws').replace(/\/+$/, '')
+
+function normalizeBase(value: string): string {
+  const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
+  return trimmed === '' ? '/' : `/${trimmed}/`
+}
+
+// Blood's TextMate grammar, from the Blood repository (MIT, see languages/LICENSE).
+const bloodGrammar = JSON.parse(readFileSync(fileURLToPath(new URL('./languages/blood.tmLanguage.json', import.meta.url)), 'utf8'))
+
+const description =
+  'A native AWS SDK for the Blood language, in the spirit of zio-aws: one client per AWS service, generated from the Smithy models, provided as a layer, on top of the AWS Common Runtime.'
+
+// The pages that docs/scripts/pages.mjs writes: one for each checked-in client, one for
+// each source file of the runtime.
+const clientPages = clients().map((c: any) => ({ text: c.title, link: `/services/${c.dir}` }))
+const apiPages = runtimeSources().map((path: string) => ({
+  text: path,
+  link: `/reference/api/${path.slice(path.lastIndexOf('/') + 1, -'.blood'.length)}`,
+}))
+
+const guide = [
+  {
+    text: 'Start here',
+    items: [
+      { text: 'Introduction', link: '/guide/introduction' },
+      { text: 'Getting started', link: '/guide/getting-started' },
+      { text: 'Blood in ten minutes', link: '/guide/blood-concepts' },
+    ],
+  },
+  {
+    text: 'Using the library',
+    items: [
+      { text: 'Wiring a program', link: '/guide/wiring' },
+      { text: 'Configuration', link: '/guide/configuration' },
+      { text: 'Credentials', link: '/guide/credentials' },
+      { text: 'Calling services', link: '/guide/calling-services' },
+      { text: 'Errors', link: '/guide/errors' },
+      { text: 'Retries, logging, your own layer', link: '/guide/retries-logging' },
+      { text: 'Pagination and parallel calls', link: '/guide/pagination-concurrency' },
+      { text: 'Idempotency tokens', link: '/guide/idempotency' },
+      { text: 'Amazon S3', link: '/guide/s3' },
+      { text: 'Testing your code', link: '/guide/testing' },
+    ],
+  },
+  {
+    text: 'More services',
+    items: [
+      { text: 'A service by hand', link: '/guide/handwritten-service' },
+      { text: 'Generating a service', link: '/guide/generating' },
+    ],
+  },
+  {
+    text: 'Examples',
+    items: [{ text: 'The example programs', link: '/guide/examples' }],
+  },
+]
+
+const services = [
+  {
+    text: 'Services',
+    items: [
+      { text: 'Coverage', link: '/services/' },
+      { text: 'Protocols', link: '/services/protocols' },
+    ],
+  },
+  { text: 'Checked-in clients', items: clientPages },
+]
+
+const reference = [
+  {
+    text: 'Reference',
+    items: [
+      { text: 'Attributes and derivers', link: '/reference/attributes' },
+      { text: 'Generated packages', link: '/reference/generated-packages' },
+      { text: 'Environment variables', link: '/reference/environment' },
+      { text: 'Scripts', link: '/reference/scripts' },
+      { text: 'The C shim', link: '/reference/shim' },
+    ],
+  },
+  {
+    text: 'Runtime API',
+    items: [{ text: 'Overview', link: '/reference/api/' }, ...apiPages],
+  },
+]
+
+const project = [
+  {
+    text: 'Project',
+    items: [
+      { text: 'Architecture', link: '/project/architecture' },
+      { text: 'Coming from zio-aws', link: '/project/zio-aws' },
+      { text: 'Research', link: '/research' },
+      { text: 'What is tested', link: '/project/testing' },
+      { text: 'Limits', link: '/project/limits' },
+      { text: 'Roadmap', link: '/project/roadmap' },
+      { text: 'FAQ', link: '/project/faq' },
+      { text: 'This website', link: '/project/website' },
+    ],
+  },
+]
+
+export default defineConfig({
+  base,
+  lang: 'en-US',
+  title: 'blood-aws',
+  titleTemplate: ':title | blood-aws',
+  description,
+  cleanUrls: true,
+  appearance: 'dark',
+  srcExclude: ['README.md'],
+  head: [
+    ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
+    ['meta', { name: 'theme-color', content: '#232f3e' }],
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:title', content: 'blood-aws: AWS, native in Blood' }],
+    ['meta', { property: 'og:description', content: description }],
+  ],
+  markdown: {
+    languages: [{ ...bloodGrammar, name: 'blood' }],
+    theme: { light: 'github-light', dark: 'github-dark-dimmed' },
+  },
+  themeConfig: {
+    logo: { src: '/logo.svg', alt: '' },
+    siteTitle: 'blood-aws',
+    nav: [
+      { text: 'Guide', link: '/guide/introduction', activeMatch: '^/guide/' },
+      { text: 'Services', link: '/services/', activeMatch: '^/services/' },
+      { text: 'Reference', link: '/reference/attributes', activeMatch: '^/reference/' },
+      {
+        text: 'Project',
+        activeMatch: '^/(project/|research)',
+        items: project[0].items,
+      },
+    ],
+    sidebar: {
+      '/guide/': guide,
+      '/services/': services,
+      '/reference/': reference,
+      '/project/': project,
+      '/research': project,
+    },
+    socialLinks: [{ icon: 'github', link: repository }],
+    search: {
+      provider: 'local',
+      options: {
+        detailedView: true,
+      },
+    },
+    outline: { level: [2, 3], label: 'On this page' },
+    externalLinkIcon: true,
+    footer: {
+      message:
+        'An unofficial proof of concept. Not affiliated with, endorsed by or sponsored by Amazon Web Services or Anomaly. AWS and Amazon service names are trademarks of Amazon.com, Inc. or its affiliates.',
+      copyright: 'Released under the Apache License 2.0.',
+    },
+  },
+})

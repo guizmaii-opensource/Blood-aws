@@ -1,0 +1,29 @@
+// What every page may quote: facts read from the sources, the numbers measured by hand
+// (docs/data/facts.json) and the totals of the coverage data (docs/data/coverage.json).
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+// @ts-ignore: a plain JavaScript module, shared with the page generator.
+import { DOCS, repoFacts } from '../../../scripts/lib/repo.mjs'
+
+declare const data: any
+export { data }
+
+export default {
+  watch: ['../../../data/*.json', '../../../../aws/**/service.blood', '../../../../workspace.blood'],
+  load() {
+    const coverage = JSON.parse(readFileSync(join(DOCS, 'data/coverage.json'), 'utf8'))
+    const measured = JSON.parse(readFileSync(join(DOCS, 'data/facts.json'), 'utf8'))
+    const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/blood-aws').replace(/\/+$/, '')
+    return {
+      ...repoFacts(),
+      repository,
+      measured,
+      coverage: {
+        totals: coverage.totals,
+        protocols: coverage.protocols,
+        refusals: coverage.refusals,
+        skips: coverage.skips,
+      },
+    }
+  },
+}

@@ -1,0 +1,778 @@
+/// The code of the documentation website (`docs/`), kept in a package so that `blood check`
+/// compiles every line a reader may copy. A page includes the part between `// #region name`
+/// and `// #endregion name`; the tests of these snippets are in `guide_tests.blood`.
+///
+/// Nothing here is called by the examples: for programs to run, see `sqs.blood` and its
+/// neighbours.
+namespace examples.guide
+
+// #region hero
+priv fn archive(
+    bucket: str,
+    queue_url: str,
+) needs { aws.s3.S3, aws.sqs.Sqs } fails { aws.Error } {
+    let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest {
+        bucket: bucket.clone(),
+        key: "notes/hello.txt",
+        body: .Some(aws.Blob.from_text("hello from Blood")),
+        content_type: .Some("text/plain"),
+    })?
+
+    let _ = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
+        queue_url: queue_url.clone(),
+        message_body: "stored, ETag ${put.e_tag ?? "?"}",
+    })?
+}
+// #endregion hero
+
+// ---------------------------------------------------------------------------------------
+// Blood in ten minutes
+// ---------------------------------------------------------------------------------------
+
+// #region concept-needs
+/// `needs` lists the services this function calls, `fails` the errors it can end with.
+/// A caller must provide the first and handle or pass on the second.
+priv fn greet(queue_url: str) needs { aws.sqs.Sqs } fails { aws.Error } {
+    let _ = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
+        queue_url: queue_url.clone(),
+        message_body: "hi",
+    })?
+}
+// #endregion concept-needs
+
+// #region concept-service
+/// A service declares operations and says nothing about how they are done.
+pub service Greeter {
+    fn greeting(name: str) -> str
+}
+
+/// A layer does them.
+pub layer Greeter.Polite: Greeter {
+    fn greeting(name: str) -> str {
+        "Good evening, ${name}."
+    }
+}
+
+/// A layer may need the service it provides: it then wraps whatever layer came before it.
+pub layer Greeter.Loud: Greeter needs { Greeter } {
+    fn greeting(name: str) -> str {
+        std.text.ascii_upper_str(Greeter.greeting(name))
+    }
+}
+
+/// Code that uses the service names it, and no layer.
+priv fn welcome(name: str) -> str needs { Greeter } {
+    Greeter.greeting(name)
+}
+// #endregion concept-service
+
+// #region concept-errors
+/// `?` passes a failure on, `try` turns it into a value, `??` gives a default for what is
+/// absent or failed.
+priv fn queue_url_or_empty(name: str) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    let found = try aws.sqs.Sqs.get_queue_url(aws.sqs.GetQueueUrlRequest { queue_name: name.clone() })
+    match found {
+        .Ok(answer) => answer.queue_url ?? "",
+        .Err(e) => {
+            if e.is(aws.sqs.error.QUEUE_DOES_NOT_EXIST) { return "" }
+            fail e
+        },
+    }
+}
+// #endregion concept-errors
+
+// ---------------------------------------------------------------------------------------
+// Configuration and credentials
+// ---------------------------------------------------------------------------------------
+
+// #region config-explicit
+/// A configuration written out: the region, an endpoint that replaces AWS's, and a name for
+/// the `user-agent` header.
+priv fn local_config() -> aws.Config {
+    aws.Config {
+        region_name: "us-east-1",
+        endpoint_url: "https://localhost:9297",
+        app_id: "my-app",
+    }
+}
+// #endregion config-explicit
+
+// #region config-env
+/// `AWS_REGION`, else `AWS_DEFAULT_REGION`; `AWS_ENDPOINT_URL` when it is set.
+priv fn config_from_environment() -> aws.Config needs { std.sys.Env } fails { aws.Error } {
+    let config = aws.Config.from_env()?
+    aws.Config { region_name: config.region_name.clone(), endpoint_url: config.endpoint_url.clone(), app_id: "my-app" }
+}
+// #endregion config-env
+
+// #region creds-env
+/// Static keys read by the program itself: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and,
+/// for temporary credentials, `AWS_SESSION_TOKEN`.
+priv fn keys_from_environment() -> aws.Credentials needs { std.sys.Env } fails { aws.Error } {
+    aws.Credentials.from_env()?
+}
+// #endregion creds-env
+
+// #region creds-ask
+/// Whatever provides `aws.CredentialsProvider` can be asked for the credentials it resolves.
+priv fn who_signs() -> str needs { aws.CredentialsProvider } fails { aws.Error } {
+    let creds = aws.CredentialsProvider.credentials()?
+    creds.access_key_id.clone()
+}
+// #endregion creds-ask
+
+// ---------------------------------------------------------------------------------------
+// Calling services
+// ---------------------------------------------------------------------------------------
+
+// #region call-request
+/// A member the model requires is a plain field; every other one is an `Option` that
+/// defaults to `.None`, so a request names only what it sets.
+priv fn receive(queue_url: str) -> Vec<aws.sqs.Message> needs { aws.sqs.Sqs } fails { aws.Error } {
+    let received = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest {
+        queue_url: queue_url.clone(),
+        max_number_of_messages: .Some(10),
+        wait_time_seconds: .Some(1),
+    })?
+    received.messages ?? []
+}
+// #endregion call-request
+
+// #region call-optional
+/// Three ways to read a member that may be absent.
+priv fn body_of(message: aws.sqs.Message) -> str {
+    // A default.
+    let body = (message.body ?? "").clone()
+
+    // A test that binds the value.
+    if message.message_id is .Some(id) {
+        return "${id}: ${body}"
+    }
+
+    // A binding that leaves when there is nothing.
+    let .Some(handle) = message.receipt_handle else { return body }
+    "${handle}: ${body}"
+}
+// #endregion call-optional
+
+// #region call-enum
+/// A string enum is a structure with one `value` and a constant for each value the model
+/// names. A value AWS adds later is still a value.
+priv fn is_usable(table: aws.dynamodb.TableDescription) -> bool {
+    let status = table.table_status ?? aws.dynamodb.TableStatus.CREATING
+    if status == aws.dynamodb.TableStatus.ACTIVE { return true }
+    if status == aws.dynamodb.TableStatus.UPDATING { return true }
+    // Not in the model this client was generated from, and no error either.
+    status.value == "SOMETHING_NEW"
+}
+
+priv fn on_demand() -> aws.dynamodb.BillingMode {
+    aws.dynamodb.BillingMode.PAY_PER_REQUEST
+}
+// #endregion call-enum
+
+// #region call-union
+/// A union is a structure of optional members: set the one you mean.
+priv fn text(value: str) -> aws.dynamodb.AttributeValue {
+    aws.dynamodb.AttributeValue { s: .Some(value.clone()) }
+}
+
+priv fn number(value: i64) -> aws.dynamodb.AttributeValue {
+    aws.dynamodb.AttributeValue { n: .Some("${value}") }
+}
+
+/// And read the one that is set.
+priv fn show(value: aws.dynamodb.AttributeValue) -> str {
+    if value.s is .Some(s) { return s.clone() }
+    if value.n is .Some(n) { return n.clone() }
+    if value.bool is .Some(b) { return "${b}" }
+    "?"
+}
+// #endregion call-union
+
+// #region call-map
+/// A map is a `Map<str, V>`.
+priv fn put_language(table: str) needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let item: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    item.insert("pk", text("language#blood"))
+    item.insert("year", number(2026))
+    item.insert("tags", aws.dynamodb.AttributeValue { ss: .Some(["effects", "derivers"]) })
+    let _ = aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput { table_name: table.clone(), item })?
+}
+// #endregion call-map
+
+// #region call-timestamp
+/// A timestamp is nanoseconds since the epoch behind a type that says how it is written.
+/// `to_time` gives `std`'s timestamp, for arithmetic and formatting.
+priv fn created_at(schedule: aws.scheduler.GetScheduleOutput) -> str {
+    let .Some(at) = schedule.creation_date else { return "unknown" }
+    std.time.format_rfc3339(at.to_time())
+}
+
+priv fn an_hour_after(epoch_seconds: i64) -> aws.Timestamp {
+    aws.Timestamp.from_epoch_seconds(epoch_seconds + 3600)
+}
+// #endregion call-timestamp
+
+// #region call-blob
+/// Bytes are an `aws.Blob`: base64 in a JSON or XML document, raw as a whole body.
+priv fn blob_round_trip() -> str fails { std.Malformed } {
+    let blob = aws.Blob.from_text("hello")
+    let same = aws.Blob.from_bytes(blob.bytes)
+    same.to_text()?
+}
+// #endregion call-blob
+
+// #region call-boxed
+/// A structure that holds itself goes through `aws.Boxed<T>`: one `T` on the heap, written
+/// and read as the `T` it is.
+@derive(std.Json, Default)
+pub struct Folder {
+    @std.Json(rename: "Name", default: true)
+    pub name: str
+    @std.Json(rename: "Parent", omit_empty: true)
+    pub parent: Option<aws.Boxed<Folder>> = .None
+}
+
+priv fn path_of(folder: Folder) -> str {
+    let .Some(parent) = folder.parent else { return "/${folder.name}" }
+    "${path_of(parent.view())}/${folder.name}"
+}
+
+priv fn nested() -> Folder {
+    Folder { name: "2026", parent: .Some(aws.Boxed.new(Folder { name: "reports" })) }
+}
+// #endregion call-boxed
+
+// #region call-keyword
+/// A member named like a keyword of Blood is a raw identifier.
+priv fn is_directory_bucket(bucket: aws.s3.BucketInfo) -> bool {
+    (bucket.r#type ?? aws.s3.BucketType { value: "" }) == aws.s3.BucketType.DIRECTORY
+}
+// #endregion call-keyword
+
+// ---------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------
+
+// #region errors-match
+/// Match a service's error by the constant the generator took from the model.
+priv fn create_unless_there(name: str) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    let made = try aws.sqs.Sqs.create_queue(aws.sqs.CreateQueueRequest { queue_name: name.clone() })
+    match made {
+        .Ok(created) => created.queue_url ?? "",
+        .Err(e) => {
+            if e.is(aws.sqs.error.QUEUE_NAME_EXISTS) {
+                let found = aws.sqs.Sqs.get_queue_url(aws.sqs.GetQueueUrlRequest { queue_name: name.clone() })?
+                return found.queue_url ?? ""
+            }
+            fail e
+        },
+    }
+}
+// #endregion errors-match
+
+// #region errors-kind
+/// What kind of failure it was says who has to act.
+priv fn advice(e: aws.Error) -> str {
+    match e.kind {
+        .Service => "AWS answered ${e.status}: ${e.code}. Request id ${e.request_id}.",
+        .Transport => "No answer from AWS: ${e.code}. Check the network, the proxy, the endpoint.",
+        .Credentials => "No credentials. Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or a profile.",
+        .Signing => "The request could not be signed: ${e.message}",
+        .Serialization => "A body could not be written or read: ${e.message}",
+        .Config => "The client is not set up: ${e.message}",
+    }
+}
+// #endregion errors-kind
+
+// #region errors-own
+/// Your own failure in the same channel: an `aws.Error` is an ordinary structure.
+priv fn first_queue() -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    let page = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { max_results: .Some(1) })?
+    let urls = page.queue_urls ?? []
+    if urls.is_empty() {
+        fail aws.Error { kind: .Service, code: "NoQueues", message: "this account has no queue in the region" }
+    }
+    urls[0].clone()
+}
+// #endregion errors-own
+
+// ---------------------------------------------------------------------------------------
+// Retries, logging, your own layer
+// ---------------------------------------------------------------------------------------
+
+// #region retry-policy
+/// Five tries in all, 200 ms before the second, doubling from there, never above 5 s.
+priv fn patient() -> aws.RetryPolicy {
+    aws.RetryPolicy { max_attempts: 5, base_delay_ms: 200, max_delay_ms: 5_000 }
+}
+// #endregion retry-policy
+
+// #region own-layer
+/// What a wrapping layer may want to tell the outside world.
+pub shareable service Meter {
+    fn count(service: str, operation: str, ok: bool)
+}
+
+/// Counts every call of every client above it. `..` leaves the other operation of
+/// `aws.Call`, `token`, to the layer underneath.
+pub layer Metered: aws.Call needs { aws.Call, Meter } {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let result = try aws.Call.send(req)
+        Meter.count(req.api.sdk_id, req.operation, result is .Ok(_))
+        match result {
+            .Ok(resp) => resp,
+            .Err(e) => fail e,
+        }
+    }
+    ..
+}
+// #endregion own-layer
+
+// #region own-header
+/// Adds a header to every request before it is signed.
+pub layer Traced(trace_id: str): aws.Call needs { aws.Call } {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let traced = req.clone()
+        traced.headers.push(aws.Header { name: "x-amzn-trace-id", value: trace_id.clone() })
+        aws.Call.send(traced)?
+    }
+    ..
+}
+// #endregion own-header
+
+// ---------------------------------------------------------------------------------------
+// Pagination and parallel calls
+// ---------------------------------------------------------------------------------------
+
+// #region paginate
+/// Every queue of the region: follow `NextToken` until a page has none.
+priv fn queue_urls() -> Vec<str> needs { aws.sqs.Sqs } fails { aws.Error } {
+    let all: Vec<str> = []
+    loop (token: Option<str> = .None) {
+        let page = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { next_token: token.clone(), max_results: .Some(100) })?
+        for url in page.queue_urls ?? [] {
+            all.push(url.clone())
+        }
+        if page.next_token is .None { break }
+        continue(page.next_token)
+    }
+    all
+}
+// #endregion paginate
+
+// #region parallel
+/// One call for each body, at most as many at once as `Tasks` has workers. The outcomes
+/// come back in the order of the bodies, each a `Result`.
+priv fn send_all(queue_url: str, bodies: Vec<str>) -> u64 needs { aws.sqs.Sqs, std.tasks.Tasks } fails { aws.Error } {
+    let outcomes = std.tasks.par_map(bodies, |body: str| -> Result<aws.sqs.SendMessageResult, aws.Error> {
+        try aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: queue_url.clone(), message_body: body.clone() })
+    })
+    for outcome in outcomes {
+        if outcome is .Err(e) { fail e.clone() }
+    }
+    outcomes.len()
+}
+// #endregion parallel
+
+// ---------------------------------------------------------------------------------------
+// Idempotency tokens
+// ---------------------------------------------------------------------------------------
+
+// #region token-unset
+/// `client_token` is left unset: the client asks `aws.Call.token` for one, once, and every
+/// try of the call carries it.
+priv fn make_group(name: str) -> str needs { aws.scheduler.Scheduler } fails { aws.Error } {
+    let created = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: name.clone() })?
+    created.schedule_group_arn.clone()
+}
+// #endregion token-unset
+
+// #region token-own
+/// A token of your own is sent as it is: the same token on a second call makes that call a
+/// retry of the first, as far as the service is concerned.
+priv fn make_group_once(name: str, order_id: str) -> str needs { aws.scheduler.Scheduler } fails { aws.Error } {
+    let created = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput {
+        name: name.clone(),
+        client_token: .Some("group-for-${order_id}"),
+    })?
+    created.schedule_group_arn.clone()
+}
+// #endregion token-own
+
+// ---------------------------------------------------------------------------------------
+// Amazon S3
+// ---------------------------------------------------------------------------------------
+
+// #region s3-put
+/// The object is the body as it is; what is known about it travels in headers.
+priv fn save_note(bucket: str, key: str, note: str) -> str needs { aws.s3.S3 } fails { aws.Error } {
+    let meta: Map<str, str> = Map.new()
+    meta.insert("made-by", "blood-aws")
+    let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        body: .Some(aws.Blob.from_text(note)),
+        content_type: .Some("text/plain; charset=utf-8"),
+        metadata: .Some(meta),
+    })?
+    put.e_tag ?? ""
+}
+// #endregion s3-put
+
+// #region s3-get
+/// The whole object, in memory, and a range of it.
+priv fn read_note(bucket: str, key: str) -> str needs { aws.s3.S3 } fails { aws.Error } {
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    let .Some(body) = got.body else { return "" }
+    std.text.from_utf8_lossy(body.bytes)
+}
+
+priv fn first_bytes(bucket: str, key: str, count: u64) -> Vec<u8> needs { aws.s3.S3 } fails { aws.Error } {
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        range: .Some("bytes=0-${count - 1}"),
+    })?
+    (got.body ?? aws.Blob { bytes: [] }).bytes
+}
+// #endregion s3-get
+
+// #region s3-list
+/// Every key under a prefix: follow `NextContinuationToken` while the page is truncated.
+priv fn keys_under(bucket: str, prefix: str) -> Vec<str> needs { aws.s3.S3 } fails { aws.Error } {
+    let all: Vec<str> = []
+    loop (token: Option<str> = .None) {
+        let page = aws.s3.S3.list_objects_v2(aws.s3.ListObjectsV2Request {
+            bucket: bucket.clone(),
+            prefix: .Some(prefix.clone()),
+            continuation_token: token.clone(),
+        })?
+        for object in page.contents ?? [] {
+            if object.key is .Some(key) { all.push(key.clone()) }
+        }
+        if !(page.is_truncated ?? false) { break }
+        continue(page.next_continuation_token)
+    }
+    all
+}
+// #endregion s3-list
+
+// #region s3-missing
+/// Whether an object is there. The answer to `HEAD` has no body, so its error has no code
+/// of its own: the status names it.
+priv fn exists(bucket: str, key: str) -> bool needs { aws.s3.S3 } fails { aws.Error } {
+    let head = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: key.clone() })
+    match head {
+        .Ok(_) => true,
+        .Err(e) => {
+            if e.status == 404 { return false }
+            fail e
+        },
+    }
+}
+
+/// With `GET` the error is a document, and its code is `NoSuchKey`.
+priv fn read_or_empty(bucket: str, key: str) -> str needs { aws.s3.S3 } fails { aws.Error } {
+    let got = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })
+    match got {
+        .Ok(object) => std.text.from_utf8_lossy((object.body ?? aws.Blob { bytes: [] }).bytes),
+        .Err(e) => {
+            if e.is(aws.s3.error.NO_SUCH_KEY) { return "" }
+            fail e
+        },
+    }
+}
+// #endregion s3-missing
+
+// #region s3-delete-many
+/// One request deletes up to a thousand objects; what could not be deleted comes back.
+priv fn delete_all(bucket: str, keys: Vec<str>) -> u64 needs { aws.s3.S3 } fails { aws.Error } {
+    let objects: Vec<aws.s3.ObjectIdentifier> = []
+    for key in keys {
+        objects.push(aws.s3.ObjectIdentifier { key: key.clone() })
+    }
+    let answer = aws.s3.S3.delete_objects(aws.s3.DeleteObjectsRequest {
+        bucket: bucket.clone(),
+        delete: aws.s3.Delete { objects, quiet: .Some(true) },
+    })?
+    (answer.errors ?? []).len()
+}
+// #endregion s3-delete-many
+
+// #region s3-multipart
+/// One object from several parts. Every part but the last is at least 5 MiB. The answer to
+/// each part is an ETag, and the list of them is the document that completes the upload.
+priv fn upload_in_parts(bucket: str, key: str, parts: Vec<Vec<u8>>) -> str needs { aws.s3.S3 } fails { aws.Error } {
+    let started = aws.s3.S3.create_multipart_upload(aws.s3.CreateMultipartUploadRequest { bucket: bucket.clone(), key: key.clone() })?
+    let upload_id = started.upload_id ?? ""
+    let outcome = try {
+        let done: Vec<aws.s3.CompletedPart> = []
+        let number: i32 = 0
+        for part in parts {
+            number += 1
+            let sent = aws.s3.S3.upload_part(aws.s3.UploadPartRequest {
+                bucket: bucket.clone(),
+                key: key.clone(),
+                upload_id: upload_id.clone(),
+                part_number: number,
+                body: .Some(aws.Blob.from_bytes(part)),
+            })?
+            done.push(aws.s3.CompletedPart { part_number: .Some(number), e_tag: sent.e_tag.clone() })
+        }
+        aws.s3.S3.complete_multipart_upload(aws.s3.CompleteMultipartUploadRequest {
+            bucket: bucket.clone(),
+            key: key.clone(),
+            upload_id: upload_id.clone(),
+            multipart_upload: .Some(aws.s3.CompletedMultipartUpload { parts: .Some(done) }),
+        })?
+    }
+    match outcome {
+        .Ok(completed) => completed.e_tag ?? "",
+        .Err(e) => {
+            // Parts that are never completed are kept, and paid for, until they are aborted.
+            let aborted = try aws.s3.S3.abort_multipart_upload(aws.s3.AbortMultipartUploadRequest { bucket: bucket.clone(), key: key.clone(), upload_id })
+            if aborted is .Err(left) {
+                fail aws.Error { kind: left.kind, code: left.code.clone(), message: "the upload failed (${e.describe()}) and could not be aborted: ${left.message}", status: left.status }
+            }
+            fail e
+        },
+    }
+}
+// #endregion s3-multipart
+
+// ---------------------------------------------------------------------------------------
+// Testing your own code
+// ---------------------------------------------------------------------------------------
+
+// #region port
+/// What the rest of a program needs from the queue, in its own words.
+pub service Outbox {
+    fn post(text: str) fails { aws.Error }
+}
+
+/// In production it is one SQS call.
+pub layer Outbox.OnSqs(queue_url: str): Outbox needs { aws.sqs.Sqs } {
+    fn post(text: str) fails { aws.Error } {
+        let _ = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
+            queue_url: queue_url.clone(),
+            message_body: text.clone(),
+        })?
+    }
+}
+
+/// The code under test knows `Outbox` and nothing of AWS.
+priv fn announce(names: Vec<str>) -> u64 needs { Outbox } fails { aws.Error } {
+    let sent: u64 = 0
+    for name in names {
+        if name.is_empty() { continue }
+        Outbox.post("welcome, ${name}")?
+        sent += 1
+    }
+    sent
+}
+// #endregion port
+
+// ---------------------------------------------------------------------------------------
+// The first program of Getting started
+// ---------------------------------------------------------------------------------------
+
+namespace examples.guide.first
+
+// #region first
+/// Lists the SQS queues of a region.
+///
+///     AWS_REGION=eu-west-1 blood run examples.guide.first.main
+priv fn run() needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
+    let page = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { max_results: .Some(10) })?
+    let urls = page.queue_urls ?? []
+    examples.say("${urls.len()} queues")
+    for url in urls {
+        examples.say("  ${url}")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        // The region, from AWS_REGION.
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            // Transport, signing and the default credential chain: the AWS Common Runtime.
+            aws.crt.Live(aws.crt.Options.from_env()),
+            // One call: endpoint, headers, signing, error decoding.
+            aws.Call.Live(config),
+            // The client, derived at compile time.
+            aws.sqs.Sqs.Live,
+        } {
+            run()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+// #endregion first
+
+// ---------------------------------------------------------------------------------------
+// Wiring a program
+// ---------------------------------------------------------------------------------------
+
+namespace examples.guide.wired
+
+priv fn work() needs { aws.s3.S3, aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
+    examples.guide.archive("my-bucket", "https://sqs.eu-west-1.amazonaws.com/123456789012/my-queue")?
+    examples.say("archived")
+}
+
+// #region wiring-main
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        // #region hero-wiring
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.s3.S3.Live,
+            aws.sqs.Sqs.Live,
+        } {
+            work()?
+        }
+        // #endregion hero-wiring
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+// #endregion wiring-main
+
+namespace examples.guide.static_keys
+
+priv fn work() needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
+    let urls = examples.guide.queue_urls()?
+    examples.say("${urls.len()} queues")
+}
+
+// #region wiring-static
+/// Keys the program holds itself, and an endpoint that is not AWS's: an emulator.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config { region_name: "us-east-1", endpoint_url: "https://localhost:9297" }
+        let keys = aws.Credentials.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.CredentialsProvider.Static(keys),
+            // Transport and signing from the CRT, credentials from the layer above.
+            aws.crt.Live.WithProvider(aws.crt.Options { ca_file: "emulator-ca.pem" }),
+            aws.Call.Live(config),
+            aws.sqs.Sqs.Live,
+        } {
+            work()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+// #endregion wiring-static
+
+namespace examples.guide.logged
+
+priv fn work() needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
+    let urls = examples.guide.queue_urls()?
+    examples.say("${urls.len()} queues")
+}
+
+// #region log-layer
+/// `std.Log` goes nowhere unless a layer says where. This one writes a line to standard
+/// error for each event.
+pub layer StderrLog: std.Log needs { std.sys.Stdio } {
+    fn enabled(_level: std.log.Level, _target: str) -> bool { true }
+
+    fn emit(level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let line = "${level.as_str()} ${msg}"
+        for field in fields {
+            match field {
+                .Str(key, value) => line.push(" ${key}=${value}"),
+                .Uint(key, value) => line.push(" ${key}=${value}"),
+                .Int(key, value) => line.push(" ${key}=${value}"),
+                .Float(key, value) => line.push(" ${key}=${value}"),
+                .Bool(key, value) => line.push(" ${key}=${value}"),
+            }
+        }
+        std.sys.Stdio.eprintln(line)
+    }
+
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}
+// #endregion log-layer
+
+// #region wiring-logged
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            StderrLog,
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            // Innermost first: each try is logged, and the retries wrap the logging.
+            aws.Call.Logged,
+            aws.Call.Retry(aws.RetryPolicy {}),
+            aws.sqs.Sqs.Live,
+        } {
+            work()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+// #endregion wiring-logged
+
+namespace examples.guide.parallel
+
+// #region wiring-parallel
+/// `std.tasks.Tasks` is what `par_map` runs on, and `std.sys.Host` does not bring it: a
+/// program that makes calls in parallel provides a pool of threads.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            std.tasks.PoolTasks,
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.sqs.Sqs.Live,
+        } {
+            let sent = examples.guide.send_all("https://sqs.eu-west-1.amazonaws.com/123456789012/my-queue", ["a", "b", "c"])?
+            examples.say("sent ${sent} messages")
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+// #endregion wiring-parallel

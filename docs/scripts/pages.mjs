@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+// Writes the pages of the website that are read out of the sources:
+//
+//   docs/reference/api/*.md   the runtime's public items, from the `///` comments and the
+//                             signatures in aws/*.blood and aws/crt/crt.blood
+//   docs/services/<client>.md one page for each generated client that is checked in, from
+//                             aws/<client>/service.blood
+//   docs/.vitepress/excerpts/ the declarations and tables the hand-written pages quote
+//                             (see excerpts.mjs)
+//
+// `npm run build` and `npm run dev` run it first. None of this is checked in: it is whatever
+// the sources say when the site is built.
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DOCS, clients, examples, exists, read, runtimeSources } from './lib/repo.mjs'
+import { docToMarkdown, escapeHtml, firstSentence, scanSource } from './lib/blood.mjs'
+import { excerpts } from './excerpts.mjs'
+
+const MARK = 'generated: true'
+
+function write(rel, text) {
+  const path = join(DOCS, rel)
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, text)
+}
+
+/** Removes the pages an earlier run wrote, so a client that is gone leaves no page. */
+function clean(relDir) {
+  const dir = join(DOCS, relDir)
+  if (!existsSync(dir)) return
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.md')) continue
+    const path = join(dir, name)
+    const text = readFileSync(path, 'utf8')
+    const frontmatter = text.startsWith('---\n') ? text.slice(0, text.indexOf('\n---', 4) + 1) : ''
+    if (frontmatter.split('\n').includes(MARK)) rmSync(path)
+  }
+}
+
+const yaml = (text) => JSON.stringify(text)
+const anchor = (name) => name.replace(/[^\w-]+/g, '-')
+const number = (n) => n.toLocaleString('en-US')
+const plural = (n, one, many = one + 's') => `${number(n)} ${n === 1 ? one : many}`
+
+// ---------------------------------------------------------------------------------------
+// The runtime API reference
+// ---------------------------------------------------------------------------------------
+
+const KIND_LABEL = { const: 'constant', fn: 'function', layer: 'layer', struct: 'structure', enum: 'enum', trait: 'trait', service: 'service' }
+
+/** The attribute lines worth showing: what a type derives, not the list of what a deriver calls. */
+function shownAttrs(attrs) {
+  return attrs
+    .filter((attr) => !attr.startsWith('@budget('))
+    .map((attr) => attr.replace(/\n {4}uses: \[[\s\S]*?\n {4}\],?/, '').replace(/, uses: \[[^\]]*\]/, ''))
+}
+
+/** A trait that is an attribute or a deriver reads better under what a program writes. */
+function describeTrait(item) {
+  const deriver = item.attrs.find((attr) => attr.startsWith('@deriver('))
+  if (deriver && /derive_nothing/.test(deriver)) return 'attribute'
+  if (deriver) return 'deriver'
+  if (/^[a-z]/.test(item.name)) return 'attribute'
+  return 'trait'
+}
+
+function apiSlug(path) {
+  return path.slice(path.lastIndexOf('/') + 1, -'.blood'.length)
+}
+
+function renderItem(item) {
+  const full = `${item.namespace}.${item.name}`
+  const kind = item.kind === 'trait' ? describeTrait(item) : KIND_LABEL[item.kind]
+  const code = [...shownAttrs(item.attrs), item.code].join('\n')
+  const out = []
+  out.push(`### ${full} <span class="api-kind api-kind-${kind}">${kind}</span> {#${anchor(full)}}`, '')
+  out.push('```blood', code, '```', '')
+  if (item.doc.trim() !== '') out.push(docToMarkdown(item.doc), '')
+  return out.join('\n')
+}
+
+function apiPage(path) {
+  const source = scanSource(read(path))
+  const slug = apiSlug(path)
+  const namespaces = []
+  for (const item of source.items) {
+    if (!namespaces.includes(item.namespace)) namespaces.push(item.namespace)
+  }
+  // What a program uses first; what derived code calls last.
+  namespaces.sort((a, b) => Number(a === 'aws.internal') - Number(b === 'aws.internal'))
+  const lead = source.header.trim() !== '' ? source.header : ''
+  const summary = lead !== '' ? firstSentence(lead.split(/\n\s*\n/)[0]) : `The public items of ${path}.`
+
+  const out = []
+  out.push('---', `title: ${yaml(path)}`, `description: ${yaml(summary.replace(/`/g, ''))}`, 'outline: [2, 3]', MARK, '---', '')
+  out.push(`# ${path}`, '')
+  out.push(
+    `<p class="api-source">Read from <SourceLink path="${path}" />: ${plural(source.items.length, 'public item')}` +
+      (source.impls.length > 0 ? `, ${plural(source.impls.length, 'trait implementation')}` : '') +
+      '.</p>',
+    '',
+  )
+  if (lead !== '') out.push(docToMarkdown(lead), '')
+  if (source.items.length === 0) {
+    out.push('This file has no public items: what it holds is used by the rest of the runtime.', '')
+  }
+  for (const namespace of namespaces) {
+    const items = source.items.filter((item) => item.namespace === namespace)
+    out.push(`## Namespace ${namespace} {#${anchor('ns-' + namespace)}}`, '')
+    if (namespace === 'aws.internal') {
+      out.push(
+        'Public so that the code the derivers write can call it. A program does not call these: they change with the derivers.',
+        '',
+      )
+    }
+    for (const item of items) out.push(renderItem(item))
+  }
+  if (source.impls.length > 0) {
+    out.push('## Trait implementations {#implementations}', '')
+    out.push('```blood', ...source.impls.map((impl) => impl.code), '```', '')
+  }
+  write(`reference/api/${slug}.md`, out.join('\n'))
+  return { path, slug, source, summary, namespaces }
+}
+
+function apiIndex(pages) {
+  const out = []
+  out.push('---', 'title: Runtime API', 'description: "Every public item of the aws and aws.crt packages, read from their sources."', 'outline: 2', MARK, '---', '')
+  out.push('# Runtime API', '')
+  const items = pages.flatMap((page) => page.source.items.map((item) => ({ ...item, page })))
+  const visible = items.filter((item) => item.namespace !== 'aws.internal')
+  out.push(
+    `The public surface of the runtime (\`aws\`) and of the binding to the AWS Common Runtime (\`aws.crt\`): ` +
+      `${plural(visible.length, 'item')} a program may use, and ${plural(items.length - visible.length, 'function')} in \`aws.internal\` that only derived code calls.`,
+    '',
+    'These pages are written when the site is built, from the `///` comments and the signatures in the sources. They say what the code says.',
+    '',
+  )
+  out.push('## By source file {#files}', '')
+  out.push('| File | Namespaces | Public items | What it holds |', '|---|---|---:|---|')
+  for (const page of pages) {
+    const namespaces = page.namespaces.map((n) => `\`${n}\``).join(', ') || '-'
+    out.push(`| [${page.path}](./${page.slug}) | ${namespaces} | ${page.source.items.length} | ${docToMarkdown(page.summary).replace(/\|/g, '\\|')} |`)
+  }
+  out.push('')
+  out.push('## Every item {#items}', '')
+  out.push('What a program may use, by name. The functions of `aws.internal` are on the page of their file.', '')
+  out.push('| Item | Kind | File |', '|---|---|---|')
+  const sorted = [...visible].sort((a, b) => {
+    const x = `${a.namespace}.${a.name}`.toLowerCase()
+    const y = `${b.namespace}.${b.name}`.toLowerCase()
+    return x < y ? -1 : x > y ? 1 : 0
+  })
+  for (const item of sorted) {
+    const full = `${item.namespace}.${item.name}`
+    const kind = item.kind === 'trait' ? describeTrait(item) : KIND_LABEL[item.kind]
+    out.push(`| [\`${full}\`](./${item.page.slug}#${anchor(full)}) | ${kind} | ${item.page.path} |`)
+  }
+  out.push('')
+  write('reference/api/index.md', out.join('\n'))
+}
+
+// ---------------------------------------------------------------------------------------
+// One page for each checked-in client
+// ---------------------------------------------------------------------------------------
+
+/** `struct -> field` for the REST inputs that carry an idempotency token. */
+function tokenMembers(dir) {
+  const path = `aws/${dir}/types.blood`
+  const out = new Map()
+  let struct = ''
+  let pending = false
+  for (const line of read(path).split('\n')) {
+    const s = /^pub struct (\w+)/.exec(line)
+    if (s) struct = s[1]
+    else if (/@aws\.Http\(.*token: true/.test(line)) pending = true
+    else if (pending) {
+      const f = /^\s*pub ([\w#]+):/.exec(line)
+      if (f) {
+        out.set(struct, f[1])
+        pending = false
+      }
+    }
+  }
+  return out
+}
+
+function errorCodes(dir) {
+  const path = `aws/${dir}/errors.blood`
+  const out = []
+  let doc = []
+  for (const line of read(path).split('\n')) {
+    if (line.startsWith('///')) doc.push(line.replace(/^\/\/\/ ?/, ''))
+    else {
+      const m = /^pub const (\w+): str = "([^"]*)"/.exec(line)
+      if (m) out.push({ name: m[1], code: m[2], doc: doc.join(' ') })
+      if (line.trim() !== '' || m) doc = []
+    }
+  }
+  return out
+}
+
+function clientPage(client) {
+  const { service } = client
+  const pkg = client.package
+  const api = service.api
+  const tokens = tokenMembers(client.dir)
+  const errors = errorCodes(client.dir)
+  const json = api.protocol === 'awsJson1_0' || api.protocol === 'awsJson1_1'
+  const first = service.operations.find((op) => op.input !== '') || service.operations[0]
+
+  const out = []
+  out.push(
+    '---',
+    `title: ${yaml(client.title)}`,
+    `description: ${yaml(`The generated client ${pkg}: ${service.operations.length} operations of ${client.title}.`)}`,
+    'outline: [2, 3]',
+    MARK,
+    '---',
+    '',
+  )
+  out.push(`# ${escapeHtml(client.title)}`, '')
+  out.push(
+    '<div class="svc-facts" v-pre>',
+    `<div><span>Package</span><code>${escapeHtml(pkg)}</code></div>`,
+    `<div><span>Service</span><code>${escapeHtml(`${pkg}.${service.name}`)}</code></div>`,
+    `<div><span>Protocol</span><code>${escapeHtml(api.protocol || '')}</code></div>`,
+    `<div><span>API version</span><code>${escapeHtml(api.version || '')}</code></div>`,
+    `<div><span>Operations</span><b>${number(service.operations.length)}</b></div>`,
+    `<div><span>Structures</span><b>${number(client.structures)}</b></div>`,
+    `<div><span>Enums</span><b>${number(client.enums)}</b></div>`,
+    `<div><span>Error codes</span><b>${number(client.errors)}</b></div>`,
+    '</div>',
+    '',
+  )
+  if (service.doc.trim() !== '') out.push('> ' + docToMarkdown(service.doc).split('\n').join('\n> '), '')
+  out.push(
+    `Generated by \`aws.codegen\` from \`${service.generated_from}\` of AWS's API models, into <SourceLink path="aws/${client.dir}" />: ` +
+      `${number(client.lines)} lines of declarations. This page is read from <SourceLink path="${client.path}" /> when the site is built.`,
+    '',
+  )
+
+  out.push('## Use it {#use}', '')
+  out.push(
+    `- Depend on the package: \`Dep { name: "${pkg}" }\` in your \`package.blood\`.`,
+    `- Provide its layer, \`${pkg}.${service.name}.Live\`, on top of \`aws.Call\`: see [Wiring a program](../guide/wiring).`,
+    `- A function that calls it says \`needs { ${pkg}.${service.name} } fails { aws.Error }\`, and an operation is a function of the service: \`${pkg}.${service.name}.${first ? first.fn : 'operation'}(...)\`. [Calling services](../guide/calling-services) shows how requests are built and answers read.`,
+    '',
+  )
+  if (exists(`examples/${client.dir}.blood`)) {
+    out.push(
+      `A whole program with this client is in the repository, <SourceLink path="examples/${client.dir}.blood" />. \`scripts/integration.sh ${client.dir}\` runs it against AWS Emulator:`,
+      '',
+      `<<< @/../examples/${client.dir}.blood{blood}`,
+      '',
+    )
+  }
+  out.push('## The service {#service}', '')
+  out.push('What `@aws.api(...)` says on the declaration, which is all the client knows about the service:', '')
+  out.push('| Key | Value |', '|---|---|')
+  for (const key of ['sdk_id', 'endpoint_prefix', 'signing_name', 'protocol', 'version', 'target_prefix', 'xml_namespace']) {
+    if (api[key] !== undefined) out.push(`| \`${key}\` | \`${String(api[key]).replace(/\|/g, '\\|')}\` |`)
+  }
+  out.push('')
+
+  out.push(`## Operations {#operations}`, '')
+  out.push(
+    `${plural(service.operations.length, 'operation')}` +
+      (service.skipped.length > 0 ? `, and ${plural(service.skipped.length, 'operation')} of the model the generator [leaves out](#skipped)` : '') +
+      '. Each is a function of the service: it takes one request structure, or nothing, and fails with `aws.Error`.',
+    '',
+  )
+  out.push('<OperationFilter />', '')
+  for (const op of service.operations) {
+    const errorList = op.errors.map((e) => `<code>${escapeHtml(e)}</code>`).join(' ')
+    const words = [op.fn, op.name, op.input, op.output, op.method, op.uri].join(' ').toLowerCase()
+    out.push(`<section class="op" data-op="${escapeHtml(words)}">`, '')
+    out.push(`### ${op.fn} {#${anchor(op.fn)}}`, '')
+    out.push('<div class="op-body" v-pre>')
+    out.push(
+      `<p class="op-sig"><code>${escapeHtml(`${pkg}.${service.name}.`)}<b>${escapeHtml(op.fn)}</b>(${op.input !== '' ? `<i>${escapeHtml(op.input)}</i>` : ''})` +
+        `${op.output !== '' ? ` -&gt; <i>${escapeHtml(op.output)}</i>` : ''}</code></p>`,
+    )
+    if (op.summary !== '') out.push(`<p class="op-doc">${escapeHtml(op.summary)}</p>`)
+    out.push('<dl>')
+    out.push(`<dt>Operation</dt><dd><code>${escapeHtml(op.name)}</code></dd>`)
+    if (op.method !== '') {
+      out.push(`<dt>HTTP</dt><dd><span class="op-method op-${escapeHtml(op.method.toLowerCase())}">${escapeHtml(op.method)}</span> <code>${escapeHtml(op.uri)}</code></dd>`)
+    } else if (json) {
+      out.push(`<dt>HTTP</dt><dd><span class="op-method op-post">POST</span> <code>/</code> with <code>X-Amz-Target: ${escapeHtml(`${api.target_prefix}.${op.name}`)}</code></dd>`)
+    }
+    out.push(`<dt>Request</dt><dd>${op.input !== '' ? `<code>${escapeHtml(`${pkg}.${op.input}`)}</code>` : 'none'}</dd>`)
+    out.push(`<dt>Response</dt><dd>${op.output !== '' ? `<code>${escapeHtml(`${pkg}.${op.output}`)}</code>` : 'none'}</dd>`)
+    const token = op.token !== '' ? op.token : tokens.get(op.input) || ''
+    if (token !== '') {
+      out.push(`<dt>Idempotency token</dt><dd><code>${escapeHtml(token)}</code>: the client makes one when the request leaves it unset</dd>`)
+    }
+    if (op.bucket !== '') out.push(`<dt>Bucket</dt><dd>the label <code>${escapeHtml(op.bucket)}</code> goes into the host name when it can</dd>`)
+    if (op.host_prefix !== '') out.push(`<dt>Host prefix</dt><dd><code>${escapeHtml(op.host_prefix)}</code></dd>`)
+    if (op.checksum) out.push('<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body</dd>')
+    if (errorList !== '') out.push(`<dt>Error codes</dt><dd class="op-errors">${errorList}</dd>`)
+    out.push('</dl>', '</div>', '', '</section>', '')
+  }
+
+  if (service.skipped.length > 0) {
+    out.push('## Not generated {#skipped}', '')
+    out.push('Operations of the model that the generator does not write, with its reason. See [Limits](../project/limits).', '')
+    out.push('| Operation | Why |', '|---|---|')
+    for (const skip of service.skipped) out.push(`| \`${skip.operation}\` | ${docToMarkdown(skip.reason).replace(/\|/g, '\\|')} |`)
+    out.push('')
+  }
+
+  if (errors.length > 0) {
+    out.push('## Error codes {#errors}', '')
+    out.push(
+      `The codes the model names, as constants of \`${pkg}.error\`. Match one with \`e.is(${pkg}.error.${errors[0].name})\`: see [Errors](../guide/errors).`,
+      '',
+    )
+    out.push('<div class="error-codes" v-pre>', '<table>', '<thead><tr><th>Constant</th><th>Code</th><th>What the model says</th></tr></thead>', '<tbody>')
+    for (const e of errors) {
+      out.push(`<tr><td><code>${escapeHtml(e.name)}</code></td><td><code>${escapeHtml(e.code)}</code></td><td>${escapeHtml(e.doc !== '' ? firstSentence(e.doc) : '')}</td></tr>`)
+    }
+    out.push('</tbody>', '</table>', '</div>', '')
+  }
+  write(`services/${client.dir}.md`, out.join('\n'))
+}
+
+// ---------------------------------------------------------------------------------------
+
+function main() {
+  clean('reference/api')
+  clean('services')
+
+  const excerptsDir = join(DOCS, '.vitepress/excerpts')
+  rmSync(excerptsDir, { recursive: true, force: true })
+  const quoted = excerpts()
+  for (const [name, text] of Object.entries(quoted)) write(`.vitepress/excerpts/${name}`, text)
+
+  const pages = runtimeSources().map(apiPage)
+  apiIndex(pages)
+
+  const generated = clients()
+  for (const client of generated) {
+    // A hand-written page of the same name would be overwritten.
+    const page = join(DOCS, `services/${client.dir}.md`)
+    if (existsSync(page)) throw new Error(`docs/services/${client.dir}.md is not a generated page: rename it, the client ${client.package} needs that name`)
+    clientPage(client)
+  }
+
+  // The examples page includes each example by name: a new one must be added there.
+  const examplesPage = join(DOCS, 'guide/examples.md')
+  if (existsSync(examplesPage)) {
+    const text = readFileSync(examplesPage, 'utf8')
+    const missing = examples().filter((e) => !text.includes(`examples/${e.name}.blood`))
+    if (missing.length > 0) {
+      console.error(`docs/guide/examples.md does not include: ${missing.map((e) => e.path).join(', ')}`)
+      process.exit(1)
+    }
+  }
+
+  console.log(
+    `pages.mjs: ${pages.length + 1} API pages, ${generated.length} client pages (${generated.map((c) => c.dir).join(', ')}), ${Object.keys(quoted).length} excerpts`,
+  )
+}
+
+main()
