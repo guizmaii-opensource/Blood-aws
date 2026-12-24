@@ -74,6 +74,9 @@ priv struct StructDef {
     priv xml_root: str = ""
     /// The output of an operation whose XML body is the member itself, with no root around it.
     priv unwrapped: bool = false
+    /// It travels in JSON and is wider than `MAX_JSON_MEMBERS`: its JSON is written out
+    /// instead of derived.
+    priv wide: bool = false
 }
 
 /// A string constant: an enum value or an error code.
@@ -280,7 +283,7 @@ priv fn timestamp_type(format: str, by: str, rest: bool) -> str fails { Error } 
 /// The widest structure `@derive(std.Json)` is asked to expand. Blood's JSON deriver has a
 /// fixed step budget (`@budget(max_steps: 2000000)` in `std/meta/json.blood`) that a structure
 /// of about a hundred members exhausts, sooner when its member names are long; nothing in
-/// generated code can raise it.
+/// generated code can raise it. A wider structure gets its `impl std.Json` written out.
 priv const MAX_JSON_MEMBERS: u64 = 90
 
 /// The type a union member without data has: `smithy.api#Unit` as a member target.
@@ -1045,10 +1048,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     }
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    for d in structs {
-        if d.in_body && !d.xml && d.fields.len() > MAX_JSON_MEMBERS {
-            fail refuse("structure `${d.name}` has ${d.fields.len()} members: `@derive(std.Json)` runs out of steps on a structure wider than ${MAX_JSON_MEMBERS}")
-        }
+    for d in mut structs {
+        d.wide = d.in_body && !d.xml && d.fields.len() > MAX_JSON_MEMBERS
     }
 
     // Operations and the errors of the generated ones.

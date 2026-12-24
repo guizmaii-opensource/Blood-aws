@@ -1,0 +1,235 @@
+namespace aws
+
+@derive(std.Json, Eq, Default)
+priv struct Leaf {
+    @std.Json(rename: "Id", default: true)
+    pub id: str
+    @std.Json(rename: "Weight", omit_empty: true)
+    pub weight: Option<f64> = .None
+}
+
+/// A structure the way the generator declares one, with every kind of member it writes.
+@derive(std.Json, Eq, Default)
+priv struct Derived {
+    @std.Json(rename: "Name", default: true)
+    pub name: str
+    @std.Json(rename: "Count", default: true)
+    pub count: i32
+    @std.Json(rename: "nickName", omit_empty: true)
+    pub nick_name: Option<str> = .None
+    @std.Json(rename: "Enabled", omit_empty: true)
+    pub enabled: Option<bool> = .None
+    @std.Json(rename: "Tags", omit_empty: true)
+    pub tags: Option<Vec<str>> = .None
+    @std.Json(rename: "Labels", omit_empty: true)
+    pub labels: Option<Map<str, str>> = .None
+    @std.Json(rename: "Leaf", omit_empty: true)
+    pub leaf: Option<Leaf> = .None
+    @std.Json(rename: "Leaves", omit_empty: true)
+    pub leaves: Option<Vec<Leaf>> = .None
+    @std.Json(rename: "Data", omit_empty: true)
+    pub data: Option<Blob> = .None
+    @std.Json(rename: "Settings")
+    pub settings: std.json.Value = .Null
+}
+
+/// The same structure with its JSON written out, the way the generator writes it for a
+/// structure too wide to derive.
+@derive(Eq, Default)
+priv struct Written {
+    pub name: str
+    pub count: i32
+    pub nick_name: Option<str> = .None
+    pub enabled: Option<bool> = .None
+    pub tags: Option<Vec<str>> = .None
+    pub labels: Option<Map<str, str>> = .None
+    pub leaf: Option<Leaf> = .None
+    pub leaves: Option<Vec<Leaf>> = .None
+    pub data: Option<Blob> = .None
+    pub settings: std.json.Value = .Null
+}
+
+impl std.Json for Written {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "Name", x.name)
+        aws.internal.json_member<i32>(mut out, mut at, mut more, "Count", x.count)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "nickName", x.nick_name)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "Enabled", x.enabled)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "Tags", x.tags)
+        aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "Labels", x.labels)
+        aws.internal.json_member_opt<Leaf>(mut out, mut at, mut more, "Leaf", x.leaf)
+        aws.internal.json_member_opt<Vec<Leaf>>(mut out, mut at, mut more, "Leaves", x.leaves)
+        aws.internal.json_member_opt<Blob>(mut out, mut at, mut more, "Data", x.data)
+        aws.internal.json_member<std.json.Value>(mut out, mut at, mut more, "Settings", x.settings)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Written fails { std.json.Bad } {
+        Written.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Written fails { std.json.Bad } {
+        let out: Written = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Name" => out.name = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "Count" => out.count = aws.internal.json_value<i32>(bytes, mut at, depth, key)?,
+                "nickName" => out.nick_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Enabled" => out.enabled = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                "Tags" => out.tags = aws.internal.json_value<Option<Vec<str>>>(bytes, mut at, depth, key)?,
+                "Labels" => out.labels = aws.internal.json_value<Option<Map<str, str>>>(bytes, mut at, depth, key)?,
+                "Leaf" => out.leaf = aws.internal.json_value<Option<Leaf>>(bytes, mut at, depth, key)?,
+                "Leaves" => out.leaves = aws.internal.json_value<Option<Vec<Leaf>>>(bytes, mut at, depth, key)?,
+                "Data" => out.data = aws.internal.json_value<Option<Blob>>(bytes, mut at, depth, key)?,
+                "Settings" => out.settings = aws.internal.json_value<std.json.Value>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Written fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Written", found: .Missing }
+    }
+}
+
+/// A structure that holds a written-out one the three ways generated code does.
+@derive(std.Json, Default)
+priv struct Around {
+    @std.Json(rename: "One", default: true)
+    pub one: Written
+    @std.Json(rename: "Maybe", omit_empty: true)
+    pub maybe: Option<Written> = .None
+    @std.Json(rename: "Many", omit_empty: true)
+    pub many: Option<Vec<Written>> = .None
+}
+
+priv fn one_label() -> Map<str, str> {
+    let labels: Map<str, str> = Map.new()
+    let _ = labels.insert("k", "v")
+    labels
+}
+
+priv fn as_derived(text: str) -> str {
+    let read = try std.json.decode<Derived>(text)
+    match read {
+        .Ok(value) => std.json.encode(value),
+        .Err(bad) => "refused: ${bad.field ?? "-"}",
+    }
+}
+
+priv fn as_written(text: str) -> str {
+    let read = try std.json.decode<Written>(text)
+    match read {
+        .Ok(value) => std.json.encode(value),
+        .Err(bad) => "refused: ${bad.field ?? "-"}",
+    }
+}
+
+test "a written-out structure writes the JSON the derived one writes" {
+    let full = Written {
+        name: "a \"quoted\" name",
+        count: -3,
+        nick_name: .Some("nick"),
+        enabled: .Some(false),
+        tags: .Some(["x", "y"]),
+        labels: .Some(one_label()),
+        leaf: .Some(Leaf { id: "l", weight: .Some(1.5) }),
+        leaves: .Some([Leaf { id: "m" }]),
+        data: .Some(Blob.from_text("hi")),
+    }
+    let twin = Derived {
+        name: "a \"quoted\" name",
+        count: -3,
+        nick_name: .Some("nick"),
+        enabled: .Some(false),
+        tags: .Some(["x", "y"]),
+        labels: .Some(one_label()),
+        leaf: .Some(Leaf { id: "l", weight: .Some(1.5) }),
+        leaves: .Some([Leaf { id: "m" }]),
+        data: .Some(Blob.from_text("hi")),
+    }
+    assert std.json.encode(full) == std.json.encode(twin)
+    assert std.json.encode(full) == "{\"Name\":\"a \\\"quoted\\\" name\",\"Count\":-3,\"nickName\":\"nick\",\"Enabled\":false,\"Tags\":[\"x\",\"y\"],\"Labels\":{\"k\":\"v\"},\"Leaf\":{\"Id\":\"l\",\"Weight\":1.5},\"Leaves\":[{\"Id\":\"m\"}],\"Data\":\"aGk=\",\"Settings\":null}"
+
+    // What is unset is left out; what is required is written whatever it holds.
+    let bare: Written = std.Default.default()
+    let bare_twin: Derived = std.Default.default()
+    assert std.json.encode(bare) == "{\"Name\":\"\",\"Count\":0,\"Settings\":null}"
+    assert std.json.encode(bare) == std.json.encode(bare_twin)
+}
+
+test "a written-out structure reads what the derived one reads" {
+    let documents: Vec<str> = [
+        "{}",
+        "{\"Name\":\"n\",\"Count\":7}",
+        " {\n  \"Count\" : 7 ,\n  \"Name\" : \"n\"\n} ",
+        "{\"Name\":\"n\",\"Unknown\":{\"deep\":[1,2,{\"x\":null}]},\"Count\":1,\"Other\":\"}\"}",
+        "{\"nickName\":null,\"Enabled\":true,\"Tags\":[],\"Labels\":{},\"Leaf\":{\"Id\":\"l\"},\"Leaves\":[{\"Id\":\"a\",\"Weight\":2},{\"Id\":\"b\"}]}",
+        "{\"Data\":\"aGk=\",\"Settings\":{\"any\":[true,1.5,\"thing\"]}}",
+        "{\"Na\\u006de\":\"escaped key\"}",
+        "{\"Name\":\"caf\\u00e9 \\\"q\\\"\"}",
+    ]
+    for document in documents {
+        assert as_written(document) == as_derived(document)
+        assert !as_written(document).starts_with("refused")
+    }
+    let read = std.json.decode<Written>("{\"Name\":\"n\",\"Count\":7,\"Leaves\":[{\"Id\":\"a\",\"Weight\":2},{\"Id\":\"b\"}],\"Settings\":{\"k\":1}}")?
+    assert read.name == "n"
+    assert read.count == 7
+    assert read.nick_name is .None
+    assert (read.leaves ?? []).len() == 2
+    assert (read.leaves ?? [])[0].weight == .Some(2.0)
+    assert read.settings.encode() == "{\"k\":1}"
+}
+
+test "a written-out structure refuses what is not its JSON, and names the member" {
+    let broken: Vec<str> = [
+        "",
+        "[]",
+        "\"text\"",
+        "{",
+        "{\"Name\"}",
+        "{\"Name\":}",
+        "{\"Name\":\"n\",}",
+        "{\"Name\":\"n\" \"Count\":1}",
+        "{,\"Name\":\"n\"}",
+        "{Name:\"n\"}",
+        "{\"Name\":\"n\"",
+        "{\"Count\":\"seven\"}",
+        "{\"Leaf\":{\"Id\":5}}",
+        "{\"Unknown\":[1,}",
+    ]
+    for document in broken {
+        assert as_written(document).starts_with("refused")
+        assert as_derived(document).starts_with("refused")
+    }
+    assert as_written("{\"Count\":\"seven\"}") == "refused: Count"
+    // The innermost member is the one named.
+    assert as_written("{\"Leaf\":{\"Id\":5}}") == "refused: Id"
+    assert as_written("{\"Name\"}") == "refused: Name"
+
+    // Nesting is bounded the way it is for every other JSON value.
+    let deep = ""
+    for _ in 0..200 { deep.push("[") }
+    assert as_written("{\"Unknown\":${deep}}").starts_with("refused")
+}
+
+test "a written-out structure is a member like any other" {
+    let around = std.json.decode<Around>("{\"One\":{\"Name\":\"one\"},\"Maybe\":{\"Name\":\"maybe\",\"Count\":2},\"Many\":[{\"Name\":\"a\"},{\"Name\":\"b\",\"Tags\":[\"t\"]}]}")?
+    assert around.one.name == "one"
+    assert (around.maybe ?? std.Default.default()).count == 2
+    assert (around.many ?? []).len() == 2
+    assert (around.many ?? [])[1].tags == .Some(["t"])
+    assert std.json.encode(around) == "{\"One\":{\"Name\":\"one\",\"Count\":0,\"Settings\":null},\"Maybe\":{\"Name\":\"maybe\",\"Count\":2,\"Settings\":null},\"Many\":[{\"Name\":\"a\",\"Count\":0,\"Settings\":null},{\"Name\":\"b\",\"Count\":0,\"Tags\":[\"t\"],\"Settings\":null}]}"
+
+    // A required member that is missing is the default of its type, as `default: true` asks.
+    let empty = std.json.decode<Around>("{}")?
+    assert empty.one.name == ""
+    assert empty.maybe is .None
+}

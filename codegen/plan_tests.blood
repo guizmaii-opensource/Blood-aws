@@ -516,14 +516,32 @@ test "a reference to a shape the model does not define is refused" {
     assert plan_error(SAMPLE_MODEL) == "no error"
 }
 
-test "a structure too wide for the JSON deriver is refused" {
+test "a structure too wide for the JSON deriver is marked to have its JSON written out" {
     let members = "\"Extra\": {\"target\": \"com.example#Json\"}"
     for i in 0..MAX_JSON_MEMBERS {
         members.push(", \"Wide${i}\": {\"target\": \"smithy.api#String\"}")
     }
-    let message = plan_error(sample_with("\"Extra\": {\"target\": \"com.example#Json\"}", members))
-    assert message.starts_with("structure `SendThingRequest` has ")
-    assert message.ends_with("on a structure wider than 90")
+    let .Ok(p) = plan_text(sample_with("\"Extra\": {\"target\": \"com.example#Json\"}", members)) else {
+        assert false
+        return
+    }
+    let wide: Vec<str> = []
+    for d in p.structs {
+        if d.wide { wide.push("${d.name} ${d.fields.len()}") }
+    }
+    // Only the structure past the limit, and no other.
+    assert wide.len() == 1
+    assert wide[0].starts_with("SendThingRequest ")
+    assert p.structs.len() > 1
+
+    // At the limit a structure is still derived.
+    let .Ok(sample) = plan_text(SAMPLE_MODEL) else {
+        assert false
+        return
+    }
+    for d in sample.structs {
+        assert !d.wide
+    }
 }
 
 test "an awsJson operation names the idempotency token of its input, which no caller has to give" {
