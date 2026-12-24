@@ -68,9 +68,8 @@ close that gap.
 
 ## Does it work on macOS or Windows?
 
-On macOS, yes, on arm64: CI runs the tests there on every push. It came after
-`v{{ $facts.library_version }}`, which links on Linux only, so depend on the branch until the next
-release.
+On macOS, yes, on arm64, since `v0.2.0`: CI runs the tests there on every push, and builds a program
+of its own that depends on the packages from Git.
 
 On Windows, inside a clone of this repository: CI builds the CRT there, runs the tests and sends a
 request to AWS on every push. A program of your own that depends on the packages from Git does not

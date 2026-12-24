@@ -182,11 +182,11 @@ package gets no capability it was not handed: every package here asks for `.Cloc
 
 ```sh
 # The CRT, where a fetched package finds it: /usr/local/{include,lib}/blood-aws-crt
-git clone --depth 1 --branch v0.1.0 https://github.com/guizmaii-opensource/blood-aws.git
+git clone --depth 1 --branch v0.2.0 https://github.com/guizmaii-opensource/blood-aws.git
 (cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
 
 # In your project: the runtime, the binding to the CRT, and one line for each service
-REPO=github:guizmaii-opensource/blood-aws@v0.1.0
+REPO=github:guizmaii-opensource/blood-aws@v0.2.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
@@ -196,9 +196,6 @@ blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 checks, builds and runs. Only the ten checked-in clients can be named this way: another
 service is [generated](#every-service) into a fork of yours first.
 [In a project of your own][site-your-project] explains each step.
-
-On macOS, follow the branch until the next release, because `v0.1.0` links on Linux only:
-clone `main`, leave `@v0.1.0` out of `REPO`, and give each `blood pkg add` a `--branch main`.
 
 ## Every service
 
@@ -333,7 +330,8 @@ the region and `AWS_ENDPOINT_URL`.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, on Linux
 x86-64, in about five minutes once its caches are warm. The type check, the tests, the build of
 the examples, the request to AWS itself and the program outside the workspace run again on
-Linux arm64 and on macOS arm64, and all of those but the last on Windows x86-64.
+Linux arm64 and on macOS arm64, and all of those but the last on Windows x86-64. A whole run
+is over after about ten minutes.
 [What is tested][site-testing] and
 [Contributing and CI][site-contributing] have the details.
 
