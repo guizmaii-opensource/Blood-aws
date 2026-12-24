@@ -651,9 +651,9 @@ documentation website. What remains, in rough order of value:
 8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Reading
    one from an IAM Identity Center session, and refreshing it, is not there.
 9. **macOS and Windows.** Only the Linux link settings exist. The CRT supports all three.
-10. **Distribution.** There is no registry to publish to: a release is a tag. Blood fetches
-    this repository from GitHub, at a branch or a commit, and two things are missing. Nothing
-    is tagged. And only ten of the 459 clients are checked in: a repository or a branch
+10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` is
+    the first, and Blood fetches this repository from GitHub at it. What is missing is the
+    rest of the clients. Only ten of the 459 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
     for 1.54 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.

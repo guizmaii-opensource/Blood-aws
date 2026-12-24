@@ -53,6 +53,11 @@ jobs:
       - name: The same program depends on this commit as GitHub serves it
         if: github.event_name == 'push'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
+      # And for a release, by the name of its tag: the way the documentation says to depend
+      # on one.
+      - name: The same program depends on this release by its tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
   shim:
     name: C shim under sanitizers

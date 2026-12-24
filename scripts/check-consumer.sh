@@ -5,6 +5,7 @@
 #   scripts/build-crt.sh && sudo scripts/install-crt.sh   # once
 #   scripts/check-consumer.sh                             # this checkout
 #   scripts/check-consumer.sh github:OWNER/NAME COMMIT    # a commit, as a server has it
+#   scripts/check-consumer.sh github:OWNER/NAME TAG       # a release, the same way
 #
 # Without arguments, the repository the program depends on is a copy of this checkout's
 # tracked files, committed and tagged in a scratch directory and named by a file:// URL.
@@ -14,7 +15,9 @@
 # of 40 hexadecimal digits and finds no revision in a SHA-256 repository.
 #
 # With a repository and the full id of one of its commits, the packages are fetched from
-# there instead, which is what a user's `blood pkg add` does. CI runs it both ways.
+# there instead, which is what a user's `blood pkg add` does. CI runs it both ways. Anything
+# that is not forty hexadecimal digits is taken for a tag: CI runs it that way too when a
+# release is tagged, which is how the documented `blood pkg add ...@vX.Y.Z` is checked.
 #
 # The program lists SQS queues. It runs with made-up credentials against a local port
 # nothing listens on, so it gets as far as a signed request and a refused connection.
@@ -22,9 +25,9 @@ set -eu
 
 case $# in
   0) source='' ;;
-  2) source=$1 commit=$2 ;;
+  2) source=$1 revision=$2 ;;
   *)
-    echo "usage: check-consumer.sh [REPOSITORY COMMIT]" >&2
+    echo "usage: check-consumer.sh [REPOSITORY COMMIT|TAG]" >&2
     exit 2
     ;;
 esac
@@ -64,8 +67,19 @@ if [ -z "$source" ]; then
   BLOOD_PKG_ALLOW_LOCAL=1
   export BLOOD_PKG_ALLOW_LOCAL
 else
-  say "the repository $source at commit $commit"
-  set -- --rev "$commit"
+  # Blood takes a commit by its full id only, so forty hexadecimal digits are a commit and
+  # anything else is a tag.
+  case $revision in
+    *[!0-9a-f]*) full=no ;;
+    *) if [ "${#revision}" -eq 40 ]; then full=yes; else full=no; fi ;;
+  esac
+  if [ "$full" = yes ]; then
+    say "the repository $source at commit $revision"
+    set -- --rev "$revision"
+  else
+    say "the repository $source at tag $revision"
+    set -- --tag "$revision"
+  fi
 fi
 
 say "a program of its own"

@@ -74,7 +74,7 @@ every generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it |
+| Check, test, lint | `blood check`, `blood test`, `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages |
@@ -95,6 +95,26 @@ How it is put together:
 - The workflow's token can only read the repository.
 - Actions are pinned by commit, which Dependabot keeps current.
 - A newer push to the same branch cancels the run of the older one.
+
+## Releasing {#releasing}
+
+Blood has no registry, so a release is a tag of this repository: `v` and the version every
+`package.blood` and `aws.VERSION` carry. All the packages are released together, at one commit.
+
+1. Set the new version: in `aws.VERSION` (<SourceLink path="aws/aws.blood" />), in the handwritten
+   `package.blood` files, and in the generator (`render_package` in
+   <SourceLink path="codegen/render.blood" />, and the two packages its tests expect). Then run
+   `scripts/generate.sh`, so that the generated packages carry it, and change the two commands of the
+   README that name the tag. `git grep -F` on the old version finds all of these. The pages of this
+   site follow `aws.VERSION`.
+2. Push, and wait for CI to pass on that commit.
+3. Tag that commit and publish a release on GitHub with what changed.
+4. CI runs once more for the tag, and this time `scripts/check-consumer.sh` also fetches the packages
+   by the tag's name, which is the command [In a project of your own](/guide/your-project#from-git)
+   gives.
+
+A tag is never moved: `package.lock` pins the commit a tag named when it was fetched, and a program
+that fetches it later has to get the same one.
 
 ### The website's workflow
 

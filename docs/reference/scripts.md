@@ -99,6 +99,13 @@ With a repository and the full id of one of its commits, the packages are fetche
 of from a scratch copy, which is what a user's `blood pkg add` does. CI runs the script both ways on
 every push, the second time with the pushed commit as GitHub serves it.
 
+```sh
+scripts/check-consumer.sh github:OWNER/NAME TAG
+```
+
+Anything that is not forty hexadecimal digits is taken for a tag. CI runs the script this way when a
+tag is pushed, so the command the documentation gives for a release is run against that release.
+
 Either way it needs the CRT that `install-crt.sh` installs.
 
 ## `fetch-models.sh` {#fetch-models}

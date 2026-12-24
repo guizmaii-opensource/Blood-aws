@@ -60,10 +60,10 @@ and it is the grant that counts. C code runs with everything the process may do.
 ### 1. Put the CRT where a fetched package finds it
 
 A fetched package holds what its repository holds, so it cannot carry libraries built on the spot.
-Build them in a checkout of this repository and copy them to the two directories
-`aws/crt/package.blood` names:
+Build them in a checkout of this repository, at the release you are going to depend on, and copy them
+to the two directories `aws/crt/package.blood` names:
 
-<div class="language-sh"><pre><code>git clone {{ $facts.repository }}.git
+<div class="language-sh"><pre><code>git clone --depth 1 --branch v{{ $facts.library_version }} {{ $facts.repository }}.git
 cd {{ $facts.repository.split('/').pop() }}
 scripts/build-crt.sh
 sudo scripts/install-crt.sh</code></pre></div>
@@ -77,13 +77,13 @@ OpenSSL's and would otherwise be found by every other build on the machine.
 
 In your project:
 
-<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }} --branch main --path aws     --caps Clock,Env,Random
-blood pkg add {{ $facts.package_source }} --branch main --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
-blood pkg add {{ $facts.package_source }} --branch main --path aws/sqs --name aws.sqs --caps Clock,Env,Random</code></pre></div>
+<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws     --caps Clock,Env,Random
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/sqs --name aws.sqs --caps Clock,Env,Random</code></pre></div>
 
-One line for the runtime, one for the binding to the CRT, one for each service. `--name` is the name
-the package gives itself, which differs from its folder. Without `--caps`, Blood answers with what the
-package wants and changes nothing:
+One line for the runtime, one for the binding to the CRT, one for each service. What follows the `@`
+is the tag of a release, and `--name` is the name the package gives itself, which differs from its
+folder. Without `--caps`, Blood answers with what the package wants and changes nothing:
 
 ```text
 pkg: authority approval required (no files modified)
@@ -94,12 +94,15 @@ pkg: authority approval required (no files modified)
 Afterwards `package.blood` has three lines like this one, and `package.lock` the commit and the hash
 of each package:
 
-```blood
-Dep { name: "aws.sqs", source: .Git { url: "https://github.com/guizmaii-opensource/blood-aws.git", branch: "main", path: "aws/sqs" }, caps: [.Clock, .Env, .Random] }
-```
+<div class="language-blood"><pre><code>Dep { name: "aws.sqs", source: .Git { url: "{{ $facts.repository }}.git", tag: "v{{ $facts.library_version }}", path: "aws/sqs" }, caps: [.Clock, .Env, .Random] }</code></pre></div>
 
 Take every package at the same revision. The packages name each other without a version, and Blood
 takes such a neighbour from the same commit.
+
+A release is a tag and nothing else. To follow the branch between two releases, write
+`--branch main` in place of the `@` and its tag; to name one commit, `--rev` and its full id, because
+Blood does not take an abbreviated one. Whichever it is, `package.lock` pins the commit that was
+fetched.
 
 ### 3. Write the program
 
@@ -113,13 +116,11 @@ blood build app.main -o app
 
 `scripts/check-consumer.sh` does all of this on every push, twice: with a repository made out of the
 checkout, and with the pushed commit as GitHub serves it. Each time it makes a program, adds the three
-packages, and checks, builds and runs the program.
+packages, and checks, builds and runs the program. When a release is tagged, it does so a third time,
+with the tag.
 
 ## What is missing {#missing}
 
-- **There is no release yet.** No tag exists, and every package says `0.1.0`. `--branch main` follows
-  the branch. `--rev` names one commit, by its full id: Blood does not take an abbreviated one.
-  Either way `package.lock` pins the commit that was fetched.
 - **Only the checked-in clients can be named.** The other services are
   [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
   like these.

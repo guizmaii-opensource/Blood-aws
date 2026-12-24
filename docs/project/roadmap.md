@@ -78,11 +78,12 @@ Only the Linux link settings exist. The CRT supports all three.
 ### Distribution
 
 Blood has no registry: a package is published by pushing a Git repository and tagging it, and it is
-fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub. Two things
-are still missing:
+fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub, and its
+releases are tags. Two things are still open:
 
-- **A release.** A tag, and with it a decision on what a version covers: the runtime, the generator
-  and the models the clients were generated from.
+- **What a version covers.** One tag covers the runtime, the generator and the clients as generated
+  from the models of {{ $facts.measured.models.date }}. How an update of the models is told apart
+  from a change to the runtime is not decided.
 - **All the clients.** Ten are checked in. A repository, or a branch, that holds every generated
   package for a release would make each of the {{ $n($t.generated_services) }} services one
   `blood pkg add` away, at the price of {{ $n($t.generated_lines) }} lines in Git.
