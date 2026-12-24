@@ -342,7 +342,7 @@ priv fn render_struct(d: StructDef) -> str {
 /// member that is unset is left out, a required one that is missing is the default of its
 /// type, a member the structure does not have is skipped.
 priv fn render_json(d: StructDef) -> str {
-    let out = "\n// ${d.fields.len()} members are more than `@derive(std.Json)` expands within its step budget.\n"
+    let out = "\n// ${d.fields.len()} members are more than `@derive(std.Json)` expands.\n"
     out.push("impl std.Json for ${d.name} {\n")
     out.push("    fn to_json(x: Self, mut out: [u8], mut at: u64) {\n")
     out.push("        let more = false\n")

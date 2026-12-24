@@ -154,12 +154,16 @@ written out.
 
 ### Structures too wide to derive {#wide-json}
 
-The same bound stops `@derive(std.Json)` on a structure of about a hundred members. For such a
-structure the generator writes `impl std.Json` out, one line for a member each way, with the functions
-of <SourceLink path="aws/json_object.blood" />. It reads and writes the JSON the deriver's code would.
-Today that is {{ $word($t.wide_json_structures) }} structures in
-{{ $word($t.services_with_wide_json) }} services:
+`@derive(std.Json)` has a bound of its own. What it writes nests deeper with every member, and the
+compiler takes an expression of 512 levels and no more: on Blood 0.0.22 a
+structure of 240 members is derived and one of 250 is refused. The generator stops asking at 200. For a
+wider structure it writes `impl std.Json` out, one line for a member each way, with the functions of
+<SourceLink path="aws/json_object.blood" />. It reads and writes the JSON the deriver's code would.
+Structures written out on today's models: {{ $n($t.wide_json_structures) }}, in
 {{ $list($facts.coverage.written_out.json.map((s) => s.title)) }}.
+
+Blood 0.0.19 stopped sooner, near a hundred members, on the deriver's budget of steps. The generator
+wrote five structures out then, in three services.
 
 ## Determinism
 

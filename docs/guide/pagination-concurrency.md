@@ -66,8 +66,13 @@ Each outcome is a `Result`, because the function given to `par_map` cannot fail 
 ### What blocks, and for how long
 
 A call holds one worker from the moment it is made until the answer is whole in memory. Under it, the
-CRT is asynchronous, but the binding waits for it: see [The C shim](/reference/shim). So the number of
-calls in flight is at most the number of workers, and a slow call is bounded by `request_timeout_ms`,
-one minute by default.
+CRT is asynchronous, but the binding waits for it: see [The C shim](/reference/shim). So about as many
+calls are in flight as the pool has workers, and a slow call is bounded by `request_timeout_ms`, one
+minute by default.
+
+The pool has a worker for each CPU of the machine. `BLOOD_THREADS`, a variable Blood itself reads when
+the program starts, sets another number, and that is how a program keeps more calls in flight than it
+has CPUs. Eight calls that each take a second, made at once on four CPUs: four are answered after one
+second and the last after two. With `BLOOD_THREADS=8`, all eight are answered after one.
 
 Making the binding hand the wait back to Blood's scheduler is on the [roadmap](/project/roadmap).

@@ -79,10 +79,10 @@ real credentials would say whether the two agree. See [Limits](/project/limits#p
 
 ### Windows
 
-Linux and macOS are covered: see [Limits](/project/limits#platform). Blood publishes a Windows
-toolchain from 0.0.21 on, and this is written against {{ $facts.blood_version }}. The CRT supports
-Windows, with Schannel and BCrypt in place of s2n-tls and AWS-LC. What it takes is the move to a
-newer Blood, a build of the CRT there, link settings for `aws.crt`, and a job in CI.
+Linux and macOS are covered: see [Limits](/project/limits#platform). Blood has published a Windows
+toolchain since 0.0.21, an experimental one. The CRT supports Windows, with Schannel and BCrypt in
+place of s2n-tls and AWS-LC. What it takes is a build of the CRT there, link settings for `aws.crt`,
+and a job in CI.
 
 ### Distribution
 

@@ -679,7 +679,7 @@ test "wrapping layers that take arguments stack in the order they are written" {
     }
 }
 
-test "two wrapping layers without arguments stack the same way whichever is written first" {
+test "wrapping layers without arguments stack in the order they are written too" {
     let one = provide { std.sys.Clock.Test, Recorder, Scripted([ok("{}")]), Metered, aws.Call.Logged, aws.sqs.Sqs.Live } {
         greet("q")?
         Lines.all()
@@ -688,8 +688,10 @@ test "two wrapping layers without arguments stack the same way whichever is writ
         greet("q")?
         Lines.all()
     }
+    // The layer written first is the inner one: it is done first, so its line comes first.
     assert one.len() == 2 && other.len() == 2
-    assert one[0] == other[0] && one[1] == other[1]
+    assert one[0] == "meter: SQS.SendMessage true" && one[1] == "log info: aws call"
+    assert other[0] == "log info: aws call" && other[1] == "meter: SQS.SendMessage true"
 }
 
 // ---------------------------------------------------------------------------------------

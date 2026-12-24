@@ -83,12 +83,9 @@ the whole call, however many tries it took. Both orders are tested:
 
 <<< @/../examples/guide_tests.blood#test-order{blood}
 
-::: warning Two wrapping layers without arguments
-Blood stacks wrapping layers in the order they are written when they are called with arguments. Two
-layers written as bare names, such as `aws.Call.Logged` and a `Metered` of your own, stack in an order
-Blood fixes, whichever you write first. When the order between two of your layers matters, give them a
-parameter.
-:::
+The rule holds for layers written as bare names too, such as `aws.Call.Logged` and a `Metered` of your
+own. Blood 0.0.19, which `v0.1.0` of this library was written against, stacked two of those in an order
+of its own, whichever was written first.
 
 ## Variations
 

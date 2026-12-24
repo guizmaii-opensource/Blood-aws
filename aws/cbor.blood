@@ -616,7 +616,7 @@ impl<T: Cbor> Cbor for Boxed<T> {
         if x.inner.is_empty() {
             aws.cbor.put_null(mut out)
         } else {
-            T.to_cbor(x.inner.slot[0], mut out)
+            T.to_cbor(x.inner.view(), mut out)
         }
     }
 

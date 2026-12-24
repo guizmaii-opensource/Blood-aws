@@ -51,6 +51,14 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PATH="$HOME/.blood/bin:$PATH"
 export PATH
 
+# The scratch workspaces below pin the Blood this repository pins. Without a pin they would be
+# built by whichever Blood is this machine's default.
+blood_version=$(sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' "$root/workspace.blood")
+if [ -z "$blood_version" ]; then
+    echo "generate.sh: workspace.blood pins no toolchain" >&2
+    exit 1
+fi
+
 if [ ! -d "$models" ]; then
     echo "generate.sh: no models directory at $models" >&2
     exit 2
@@ -73,7 +81,7 @@ trap 'exit 1' HUP INT QUIT PIPE TERM
 # one file that does not parse, and the generator's own tests depend on the generated
 # packages.
 mkdir -p "$work/ws/codegen"
-printf 'Workspace { members: ["codegen"] }\n' > "$work/ws/workspace.blood"
+printf 'Workspace { members: ["codegen"], toolchain: "%s" }\n' "$blood_version" > "$work/ws/workspace.blood"
 for file in "$root"/codegen/*.blood; do
     case $file in
         *_tests.blood) ;;
@@ -103,7 +111,7 @@ generate() {
 
 if [ "$all" = yes ]; then
     mkdir -p "$out/aws"
-    printf 'Workspace { members: ["aws", "aws/*"] }\n' > "$out/workspace.blood"
+    printf 'Workspace { members: ["aws", "aws/*"], toolchain: "%s" }\n' "$blood_version" > "$out/workspace.blood"
     for file in "$root"/aws/*.blood; do
         case $file in
             *_tests.blood) ;;

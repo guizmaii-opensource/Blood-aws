@@ -113,6 +113,10 @@ The scratch repository is made with SHA-1 object ids whatever Git's default is o
 {{ $facts.blood_version }} reads commit ids of forty hexadecimal digits and finds no revision in a
 repository with SHA-256 ids.
 
+The program pins the Blood that `workspace.blood` pins, as a project of your own would. Without a pin
+it would be checked by whichever Blood is the default on the machine. To check an older release with
+the Blood it was written for, say which one: `BLOOD_TOOLCHAIN=0.0.19 scripts/check-consumer.sh ...`.
+
 ```sh
 scripts/check-consumer.sh github:OWNER/NAME COMMIT
 ```
@@ -189,7 +193,8 @@ packages of that run are removed first, so that none stays from a service that i
 generated; a directory with anything else in it is refused.
 
 The script builds the generator from a copy of its sources in a workspace of its own, so that it builds
-whatever state the generated packages are in.
+whatever state the generated packages are in. That workspace and the one at `OUT_DIR` pin the Blood
+that `workspace.blood` pins.
 
 ## `check-clients.sh` {#check-clients}
 
@@ -199,8 +204,9 @@ scripts/check-clients.sh OUT_DIR 2/8      # the second of eight shards
 ```
 
 Type-checks a workspace written by `generate.sh --all`. Shard K/N is every Nth package in name order,
-starting at the Kth, type-checked together with the runtime. CI checks the shards in parallel jobs. A
-workspace or a shard without a package is an error, because nothing would have been checked.
+starting at the Kth, type-checked together with the runtime, by the Blood the workspace was generated
+with. CI checks the shards in parallel jobs. A workspace or a shard without a package is an error,
+because nothing would have been checked.
 
 ## `check-shim.sh` {#check-shim}
 

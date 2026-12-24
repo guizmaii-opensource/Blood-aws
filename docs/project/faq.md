@@ -72,9 +72,9 @@ On macOS, yes, on arm64: CI runs the tests there on every push. It came after
 `v{{ $facts.library_version }}`, which links on Linux only, so depend on the branch until the next
 release.
 
-On Windows, not yet. Blood publishes a toolchain for it from 0.0.21 on, this is written against
-{{ $facts.blood_version }}, and `aws.crt` has no link settings for it. The CRT supports Windows too,
-so it is a matter of work, not of design. [Limits](/project/limits#platform) has the detail.
+On Windows, not yet. Blood has published a toolchain for it since 0.0.21, an experimental one, and
+`aws.crt` has no link settings for it. The CRT supports Windows too, so it is a matter of work, not of
+design. [Limits](/project/limits#platform) has the detail.
 
 ## Do I need Go, Perl or Rust to build it?
 

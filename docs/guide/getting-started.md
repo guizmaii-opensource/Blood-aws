@@ -9,8 +9,7 @@ From nothing to a call against AWS Emulator, and then against a real account. Al
 
 ## What you need
 
-- Linux on x86-64 or arm64, or macOS on arm64: the platforms Blood {{ $facts.blood_version }} is
-  published for. CI runs on all three.
+- Linux on x86-64 or arm64, or macOS on arm64. CI runs on all three.
 - `git`, `cmake`, `ninja` or `make`, and Clang 16 or newer.
 - For the examples against AWS Emulator: Debian or Ubuntu for the install script, `curl`, `gpg`, and
   the AWS CLI.

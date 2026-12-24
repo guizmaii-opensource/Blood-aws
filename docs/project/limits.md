@@ -209,7 +209,9 @@ generated. See [Errors](/guide/errors).
 ## Calls block {#blocking}
 
 A call holds a Blood worker thread until the CRT answers. Calls made at once are spelled out with
-`std.tasks.par_map`, as <SourceLink path="examples/sqs.blood" /> does, or with `fork`.
+`std.tasks.par_map`, as <SourceLink path="examples/sqs.blood" /> does, or with `fork`, and about as
+many are in flight as the task pool has workers: one for each CPU, or as many as
+[`BLOOD_THREADS`](/guide/pagination-concurrency#what-blocks-and-for-how-long) says.
 
 Blood's own timeout does not end such a wait early: a `with_timeout` block around a call is left
 when the call returns, not before. The timeouts that bound a call are those of
@@ -227,13 +229,12 @@ adaptive retry strategies of the official SDKs, with their retry quotas, are not
 
 ## Platform {#platform}
 
-Linux on x86-64 and arm64, and macOS on arm64: the platforms Blood {{ $facts.blood_version }}
-publishes a toolchain for. CI runs the tests on each of them. macOS came after
+Linux on x86-64 and arm64, and macOS on arm64. CI runs the tests on each of them. macOS came after
 `v{{ $facts.library_version }}`, which links on Linux only.
 
-There is no Windows. Blood {{ $facts.blood_version }} has no toolchain for it, where 0.0.21 and later
-have one, and there the CRT rests on Windows's own TLS and cryptography, Schannel and BCrypt, which
-`aws.crt` has no link settings for.
+There is no Windows. Blood has published a toolchain for it since 0.0.21 and calls it experimental.
+There the CRT rests on Windows's own TLS and cryptography, Schannel and BCrypt, which `aws.crt` has no
+link settings for, and the script that builds the CRT has never run there.
 
 The CRT is built from source by a script, into the repository's own directory.
 

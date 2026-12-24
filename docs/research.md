@@ -22,7 +22,9 @@ Short answers:
   `service` declaration, and the code that puts each member of a request in its place, at
   compile time. The generated packages hold declarations only.
 
-Everything below was checked against Blood 0.0.19 and the sources named in [Sources](#sources).
+Everything below was checked against Blood 0.0.19, which the first release was written against,
+and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that:
+[what the move changed](#what-blood-0-0-22-changed) is one short section.
 
 ## Blood, as far as this project needs it
 
@@ -561,16 +563,20 @@ above:
   `namespace` 244, `scope` 224, `service` 117, `return` 66, `from` 36. They are written as raw
   identifiers (`r#type`).
 
-**Wide structures.** Expanding `@derive(std.Json)` for a structure of about a hundred members
-runs past the step budget of Blood's JSON deriver (`@budget(max_steps: 2000000)` in
-`std/meta/json.blood`), and no attribute in generated code can raise it. For a JSON structure
-wider than 90 members the generator therefore writes `impl std.Json` out, one line for a
-member each way, with a few functions of the runtime (`aws/json_object.blood`) that read and
-write what the deriver's code would. Five structures in three services need it: QuickSight
-(`Capabilities`, 659 members), Security Hub (`AwsSecurityFindingFilters`, 107, and
-`ResourceDetails`, 102) and Oracle Database@AWS, whose model is titled `odb`
-(`AutonomousDatabase` and its summary, 104 each). The derivers of this project run with a
-budget of their own, so a structure of two thousand members derives `aws.Cbor`.
+**Wide structures.** `@derive(std.Json)` has a bound too, and no attribute in generated code
+can raise it. On Blood 0.0.19, expanding it for a structure of about a hundred members ran
+past the step budget of the JSON deriver (`@budget(max_steps: 2000000)` in
+`std/meta/json.blood`). Blood 0.0.22 gives the deriver ten times the steps, and it stops at
+about 240 members instead: what it writes nests deeper with every member, and the compiler
+takes an expression no deeper than 512 levels. For a JSON structure wider than 200 members
+the generator therefore writes `impl std.Json` out, one line for a member each way, with a
+few functions of the runtime (`aws/json_object.blood`) that read and write what the
+deriver's code would. One structure needs it today: QuickSight's `Capabilities`, with 659
+members. On 0.0.19 the bound was 90 members and four more were written out, which are
+derived now: Security Hub's `AwsSecurityFindingFilters` (107) and `ResourceDetails` (102),
+and `AutonomousDatabase` and its summary (104 each) of Oracle Database@AWS, whose model is
+titled `odb`. The derivers of this project run with a budget of their own, so a structure of
+two thousand members derives `aws.Cbor`.
 
 Known gaps in what is generated, beyond the protocols:
 
@@ -632,6 +638,29 @@ Hard:
   `git fast-import`, which changed every commit id and nothing else, and Blood fetches
   that one.
 
+### What Blood 0.0.22 changed {#what-blood-0-0-22-changed}
+
+The move from 0.0.19 to 0.0.22 changed one expression of the runtime, one test and one
+number of the generator.
+
+- **`std.Box` hides its storage.** `aws.Boxed<T>` read the field and reads the value through
+  `Box.view()` now, which both versions take.
+- **Two wrapping layers written as bare names stack in the order they are written**, as
+  layers with arguments always did. On 0.0.19 Blood chose the order between such two
+  itself. The test that pinned the old behaviour pins the new one.
+- **The JSON deriver takes wider structures**, as said above, so the generator's bound went
+  from 90 members to 200.
+- **`BLOOD_THREADS` sets the width of the task pool.** On 0.0.19 it did not raise it past
+  the number of CPUs. A blocking C call holds its worker on both: with eight calls of a
+  second each made at once on four CPUs, four come back after one second on either
+  version, and the last after two.
+- **Blood publishes a Windows toolchain**, since 0.0.21. This project does not build there.
+
+Three things were looked at again and are as they were: the fetcher reads no SHA-256
+repository, the compiler's bound on the work of one derive is the same number, so the four
+largest clients are still written out, and `Box<T>` has neither `std.Json` nor
+`std.Default`.
+
 ## What is left
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
@@ -681,7 +710,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tag `v0.0.19` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19` and `v0.0.22` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,

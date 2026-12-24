@@ -67,7 +67,7 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
-  # The other platforms Blood publishes a toolchain for. The jobs above run on Linux x86-64.
+  # The other platforms this is built for. The jobs above run on Linux x86-64.
   platforms:
     name: ${{ matrix.name }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
