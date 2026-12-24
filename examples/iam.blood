@@ -60,7 +60,7 @@ priv fn run(role_arn: str, policy: str) needs { aws.iam.Iam, aws.sts.Sts, std.sy
     // A list of structures in a form: `Tags.member.1.Key=stage&Tags.member.1.Value=example&…`.
     let _ = aws.iam.Iam.tag_role(aws.iam.TagRoleRequest {
         role_name: ROLE,
-        tags: [aws.iam.Tag { key: "stage", value: "example" }, aws.iam.Tag { key: "cost center", value: "R&D / 42" }],
+        tags: [aws.iam.Tag { key: "stage", value: "example" }, aws.iam.Tag { key: "cost center", value: "R+D / 42 @ eu:1" }],
     })?
     let tagged = aws.iam.Iam.list_role_tags(aws.iam.ListRoleTagsRequest { role_name: ROLE })?
     for tag in tagged.tags {
