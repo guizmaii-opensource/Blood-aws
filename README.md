@@ -105,7 +105,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 - **Endpoints from the models.** Each client carries the endpoint rule set of its service, and
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket.
-- **Tested.** 477 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **Tested.** 487 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and nine example programs against
   AWS Emulator on every push.
 
@@ -214,7 +214,7 @@ the models of 2026-12-22:
 | ec2Query | 1 | 869 | EC2 |
 | restXml | 4 | 461 | S3, S3 Control, CloudFront, Route 53 |
 | rpcv2Cbor | 8 | 318 | EventBridgeV2, CloudWatch Omni, AWS Context, AWS Assurance |
-| **Generated** | **459 of 459** | **20,945 of 20,978** | 1.55 million lines of Blood, all of which type-check |
+| **Generated** | **459 of 459** | **20,945 of 20,978** | 1.62 million lines of Blood, all of which type-check |
 
 The 33 operations left out all have an event stream, which needs streaming: S3
 `SelectObjectContent`, Lambda `InvokeWithResponseStream`, Bedrock Runtime `ConverseStream`

@@ -71,7 +71,8 @@ next to what they test.
 
 A service package holds structures, enums, error code constants and one annotated `service`. All
 protocol logic is hand-written Blood in the `aws` package, in one place, tested once. Adding a protocol
-changes what the generator writes by a few attributes.
+changes what the generator writes by a few attributes, and by the lines under an enum's constants that
+hand its text to the runtime.
 
 <<< @/.vitepress/excerpts/generated-service-json.blood
 

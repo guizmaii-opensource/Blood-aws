@@ -371,10 +371,26 @@ pub struct Source {
 
 test "the enums of an awsQuery service are text in a form, in XML, or in both" {
     let p = query_plan()
-    assert render_enum(the_enum(p, "Kind"), "awsQuery").starts_with("@derive(aws.Query, aws.Xml, Eq, Default)\n@aws.Query(text: true)\n@aws.Xml(text: true)\npub struct Kind {\n    pub value: str\n}\n")
-    assert render_enum(the_enum(p, "Mode"), "awsQuery").starts_with("@derive(aws.Query, Eq, Default)\n@aws.Query(text: true)\npub struct Mode {\n")
-    assert render_enum(the_enum(p, "State"), "awsQuery").starts_with("@derive(aws.Xml, Eq, Default)\n@aws.Xml(text: true)\npub struct State {\n")
-    assert render_enum(the_enum(p, "Kind"), "awsQuery").contains("pub const Kind.SEALED: Kind = Kind { value: \"sealed\" }\n")
+    let kind = render_enum(the_enum(p, "Kind"), "awsQuery")
+    assert kind.starts_with("@derive(Eq, Default)\npub struct Kind {\n    pub value: str\n}\n")
+    assert kind.contains("pub const Kind.SEALED: Kind = Kind { value: \"sealed\" }\n")
+    // Its traits are written out under its members: a deriver's attribute on the type would
+    // have the compiler run every member.
+    assert kind.ends_with(r#"
+impl aws.Query for Kind {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) { aws.internal.put_form_inner<str>(x.value, key, mut w) }
+}
+
+impl aws.Xml for Kind {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) { aws.internal.put_xml_inner<str>(x.value, mut w) }
+    fn from_xml(node: aws.xml.Node) -> Kind fails { aws.Error } { Kind { value: aws.internal.get_xml_inner<str>(node)? } }
+}
+"#)
+    assert !kind.contains("text: true")
+    let mode = render_enum(the_enum(p, "Mode"), "awsQuery")
+    assert mode.contains("\nimpl aws.Query for Mode {\n") && !mode.contains("aws.Xml")
+    let state = render_enum(the_enum(p, "State"), "awsQuery")
+    assert state.contains("\nimpl aws.Xml for State {\n") && !state.contains("aws.Query")
 }
 
 test "an awsQuery service is declared with what its operations need to say" {

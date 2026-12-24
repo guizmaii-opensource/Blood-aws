@@ -2,8 +2,7 @@
 namespace aws.sns
 
 /// Supported language code for sending OTP message
-@derive(aws.Query, Eq, Default)
-@aws.Query(text: true)
+@derive(Eq, Default)
 pub struct LanguageCodeString {
     pub value: str
 }
@@ -22,9 +21,12 @@ pub const LanguageCodeString.KR_KR: LanguageCodeString = LanguageCodeString { va
 pub const LanguageCodeString.ZH_CN: LanguageCodeString = LanguageCodeString { value: "zh-CN" }
 pub const LanguageCodeString.ZH_TW: LanguageCodeString = LanguageCodeString { value: "zh-TW" }
 
+impl aws.Query for LanguageCodeString {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) { aws.internal.put_form_inner<str>(x.value, key, mut w) }
+}
+
 /// Enum listing out all supported number capabilities.
-@derive(aws.Xml, Eq, Default)
-@aws.Xml(text: true)
+@derive(Eq, Default)
 pub struct NumberCapability {
     pub value: str
 }
@@ -33,11 +35,15 @@ pub const NumberCapability.SMS: NumberCapability = NumberCapability { value: "SM
 pub const NumberCapability.MMS: NumberCapability = NumberCapability { value: "MMS" }
 pub const NumberCapability.VOICE: NumberCapability = NumberCapability { value: "VOICE" }
 
+impl aws.Xml for NumberCapability {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) { aws.internal.put_xml_inner<str>(x.value, mut w) }
+    fn from_xml(node: aws.xml.Node) -> NumberCapability fails { aws.Error } { NumberCapability { value: aws.internal.get_xml_inner<str>(node)? } }
+}
+
 /// Enum listing out all supported route types. The following enum values are supported. 1.
 /// Transactional : Non-marketing traffic 2. Promotional : Marketing 3. Premium : Premium routes for
 /// OTP delivery to the carriers
-@derive(aws.Xml, Eq, Default)
-@aws.Xml(text: true)
+@derive(Eq, Default)
 pub struct RouteType {
     pub value: str
 }
@@ -46,14 +52,23 @@ pub const RouteType.TRANSACTIONAL: RouteType = RouteType { value: "Transactional
 pub const RouteType.PROMOTIONAL: RouteType = RouteType { value: "Promotional" }
 pub const RouteType.PREMIUM: RouteType = RouteType { value: "Premium" }
 
+impl aws.Xml for RouteType {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) { aws.internal.put_xml_inner<str>(x.value, mut w) }
+    fn from_xml(node: aws.xml.Node) -> RouteType fails { aws.Error } { RouteType { value: aws.internal.get_xml_inner<str>(node)? } }
+}
+
 /// Enum listing out all supported destination phone number verification statuses. The following
 /// enum values are supported. 1. PENDING : The destination phone number is pending verification. 2.
 /// VERIFIED : The destination phone number is verified.
-@derive(aws.Xml, Eq, Default)
-@aws.Xml(text: true)
+@derive(Eq, Default)
 pub struct SMSSandboxPhoneNumberVerificationStatus {
     pub value: str
 }
 
 pub const SMSSandboxPhoneNumberVerificationStatus.PENDING: SMSSandboxPhoneNumberVerificationStatus = SMSSandboxPhoneNumberVerificationStatus { value: "Pending" }
 pub const SMSSandboxPhoneNumberVerificationStatus.VERIFIED: SMSSandboxPhoneNumberVerificationStatus = SMSSandboxPhoneNumberVerificationStatus { value: "Verified" }
+
+impl aws.Xml for SMSSandboxPhoneNumberVerificationStatus {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) { aws.internal.put_xml_inner<str>(x.value, mut w) }
+    fn from_xml(node: aws.xml.Node) -> SMSSandboxPhoneNumberVerificationStatus fails { aws.Error } { SMSSandboxPhoneNumberVerificationStatus { value: aws.internal.get_xml_inner<str>(node)? } }
+}

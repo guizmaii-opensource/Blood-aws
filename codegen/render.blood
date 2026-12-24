@@ -389,29 +389,55 @@ priv fn render_types(p: Plan) -> str {
     out
 }
 
+/// The `impl` of `trait_name` for the enum `name`: what the trait's deriver writes for a
+/// structure with one field that travels as that field does.
+priv fn render_enum_impl(name: str, trait_name: str) -> str {
+    let out = "impl ${trait_name} for ${name} {\n"
+    if trait_name == "aws.Query" {
+        out.push("    fn to_query(x: Self, key: str, mut w: aws.query.Writer) { aws.internal.put_form_inner<str>(x.value, key, mut w) }\n")
+    } else if trait_name == "aws.Xml" {
+        out.push("    fn to_xml(x: Self, mut w: aws.xml.Writer) { aws.internal.put_xml_inner<str>(x.value, mut w) }\n")
+        out.push("    fn from_xml(node: aws.xml.Node) -> ${name} fails { aws.Error } { ${name} { value: aws.internal.get_xml_inner<str>(node)? } }\n")
+    } else if trait_name == "aws.Cbor" {
+        out.push("    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }\n")
+        out.push("    fn from_cbor(v: aws.cbor.Value) -> ${name} fails { aws.Error } { ${name} { value: aws.internal.get_cbor_inner<str>(v)? } }\n")
+    } else {
+        out.push("    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.value, mut out, mut at) }\n")
+        out.push("    fn from_json(bytes: [u8], mut at: u64) -> ${name} fails { std.json.Bad } { ${name}.from_json_at(bytes, mut at, 0)? }\n")
+        out.push("    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ${name} fails { std.json.Bad } { ${name} { value: std.Json.from_json_at(bytes, mut at, depth)? } }\n")
+        out.push("    fn absent() -> ${name} fails { std.json.Bad } { ${name} { value: std.Json.absent()? } }\n")
+    }
+    out.push("}\n")
+    out
+}
+
 /// In a REST service an enum may be a label, a query parameter or a header: it travels as
-/// text there too. The protocol says what a body is, and so what an enum derives for it.
+/// text there too. The protocol says what a body is, and so which traits an enum has for it.
+///
+/// Those traits are written out below the members, not derived: they are what
+/// `@aws.Query(text: true)`, `@aws.Xml(text: true)`, `@aws.Cbor(transparent: true)` and
+/// `@std.Json(transparent: true)` derive, and an attribute of a deriver on a type costs every
+/// constant of that type. Blood 0.0.22 lays a constant written as a literal out directly
+/// when its type reaches nothing but plain structures and enums, and runs its VM for one
+/// whose type carries such an attribute: the 3,579 members of EC2's enums took 236 seconds
+/// of processor time that way, and half a second this way.
 priv fn render_enum(d: EnumDef, protocol: str) -> str {
     let out = doc_comment(d.doc, "")
+    let traits: Vec<str> = []
     if is_query(protocol) {
         // It is its value in the form of a request, in the XML of an answer, or in both.
-        let derives: Vec<str> = []
-        if d.query { derives.push("aws.Query") }
-        if d.xml { derives.push("aws.Xml") }
-        derives.push("Eq")
-        derives.push("Default")
-        out.push("@derive(${join_names(derives)})\n")
-        if d.query { out.push("@aws.Query(text: true)\n") }
-        if d.xml { out.push("@aws.Xml(text: true)\n") }
+        if d.query { traits.push("aws.Query") }
+        if d.xml { traits.push("aws.Xml") }
+        out.push("@derive(Eq, Default)\n")
     } else if protocol == "restXml" {
-        out.push("@derive(aws.Xml, aws.HttpValue, Eq, Default)\n")
-        out.push("@aws.Xml(text: true)\n")
+        traits.push("aws.Xml")
+        out.push("@derive(aws.HttpValue, Eq, Default)\n")
     } else if is_cbor(protocol) {
-        out.push("@derive(aws.Cbor, Eq, Default)\n")
-        out.push("@aws.Cbor(transparent: true)\n")
+        traits.push("aws.Cbor")
+        out.push("@derive(Eq, Default)\n")
     } else {
-        out.push(if is_rest(protocol) { "@derive(std.Json, aws.HttpValue, Eq, Default)\n" } else { "@derive(std.Json, Eq, Default)\n" })
-        out.push("@std.Json(transparent: true)\n")
+        traits.push("std.Json")
+        out.push(if is_rest(protocol) { "@derive(aws.HttpValue, Eq, Default)\n" } else { "@derive(Eq, Default)\n" })
     }
     out.push("pub struct ${d.name} {\n")
     out.push("    pub value: str\n")
@@ -420,6 +446,10 @@ priv fn render_enum(d: EnumDef, protocol: str) -> str {
     for m in d.members {
         out.push(doc_comment(m.doc, ""))
         out.push("pub const ${d.name}.${m.name}: ${d.name} = ${d.name} { value: ${string_literal(m.value)} }\n")
+    }
+    for t in traits {
+        out.push("\n")
+        out.push(render_enum_impl(d.name, t))
     }
     out
 }

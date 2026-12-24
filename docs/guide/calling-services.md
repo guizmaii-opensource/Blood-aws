@@ -67,6 +67,9 @@ before that must still read the answer. This is what the generator writes:
 
 <<< @/.vitepress/excerpts/generated-enum.blood
 
+The `impl` under the constants says that the enum travels as its `value`.
+[Generated packages](/reference/generated-packages#enums-blood) says why it is written out.
+
 ### Unions
 
 A union is a structure in which every member is optional. Set the one you mean, and read the one that

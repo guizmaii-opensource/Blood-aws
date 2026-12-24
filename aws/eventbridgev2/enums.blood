@@ -2,8 +2,7 @@
 namespace aws.eventbridgev2
 
 /// Lifecycle state of an event bus.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct BusState {
     pub value: str
 }
@@ -16,14 +15,18 @@ pub const BusState.DELETING: BusState = BusState { value: "DELETING" }
 pub const BusState.ACTIVE: BusState = BusState { value: "ACTIVE" }
 pub const BusState.DELETE_FAILED: BusState = BusState { value: "DELETE_FAILED" }
 
+impl aws.Cbor for BusState {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> BusState fails { aws.Error } { BusState { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Provisioning state of the connectivity EventBridge sets up between a subscriber and its target
 /// cluster. Covers all of that setup (for PRIVATE connectivity: the VPC connection, DNS records,
 /// and related resources), so it can lag the state the target service reports for the VPC
 /// connection. Distinct from the customer-controlled subscriber State (RUNNING/STOPPED).
 /// PROVISIONING: provisioning is in progress. PROVISION_FAILED: provisioning failed; see
 /// StateReason. ACTIVE: provisioning is complete and the subscriber is ready for delivery.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct ConnectivityState {
     pub value: str
 }
@@ -32,20 +35,28 @@ pub const ConnectivityState.PROVISIONING: ConnectivityState = ConnectivityState 
 pub const ConnectivityState.PROVISION_FAILED: ConnectivityState = ConnectivityState { value: "PROVISION_FAILED" }
 pub const ConnectivityState.ACTIVE: ConnectivityState = ConnectivityState { value: "ACTIVE" }
 
+impl aws.Cbor for ConnectivityState {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> ConnectivityState fails { aws.Error } { ConnectivityState { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// How duplicate events are detected: by a hash of the event content (CONTENT_BASED). To
 /// deduplicate by a caller-supplied token instead, omit DeduplicationConfiguration and set
 /// DeduplicationId on each entry.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct DeduplicationType {
     pub value: str
 }
 
 pub const DeduplicationType.CONTENT_BASED: DeduplicationType = DeduplicationType { value: "CONTENT_BASED" }
 
+impl aws.Cbor for DeduplicationType {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> DeduplicationType fails { aws.Error } { DeduplicationType { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Lifecycle state of an EventSource. Revocation is reported by the Revoked flag.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct EventSourceState {
     pub value: str
 }
@@ -58,9 +69,13 @@ pub const EventSourceState.UPDATE_FAILED: EventSourceState = EventSourceState { 
 pub const EventSourceState.DELETING: EventSourceState = EventSourceState { value: "DELETING" }
 pub const EventSourceState.DELETE_FAILED: EventSourceState = EventSourceState { value: "DELETE_FAILED" }
 
+impl aws.Cbor for EventSourceState {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> EventSourceState fails { aws.Error } { EventSourceState { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Origin type of an EventSource.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct EventSourceType {
     pub value: str
 }
@@ -69,18 +84,26 @@ pub const EventSourceType.AWS_SERVICE_EVENTS: EventSourceType = EventSourceType 
 pub const EventSourceType.PARTNER_EVENTS: EventSourceType = EventSourceType { value: "PARTNER_EVENTS" }
 pub const EventSourceType.WEBHOOK_EVENTS: EventSourceType = EventSourceType { value: "WEBHOOK_EVENTS" }
 
+impl aws.Cbor for EventSourceType {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> EventSourceType fails { aws.Error } { EventSourceType { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Language used for filter pattern matching.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct FilterLanguage {
     pub value: str
 }
 
 pub const FilterLanguage.EVENT_BRIDGE_PATTERN: FilterLanguage = FilterLanguage { value: "EVENT_BRIDGE_PATTERN" }
 
+impl aws.Cbor for FilterLanguage {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> FilterLanguage fails { aws.Error } { FilterLanguage { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Scope of a filter pattern within a FilterConfiguration.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct FilterScope {
     pub value: str
 }
@@ -89,8 +112,12 @@ pub const FilterScope.DATA: FilterScope = FilterScope { value: "DATA" }
 pub const FilterScope.METADATA: FilterScope = FilterScope { value: "METADATA" }
 pub const FilterScope.SYSTEM_METADATA: FilterScope = FilterScope { value: "SYSTEM_METADATA" }
 
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+impl aws.Cbor for FilterScope {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> FilterScope fails { aws.Error } { FilterScope { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
+@derive(Eq, Default)
 pub struct IncludePayload {
     pub value: str
 }
@@ -98,10 +125,14 @@ pub struct IncludePayload {
 pub const IncludePayload.FULL: IncludePayload = IncludePayload { value: "FULL" }
 pub const IncludePayload.ON_ERROR_ONLY: IncludePayload = IncludePayload { value: "ON_ERROR_ONLY" }
 
+impl aws.Cbor for IncludePayload {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> IncludePayload fails { aws.Error } { IncludePayload { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// How a compute target is invoked: EVENT invokes asynchronously and returns once the target has
 /// accepted the request; REQUEST_RESPONSE waits for the target to finish and surfaces its result.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct InvocationType {
     pub value: str
 }
@@ -109,8 +140,12 @@ pub struct InvocationType {
 pub const InvocationType.EVENT: InvocationType = InvocationType { value: "EVENT" }
 pub const InvocationType.REQUEST_RESPONSE: InvocationType = InvocationType { value: "REQUEST_RESPONSE" }
 
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+impl aws.Cbor for InvocationType {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> InvocationType fails { aws.Error } { InvocationType { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
+@derive(Eq, Default)
 pub struct LogLevel {
     pub value: str
 }
@@ -119,10 +154,14 @@ pub const LogLevel.OFF: LogLevel = LogLevel { value: "OFF" }
 pub const LogLevel.ERROR: LogLevel = LogLevel { value: "ERROR" }
 pub const LogLevel.INFO: LogLevel = LogLevel { value: "INFO" }
 
+impl aws.Cbor for LogLevel {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> LogLevel fails { aws.Error } { LogLevel { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Producer acknowledgement mode. ALL waits for all in-sync replicas; LEADER waits for the
 /// partition leader only.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct MskAcks {
     pub value: str
 }
@@ -130,9 +169,13 @@ pub struct MskAcks {
 pub const MskAcks.ALL: MskAcks = MskAcks { value: "ALL" }
 pub const MskAcks.LEADER: MskAcks = MskAcks { value: "LEADER" }
 
+impl aws.Cbor for MskAcks {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> MskAcks fails { aws.Error } { MskAcks { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Producer compression codec.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct MskCompression {
     pub value: str
 }
@@ -143,10 +186,14 @@ pub const MskCompression.SNAPPY: MskCompression = MskCompression { value: "SNAPP
 pub const MskCompression.LZ4: MskCompression = MskCompression { value: "LZ4" }
 pub const MskCompression.ZSTD: MskCompression = MskCompression { value: "ZSTD" }
 
+impl aws.Cbor for MskCompression {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> MskCompression fails { aws.Error } { MskCompression { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// How the service connects to an Amazon MSK cluster. PUBLIC connects through the cluster's public
 /// access; PRIVATE connects through the cluster's multi-VPC private connectivity.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct MskConnectivity {
     pub value: str
 }
@@ -154,10 +201,14 @@ pub struct MskConnectivity {
 pub const MskConnectivity.PUBLIC: MskConnectivity = MskConnectivity { value: "PUBLIC" }
 pub const MskConnectivity.PRIVATE: MskConnectivity = MskConnectivity { value: "PRIVATE" }
 
+impl aws.Cbor for MskConnectivity {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> MskConnectivity fails { aws.Error } { MskConnectivity { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Delivery ordering mode of a subscriber: FIFO delivers events in order within an event group;
 /// UNORDERED delivers without an ordering guarantee.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct OrderingType {
     pub value: str
 }
@@ -165,8 +216,12 @@ pub struct OrderingType {
 pub const OrderingType.FIFO: OrderingType = OrderingType { value: "FIFO" }
 pub const OrderingType.UNORDERED: OrderingType = OrderingType { value: "UNORDERED" }
 
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+impl aws.Cbor for OrderingType {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> OrderingType fails { aws.Error } { OrderingType { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
+@derive(Eq, Default)
 pub struct PointType {
     pub value: str
 }
@@ -176,11 +231,15 @@ pub const PointType.HORIZON: PointType = PointType { value: "HORIZON" }
 /// Start from a specific timestamp.
 pub const PointType.TIMESTAMP: PointType = PointType { value: "TIMESTAMP" }
 
+impl aws.Cbor for PointType {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> PointType fails { aws.Error } { PointType { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Position from which delivery resumes when a subscriber is unpaused. Honored only on an
 /// UpdateSubscriber call that transitions State from STOPPED to RUNNING (unpause); ignored on any
 /// other call and not accepted on Create. Defaults to LAST_PROCESSED when omitted.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct ResumePosition {
     pub value: str
 }
@@ -190,9 +249,13 @@ pub const ResumePosition.LAST_PROCESSED: ResumePosition = ResumePosition { value
 /// Skip the backlog accrued while stopped; deliver only new events (resume at the tip).
 pub const ResumePosition.LATEST: ResumePosition = ResumePosition { value: "LATEST" }
 
+impl aws.Cbor for ResumePosition {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> ResumePosition fails { aws.Error } { ResumePosition { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Retry strategy — determines which exceptions are retried.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct RetryStrategy {
     pub value: str
 }
@@ -200,9 +263,13 @@ pub struct RetryStrategy {
 /// Retry all exceptions regardless of classification.
 pub const RetryStrategy.ALL: RetryStrategy = RetryStrategy { value: "ALL" }
 
+impl aws.Cbor for RetryStrategy {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> RetryStrategy fails { aws.Error } { RetryStrategy { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Starting position for a subscriber.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct StartingPosition {
     pub value: str
 }
@@ -212,11 +279,15 @@ pub const StartingPosition.LATEST: StartingPosition = StartingPosition { value: 
 /// Start from a specific point in time.
 pub const StartingPosition.POINT_IN_TIME: StartingPosition = StartingPosition { value: "POINT_IN_TIME" }
 
+impl aws.Cbor for StartingPosition {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> StartingPosition fails { aws.Error } { StartingPosition { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Customer-controlled run state of a subscriber, set on create or update. Distinct from the bus
 /// lifecycle vocabulary, where ACTIVE means "provisioned and healthy". Delivery requires State
 /// RUNNING on a subscriber that is not revoked.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct SubscriberState {
     pub value: str
 }
@@ -224,9 +295,13 @@ pub struct SubscriberState {
 pub const SubscriberState.RUNNING: SubscriberState = SubscriberState { value: "RUNNING" }
 pub const SubscriberState.STOPPED: SubscriberState = SubscriberState { value: "STOPPED" }
 
+impl aws.Cbor for SubscriberState {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> SubscriberState fails { aws.Error } { SubscriberState { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Indicates the outcome for a successfully processed publish entry.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct SuccessCode {
     pub value: str
 }
@@ -236,8 +311,12 @@ pub const SuccessCode.PUBLISHED: SuccessCode = SuccessCode { value: "PUBLISHED" 
 /// The event was identified as a duplicate and was not re-published.
 pub const SuccessCode.DEDUPLICATED: SuccessCode = SuccessCode { value: "DEDUPLICATED" }
 
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+impl aws.Cbor for SuccessCode {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> SuccessCode fails { aws.Error } { SuccessCode { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
+@derive(Eq, Default)
 pub struct TransformerType {
     pub value: str
 }
@@ -249,11 +328,15 @@ pub const TransformerType.WITH_METADATA: TransformerType = TransformerType { val
 /// Transform the event using a JSONata expression.
 pub const TransformerType.JSONATA: TransformerType = TransformerType { value: "JSONATA" }
 
+impl aws.Cbor for TransformerType {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> TransformerType fails { aws.Error } { TransformerType { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// How duplicate events are detected. Deduplicating by a caller-supplied ID is not available for a
 /// webhook EventSource, because its sender calls an HTTP endpoint and so cannot set an ID per
 /// event.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct WebhookDeduplicationType {
     pub value: str
 }
@@ -261,9 +344,13 @@ pub struct WebhookDeduplicationType {
 /// Duplicates are detected by a hash of the event content.
 pub const WebhookDeduplicationType.CONTENT_BASED: WebhookDeduplicationType = WebhookDeduplicationType { value: "CONTENT_BASED" }
 
+impl aws.Cbor for WebhookDeduplicationType {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> WebhookDeduplicationType fails { aws.Error } { WebhookDeduplicationType { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Hash algorithms supported for hash-based message authentication code (HMAC) signatures.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct WebhookHmacAlgorithm {
     pub value: str
 }
@@ -271,9 +358,13 @@ pub struct WebhookHmacAlgorithm {
 pub const WebhookHmacAlgorithm.SHA256: WebhookHmacAlgorithm = WebhookHmacAlgorithm { value: "SHA256" }
 pub const WebhookHmacAlgorithm.SHA1: WebhookHmacAlgorithm = WebhookHmacAlgorithm { value: "SHA1" }
 
+impl aws.Cbor for WebhookHmacAlgorithm {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> WebhookHmacAlgorithm fails { aws.Error } { WebhookHmacAlgorithm { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Encodings supported for HMAC signatures.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct WebhookHmacEncoding {
     pub value: str
 }
@@ -281,9 +372,13 @@ pub struct WebhookHmacEncoding {
 pub const WebhookHmacEncoding.HEX: WebhookHmacEncoding = WebhookHmacEncoding { value: "HEX" }
 pub const WebhookHmacEncoding.BASE64: WebhookHmacEncoding = WebhookHmacEncoding { value: "BASE64" }
 
+impl aws.Cbor for WebhookHmacEncoding {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> WebhookHmacEncoding fails { aws.Error } { WebhookHmacEncoding { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// Encodings supported for an HMAC secret.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct WebhookSecretEncoding {
     pub value: str
 }
@@ -291,9 +386,13 @@ pub struct WebhookSecretEncoding {
 pub const WebhookSecretEncoding.RAW: WebhookSecretEncoding = WebhookSecretEncoding { value: "RAW" }
 pub const WebhookSecretEncoding.BASE64: WebhookSecretEncoding = WebhookSecretEncoding { value: "BASE64" }
 
+impl aws.Cbor for WebhookSecretEncoding {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> WebhookSecretEncoding fails { aws.Error } { WebhookSecretEncoding { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
 /// How the provider assembles the message it signs from the request.
-@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+@derive(Eq, Default)
 pub struct WebhookSignedMessageComposition {
     pub value: str
 }
@@ -301,3 +400,8 @@ pub struct WebhookSignedMessageComposition {
 pub const WebhookSignedMessageComposition.BODY: WebhookSignedMessageComposition = WebhookSignedMessageComposition { value: "BODY" }
 pub const WebhookSignedMessageComposition.TIMESTAMP_DOT_BODY: WebhookSignedMessageComposition = WebhookSignedMessageComposition { value: "TIMESTAMP_DOT_BODY" }
 pub const WebhookSignedMessageComposition.MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY: WebhookSignedMessageComposition = WebhookSignedMessageComposition { value: "MESSAGE_ID_DOT_TIMESTAMP_DOT_BODY" }
+
+impl aws.Cbor for WebhookSignedMessageComposition {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> WebhookSignedMessageComposition fails { aws.Error } { WebhookSignedMessageComposition { value: aws.internal.get_cbor_inner<str>(v)? } }
+}

@@ -471,7 +471,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 477 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 487 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the ten generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -545,7 +545,7 @@ scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model
 above:
 
 - **All 459 services generate**: 20,945 operations, 69,386 structures and unions, 12,647
-  enums and 6,039 error codes, in 1.55 million lines of Blood. Going through all 459 models,
+  enums and 6,039 error codes, in 1.62 million lines of Blood. Going through all 459 models,
   187 MB of JSON, takes a few seconds.
 - **All 459 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
@@ -650,8 +650,8 @@ Hard:
 
 ### What Blood 0.0.22 changed {#what-blood-0-0-22-changed}
 
-The move from 0.0.19 to 0.0.22 changed one expression of the runtime, one test and one
-number of the generator.
+The move from 0.0.19 to 0.0.22 changed one expression of the runtime, one test, one number
+of the generator and the way the generator writes an enum.
 
 - **`std.Box` hides its storage.** `aws.Boxed<T>` read the field and reads the value through
   `Box.view()` now, which both versions take.
@@ -660,6 +660,16 @@ number of the generator.
   itself. The test that pinned the old behaviour pins the new one.
 - **The JSON deriver takes wider structures**, as said above, so the generator's bound went
   from 90 members to 200.
+- **A constant whose type carries an attribute of a deriver is run by the compile-time
+  VM.** 0.0.22 lays a constant that is written as a literal out directly when its type
+  reaches nothing but plain structures and enums. `@std.Json(transparent: true)` on the
+  type, or `@aws.Query(text: true)`, sends every constant of that type through the VM
+  instead. A generated enum was such a type, and is mostly constants: the first type check
+  of this workspace took 19 seconds on 0.0.19 and 101 on 0.0.22, on four processors, and
+  the 3,579 enum values of EC2 alone took 236 seconds of processor time. The generator
+  writes the traits of an enum out now, a few lines under its constants that say what the
+  attribute said. The same check takes 18 seconds, and the generated code is 74,000 lines
+  longer.
 - **`BLOOD_THREADS` sets the width of the task pool.** On 0.0.19 it did not raise it past
   the number of CPUs. A C call keeps its worker on both: with eight calls of a second each
   made at once on four CPUs, four come back after one second on either version, and the
@@ -715,7 +725,7 @@ documentation website. What remains, in rough order of value:
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
     rest of the clients. Only ten of the 459 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
-    for 1.55 million lines in Git. The CRT stays a build from source on the user's machine
+    for 1.62 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.
 
 Smaller things known to be missing are on the [Limits](project/limits.md) page.

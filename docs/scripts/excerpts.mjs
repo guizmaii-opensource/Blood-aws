@@ -11,7 +11,10 @@
 import { declaration, serviceExcerpt, structFields } from './lib/blood.mjs'
 import { read, runtimeSources } from './lib/repo.mjs'
 
-/** A structure that stands for a string enum, and the constants declared after it. */
+/**
+ * A structure that stands for a string enum, the constants declared after it, and the traits
+ * the generator writes out for it under them.
+ */
 function enumSource(text, name) {
   const lines = text.split('\n')
   const head = declaration(text, 'struct', name)
@@ -19,12 +22,24 @@ function enumSource(text, name) {
   let i = at
   while (i < lines.length && lines[i] !== '}') i++
   const constants = []
-  for (let j = i + 1; j < lines.length; j++) {
+  let j = i + 1
+  for (; j < lines.length; j++) {
     if (lines[j].startsWith(`pub const ${name}.`)) constants.push(lines[j])
     else if (lines[j].trim() !== '' || constants.length > 0) break
   }
   if (constants.length === 0) throw new Error(`no constants after struct ${name}`)
-  return [head, '', ...constants].join('\n')
+  const impls = []
+  for (;;) {
+    while (j < lines.length && lines[j].trim() === '') j++
+    if (j >= lines.length || !/^impl \S+ for /.test(lines[j]) || !lines[j].endsWith(` for ${name} {`)) break
+    const start = j
+    while (j < lines.length && lines[j] !== '}') j++
+    if (j >= lines.length) throw new Error(`the impl at line ${start + 1} for ${name} does not end`)
+    impls.push('', ...lines.slice(start, j + 1))
+    j++
+  }
+  if (impls.length === 0) throw new Error(`no impl written out after the constants of ${name}`)
+  return [head, '', ...constants, ...impls].join('\n')
 }
 
 const decl = (file, kind, name, options) => () => declaration(read(file), kind, name, options)
@@ -143,6 +158,7 @@ export const SOURCES = {
   'generated-xml.blood': [decl('aws/s3/types.blood', 'struct', 'Tag')],
   'generated-union.blood': [decl('aws/s3/types.blood', 'struct', 'AnalyticsFilter')],
   'generated-enum.blood': [stringEnum('aws/dynamodb/enums.blood', 'BillingMode')],
+  'generated-rest-enum.blood': [stringEnum('aws/scheduler/enums.blood', 'ScheduleState')],
   'generated-service-json.blood': [comment('aws/sqs/service.blood'), service('aws/sqs/service.blood', ['send_message'])],
   'generated-service-rest.blood': [comment('aws/scheduler/service.blood'), service('aws/scheduler/service.blood', ['create_schedule_group'])],
   'generated-service-xml.blood': [comment('aws/s3/service.blood'), service('aws/s3/service.blood', ['put_object', 'delete_objects'])],

@@ -103,6 +103,19 @@ value AWS adds later is still read.
 
 <<< @/.vitepress/excerpts/generated-enum.blood
 
+Under the constants are the traits the enum travels by, written out: `std.Json` in a JSON protocol,
+`aws.Xml` in restXml, `aws.Query`, `aws.Xml` or both in a query protocol, `aws.Cbor` in rpcv2Cbor. Each
+says that the enum travels as its `value`, which is what the trait's deriver writes for a structure of
+your own that says `@std.Json(transparent: true)`, `@aws.Xml(text: true)`, `@aws.Query(text: true)` or
+`@aws.Cbor(transparent: true)`.
+
+The generator does not use those attributes, for the time a type check takes. Blood 0.0.22 lays a
+constant that is written as a literal out directly when its type reaches nothing but plain structures
+and enums, and runs its compile-time VM for one whose type carries an attribute of a deriver. An enum
+is mostly constants. With the attributes, the 3,579 enum values of EC2 took 236 seconds of processor
+time in a first type check on Blood 0.0.22, and the first check of a program that uses `aws.ec2`
+took 73 seconds on four processors. Written out, they take half a second, and that check 11 seconds.
+
 ## `errors.blood`
 
 A constant for each error code of the model, in the namespace `error` of the package. This is the whole
