@@ -1,0 +1,933 @@
+/// The awsQuery and ec2Query protocols at work, on hand-written services that have the shapes
+/// of Smithy's protocol tests (`smithy-aws-protocol-tests`, `awsQuery` and `ec2Query`). The
+/// request bodies and the answers below are the ones those tests give.
+namespace aws
+
+@derive(aws.Query, aws.Xml, Eq, Default)
+@aws.Query(text: true)
+@aws.Xml(text: true)
+priv struct FooEnum {
+    priv value: str
+}
+
+@derive(aws.Query, Default)
+priv struct SimpleInputParams {
+    @aws.Query(name: "Foo")
+    priv foo: Option<str> = .None
+    @aws.Query(name: "Bar")
+    priv bar: Option<str> = .None
+    @aws.Query(name: "Baz")
+    priv baz: Option<bool> = .None
+    @aws.Query(name: "Bam")
+    priv bam: Option<i32> = .None
+    @aws.Query(name: "FloatValue")
+    priv float_value: Option<f32> = .None
+    @aws.Query(name: "Boo")
+    priv boo: Option<f64> = .None
+    @aws.Query(name: "Qux")
+    priv qux: Option<Blob> = .None
+    @aws.Query(name: "FooEnum")
+    priv foo_enum: Option<FooEnum> = .None
+    @aws.Query(name: "IntegerEnum")
+    priv integer_enum: Option<i32> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct QueryTimestampsInput {
+    @aws.Query(name: "normalFormat")
+    priv normal_format: Option<Timestamp> = .None
+    @aws.Query(name: "epochMember")
+    priv epoch_member: Option<EpochSeconds> = .None
+    @aws.Query(name: "epochTarget")
+    priv epoch_target: Option<EpochSeconds> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct StructArg {
+    @aws.Query(name: "StringArg")
+    priv string_arg: Option<str> = .None
+    @aws.Query(name: "OtherArg")
+    priv other_arg: Option<bool> = .None
+    @aws.Query(name: "RecursiveArg")
+    priv recursive_arg: Option<Boxed<StructArg>> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct NestedStructuresInput {
+    @aws.Query(name: "Nested")
+    priv nested: Option<StructArg> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct TokenInput {
+    @aws.Query(name: "token")
+    priv token: Option<str> = .None
+    @aws.Query(name: "Inner")
+    priv inner: Option<TokenInner> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct TokenInner {
+    @aws.Query(name: "token")
+    priv token: Option<str> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct GreetingStruct {
+    @aws.Query(name: "hi")
+    priv hi: Option<str> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct NestedStructWithList {
+    @aws.Query(name: "ListArg")
+    priv list_arg: Option<Vec<str>> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct QueryListsInput {
+    @aws.Query(name: "ListArg")
+    priv list_arg: Option<Vec<str>> = .None
+    @aws.Query(name: "ComplexListArg")
+    priv complex_list_arg: Option<Vec<GreetingStruct>> = .None
+    @aws.Query(name: "FlattenedListArg", flattened: true)
+    priv flattened_list_arg: Option<Vec<str>> = .None
+    @aws.Query(name: "ListArgWithXmlNameMember", list: "item")
+    priv list_arg_with_xml_name_member: Option<Vec<str>> = .None
+    @aws.Query(name: "Hi", flattened: true)
+    priv flattened_list_arg_with_xml_name: Option<Vec<str>> = .None
+    @aws.Query(name: "NestedWithList")
+    priv nested_with_list: Option<NestedStructWithList> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct NestedStructWithMap {
+    @aws.Query(name: "MapArg")
+    priv map_arg: Option<Map<str, str>> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct QueryMapsInput {
+    @aws.Query(name: "MapArg")
+    priv map_arg: Option<Map<str, str>> = .None
+    @aws.Query(name: "Foo")
+    priv renamed_map_arg: Option<Map<str, str>> = .None
+    @aws.Query(name: "ComplexMapArg")
+    priv complex_map_arg: Option<Map<str, GreetingStruct>> = .None
+    @aws.Query(name: "MapWithXmlMemberName", key: "K", value: "V")
+    priv map_with_xml_member_name: Option<Map<str, str>> = .None
+    @aws.Query(name: "FlattenedMap", flattened: true)
+    priv flattened_map: Option<Map<str, str>> = .None
+    @aws.Query(name: "Hi", flattened: true, key: "K", value: "V")
+    priv flattened_map_with_xml_name: Option<Map<str, str>> = .None
+    @aws.Query(name: "NestedStructWithMap")
+    priv nested_struct_with_map: Option<NestedStructWithMap> = .None
+}
+
+/// A member that says nothing about its key is called as its field is, and one that is not
+/// optional is always written.
+@derive(aws.Query, Default)
+priv struct PlainInput {
+    priv name: str
+    priv sizes: Vec<i64>
+    priv labels: Map<str, str>
+}
+
+@derive(aws.Xml, Default)
+priv struct SimpleScalarsOutput {
+    @aws.Xml(name: "stringValue")
+    priv string_value: Option<str> = .None
+    @aws.Xml(name: "emptyStringValue")
+    priv empty_string_value: Option<str> = .None
+    @aws.Xml(name: "trueBooleanValue")
+    priv true_boolean_value: Option<bool> = .None
+    @aws.Xml(name: "falseBooleanValue")
+    priv false_boolean_value: Option<bool> = .None
+    @aws.Xml(name: "byteValue")
+    priv byte_value: Option<i8> = .None
+    @aws.Xml(name: "shortValue")
+    priv short_value: Option<i16> = .None
+    @aws.Xml(name: "integerValue")
+    priv integer_value: Option<i32> = .None
+    @aws.Xml(name: "longValue")
+    priv long_value: Option<i64> = .None
+    @aws.Xml(name: "floatValue")
+    priv float_value: Option<f32> = .None
+    @aws.Xml(name: "DoubleDribble")
+    priv double_value: Option<f64> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct XmlBlobsOutput {
+    @aws.Xml(name: "data")
+    priv data: Option<Blob> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct XmlTimestampsOutput {
+    @aws.Xml(name: "normal")
+    priv normal: Option<Timestamp> = .None
+    @aws.Xml(name: "dateTime")
+    priv date_time: Option<DateTime> = .None
+    @aws.Xml(name: "epochSeconds")
+    priv epoch_seconds: Option<EpochSeconds> = .None
+    @aws.Xml(name: "httpDate")
+    priv http_date: Option<HttpDate> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct XmlEnumsOutput {
+    @aws.Xml(name: "fooEnum1")
+    priv foo_enum1: Option<FooEnum> = .None
+    @aws.Xml(name: "fooEnum2")
+    priv foo_enum2: Option<FooEnum> = .None
+    @aws.Xml(name: "fooEnumList")
+    priv foo_enum_list: Option<Vec<FooEnum>> = .None
+    @aws.Xml(name: "fooEnumMap")
+    priv foo_enum_map: Option<Map<str, FooEnum>> = .None
+    @aws.Xml(name: "intEnum1")
+    priv int_enum1: Option<i32> = .None
+    @aws.Xml(name: "intEnumList")
+    priv int_enum_list: Option<Vec<i32>> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct RecursiveNested1 {
+    @aws.Xml(name: "foo")
+    priv foo: Option<str> = .None
+    @aws.Xml(name: "nested")
+    priv nested: Option<Boxed<RecursiveNested2>> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct RecursiveNested2 {
+    @aws.Xml(name: "bar")
+    priv bar: Option<str> = .None
+    @aws.Xml(name: "recursiveMember")
+    priv recursive_member: Option<RecursiveNested1> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct RecursiveOutput {
+    @aws.Xml(name: "nested")
+    priv nested: Option<RecursiveNested1> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct NamespaceNested {
+    @aws.Xml(name: "foo")
+    priv foo: Option<str> = .None
+    @aws.Xml(name: "values")
+    priv values: Option<Vec<str>> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct NamespacesOutput {
+    @aws.Xml(name: "nested")
+    priv nested: Option<NamespaceNested> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct StructureListMember {
+    @aws.Xml(name: "value")
+    priv a: Option<str> = .None
+    @aws.Xml(name: "other")
+    priv b: Option<str> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct XmlListsOutput {
+    @aws.Xml(name: "stringList")
+    priv string_list: Option<Vec<str>> = .None
+    @aws.Xml(name: "stringSet")
+    priv string_set: Option<Vec<str>> = .None
+    @aws.Xml(name: "integerList")
+    priv integer_list: Option<Vec<i32>> = .None
+    @aws.Xml(name: "booleanList")
+    priv boolean_list: Option<Vec<bool>> = .None
+    @aws.Xml(name: "timestampList")
+    priv timestamp_list: Option<Vec<Timestamp>> = .None
+    @aws.Xml(name: "enumList")
+    priv enum_list: Option<Vec<FooEnum>> = .None
+    @aws.Xml(name: "renamed", list: "item")
+    priv renamed_list_members: Option<Vec<str>> = .None
+    @aws.Xml(name: "flattenedList", flattened: true)
+    priv flattened_list: Option<Vec<str>> = .None
+    @aws.Xml(name: "customName", flattened: true)
+    priv flattened_list2: Option<Vec<str>> = .None
+    @aws.Xml(name: "flattenedListWithMemberNamespace", flattened: true)
+    priv flattened_list_with_member_namespace: Option<Vec<str>> = .None
+    @aws.Xml(name: "myStructureList", list: "item")
+    priv structure_list: Option<Vec<StructureListMember>> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct GreetingOutput {
+    @aws.Xml(name: "hi")
+    priv hi: Option<str> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct XmlMapsOutput {
+    @aws.Xml(name: "myMap")
+    priv my_map: Option<Map<str, GreetingOutput>> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct XmlMapsXmlNameOutput {
+    @aws.Xml(name: "myMap", key: "Attribute", value: "Setting")
+    priv my_map: Option<Map<str, GreetingOutput>> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct FlattenedXmlMapOutput {
+    @aws.Xml(name: "myMap", flattened: true)
+    priv my_map: Option<Map<str, str>> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct FlattenedXmlMapWithXmlNameOutput {
+    @aws.Xml(name: "KVP", flattened: true, key: "K", value: "V")
+    priv my_map: Option<Map<str, str>> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct GreetingWithErrorsOutput {
+    @aws.Xml(name: "greeting")
+    priv greeting: Option<str> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct DatetimeOutput {
+    @aws.Xml(name: "datetime")
+    priv datetime: Option<DateTime> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct NoMembers {}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Query Protocol", endpoint_prefix: "query", signing_name: "query", protocol: "awsQuery", version: "2020-01-08")
+priv service QueryProtocol {
+    @aws.op(name: "SimpleInputParams")
+    fn simple_input_params(input: SimpleInputParams) fails { Error }
+
+    @aws.op(name: "QueryTimestamps")
+    fn query_timestamps(input: QueryTimestampsInput) fails { Error }
+
+    @aws.op(name: "NestedStructures")
+    fn nested_structures(input: NestedStructuresInput) fails { Error }
+
+    @aws.op(name: "QueryIdempotencyTokenAutoFill", token: "token")
+    fn query_idempotency_token_auto_fill(input: TokenInput) fails { Error }
+
+    @aws.op(name: "QueryLists")
+    fn query_lists(input: QueryListsInput) fails { Error }
+
+    @aws.op(name: "QueryMaps")
+    fn query_maps(input: QueryMapsInput) fails { Error }
+
+    @aws.op(name: "Plain", host_prefix: "data-")
+    fn plain(input: PlainInput) -> GreetingWithErrorsOutput fails { Error }
+
+    @aws.op(name: "NoInputAndNoOutput")
+    fn no_input_and_no_output() fails { Error }
+
+    @aws.op(name: "NoInputAndOutput")
+    fn no_input_and_output() -> NoMembers fails { Error }
+
+    @aws.op(name: "SimpleScalarXmlProperties")
+    fn simple_scalar_xml_properties() -> SimpleScalarsOutput fails { Error }
+
+    @aws.op(name: "XmlBlobs")
+    fn xml_blobs() -> XmlBlobsOutput fails { Error }
+
+    @aws.op(name: "XmlTimestamps")
+    fn xml_timestamps() -> XmlTimestampsOutput fails { Error }
+
+    @aws.op(name: "XmlEnums")
+    fn xml_enums() -> XmlEnumsOutput fails { Error }
+
+    @aws.op(name: "RecursiveXmlShapes")
+    fn recursive_xml_shapes() -> RecursiveOutput fails { Error }
+
+    @aws.op(name: "XmlNamespaces")
+    fn xml_namespaces() -> NamespacesOutput fails { Error }
+
+    @aws.op(name: "XmlLists")
+    fn xml_lists() -> XmlListsOutput fails { Error }
+
+    @aws.op(name: "XmlMaps")
+    fn xml_maps() -> XmlMapsOutput fails { Error }
+
+    @aws.op(name: "XmlMapsXmlName")
+    fn xml_maps_xml_name() -> XmlMapsXmlNameOutput fails { Error }
+
+    @aws.op(name: "FlattenedXmlMap")
+    fn flattened_xml_map() -> FlattenedXmlMapOutput fails { Error }
+
+    @aws.op(name: "FlattenedXmlMapWithXmlName")
+    fn flattened_xml_map_with_xml_name() -> FlattenedXmlMapWithXmlNameOutput fails { Error }
+
+    @aws.op(name: "GreetingWithErrors")
+    fn greeting_with_errors() -> GreetingWithErrorsOutput fails { Error }
+
+    @aws.op(name: "DatetimeOffsets")
+    fn datetime_offsets() -> DatetimeOutput fails { Error }
+}
+
+/// The same inputs through ec2Query, with the names that protocol gives their members.
+@derive(aws.Query, Default)
+priv struct Ec2GreetingStruct {
+    @aws.Query(name: "Hi")
+    priv hi: Option<str> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct Ec2ListsInput {
+    @aws.Query(name: "ListArg")
+    priv list_arg: Option<Vec<str>> = .None
+    @aws.Query(name: "ComplexListArg")
+    priv complex_list_arg: Option<Vec<Ec2GreetingStruct>> = .None
+    // What a list says about its items' keys means nothing here.
+    @aws.Query(name: "ListArgWithXmlNameMember", list: "item")
+    priv list_arg_with_xml_name_member: Option<Vec<str>> = .None
+    @aws.Query(name: "Hi")
+    priv list_arg_with_xml_name: Option<Vec<str>> = .None
+    @aws.Query(name: "NestedWithList")
+    priv nested_with_list: Option<NestedStructWithList> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct Ec2TokenInput {
+    @aws.Query(name: "Token")
+    priv token: Option<str> = .None
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "EC2 Protocol", endpoint_prefix: "ec2query", signing_name: "ec2query", protocol: "ec2Query", version: "2020-01-08")
+priv service Ec2Protocol {
+    @aws.op(name: "SimpleInputParams")
+    fn simple_input_params(input: SimpleInputParams) fails { Error }
+
+    @aws.op(name: "QueryLists")
+    fn query_lists(input: Ec2ListsInput) fails { Error }
+
+    @aws.op(name: "QueryIdempotencyTokenAutoFill", token: "Token")
+    fn query_idempotency_token_auto_fill(input: Ec2TokenInput) fails { Error }
+
+    @aws.op(name: "NoInputAndOutput")
+    fn no_input_and_output() -> NoMembers fails { Error }
+
+    @aws.op(name: "SimpleScalarXmlProperties")
+    fn simple_scalar_xml_properties() -> SimpleScalarsOutput fails { Error }
+
+    @aws.op(name: "XmlLists")
+    fn xml_lists() -> XmlListsOutput fails { Error }
+
+    @aws.op(name: "GreetingWithErrors")
+    fn greeting_with_errors() -> GreetingWithErrorsOutput fails { Error }
+}
+
+priv fn strs(items: [str]) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for item in items {
+        out.push(item.clone())
+    }
+    .Some(out)
+}
+
+priv fn bar_and_foo() -> Option<Map<str, str>> {
+    let out: Map<str, str> = []
+    out.insert("bar", "Bar")
+    out.insert("foo", "Foo")
+    .Some(out)
+}
+
+test "awsQuery sends a form that names the operation and the version" {
+    provide { Answering(ok()), QueryProtocol.Live } {
+        QueryProtocol.simple_input_params(SimpleInputParams { foo: .Some("val1"), bar: .Some("val2") })?
+        let req = RestSeen.last()
+        assert req.method == "POST"
+        assert req.path == "/"
+        assert pairs(req.headers) == "content-type: application/x-www-form-urlencoded"
+        assert req.operation == "SimpleInputParams"
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&Foo=val1&Bar=val2"
+
+        QueryProtocol.no_input_and_no_output()?
+        assert sent_body() == "Action=NoInputAndNoOutput&Version=2020-01-08"
+        let _ = QueryProtocol.no_input_and_output()?
+        assert sent_body() == "Action=NoInputAndOutput&Version=2020-01-08"
+        // An input whose members are all unset adds nothing.
+        QueryProtocol.simple_input_params(SimpleInputParams {})?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08"
+    }
+}
+
+test "awsQuery writes each simple value as its text" {
+    provide { Answering(ok()), QueryProtocol.Live } {
+        QueryProtocol.simple_input_params(SimpleInputParams { foo: .Some("val1"), baz: .Some(true) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&Foo=val1&Baz=true"
+        QueryProtocol.simple_input_params(SimpleInputParams { baz: .Some(false) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&Baz=false"
+        QueryProtocol.simple_input_params(SimpleInputParams { bam: .Some(10) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&Bam=10"
+        QueryProtocol.simple_input_params(SimpleInputParams { boo: .Some(10.8) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&Boo=10.8"
+        QueryProtocol.simple_input_params(SimpleInputParams { qux: .Some(Blob.from_text("value")) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&Qux=dmFsdWU%3D"
+        QueryProtocol.simple_input_params(SimpleInputParams { foo_enum: .Some(FooEnum { value: "Foo" }) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&FooEnum=Foo"
+        QueryProtocol.simple_input_params(SimpleInputParams { integer_enum: .Some(1) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&IntegerEnum=1"
+        // An empty text is a pair without a value, and everything but letters, digits and
+        // `-_.~` is escaped.
+        QueryProtocol.simple_input_params(SimpleInputParams { foo: .Some(""), bar: .Some("a b&c=d/é~") })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&Foo=&Bar=a%20b%26c%3Dd%2F%C3%A9~"
+    }
+}
+
+test "awsQuery writes the numbers that are not numbers by name" {
+    provide { Answering(ok()), QueryProtocol.Live } {
+        QueryProtocol.simple_input_params(SimpleInputParams { float_value: .Some(std.f32.NAN), boo: .Some(std.f64.NAN) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&FloatValue=NaN&Boo=NaN"
+        QueryProtocol.simple_input_params(SimpleInputParams { float_value: .Some(std.f32.INFINITY), boo: .Some(std.f64.INFINITY) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&FloatValue=Infinity&Boo=Infinity"
+        QueryProtocol.simple_input_params(SimpleInputParams { float_value: .Some(std.f32.NEG_INFINITY), boo: .Some(std.f64.NEG_INFINITY) })?
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&FloatValue=-Infinity&Boo=-Infinity"
+    }
+}
+
+test "awsQuery writes a timestamp as RFC 3339 unless its type says otherwise" {
+    provide { Answering(ok()), QueryProtocol.Live } {
+        QueryProtocol.query_timestamps(QueryTimestampsInput {
+            normal_format: .Some(Timestamp.from_epoch_seconds(1_422_172_800)),
+            epoch_member: .Some(EpochSeconds.from_epoch_seconds(1_422_172_800)),
+            epoch_target: .Some(EpochSeconds.from_epoch_seconds(1_422_172_800)),
+        })?
+        assert sent_body() == "Action=QueryTimestamps&Version=2020-01-08&normalFormat=2015-01-25T08%3A00%3A00Z&epochMember=1422172800&epochTarget=1422172800"
+    }
+}
+
+test "awsQuery joins the keys of nested structures with dots" {
+    provide { Answering(ok()), QueryProtocol.Live } {
+        QueryProtocol.nested_structures(NestedStructuresInput {
+            nested: .Some(StructArg {
+                string_arg: .Some("foo"),
+                other_arg: .Some(true),
+                recursive_arg: .Some(Boxed.new(StructArg { string_arg: .Some("baz") })),
+            }),
+        })?
+        assert sent_body() == "Action=NestedStructures&Version=2020-01-08&Nested.StringArg=foo&Nested.OtherArg=true&Nested.RecursiveArg.StringArg=baz"
+    }
+}
+
+test "awsQuery sends the idempotency token its caller left unset" {
+    provide { Answering(ok()), QueryProtocol.Live } {
+        QueryProtocol.query_idempotency_token_auto_fill(TokenInput {})?
+        assert sent_body() == "Action=QueryIdempotencyTokenAutoFill&Version=2020-01-08&token=token-1"
+        QueryProtocol.query_idempotency_token_auto_fill(TokenInput { token: .Some("00000000-0000-4000-8000-000000000123") })?
+        assert sent_body() == "Action=QueryIdempotencyTokenAutoFill&Version=2020-01-08&token=00000000-0000-4000-8000-000000000123"
+        assert RestSeen.tokens() == 1
+        // Only the input's own member counts, not one of the same name further in.
+        QueryProtocol.query_idempotency_token_auto_fill(TokenInput { inner: .Some(TokenInner { token: .Some("theirs") }) })?
+        assert sent_body() == "Action=QueryIdempotencyTokenAutoFill&Version=2020-01-08&Inner.token=theirs&token=token-2"
+        // An operation without a token asks for none.
+        QueryProtocol.simple_input_params(SimpleInputParams {})?
+        assert RestSeen.tokens() == 2
+    }
+}
+
+test "awsQuery numbers the items of a list from 1" {
+    provide { Answering(ok()), QueryProtocol.Live } {
+        QueryProtocol.query_lists(QueryListsInput {
+            list_arg: strs(["foo", "bar", "baz"]),
+            complex_list_arg: .Some([GreetingStruct { hi: .Some("hello") }, GreetingStruct { hi: .Some("hola") }]),
+        })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&ListArg.member.1=foo&ListArg.member.2=bar&ListArg.member.3=baz&ComplexListArg.member.1.hi=hello&ComplexListArg.member.2.hi=hola"
+        // An empty list is said.
+        QueryProtocol.query_lists(QueryListsInput { list_arg: strs([]) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&ListArg="
+        QueryProtocol.query_lists(QueryListsInput { flattened_list_arg: strs(["A", "B"]) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&FlattenedListArg.1=A&FlattenedListArg.2=B"
+        QueryProtocol.query_lists(QueryListsInput { list_arg_with_xml_name_member: strs(["A", "B"]) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&ListArgWithXmlNameMember.item.1=A&ListArgWithXmlNameMember.item.2=B"
+        QueryProtocol.query_lists(QueryListsInput { flattened_list_arg_with_xml_name: strs(["A", "B"]) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&Hi.1=A&Hi.2=B"
+        QueryProtocol.query_lists(QueryListsInput { nested_with_list: .Some(NestedStructWithList { list_arg: strs(["A", "B"]) }) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&NestedWithList.ListArg.member.1=A&NestedWithList.ListArg.member.2=B"
+    }
+}
+
+test "awsQuery numbers the entries of a map, key and value apart" {
+    provide { Answering(ok()), QueryProtocol.Live } {
+        QueryProtocol.query_maps(QueryMapsInput { map_arg: bar_and_foo() })?
+        assert sent_body() == "Action=QueryMaps&Version=2020-01-08&MapArg.entry.1.key=bar&MapArg.entry.1.value=Bar&MapArg.entry.2.key=foo&MapArg.entry.2.value=Foo"
+
+        let one: Map<str, str> = []
+        one.insert("foo", "Foo")
+        QueryProtocol.query_maps(QueryMapsInput { renamed_map_arg: .Some(one) })?
+        assert sent_body() == "Action=QueryMaps&Version=2020-01-08&Foo.entry.1.key=foo&Foo.entry.1.value=Foo"
+
+        let complex: Map<str, GreetingStruct> = []
+        complex.insert("bar", GreetingStruct { hi: .Some("Bar") })
+        complex.insert("foo", GreetingStruct { hi: .Some("Foo") })
+        QueryProtocol.query_maps(QueryMapsInput { complex_map_arg: .Some(complex) })?
+        assert sent_body() == "Action=QueryMaps&Version=2020-01-08&ComplexMapArg.entry.1.key=bar&ComplexMapArg.entry.1.value.hi=Bar&ComplexMapArg.entry.2.key=foo&ComplexMapArg.entry.2.value.hi=Foo"
+
+        // An empty map is not.
+        let none: Map<str, str> = []
+        QueryProtocol.query_maps(QueryMapsInput { map_arg: .Some(none) })?
+        assert sent_body() == "Action=QueryMaps&Version=2020-01-08"
+
+        QueryProtocol.query_maps(QueryMapsInput { map_with_xml_member_name: bar_and_foo() })?
+        assert sent_body() == "Action=QueryMaps&Version=2020-01-08&MapWithXmlMemberName.entry.1.K=bar&MapWithXmlMemberName.entry.1.V=Bar&MapWithXmlMemberName.entry.2.K=foo&MapWithXmlMemberName.entry.2.V=Foo"
+        QueryProtocol.query_maps(QueryMapsInput { flattened_map: bar_and_foo() })?
+        assert sent_body() == "Action=QueryMaps&Version=2020-01-08&FlattenedMap.1.key=bar&FlattenedMap.1.value=Bar&FlattenedMap.2.key=foo&FlattenedMap.2.value=Foo"
+        QueryProtocol.query_maps(QueryMapsInput { flattened_map_with_xml_name: bar_and_foo() })?
+        assert sent_body() == "Action=QueryMaps&Version=2020-01-08&Hi.1.K=bar&Hi.1.V=Bar&Hi.2.K=foo&Hi.2.V=Foo"
+        QueryProtocol.query_maps(QueryMapsInput { nested_struct_with_map: .Some(NestedStructWithMap { map_arg: bar_and_foo() }) })?
+        assert sent_body() == "Action=QueryMaps&Version=2020-01-08&NestedStructWithMap.MapArg.entry.1.key=bar&NestedStructWithMap.MapArg.entry.1.value=Bar&NestedStructWithMap.MapArg.entry.2.key=foo&NestedStructWithMap.MapArg.entry.2.value=Foo"
+    }
+}
+
+test "a member that names no key is called as its field, and a host prefix is kept" {
+    let answer = xml_answer("<PlainResponse><PlainResult><greeting>Hello</greeting></PlainResult></PlainResponse>")
+    provide { Answering(answer), QueryProtocol.Live } {
+        let labels: Map<str, str> = []
+        labels.insert("a", "b")
+        let out = QueryProtocol.plain(PlainInput { name: "n", sizes: [1, 2], labels })?
+        assert sent_body() == "Action=Plain&Version=2020-01-08&name=n&sizes.member.1=1&sizes.member.2=2&labels.entry.1.key=a&labels.entry.1.value=b"
+        assert RestSeen.last().host_prefix == "data-"
+        assert out.greeting == .Some("Hello")
+    }
+}
+
+test "ec2Query names members its own way and numbers a list without `member`" {
+    provide { Answering(ok()), Ec2Protocol.Live } {
+        Ec2Protocol.simple_input_params(SimpleInputParams { foo: .Some("val1"), bar: .Some("val2") })?
+        let req = RestSeen.last()
+        assert req.method == "POST"
+        assert req.path == "/"
+        assert pairs(req.headers) == "content-type: application/x-www-form-urlencoded"
+        assert sent_body() == "Action=SimpleInputParams&Version=2020-01-08&Foo=val1&Bar=val2"
+
+        Ec2Protocol.query_lists(Ec2ListsInput {
+            list_arg: strs(["foo", "bar", "baz"]),
+            complex_list_arg: .Some([Ec2GreetingStruct { hi: .Some("hello") }, Ec2GreetingStruct { hi: .Some("hola") }]),
+        })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&ListArg.1=foo&ListArg.2=bar&ListArg.3=baz&ComplexListArg.1.Hi=hello&ComplexListArg.2.Hi=hola"
+        // An empty list is left out.
+        Ec2Protocol.query_lists(Ec2ListsInput { list_arg: strs([]) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08"
+        Ec2Protocol.query_lists(Ec2ListsInput { list_arg_with_xml_name_member: strs(["A", "B"]) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&ListArgWithXmlNameMember.1=A&ListArgWithXmlNameMember.2=B"
+        Ec2Protocol.query_lists(Ec2ListsInput { list_arg_with_xml_name: strs(["A", "B"]) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&Hi.1=A&Hi.2=B"
+        Ec2Protocol.query_lists(Ec2ListsInput { nested_with_list: .Some(NestedStructWithList { list_arg: strs(["A", "B"]) }) })?
+        assert sent_body() == "Action=QueryLists&Version=2020-01-08&NestedWithList.ListArg.1=A&NestedWithList.ListArg.2=B"
+
+        Ec2Protocol.query_idempotency_token_auto_fill(Ec2TokenInput {})?
+        assert sent_body() == "Action=QueryIdempotencyTokenAutoFill&Version=2020-01-08&Token=token-1"
+        Ec2Protocol.query_idempotency_token_auto_fill(Ec2TokenInput { token: .Some("00000000-0000-4000-8000-000000000123") })?
+        assert sent_body() == "Action=QueryIdempotencyTokenAutoFill&Version=2020-01-08&Token=00000000-0000-4000-8000-000000000123"
+    }
+}
+
+priv const SCALARS: str = "<stringValue>string</stringValue><emptyStringValue/><trueBooleanValue>true</trueBooleanValue><falseBooleanValue>false</falseBooleanValue><byteValue>1</byteValue><shortValue>2</shortValue><integerValue>3</integerValue><longValue>4</longValue><floatValue>5.5</floatValue><DoubleDribble>6.5</DoubleDribble>"
+
+priv fn check_scalars(out: SimpleScalarsOutput) {
+    assert out.string_value == .Some("string")
+    assert out.empty_string_value == .Some("")
+    assert out.true_boolean_value == .Some(true)
+    assert out.false_boolean_value == .Some(false)
+    assert out.byte_value == .Some(1i8)
+    assert out.short_value == .Some(2i16)
+    assert out.integer_value == .Some(3)
+    assert out.long_value == .Some(4i64)
+    assert out.float_value == .Some(5.5f32)
+    assert out.double_value == .Some(6.5)
+}
+
+test "awsQuery reads the output from the result element of the answer" {
+    let answer = xml_answer("<SimpleScalarXmlPropertiesResponse xmlns=\"https://example.com/\">\n    <SimpleScalarXmlPropertiesResult>\n        ${SCALARS}\n    </SimpleScalarXmlPropertiesResult>\n    <ResponseMetadata><RequestId>abc-123</RequestId></ResponseMetadata>\n</SimpleScalarXmlPropertiesResponse>")
+    provide { Answering(answer), QueryProtocol.Live } {
+        check_scalars(QueryProtocol.simple_scalar_xml_properties()?)
+    }
+}
+
+test "awsQuery reads an answer without a result element, or without a body, as no member at all" {
+    let bare = xml_answer("<NoInputAndOutputResponse><ResponseMetadata><RequestId>abc-123</RequestId></ResponseMetadata></NoInputAndOutputResponse>")
+    provide { Answering(bare), QueryProtocol.Live } {
+        let _ = QueryProtocol.no_input_and_output()?
+        QueryProtocol.no_input_and_no_output()?
+        // The members are those of the result element only: one beside it is not one.
+        let out = QueryProtocol.simple_scalar_xml_properties()?
+        assert out.string_value == .None
+    }
+    provide { Answering(ok()), QueryProtocol.Live } {
+        let out = QueryProtocol.simple_scalar_xml_properties()?
+        assert out.string_value == .None
+        assert out.long_value == .None
+    }
+    let beside = xml_answer("<SimpleScalarXmlPropertiesResponse><stringValue>outside</stringValue><SimpleScalarXmlPropertiesResult/></SimpleScalarXmlPropertiesResponse>")
+    provide { Answering(beside), QueryProtocol.Live } {
+        assert QueryProtocol.simple_scalar_xml_properties()?.string_value == .None
+    }
+}
+
+test "awsQuery reads the numbers that are not numbers" {
+    let nan = xml_answer("<SimpleScalarXmlPropertiesResponse><SimpleScalarXmlPropertiesResult><floatValue>NaN</floatValue><DoubleDribble>NaN</DoubleDribble></SimpleScalarXmlPropertiesResult></SimpleScalarXmlPropertiesResponse>")
+    provide { Answering(nan), QueryProtocol.Live } {
+        let out = QueryProtocol.simple_scalar_xml_properties()?
+        assert std.f32.is_nan(out.float_value ?? 0.0f32)
+        assert std.f64.is_nan(out.double_value ?? 0.0)
+    }
+    let up = xml_answer("<SimpleScalarXmlPropertiesResponse><SimpleScalarXmlPropertiesResult><floatValue>Infinity</floatValue><DoubleDribble>Infinity</DoubleDribble></SimpleScalarXmlPropertiesResult></SimpleScalarXmlPropertiesResponse>")
+    provide { Answering(up), QueryProtocol.Live } {
+        let out = QueryProtocol.simple_scalar_xml_properties()?
+        assert out.float_value == .Some(std.f32.INFINITY)
+        assert out.double_value == .Some(std.f64.INFINITY)
+    }
+    let down = xml_answer("<SimpleScalarXmlPropertiesResponse><SimpleScalarXmlPropertiesResult><floatValue>-Infinity</floatValue><DoubleDribble>-Infinity</DoubleDribble></SimpleScalarXmlPropertiesResult></SimpleScalarXmlPropertiesResponse>")
+    provide { Answering(down), QueryProtocol.Live } {
+        let out = QueryProtocol.simple_scalar_xml_properties()?
+        assert out.float_value == .Some(std.f32.NEG_INFINITY)
+        assert out.double_value == .Some(std.f64.NEG_INFINITY)
+    }
+}
+
+test "awsQuery reads blobs, empty ones included" {
+    provide { Answering(xml_answer("<XmlBlobsResponse><XmlBlobsResult><data>dmFsdWU=</data></XmlBlobsResult></XmlBlobsResponse>")), QueryProtocol.Live } {
+        assert (QueryProtocol.xml_blobs()?.data ?? Blob { bytes: [] }).to_text()? == "value"
+    }
+    provide { Answering(xml_answer("<XmlBlobsResponse><XmlBlobsResult><data></data></XmlBlobsResult></XmlBlobsResponse>")), QueryProtocol.Live } {
+        assert QueryProtocol.xml_blobs()?.data == .Some(Blob { bytes: [] })
+    }
+    provide { Answering(xml_answer("<XmlBlobsResponse><XmlBlobsResult><data/></XmlBlobsResult></XmlBlobsResponse>")), QueryProtocol.Live } {
+        assert QueryProtocol.xml_blobs()?.data == .Some(Blob { bytes: [] })
+    }
+}
+
+test "awsQuery reads timestamps in the form of their type" {
+    let answer = xml_answer("<XmlTimestampsResponse><XmlTimestampsResult><normal>2014-04-29T18:30:38Z</normal><dateTime>2014-04-29T18:30:38Z</dateTime><epochSeconds>1398796238</epochSeconds><httpDate>Tue, 29 Apr 2014 18:30:38 GMT</httpDate></XmlTimestampsResult></XmlTimestampsResponse>")
+    provide { Answering(answer), QueryProtocol.Live } {
+        let out = QueryProtocol.xml_timestamps()?
+        assert (out.normal ?? Timestamp { ns: 0 }).epoch_seconds() == 1_398_796_238
+        assert (out.date_time ?? DateTime { ns: 0 }).epoch_seconds() == 1_398_796_238
+        assert (out.epoch_seconds ?? EpochSeconds { ns: 0 }).epoch_seconds() == 1_398_796_238
+        assert (out.http_date ?? HttpDate { ns: 0 }).epoch_seconds() == 1_398_796_238
+    }
+    let fraction = xml_answer("<DatetimeOffsetsResponse><DatetimeOffsetsResult><datetime>2000-01-02T20:34:56.123Z</datetime></DatetimeOffsetsResult></DatetimeOffsetsResponse>")
+    provide { Answering(fraction), QueryProtocol.Live } {
+        assert (QueryProtocol.datetime_offsets()?.datetime ?? DateTime { ns: 0 }).ns == 946_845_296_123_000_000
+    }
+    let west = xml_answer("<DatetimeOffsetsResponse><DatetimeOffsetsResult><datetime>2019-12-16T22:48:18-01:00</datetime></DatetimeOffsetsResult></DatetimeOffsetsResponse>")
+    provide { Answering(west), QueryProtocol.Live } {
+        assert (QueryProtocol.datetime_offsets()?.datetime ?? DateTime { ns: 0 }).epoch_seconds() == 1_576_540_098
+    }
+    let east = xml_answer("<DatetimeOffsetsResponse><DatetimeOffsetsResult><datetime>2019-12-17T00:48:18+01:00</datetime></DatetimeOffsetsResult></DatetimeOffsetsResponse>")
+    provide { Answering(east), QueryProtocol.Live } {
+        assert (QueryProtocol.datetime_offsets()?.datetime ?? DateTime { ns: 0 }).epoch_seconds() == 1_576_540_098
+    }
+}
+
+test "awsQuery reads enums, alone, in lists and in maps" {
+    let answer = xml_answer("<XmlEnumsResponse><XmlEnumsResult><fooEnum1>Foo</fooEnum1><fooEnum2>0</fooEnum2><fooEnumList><member>Foo</member><member>0</member></fooEnumList><fooEnumMap><entry><key>hi</key><value>Foo</value></entry><entry><key>zero</key><value>0</value></entry></fooEnumMap><intEnum1>1</intEnum1><intEnumList><member>1</member><member>2</member></intEnumList></XmlEnumsResult></XmlEnumsResponse>")
+    provide { Answering(answer), QueryProtocol.Live } {
+        let out = QueryProtocol.xml_enums()?
+        assert out.foo_enum1 == .Some(FooEnum { value: "Foo" })
+        assert out.foo_enum2 == .Some(FooEnum { value: "0" })
+        assert out.foo_enum_list == .Some([FooEnum { value: "Foo" }, FooEnum { value: "0" }])
+        let map = out.foo_enum_map ?? []
+        assert map.len() == 2
+        assert map.get_cloned("hi") == .Some(FooEnum { value: "Foo" })
+        assert map.get_cloned("zero") == .Some(FooEnum { value: "0" })
+        assert out.int_enum1 == .Some(1)
+        assert out.int_enum_list == .Some([1, 2])
+    }
+}
+
+test "awsQuery reads structures that hold themselves, whatever namespaces their elements declare" {
+    let answer = xml_answer("<RecursiveXmlShapesResponse xmlns=\"https://example.com/\"><RecursiveXmlShapesResult><nested><foo>Foo1</foo><nested><bar>Bar1</bar><recursiveMember><foo>Foo2</foo><nested><bar>Bar2</bar></nested></recursiveMember></nested></nested></RecursiveXmlShapesResult></RecursiveXmlShapesResponse>")
+    provide { Answering(answer), QueryProtocol.Live } {
+        let out = QueryProtocol.recursive_xml_shapes()?
+        let .Some(first) = out.nested else { fail Error { kind: .Serialization, code: "Test", message: "no nested" } }
+        assert first.foo == .Some("Foo1")
+        let .Some(second) = first.nested else { fail Error { kind: .Serialization, code: "Test", message: "no second" } }
+        assert second.view().bar == .Some("Bar1")
+        let .Some(third) = second.view().recursive_member else { fail Error { kind: .Serialization, code: "Test", message: "no third" } }
+        assert third.foo == .Some("Foo2")
+        let .Some(fourth) = third.nested else { fail Error { kind: .Serialization, code: "Test", message: "no fourth" } }
+        assert fourth.view().bar == .Some("Bar2")
+    }
+    let spaced = xml_answer("<XmlNamespacesResponse xmlns=\"https://example.com/\"><XmlNamespacesResult><nested><foo xmlns:baz=\"http://baz.com\">Foo</foo><values xmlns=\"http://qux.com\"><member xmlns=\"http://bux.com\">Bar</member><member xmlns=\"http://bux.com\">Baz</member></values></nested></XmlNamespacesResult></XmlNamespacesResponse>")
+    provide { Answering(spaced), QueryProtocol.Live } {
+        let nested = QueryProtocol.xml_namespaces()?.nested ?? NamespaceNested {}
+        assert nested.foo == .Some("Foo")
+        assert nested.values == strs(["Bar", "Baz"])
+    }
+}
+
+priv const LISTS: str = "<stringList><member>foo</member><member>bar</member></stringList><stringSet><member>foo</member><member>bar</member></stringSet><integerList><member>1</member><member>2</member></integerList><booleanList><member>true</member><member>false</member></booleanList><timestampList><member>2014-04-29T18:30:38Z</member><member>2014-04-29T18:30:38Z</member></timestampList><enumList><member>Foo</member><member>0</member></enumList><renamed><item>foo</item><item>bar</item></renamed><flattenedList>hi</flattenedList><flattenedList>bye</flattenedList><customName>yep</customName><customName>nope</customName><flattenedListWithMemberNamespace xmlns=\"https://xml-member.example.com\">a</flattenedListWithMemberNamespace><flattenedListWithMemberNamespace xmlns=\"https://xml-member.example.com\">b</flattenedListWithMemberNamespace><myStructureList><item><value>1</value><other>2</other></item><item><value>3</value><other>4</other></item></myStructureList>"
+
+priv fn check_lists(out: XmlListsOutput) {
+    assert out.string_list == strs(["foo", "bar"])
+    assert out.string_set == strs(["foo", "bar"])
+    assert out.integer_list == .Some([1, 2])
+    assert out.boolean_list == .Some([true, false])
+    let stamps = out.timestamp_list ?? []
+    assert stamps.len() == 2
+    assert stamps[0].epoch_seconds() == 1_398_796_238 && stamps[1].epoch_seconds() == 1_398_796_238
+    assert out.enum_list == .Some([FooEnum { value: "Foo" }, FooEnum { value: "0" }])
+    assert out.renamed_list_members == strs(["foo", "bar"])
+    assert out.flattened_list == strs(["hi", "bye"])
+    assert out.flattened_list2 == strs(["yep", "nope"])
+    assert out.flattened_list_with_member_namespace == strs(["a", "b"])
+    let items = out.structure_list ?? []
+    assert items.len() == 2
+    assert items[0].a == .Some("1") && items[0].b == .Some("2")
+    assert items[1].a == .Some("3") && items[1].b == .Some("4")
+}
+
+test "awsQuery reads lists: wrapped, renamed, flattened, of structures" {
+    provide { Answering(xml_answer("<XmlListsResponse xmlns=\"https://example.com/\"><XmlListsResult>${LISTS}</XmlListsResult></XmlListsResponse>")), QueryProtocol.Live } {
+        check_lists(QueryProtocol.xml_lists()?)
+    }
+    // An empty list is one, and a missing one is absent.
+    provide { Answering(xml_answer("<XmlListsResponse><XmlListsResult><stringList/><stringSet></stringSet></XmlListsResult></XmlListsResponse>")), QueryProtocol.Live } {
+        let out = QueryProtocol.xml_lists()?
+        assert out.string_list == strs([])
+        assert out.string_set == strs([])
+        assert out.integer_list == .None
+        assert out.flattened_list == .None
+    }
+}
+
+test "awsQuery reads maps: entries, renamed keys and values, flattened" {
+    provide { Answering(xml_answer("<XmlMapsResponse><XmlMapsResult><myMap><entry><key>foo</key><value><hi>there</hi></value></entry><entry><key>baz</key><value><hi>bye</hi></value></entry></myMap></XmlMapsResult></XmlMapsResponse>")), QueryProtocol.Live } {
+        let map = QueryProtocol.xml_maps()?.my_map ?? []
+        assert map.len() == 2
+        assert (map.get_cloned("foo") ?? GreetingOutput {}).hi == .Some("there")
+        assert (map.get_cloned("baz") ?? GreetingOutput {}).hi == .Some("bye")
+    }
+    provide { Answering(xml_answer("<XmlMapsResponse><XmlMapsResult><myMap/></XmlMapsResult></XmlMapsResponse>")), QueryProtocol.Live } {
+        let map = QueryProtocol.xml_maps()?.my_map
+        assert map is .Some(_)
+        assert (map ?? []).is_empty()
+    }
+    provide { Answering(xml_answer("<XmlMapsXmlNameResponse><XmlMapsXmlNameResult><myMap><entry><Attribute>foo</Attribute><Setting><hi>there</hi></Setting></entry><entry><Attribute>baz</Attribute><Setting><hi>bye</hi></Setting></entry></myMap></XmlMapsXmlNameResult></XmlMapsXmlNameResponse>")), QueryProtocol.Live } {
+        let map = QueryProtocol.xml_maps_xml_name()?.my_map ?? []
+        assert map.len() == 2
+        assert (map.get_cloned("foo") ?? GreetingOutput {}).hi == .Some("there")
+        assert (map.get_cloned("baz") ?? GreetingOutput {}).hi == .Some("bye")
+    }
+    provide { Answering(xml_answer("<FlattenedXmlMapResponse><FlattenedXmlMapResult><myMap><key>foo</key><value>Foo</value></myMap><myMap><key>baz</key><value>Baz</value></myMap></FlattenedXmlMapResult></FlattenedXmlMapResponse>")), QueryProtocol.Live } {
+        let map = QueryProtocol.flattened_xml_map()?.my_map ?? []
+        assert map.len() == 2
+        assert map.get_cloned("foo") == .Some("Foo") && map.get_cloned("baz") == .Some("Baz")
+    }
+    provide { Answering(xml_answer("<FlattenedXmlMapWithXmlNameResponse><FlattenedXmlMapWithXmlNameResult><KVP xmlns=\"https://the-member.example.com\"><K xmlns=\"https://the-key.example.com\">a</K><V xmlns=\"https://the-value.example.com\">A</V></KVP><KVP><K>b</K><V>B</V></KVP></FlattenedXmlMapWithXmlNameResult></FlattenedXmlMapWithXmlNameResponse>")), QueryProtocol.Live } {
+        let map = QueryProtocol.flattened_xml_map_with_xml_name()?.my_map ?? []
+        assert map.len() == 2
+        assert map.get_cloned("a") == .Some("A") && map.get_cloned("b") == .Some("B")
+    }
+}
+
+test "ec2Query reads the output from the root of the answer" {
+    provide { Answering(xml_answer("<SimpleScalarXmlPropertiesResponse xmlns=\"https://example.com/\">${SCALARS}<requestId>requestid</requestId></SimpleScalarXmlPropertiesResponse>")), Ec2Protocol.Live } {
+        check_scalars(Ec2Protocol.simple_scalar_xml_properties()?)
+    }
+    provide { Answering(xml_answer("<XmlListsResponse xmlns=\"https://example.com/\">${LISTS}<requestId>requestid</requestId></XmlListsResponse>")), Ec2Protocol.Live } {
+        check_lists(Ec2Protocol.xml_lists()?)
+    }
+    provide { Answering(xml_answer("<NoInputAndOutputResponse xmlns=\"https://example.com/\"><requestId>requestid</requestId></NoInputAndOutputResponse>")), Ec2Protocol.Live } {
+        let _ = Ec2Protocol.no_input_and_output()?
+    }
+    provide { Answering(xml_answer("<GreetingWithErrorsResponse xmlns=\"https://example.com/\"><greeting>Hello</greeting><requestId>requestid</requestId></GreetingWithErrorsResponse>")), Ec2Protocol.Live } {
+        assert Ec2Protocol.greeting_with_errors()?.greeting == .Some("Hello")
+    }
+}
+
+test "an answer that is not the XML of the model fails the call" {
+    provide { Answering(xml_answer("<GreetingWithErrorsResponse><GreetingWithErrorsResult><greeting>Hello")), QueryProtocol.Live } {
+        let cut = try QueryProtocol.greeting_with_errors()
+        assert cut is .Err(e) && e.kind == .Serialization && e.code == "MalformedResponse"
+    }
+    provide { Answering(xml_answer("<XmlEnumsResponse><XmlEnumsResult><intEnum1>one</intEnum1></XmlEnumsResult></XmlEnumsResponse>")), QueryProtocol.Live } {
+        let bad = try QueryProtocol.xml_enums()
+        assert bad is .Err(e) && e.kind == .Serialization
+    }
+}
+
+test "an awsQuery error document gives the code, the message and the request" {
+    let e = aws.internal.error_of("awsQuery", HttpResponse {
+        status: 400,
+        body: std.bytes.of_str("<ErrorResponse>\n    <Error>\n        <Type>Sender</Type>\n        <Code>InvalidGreeting</Code>\n        <Message>Hi</Message>\n    </Error>\n    <RequestId>foo-id</RequestId>\n</ErrorResponse>"),
+    })
+    assert e.kind == .Service
+    assert e.is("InvalidGreeting")
+    assert e.message == "Hi"
+    assert e.status == 400
+    assert e.request_id == "foo-id"
+    assert !e.retryable
+
+    // A code the model gives the error with `aws.protocols#awsQueryError`, and its status.
+    let custom = aws.internal.error_of("awsQuery", HttpResponse {
+        status: 402,
+        body: std.bytes.of_str("<ErrorResponse><Error><Type>Sender</Type><Code>Customized</Code><Message>Hi</Message></Error><RequestId>foo-id</RequestId></ErrorResponse>"),
+    })
+    assert custom.is("Customized") && custom.status == 402
+
+    // An error with members of its own, and none called `Message`.
+    let complex = aws.internal.error_of("awsQuery", HttpResponse {
+        status: 400,
+        body: std.bytes.of_str("<ErrorResponse><Error><Type>Sender</Type><Code>ComplexError</Code><TopLevel>Top level</TopLevel><Nested><Foo>bar</Foo></Nested></Error><RequestId>foo-id</RequestId></ErrorResponse>"),
+    })
+    assert complex.is("ComplexError") && complex.message == ""
+
+    // The request id of the header wins, and throttling can be tried again.
+    let slow = aws.internal.error_of("awsQuery", HttpResponse {
+        status: 400,
+        headers: [Header { name: "x-amzn-RequestId", value: "from-header" }],
+        body: std.bytes.of_str("<ErrorResponse><Error><Type>Sender</Type><Code>Throttling</Code><Message>Rate exceeded</Message></Error><RequestId>from-body</RequestId></ErrorResponse>"),
+    })
+    assert slow.is("Throttling") && slow.retryable && slow.request_id == "from-header"
+
+    // No document at all: the status names the error.
+    assert aws.internal.error_of("awsQuery", HttpResponse { status: 503 }).is("ServiceUnavailable")
+    assert aws.internal.error_of("awsQuery", HttpResponse { status: 503 }).retryable
+}
+
+test "an ec2Query error document gives the code, the message and the request" {
+    let e = aws.internal.error_of("ec2Query", HttpResponse {
+        status: 400,
+        body: std.bytes.of_str("<Response>\n    <Errors>\n        <Error>\n            <Code>InvalidGreeting</Code>\n            <Message>Hi</Message>\n        </Error>\n    </Errors>\n    <RequestID>foo-id</RequestID>\n</Response>"),
+    })
+    assert e.kind == .Service
+    assert e.is("InvalidGreeting")
+    assert e.message == "Hi"
+    assert e.status == 400
+    assert e.request_id == "foo-id"
+
+    let complex = aws.internal.error_of("ec2Query", HttpResponse {
+        status: 400,
+        body: std.bytes.of_str("<Response><Errors><Error><Code>ComplexError</Code><Message>Hi</Message><TopLevel>Top level</TopLevel><Nested><Foo>bar</Foo></Nested></Error></Errors><RequestID>foo-id</RequestID></Response>"),
+    })
+    assert complex.is("ComplexError") && complex.message == "Hi"
+
+    let slow = aws.internal.error_of("ec2Query", HttpResponse {
+        status: 503,
+        body: std.bytes.of_str("<Response><Errors><Error><Code>RequestLimitExceeded</Code><Message>Request limit exceeded.</Message></Error></Errors><RequestID>r</RequestID></Response>"),
+    })
+    assert slow.is("RequestLimitExceeded") && slow.retryable
+}
+
+test "a form escapes its keys and its values, and knows which keys it has" {
+    let w = aws.query.Writer.new(false)
+    assert !w.is_ec2()
+    w.pair("a b", "c&d")
+    w.pair("e", "")
+    assert w.has("a b") && w.has("e") && !w.has("a") && !w.has("b")
+    assert w.finish() == "a%20b=c%26d&e="
+}

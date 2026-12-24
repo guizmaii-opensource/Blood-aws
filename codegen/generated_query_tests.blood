@@ -1,0 +1,646 @@
+/// The generated `aws.sts`, `aws.sns`, `aws.iam` and `aws.ec2` at work, without a network:
+/// awsQuery and ec2Query clients whose calls go through their `Live` layer into the fake
+/// `aws.Call` of `generated_rest_tests.blood`. The answers of STS, SNS and EC2 are ones the
+/// test suite of botocore holds (`tests/unit/response_parsing/xml/responses`), and what is
+/// read from them is what botocore expects to read. IAM's answers lay out the examples its
+/// model carries.
+namespace aws.codegen
+
+priv const FORM: str = "POST / [content-type: application/x-www-form-urlencoded] "
+
+test "STS get_session_token sends a form and reads the credentials from the result element" {
+    let w = xml_answer("""
+        <GetSessionTokenResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <GetSessionTokenResult>
+            <Credentials>
+              <SessionToken>AQoEXAMPLEH4aoAH0gNCAPyJxz4BlCFFxWNE1OPTgk5TthT+FvwqnKwRcOIfrRh3c/L
+               To6UDdyJwOOvEVPvLXCrrrUtdnniCEXAMPLE/IvU1dYUg2RVAJBanLiHb4IgRmpRV3z</SessionToken>
+              <SecretAccessKey>wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY</SecretAccessKey>
+              <Expiration>2011-07-11T19:55:29.611Z</Expiration>
+              <AccessKeyId>AKIAIOSFODNN7EXAMPLE</AccessKeyId>
+            </Credentials>
+          </GetSessionTokenResult>
+          <ResponseMetadata>
+            <RequestId>58c5dbae-abef-11e0-8cfe-09039844ac7d</RequestId>
+          </ResponseMetadata>
+        </GetSessionTokenResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.sts.Sts.Live } {
+        let out = aws.sts.Sts.get_session_token(aws.sts.GetSessionTokenRequest {
+            duration_seconds: .Some(3600),
+            serial_number: .Some("arn:aws:iam::123456789012:mfa/user"),
+            token_code: .Some("123456"),
+        })?
+        let .Some(creds) = out.credentials else { fail aws.Error { kind: .Serialization, code: "Test", message: "no credentials" } }
+        assert creds.access_key_id == "AKIAIOSFODNN7EXAMPLE"
+        assert creds.secret_access_key == "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY"
+        // The text of an element is taken as it stands, line break included.
+        assert creds.session_token.starts_with("AQoEXAMPLEH4aoAH0gNCAPyJxz4BlCFFxWNE1OPTgk5TthT+FvwqnKwRcOIfrRh3c/L\n")
+        assert creds.session_token.ends_with("To6UDdyJwOOvEVPvLXCrrrUtdnniCEXAMPLE/IvU1dYUg2RVAJBanLiHb4IgRmpRV3z")
+        // 2011-07-11T19:55:29.611Z.
+        assert creds.expiration.ns == 1_310_414_129_611_000_000
+        assert out.session_token_size == .None
+    }
+    assert rest_sent(w) == [
+        "${FORM}Action=GetSessionToken&Version=2011-06-15&DurationSeconds=3600&SerialNumber=arn%3Aaws%3Aiam%3A%3A123456789012%3Amfa%2Fuser&TokenCode=123456",
+    ]
+}
+
+test "STS assume_role numbers its tags and its policies under `member`" {
+    let w = xml_answer("""
+        <AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <AssumeRoleResult>
+            <SourceIdentity>DevUser123</SourceIdentity>
+            <AssumedRoleUser>
+              <Arn>arn:aws:sts::123456789012:assumed-role/demo/TestAR</Arn>
+              <AssumedRoleId>ARO123EXAMPLE123:TestAR</AssumedRoleId>
+            </AssumedRoleUser>
+            <Credentials>
+              <AccessKeyId>ASIAIOSFODNN7EXAMPLE</AccessKeyId>
+              <SecretAccessKey>wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY</SecretAccessKey>
+              <SessionToken>AQoDYXdzEPT//////////wEXAMPLEtc764bNrC9SAPBSM22wDOk4x4HIZ8j4FZTwdQWLWsKWHGBuFqwAeMicRXmxfpSPfIeoIYRqTflfKD8YUuwthAx7mSEI/qkPpKPi/kMcGd</SessionToken>
+              <Expiration>2019-11-09T13:34:41Z</Expiration>
+            </Credentials>
+            <PackedPolicySize>6</PackedPolicySize>
+          </AssumeRoleResult>
+          <ResponseMetadata>
+            <RequestId>c6104cbe-af31-11e0-8154-cbc7ccf896c7</RequestId>
+          </ResponseMetadata>
+        </AssumeRoleResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.sts.Sts.Live } {
+        let out = aws.sts.Sts.assume_role(aws.sts.AssumeRoleRequest {
+            role_arn: "arn:aws:iam::123456789012:role/demo",
+            role_session_name: "testAR",
+            policy_arns: .Some([
+                aws.sts.PolicyDescriptorType { arn: .Some("arn:aws:iam::123456789012:policy/demopolicy1") },
+                aws.sts.PolicyDescriptorType { arn: .Some("arn:aws:iam::123456789012:policy/demopolicy2") },
+            ]),
+            duration_seconds: .Some(1800),
+            tags: .Some([
+                aws.sts.Tag { key: "Project", value: "Pegasus" },
+                aws.sts.Tag { key: "Cost-Center", value: "12345" },
+            ]),
+            transitive_tag_keys: .Some(["Project", "Cost-Center"]),
+            external_id: .Some("123ABC"),
+        })?
+        assert out.source_identity == .Some("DevUser123")
+        assert out.packed_policy_size == .Some(6)
+        let .Some(user) = out.assumed_role_user else { fail aws.Error { kind: .Serialization, code: "Test", message: "no user" } }
+        assert user.arn == "arn:aws:sts::123456789012:assumed-role/demo/TestAR"
+        assert user.assumed_role_id == "ARO123EXAMPLE123:TestAR"
+        let .Some(creds) = out.credentials else { fail aws.Error { kind: .Serialization, code: "Test", message: "no credentials" } }
+        assert creds.access_key_id == "ASIAIOSFODNN7EXAMPLE"
+        assert creds.expiration.epoch_seconds() == 1_573_306_481
+    }
+    assert rest_sent(w) == [
+        "${FORM}Action=AssumeRole&Version=2011-06-15&RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fdemo&RoleSessionName=testAR&PolicyArns.member.1.arn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fdemopolicy1&PolicyArns.member.2.arn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fdemopolicy2&DurationSeconds=1800&Tags.member.1.Key=Project&Tags.member.1.Value=Pegasus&Tags.member.2.Key=Cost-Center&Tags.member.2.Value=12345&TransitiveTagKeys.member.1=Project&TransitiveTagKeys.member.2=Cost-Center&ExternalId=123ABC",
+    ]
+}
+
+test "STS get_caller_identity has an input without members, and a failure has a code" {
+    let w = xml_answer("""
+        <GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <GetCallerIdentityResult>
+            <Arn>arn:aws:iam::123456789012:user/Alice</Arn>
+            <UserId>AIDACKCEVSQ6C2EXAMPLE</UserId>
+            <Account>123456789012</Account>
+          </GetCallerIdentityResult>
+          <ResponseMetadata>
+            <RequestId>01234567-89ab-cdef-0123-456789abcdef</RequestId>
+          </ResponseMetadata>
+        </GetCallerIdentityResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.sts.Sts.Live } {
+        let me = aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?
+        assert me.account == .Some("123456789012")
+        assert me.user_id == .Some("AIDACKCEVSQ6C2EXAMPLE")
+        assert me.arn == .Some("arn:aws:iam::123456789012:user/Alice")
+    }
+    assert rest_sent(w) == ["${FORM}Action=GetCallerIdentity&Version=2011-06-15"]
+
+    let denied = rest_wire(403, [aws.Header { name: "x-amzn-RequestId", value: "4d0cf5ec-892a-4d3f-84e4-30e9987d9bdd" }], """
+        <ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <Error>
+            <Type>Sender</Type>
+            <Code>ExpiredToken</Code>
+            <Message>The security token included in the request is expired</Message>
+          </Error>
+          <RequestId>4d0cf5ec-892a-4d3f-84e4-30e9987d9bdd</RequestId>
+        </ErrorResponse>
+        """)
+    defer rest_hang_up(move denied)
+    provide { RestFake(denied), aws.sts.Sts.Live } {
+        let failed = try aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})
+        let .Err(e) = failed else { fail aws.Error { kind: .Serialization, code: "Test", message: "the call went through" } }
+        assert e.kind == .Service && e.status == 403
+        assert e.code == "ExpiredToken"
+        assert e.message == "The security token included in the request is expired"
+        assert e.request_id == "4d0cf5ec-892a-4d3f-84e4-30e9987d9bdd"
+    }
+
+    // An error of the model is known by the code the model gives it: the shape is called
+    // `MalformedPolicyDocumentException`.
+    let malformed = rest_wire(400, [], """
+        <ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <Error>
+            <Type>Sender</Type>
+            <Code>MalformedPolicyDocument</Code>
+            <Message>The policy is not in the valid JSON format.</Message>
+          </Error>
+          <RequestId>b0d7f6d5-0b4c-4cf4-8cf6-2f5a1a0a7f1c</RequestId>
+        </ErrorResponse>
+        """)
+    defer rest_hang_up(move malformed)
+    provide { RestFake(malformed), aws.sts.Sts.Live } {
+        let failed = try aws.sts.Sts.assume_role(aws.sts.AssumeRoleRequest { role_arn: "arn:aws:iam::123456789012:role/demo", role_session_name: "s", policy: .Some("{") })
+        let .Err(e) = failed else { fail aws.Error { kind: .Serialization, code: "Test", message: "the call went through" } }
+        assert e.is(aws.sts.error.MALFORMED_POLICY_DOCUMENT_EXCEPTION)
+        assert aws.sts.error.MALFORMED_POLICY_DOCUMENT_EXCEPTION == "MalformedPolicyDocument"
+        assert e.request_id == "b0d7f6d5-0b4c-4cf4-8cf6-2f5a1a0a7f1c"
+    }
+}
+
+test "SNS publish numbers the entries of its message attributes, name and value apart" {
+    let w = xml_answer("""
+        <PublishResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/">
+          <PublishResult>
+            <MessageId>94f20ce6-13c5-43a0-9a9e-ca52d816e90b</MessageId>
+          </PublishResult>
+          <ResponseMetadata>
+            <RequestId>f187a3c1-376f-11df-8963-01868b7c937a</RequestId>
+          </ResponseMetadata>
+        </PublishResponse>
+        """)
+    defer rest_hang_up(move w)
+    let attributes: Map<str, aws.sns.MessageAttributeValue> = []
+    let _ = attributes.insert("store", aws.sns.MessageAttributeValue { data_type: "String", string_value: .Some("example_corp") })
+    let _ = attributes.insert("digest", aws.sns.MessageAttributeValue { data_type: "Binary", binary_value: .Some(aws.Blob.from_text("value")) })
+    provide { RestFake(w), aws.sns.Sns.Live } {
+        let out = aws.sns.Sns.publish(aws.sns.PublishInput {
+            topic_arn: .Some("arn:aws:sns:us-east-1:123456789012:My-Topic"),
+            message: "Hello, world & co",
+            subject: .Some("My first message"),
+            message_attributes: .Some(attributes),
+        })?
+        assert out.message_id == .Some("94f20ce6-13c5-43a0-9a9e-ca52d816e90b")
+    }
+    assert rest_sent(w) == [
+        "${FORM}Action=Publish&Version=2010-03-31&TopicArn=arn%3Aaws%3Asns%3Aus-east-1%3A123456789012%3AMy-Topic&Message=Hello%2C%20world%20%26%20co&Subject=My%20first%20message&MessageAttributes.entry.1.Name=store&MessageAttributes.entry.1.Value.DataType=String&MessageAttributes.entry.1.Value.StringValue=example_corp&MessageAttributes.entry.2.Name=digest&MessageAttributes.entry.2.Value.DataType=Binary&MessageAttributes.entry.2.Value.BinaryValue=dmFsdWU%3D",
+    ]
+}
+
+test "SNS reads the map of a topic's attributes and the list of its subscriptions" {
+    let attributes = xml_answer("""
+        <GetTopicAttributesResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/">
+          <GetTopicAttributesResult>
+            <Attributes>
+              <entry>
+                <key>Owner</key>
+                <value>123456789012</value>
+              </entry>
+              <entry>
+                <key>Policy</key>
+                <value>{
+        "Version":"2008-10-17","Id":"us-east-1/698519295917/test__default_policy_ID","Statement" : [{"Effect":"Allow","Principal" : {"AWS": "*"},"Action":["SNS:Publish","SNS:Receive"],"Resource":"arn:aws:sns:us-east-1:698519295917:test"}]}</value>
+              </entry>
+              <entry>
+                <key>TopicArn</key>
+                <value>arn:aws:sns:us-east-1:123456789012:My-Topic</value>
+              </entry>
+            </Attributes>
+          </GetTopicAttributesResult>
+          <ResponseMetadata>
+            <RequestId>057f074c-33a7-11df-9540-99d0768312d3</RequestId>
+          </ResponseMetadata>
+        </GetTopicAttributesResponse>
+        """)
+    defer rest_hang_up(move attributes)
+    provide { RestFake(attributes), aws.sns.Sns.Live } {
+        let out = aws.sns.Sns.get_topic_attributes(aws.sns.GetTopicAttributesInput { topic_arn: "arn:aws:sns:us-east-1:123456789012:My-Topic" })?
+        let map = out.attributes ?? []
+        assert map.len() == 3
+        assert map.get("Owner")? == "123456789012"
+        assert map.get("TopicArn")? == "arn:aws:sns:us-east-1:123456789012:My-Topic"
+        assert map.get("Policy")?.starts_with("{\n") && map.get("Policy")?.ends_with("\"Resource\":\"arn:aws:sns:us-east-1:698519295917:test\"}]}")
+    }
+    assert rest_sent(attributes) == ["${FORM}Action=GetTopicAttributes&Version=2010-03-31&TopicArn=arn%3Aaws%3Asns%3Aus-east-1%3A123456789012%3AMy-Topic"]
+
+    let subscriptions = xml_answer("""
+        <ListSubscriptionsByTopicResponse xmlns="http://sns.amazonaws.com/doc/2010-03-31/">
+          <ListSubscriptionsByTopicResult>
+            <Subscriptions>
+              <member>
+                <TopicArn>arn:aws:sns:us-east-1:123456789012:My-Topic</TopicArn>
+                <Protocol>email</Protocol>
+                <SubscriptionArn>arn:aws:sns:us-east-1:123456789012:My-Topic:80289ba6-0fd4-4079-afb4-ce8c8260f0ca</SubscriptionArn>
+                <Owner>123456789012</Owner>
+                <Endpoint>example@amazon.com</Endpoint>
+              </member>
+            </Subscriptions>
+          </ListSubscriptionsByTopicResult>
+          <ResponseMetadata>
+            <RequestId>b9275252-3774-11df-9540-99d0768312d3</RequestId>
+          </ResponseMetadata>
+        </ListSubscriptionsByTopicResponse>
+        """)
+    defer rest_hang_up(move subscriptions)
+    provide { RestFake(subscriptions), aws.sns.Sns.Live } {
+        let out = aws.sns.Sns.list_subscriptions_by_topic(aws.sns.ListSubscriptionsByTopicInput { topic_arn: "arn:aws:sns:us-east-1:123456789012:My-Topic" })?
+        let subs = out.subscriptions ?? []
+        assert subs.len() == 1
+        assert subs[0].protocol == .Some("email")
+        assert subs[0].endpoint == .Some("example@amazon.com")
+        assert subs[0].owner == .Some("123456789012")
+        assert subs[0].subscription_arn == .Some("arn:aws:sns:us-east-1:123456789012:My-Topic:80289ba6-0fd4-4079-afb4-ce8c8260f0ca")
+        assert out.next_token == .None
+    }
+}
+
+test "IAM create_role sends the policy as text and reads the role it made" {
+    let trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":[\"ec2.amazonaws.com\"]},\"Action\":[\"sts:AssumeRole\"]}]}"
+    let w = xml_answer("""
+        <CreateRoleResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/">
+          <CreateRoleResult>
+            <Role>
+              <Path>/</Path>
+              <Arn>arn:aws:iam::123456789012:role/Test-Role</Arn>
+              <RoleName>Test-Role</RoleName>
+              <AssumeRolePolicyDocument>%7B%22Version%22%3A%222012-10-17%22%7D</AssumeRolePolicyDocument>
+              <CreateDate>2013-06-07T20:43:32.821Z</CreateDate>
+              <RoleId>AKIAIOSFODNN7EXAMPLE</RoleId>
+              <Tags>
+                <member><Key>team</Key><Value>blood</Value></member>
+              </Tags>
+            </Role>
+          </CreateRoleResult>
+          <ResponseMetadata>
+            <RequestId>4a93ceee-9966-11e1-b624-b1aEXAMPLE7c</RequestId>
+          </ResponseMetadata>
+        </CreateRoleResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.iam.Iam.Live } {
+        let out = aws.iam.Iam.create_role(aws.iam.CreateRoleRequest {
+            path: .Some("/"),
+            role_name: "Test-Role",
+            assume_role_policy_document: trust,
+            max_session_duration: .Some(3600),
+            tags: .Some([aws.iam.Tag { key: "team", value: "blood" }]),
+        })?
+        assert out.role.role_name == "Test-Role"
+        assert out.role.path == "/"
+        assert out.role.arn == "arn:aws:iam::123456789012:role/Test-Role"
+        assert out.role.role_id == "AKIAIOSFODNN7EXAMPLE"
+        assert out.role.create_date.ns == 1_370_637_812_821_000_000
+        // IAM answers with the policy percent-encoded, and the client hands it over as it is.
+        assert out.role.assume_role_policy_document == .Some("%7B%22Version%22%3A%222012-10-17%22%7D")
+        assert out.role.max_session_duration == .None
+        let tags = out.role.tags ?? []
+        assert tags.len() == 1 && tags[0].key == "team" && tags[0].value == "blood"
+    }
+    assert rest_sent(w) == [
+        "${FORM}Action=CreateRole&Version=2010-05-08&Path=%2F&RoleName=Test-Role&AssumeRolePolicyDocument=%7B%22Version%22%3A%222012-10-17%22%2C%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Principal%22%3A%7B%22Service%22%3A%5B%22ec2.amazonaws.com%22%5D%7D%2C%22Action%22%3A%5B%22sts%3AAssumeRole%22%5D%7D%5D%7D&MaxSessionDuration=3600&Tags.member.1.Key=team&Tags.member.1.Value=blood",
+    ]
+}
+
+test "an IAM error is known by the code the service gives it, not by the name of its shape" {
+    let w = rest_wire(409, [aws.Header { name: "x-amzn-RequestId", value: "3a1a4c5f-6a6c-4c0a-b6f5-6e0d1c0a8d55" }], """
+        <ErrorResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/">
+          <Error>
+            <Type>Sender</Type>
+            <Code>EntityAlreadyExists</Code>
+            <Message>Role with name Test-Role already exists.</Message>
+          </Error>
+          <RequestId>3a1a4c5f-6a6c-4c0a-b6f5-6e0d1c0a8d55</RequestId>
+        </ErrorResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.iam.Iam.Live } {
+        let failed = try aws.iam.Iam.create_role(aws.iam.CreateRoleRequest { role_name: "Test-Role", assume_role_policy_document: "{}" })
+        let .Err(e) = failed else { fail aws.Error { kind: .Serialization, code: "Test", message: "the call went through" } }
+        assert e.status == 409 && !e.retryable
+        assert e.is(aws.iam.error.ENTITY_ALREADY_EXISTS_EXCEPTION)
+        assert !e.is(aws.iam.error.NO_SUCH_ENTITY_EXCEPTION)
+        assert e.message == "Role with name Test-Role already exists."
+    }
+    // An operation without an output: the answer holds nothing but its request.
+    let gone = xml_answer("<DeleteRoleResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><ResponseMetadata><RequestId>913e3f37-99ed-11e1-a4c3-270EXAMPLE04</RequestId></ResponseMetadata></DeleteRoleResponse>")
+    defer rest_hang_up(move gone)
+    provide { RestFake(gone), aws.iam.Iam.Live } {
+        aws.iam.Iam.delete_role(aws.iam.DeleteRoleRequest { role_name: "Test-Role" })?
+    }
+    assert rest_sent(gone) == ["${FORM}Action=DeleteRole&Version=2010-05-08&RoleName=Test-Role"]
+}
+
+test "EC2 describe_instances numbers its filters without `member` and reads nested sets of items" {
+    let w = xml_answer("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2014-06-15/">
+            <requestId>d15d204f-fc31-4600-85d3-5c86e5483b92</requestId>
+            <reservationSet>
+                <item>
+                    <reservationId>r-9b4f3ca8</reservationId>
+                    <ownerId>123456789012</ownerId>
+                    <groupSet>
+                        <item>
+                            <groupId>sg-4e970e7e</groupId>
+                            <groupName>notebook</groupName>
+                        </item>
+                    </groupSet>
+                    <instancesSet>
+                        <item>
+                            <instanceId>i-fde9cece</instanceId>
+                            <imageId>ami-30fe7300</imageId>
+                            <instanceState>
+                                <code>80</code>
+                                <name>stopped</name>
+                            </instanceState>
+                            <privateDnsName/>
+                            <dnsName/>
+                            <reason>User initiated (2013-03-01 17:24:16 GMT)</reason>
+                            <keyName>aws</keyName>
+                            <amiLaunchIndex>0</amiLaunchIndex>
+                            <productCodes/>
+                            <instanceType>m1.small</instanceType>
+                            <launchTime>2012-10-16T20:00:13.000Z</launchTime>
+                            <placement>
+                                <availabilityZone>us-west-2a</availabilityZone>
+                                <groupName/>
+                                <tenancy>default</tenancy>
+                            </placement>
+                            <kernelId>aki-98e26fa8</kernelId>
+                            <monitoring>
+                                <state>disabled</state>
+                            </monitoring>
+                            <groupSet>
+                                <item>
+                                    <groupId>sg-4e970e7e</groupId>
+                                    <groupName>notebook</groupName>
+                                </item>
+                            </groupSet>
+                            <stateReason>
+                                <code>Client.UserInitiatedShutdown</code>
+                                <message>Client.UserInitiatedShutdown: User initiated shutdown</message>
+                            </stateReason>
+                            <architecture>x86_64</architecture>
+                            <rootDeviceType>ebs</rootDeviceType>
+                            <rootDeviceName>/dev/sda1</rootDeviceName>
+                            <blockDeviceMapping>
+                                <item>
+                                    <deviceName>/dev/sda1</deviceName>
+                                    <ebs>
+                                        <volumeId>vol-bc71579a</volumeId>
+                                        <status>attached</status>
+                                        <attachTime>2012-10-16T20:00:21.000Z</attachTime>
+                                        <deleteOnTermination>true</deleteOnTermination>
+                                    </ebs>
+                                </item>
+                            </blockDeviceMapping>
+                            <virtualizationType>paravirtual</virtualizationType>
+                            <clientToken/>
+                            <tagSet>
+                                <item>
+                                    <key>notebook</key>
+                                    <value/>
+                                </item>
+                            </tagSet>
+                            <hypervisor>xen</hypervisor>
+                            <networkInterfaceSet/>
+                            <ebsOptimized>false</ebsOptimized>
+                        </item>
+                    </instancesSet>
+                </item>
+                <item>
+                    <reservationId>r-6670ce54</reservationId>
+                    <ownerId>123456789012</ownerId>
+                    <groupSet>
+                        <item>
+                            <groupId>sg-72334242</groupId>
+                            <groupName>quicklaunch-1</groupName>
+                        </item>
+                    </groupSet>
+                    <instancesSet>
+                        <item>
+                            <instanceId>i-78f1b94a</instanceId>
+                            <imageId>ami-c4d643f4</imageId>
+                            <instanceState>
+                                <code>16</code>
+                                <name>running</name>
+                            </instanceState>
+                            <privateDnsName>ip-10-253-17-74.us-west-2.compute.internal</privateDnsName>
+                            <dnsName>ec2-54-245-16-142.us-west-2.compute.amazonaws.com</dnsName>
+                            <reason/>
+                            <keyName>aws</keyName>
+                            <amiLaunchIndex>0</amiLaunchIndex>
+                            <productCodes/>
+                            <instanceType>m1.medium</instanceType>
+                            <launchTime>2013-03-12T01:55:59.000Z</launchTime>
+                            <placement>
+                                <availabilityZone>us-west-2b</availabilityZone>
+                                <groupName/>
+                                <tenancy>default</tenancy>
+                            </placement>
+                            <platform>windows</platform>
+                            <monitoring>
+                                <state>disabled</state>
+                            </monitoring>
+                            <privateIpAddress>10.253.17.74</privateIpAddress>
+                            <ipAddress>54.245.16.142</ipAddress>
+                            <clientToken>aOJaC1362847444140</clientToken>
+                            <hypervisor>xen</hypervisor>
+                            <networkInterfaceSet/>
+                            <ebsOptimized>false</ebsOptimized>
+                        </item>
+                    </instancesSet>
+                </item>
+            </reservationSet>
+        </DescribeInstancesResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.ec2.Ec2.Live } {
+        let out = aws.ec2.Ec2.describe_instances(aws.ec2.DescribeInstancesRequest {
+            instance_ids: .Some(["i-fde9cece", "i-78f1b94a"]),
+            filters: .Some([
+                aws.ec2.Filter { name: .Some("instance-state-name"), values: .Some(["running", "stopped"]) },
+                aws.ec2.Filter { name: .Some("tag:Name"), values: .Some(["web server"]) },
+            ]),
+            max_results: .Some(50),
+        })?
+        assert out.next_token == .None
+        let reservations = out.reservations ?? []
+        assert reservations.len() == 2
+        assert reservations[0].reservation_id == .Some("r-9b4f3ca8")
+        assert reservations[0].owner_id == .Some("123456789012")
+        let groups = reservations[0].groups.clone() ?? []
+        assert groups.len() == 1 && groups[0].group_id == .Some("sg-4e970e7e") && groups[0].group_name == .Some("notebook")
+
+        let first = (reservations[0].instances.clone() ?? [])[0].clone()
+        assert first.instance_id == .Some("i-fde9cece")
+        assert first.image_id == .Some("ami-30fe7300")
+        let state = first.state ?? aws.ec2.InstanceState {}
+        assert state.code == .Some(80) && state.name == .Some(aws.ec2.InstanceStateName.STOPPED)
+        // An empty element is an empty text, and an empty set an empty list.
+        assert first.private_dns_name == .Some("")
+        assert first.public_dns_name == .Some("")
+        assert first.client_token == .Some("")
+        assert (first.product_codes ?? []).is_empty() && first.product_codes is .Some(_)
+        assert (first.network_interfaces ?? []).is_empty() && first.network_interfaces is .Some(_)
+        assert first.state_transition_reason == .Some("User initiated (2013-03-01 17:24:16 GMT)")
+        assert first.instance_type == .Some(aws.ec2.InstanceType.M1_SMALL)
+        assert first.ami_launch_index == .Some(0)
+        // 2012-10-16T20:00:13.000Z.
+        assert (first.launch_time ?? aws.Timestamp { ns: 0 }).epoch_seconds() == 1_350_417_613
+        let placement = first.placement ?? aws.ec2.Placement {}
+        assert placement.availability_zone == .Some("us-west-2a") && placement.group_name == .Some("") && placement.tenancy == .Some(aws.ec2.Tenancy.DEFAULT)
+        let reason = first.state_reason ?? aws.ec2.StateReason {}
+        assert reason.code == .Some("Client.UserInitiatedShutdown")
+        assert reason.message == .Some("Client.UserInitiatedShutdown: User initiated shutdown")
+        let disks = first.block_device_mappings ?? []
+        assert disks.len() == 1 && disks[0].device_name == .Some("/dev/sda1")
+        let ebs = disks[0].ebs.clone() ?? aws.ec2.EbsInstanceBlockDevice {}
+        assert ebs.volume_id == .Some("vol-bc71579a")
+        assert ebs.status == .Some(aws.ec2.AttachmentStatus.ATTACHED)
+        assert ebs.delete_on_termination == .Some(true)
+        assert (ebs.attach_time ?? aws.Timestamp { ns: 0 }).epoch_seconds() == 1_350_417_621
+        let tags = first.tags ?? []
+        assert tags.len() == 1 && tags[0].key == .Some("notebook") && tags[0].value == .Some("")
+        assert first.ebs_optimized == .Some(false)
+        assert first.platform == .None
+
+        let second = (reservations[1].instances.clone() ?? [])[0].clone()
+        assert second.instance_id == .Some("i-78f1b94a")
+        assert second.private_ip_address == .Some("10.253.17.74")
+        assert second.public_ip_address == .Some("54.245.16.142")
+        // An enum keeps the text the service gave, known to the model or not: today's model
+        // spells this one `Windows`.
+        assert second.platform == .Some(aws.ec2.PlatformValues { value: "windows" })
+        assert aws.ec2.PlatformValues.WINDOWS.value == "Windows"
+        assert second.client_token == .Some("aOJaC1362847444140")
+        assert second.tags is .None
+    }
+    assert rest_sent(w) == [
+        "${FORM}Action=DescribeInstances&Version=2016-11-15&InstanceId.1=i-fde9cece&InstanceId.2=i-78f1b94a&Filter.1.Name=instance-state-name&Filter.1.Value.1=running&Filter.1.Value.2=stopped&Filter.2.Name=tag%3AName&Filter.2.Value.1=web%20server&MaxResults=50",
+    ]
+}
+
+test "EC2 run_instances sends the token it was not given, and nested lists of structures" {
+    let w = xml_answer("""
+        <RunInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+          <requestId>fdcdcab1-ae5c-489e-9c33-4637c5dda355</requestId>
+          <reservationId>r-1a2b3c4d</reservationId>
+          <ownerId>123456789012</ownerId>
+          <groupSet/>
+          <instancesSet>
+            <item>
+              <instanceId>i-1234567890abcdef0</instanceId>
+              <imageId>ami-0abcdef1234567890</imageId>
+              <instanceState>
+                <code>0</code>
+                <name>pending</name>
+              </instanceState>
+              <instanceType>t3.micro</instanceType>
+              <launchTime>2024-05-10T09:12:34.000Z</launchTime>
+              <clientToken>token-1</clientToken>
+            </item>
+          </instancesSet>
+        </RunInstancesResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.ec2.Ec2.Live } {
+        let made = aws.ec2.Ec2.run_instances(aws.ec2.RunInstancesRequest {
+            image_id: .Some("ami-0abcdef1234567890"),
+            instance_type: .Some(aws.ec2.InstanceType.T3_MICRO),
+            min_count: .Some(1),
+            max_count: .Some(1),
+            security_group_ids: .Some(["sg-1a2b3c4d"]),
+            block_device_mappings: .Some([aws.ec2.BlockDeviceMapping {
+                device_name: .Some("/dev/xvda"),
+                ebs: .Some(aws.ec2.EbsBlockDevice { volume_size: .Some(8), volume_type: .Some(aws.ec2.VolumeType.GP3), delete_on_termination: .Some(true) }),
+            }]),
+            tag_specifications: .Some([aws.ec2.TagSpecification {
+                resource_type: .Some(aws.ec2.ResourceType.INSTANCE),
+                tags: .Some([aws.ec2.Tag { key: .Some("Name"), value: .Some("web server") }]),
+            }]),
+        })?
+        assert made.reservation_id == .Some("r-1a2b3c4d")
+        let instances = made.instances ?? []
+        assert instances.len() == 1 && instances[0].instance_id == .Some("i-1234567890abcdef0")
+        assert instances[0].client_token == .Some("token-1")
+        assert (made.groups ?? []).is_empty()
+    }
+    let sent = rest_sent(w)
+    assert sent.len() == 1
+    // The members travel in the order the model gives them; the token comes last, made by
+    // the client.
+    assert sent[0].starts_with("${FORM}Action=RunInstances&Version=2016-11-15&")
+    let body: str = sent[0][FORM.len()..].clone()
+    let pairs = std.text.split(body, "&")
+    let wanted: [str] = [
+        "BlockDeviceMapping.1.Ebs.DeleteOnTermination=true",
+        "BlockDeviceMapping.1.Ebs.VolumeSize=8",
+        "BlockDeviceMapping.1.Ebs.VolumeType=gp3",
+        "BlockDeviceMapping.1.DeviceName=%2Fdev%2Fxvda",
+        "ImageId=ami-0abcdef1234567890",
+        "InstanceType=t3.micro",
+        "MaxCount=1",
+        "MinCount=1",
+        "SecurityGroupId.1=sg-1a2b3c4d",
+        "TagSpecification.1.ResourceType=instance",
+        "TagSpecification.1.Tag.1.Key=Name",
+        "TagSpecification.1.Tag.1.Value=web%20server",
+        "ClientToken=token-1",
+    ]
+    for pair in wanted {
+        assert pairs.contains(pair)
+    }
+    assert pairs.len() == wanted.len() + 2
+    assert sent[0].ends_with("&ClientToken=token-1")
+}
+
+test "EC2 says what went wrong in a document of its own" {
+    let w = rest_wire(400, [], """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code><Message>The instance ID 'i-1234567890abcdef0' does not exist</Message></Error></Errors><RequestID>ea966190-f9aa-478e-9ede-example</RequestID></Response>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.ec2.Ec2.Live } {
+        let failed = try aws.ec2.Ec2.terminate_instances(aws.ec2.TerminateInstancesRequest { instance_ids: .Some(["i-1234567890abcdef0"]) })
+        let .Err(e) = failed else { fail aws.Error { kind: .Serialization, code: "Test", message: "the call went through" } }
+        assert e.kind == .Service && e.status == 400
+        assert e.is("InvalidInstanceID.NotFound")
+        assert e.message == "The instance ID 'i-1234567890abcdef0' does not exist"
+        assert e.request_id == "ea966190-f9aa-478e-9ede-example"
+    }
+    assert rest_sent(w) == ["${FORM}Action=TerminateInstances&Version=2016-11-15&InstanceId.1=i-1234567890abcdef0"]
+
+    // An operation without members to send: the regions, as botocore's suite has them.
+    let regions = xml_answer("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <DescribeRegionsResponse xmlns="http://ec2.amazonaws.com/doc/2014-06-15/">
+            <requestId>b5ad0cf6-846e-41be-a10d-767e2c519a71</requestId>
+            <regionInfo>
+                <item>
+                    <regionName>eu-west-1</regionName>
+                    <regionEndpoint>ec2.eu-west-1.amazonaws.com</regionEndpoint>
+                </item>
+                <item>
+                    <regionName>sa-east-1</regionName>
+                    <regionEndpoint>ec2.sa-east-1.amazonaws.com</regionEndpoint>
+                </item>
+            </regionInfo>
+        </DescribeRegionsResponse>
+        """)
+    defer rest_hang_up(move regions)
+    provide { RestFake(regions), aws.ec2.Ec2.Live } {
+        let out = aws.ec2.Ec2.describe_regions(aws.ec2.DescribeRegionsRequest {})?
+        let found = out.regions ?? []
+        assert found.len() == 2
+        assert found[0].region_name == .Some("eu-west-1") && found[0].endpoint == .Some("ec2.eu-west-1.amazonaws.com")
+        assert found[1].region_name == .Some("sa-east-1") && found[1].endpoint == .Some("ec2.sa-east-1.amazonaws.com")
+    }
+    assert rest_sent(regions) == ["${FORM}Action=DescribeRegions&Version=2016-11-15"]
+}

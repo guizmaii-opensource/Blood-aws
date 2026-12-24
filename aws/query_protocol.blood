@@ -1,0 +1,76 @@
+/// The awsQuery and ec2Query protocols: `POST /` with a form that names the operation in
+/// `Action` and carries the members of the input, answered by an XML document. Generated
+/// code calls the `call_query*` functions; nothing here is meant to be called by hand.
+namespace aws.internal
+
+priv fn query_request(api: aws.Api, operation: str, host_prefix: str, move body: Vec<u8>) -> aws.Request {
+    aws.Request {
+        api: api.clone(),
+        operation: operation.clone(),
+        method: "POST",
+        path: "/",
+        headers: [aws.Header { name: "content-type", value: "application/x-www-form-urlencoded" }],
+        body,
+        host_prefix: host_prefix.clone(),
+    }
+}
+
+/// The form every call starts with: the operation and the version of the API.
+priv fn query_form(api: aws.Api, operation: str) -> aws.query.Writer {
+    let w = aws.query.Writer.new(api.protocol == "ec2Query")
+    w.pair("Action", operation)
+    w.pair("Version", api.version)
+    w
+}
+
+/// The form `input` is sent as. `token` is the key of its idempotency token, empty for an
+/// operation that has none: when the caller left that member unset, it is added with a
+/// fresh token from `aws.Call.token`.
+priv fn query_body<I: aws.Query>(api: aws.Api, operation: str, token: str, input: I) -> Vec<u8> needs { aws.Call } fails { aws.Error } {
+    let w = query_form(api, operation)
+    I.to_query(input, "", mut w)
+    if !token.is_empty() && !w.has(token) { w.pair(token, aws.Call.token()?) }
+    std.bytes.of_str(w.finish())
+}
+
+/// The output an answer carries. Its members are the children of one element: in ec2Query
+/// the root of the document, in awsQuery the `<{Operation}Result>` inside the root. An
+/// answer without that element, or without a body, says no member at all.
+priv fn query_output<O: aws.Xml>(api: aws.Api, operation: str, resp: aws.HttpResponse) -> O fails { aws.Error } {
+    if blank(resp.body) { return get_xml_inner<O>(aws.xml.Node { name: "" })? }
+    let root = xml_document(resp)?
+    if api.protocol == "ec2Query" { return get_xml_inner<O>(root)? }
+    let wanted = "${operation}Result"
+    for child in root.children {
+        if child.name == wanted { return get_xml_inner<O>(child)? }
+    }
+    get_xml_inner<O>(aws.xml.Node { name: wanted })?
+}
+
+/// An operation with an input and an output structure. `host_prefix` goes in front of the
+/// endpoint's host name; most operations have none. `token` is the key of the input's
+/// idempotency token; most operations have none either.
+pub fn call_query<I: aws.Query, O: aws.Xml>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> O needs { aws.Call } fails { aws.Error } {
+    let body = query_body<I>(api, operation, token, input)?
+    let resp = aws.Call.send(query_request(api, operation, host_prefix, move body))?
+    query_output<O>(api, operation, resp)?
+}
+
+/// An operation with no output.
+pub fn call_query_unit<I: aws.Query>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) needs { aws.Call } fails { aws.Error } {
+    let body = query_body<I>(api, operation, token, input)?
+    let _ = aws.Call.send(query_request(api, operation, host_prefix, move body))?
+}
+
+/// An operation with no input.
+pub fn call_query_empty<O: aws.Xml>(api: aws.Api, operation: str, host_prefix: str) -> O needs { aws.Call } fails { aws.Error } {
+    let body = std.bytes.of_str(query_form(api, operation).finish())
+    let resp = aws.Call.send(query_request(api, operation, host_prefix, move body))?
+    query_output<O>(api, operation, resp)?
+}
+
+/// An operation with neither input nor output.
+pub fn call_query_bare(api: aws.Api, operation: str, host_prefix: str) needs { aws.Call } fails { aws.Error } {
+    let body = std.bytes.of_str(query_form(api, operation).finish())
+    let _ = aws.Call.send(query_request(api, operation, host_prefix, move body))?
+}

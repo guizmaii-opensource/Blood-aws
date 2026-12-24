@@ -1,0 +1,158 @@
+/// A topic that fans out to a queue, with the generated SNS client next to the SQS one: an
+/// awsQuery service and an awsJson1_0 one behind the same `aws.Call`.
+///
+///     AWS_REGION=us-east-1 blood run examples.sns.main
+///
+/// It creates and deletes a topic and a queue, both named `blood-aws-example-fanout`, so point
+/// it at an emulator (`scripts/integration.sh sns`) or at an account where that is fine.
+namespace examples.sns
+
+priv const NAME: str = "blood-aws-example-fanout"
+
+/// What lets the topic send to the queue: SNS delivers to no queue whose policy does not say
+/// so.
+priv fn queue_policy(queue_arn: str, topic_arn: str) -> str {
+    "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"sns.amazonaws.com\"},\"Action\":\"sqs:SendMessage\",\"Resource\":\"${queue_arn}\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"${topic_arn}\"}}}]}"
+}
+
+/// Waits for the one message the topic sends on, twenty seconds at most.
+priv fn delivered(queue_url: str) -> Option<aws.sqs.Message> needs { aws.sqs.Sqs } fails { aws.Error } {
+    for _ in 0..10 {
+        let received = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest {
+            queue_url: queue_url.clone(),
+            max_number_of_messages: .Some(1),
+            wait_time_seconds: .Some(2),
+            message_attribute_names: .Some(["All"]),
+        })?
+        let messages = received.messages ?? []
+        if !messages.is_empty() { return .Some(messages[0].clone()) }
+    }
+    .None
+}
+
+priv fn run(topic_arn: str, queue_url: str) needs { aws.sns.Sns, aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
+    let asked = aws.sqs.Sqs.get_queue_attributes(aws.sqs.GetQueueAttributesRequest {
+        queue_url: queue_url.clone(),
+        attribute_names: .Some([aws.sqs.QueueAttributeName.QUEUE_ARN]),
+    })?
+    let queue_arn: str = (asked.attributes ?? []).get("QueueArn") ?? ""
+    let allowed: Map<str, str> = []
+    let _ = allowed.insert("Policy", queue_policy(queue_arn, topic_arn))
+    aws.sqs.Sqs.set_queue_attributes(aws.sqs.SetQueueAttributesRequest { queue_url: queue_url.clone(), attributes: allowed })?
+
+    // A map in a form: `Attributes.entry.1.key=RawMessageDelivery&Attributes.entry.1.value=true`.
+    // With raw delivery the queue gets the message itself, not a JSON envelope around it.
+    let raw: Map<str, str> = []
+    let _ = raw.insert("RawMessageDelivery", "true")
+    let subscribed = aws.sns.Sns.subscribe(aws.sns.SubscribeInput {
+        topic_arn: topic_arn.clone(),
+        protocol: "sqs",
+        endpoint: .Some(queue_arn.clone()),
+        attributes: .Some(raw),
+        return_subscription_arn: .Some(true),
+    })?
+    let subscription = subscribed.subscription_arn ?? ""
+    examples.say("subscribed ${queue_arn}")
+
+    // A map of structures, whose entries SNS wants named `Name` and `Value`:
+    // `MessageAttributes.entry.1.Name=origin&MessageAttributes.entry.1.Value.DataType=String&…`.
+    let attributes: Map<str, aws.sns.MessageAttributeValue> = []
+    let _ = attributes.insert("origin", aws.sns.MessageAttributeValue { data_type: "String", string_value: .Some("examples.sns") })
+    let published = aws.sns.Sns.publish(aws.sns.PublishInput {
+        topic_arn: .Some(topic_arn.clone()),
+        message: "hello from Blood, through a topic & a queue",
+        subject: .Some("blood-aws"),
+        message_attributes: .Some(attributes),
+    })?
+    examples.say("published message ${published.message_id ?? "?"}")
+
+    match delivered(queue_url)? {
+        .Some(message) => {
+            let origin = (message.message_attributes ?? []).get("origin") ?? aws.sqs.MessageAttributeValue { data_type: "String" }
+            examples.say("the queue received: ${message.body ?? ""} (origin: ${origin.string_value ?? "?"})")
+            aws.sqs.Sqs.delete_message(aws.sqs.DeleteMessageRequest { queue_url: queue_url.clone(), receipt_handle: message.receipt_handle ?? "" })?
+        },
+        .None => fail aws.Error { kind: .Service, code: "NotDelivered", message: "the queue received nothing from the topic" },
+    }
+
+    // A list of structures in an answer: `<Subscriptions><member><Protocol>sqs</Protocol>…`.
+    let listed = aws.sns.Sns.list_subscriptions_by_topic(aws.sns.ListSubscriptionsByTopicInput { topic_arn: topic_arn.clone() })?
+    for found in listed.subscriptions ?? [] {
+        examples.say("listed a subscription over ${found.protocol ?? "?"} to ${found.endpoint ?? "?"}")
+    }
+    // And a map: `<Attributes><entry><key>DisplayName</key><value>…</value></entry>…`.
+    let topic = aws.sns.Sns.get_topic_attributes(aws.sns.GetTopicAttributesInput { topic_arn: topic_arn.clone() })?
+    let facts = topic.attributes ?? []
+    examples.say("the topic is called ${facts.get("DisplayName") ?? "?"} and has ${facts.get("SubscriptionsConfirmed") ?? "?"} confirmed subscription(s)")
+
+    aws.sns.Sns.unsubscribe(aws.sns.UnsubscribeInput { subscription_arn: subscription })?
+    examples.say("unsubscribed the queue")
+
+    // A failure is a value: match it by the error codes the generator took from the model.
+    let missing = try aws.sns.Sns.publish(aws.sns.PublishInput { topic_arn: .Some("${topic_arn}-no-such-topic"), message: "nobody home" })
+    match missing {
+        .Ok(_) => examples.say("unexpected: a topic that does not exist took a message"),
+        .Err(e) => {
+            if e.is(aws.sns.error.NOT_FOUND_EXCEPTION) {
+                examples.say("no such topic, as expected: ${e.code} (HTTP ${e.status})")
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+priv fn with_topic() needs { aws.sns.Sns, aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
+    let named: Map<str, str> = []
+    let _ = named.insert("DisplayName", "Blood AWS example")
+    let topic = aws.sns.Sns.create_topic(aws.sns.CreateTopicInput {
+        name: NAME,
+        attributes: .Some(named),
+        tags: .Some([aws.sns.Tag { key: "made-by", value: "blood-aws" }]),
+    })?
+    let topic_arn = topic.topic_arn ?? ""
+    examples.say("created ${topic_arn}")
+
+    // The topic and the queue go away whether or not the middle part worked.
+    let queue = try aws.sqs.Sqs.create_queue(aws.sqs.CreateQueueRequest { queue_name: NAME })
+    let outcome: Result<(), aws.Error> = match queue {
+        .Ok(made) => {
+            let queue_url = made.queue_url ?? ""
+            examples.say("created ${queue_url}")
+            let ran = try run(topic_arn, queue_url)
+            aws.sqs.Sqs.delete_queue(aws.sqs.DeleteQueueRequest { queue_url })?
+            examples.say("deleted the queue")
+            ran
+        },
+        .Err(e) => .Err(e),
+    }
+    aws.sns.Sns.delete_topic(aws.sns.DeleteTopicInput { topic_arn })?
+    examples.say("deleted the topic")
+    match outcome {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            // Two clients, two protocols, one `aws.Call`.
+            aws.sns.Sns.Live,
+            aws.sqs.Sqs.Live,
+        } {
+            with_topic()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

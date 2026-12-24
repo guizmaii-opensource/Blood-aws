@@ -1,0 +1,254 @@
+/// The request bodies of the awsQuery and ec2Query protocols, which are forms: `key=value`
+/// pairs, where the key of a value says where it lies in the input
+/// (`Tags.member.1.Key=stage`). `Writer` collects the pairs, `aws.Query` is what a value
+/// implements to be written, and `@derive(aws.Query)` calls the `put_form*` functions for
+/// the members of a structure.
+namespace aws.query
+
+/// The pairs of one request body, percent-encoded as they are added.
+pub struct Writer {
+    priv out: str = ""
+    /// The body is for the ec2Query protocol, where a list has no `member` in its keys and
+    /// an empty one is left out.
+    priv ec2: bool = false
+}
+
+/// A writer for an awsQuery body, or with `ec2` for an ec2Query body.
+pub fn Writer.new(ec2: bool) -> Writer {
+    Writer { out: "", ec2 }
+}
+
+/// Whether the body is for the ec2Query protocol.
+pub fn Writer.is_ec2(w: Writer) -> bool {
+    w.ec2
+}
+
+/// Adds `key=value`. Both are encoded as RFC 3986 says: everything but letters, digits,
+/// `-`, `_`, `.` and `~` is a percent escape.
+pub fn Writer.pair(mut w: Writer, key: str, value: str) {
+    let pair = if w.out.is_empty() { "" } else { "&" }
+    std.url.encode_component(mut pair, key)
+    pair.push("=")
+    std.url.encode_component(mut pair, value)
+    w.out.push(pair)
+}
+
+/// Whether a pair was added under exactly `key`.
+pub fn Writer.has(w: Writer, key: str) -> bool {
+    let wanted = ""
+    std.url.encode_component(mut wanted, key)
+    wanted.push("=")
+    w.out.starts_with(wanted) || w.out.contains("&${wanted}")
+}
+
+/// The body.
+pub fn Writer.finish(move w: Writer) -> str {
+    w.out
+}
+
+namespace aws
+
+/// What `@aws.Query(...)` may say.
+///
+/// On a member, the part of the key that is its own: one that says nothing is called as its
+/// field is. On the structure, `text`.
+pub struct QueryAttrs {
+    /// The member's part of the key: `Tags` in `Tags.member.1.Key`.
+    pub name: str = ""
+    /// A list: the part between the member's name and the number of an item, `member` when
+    /// nothing is given. ec2Query has no such part, and ignores it.
+    pub list: str = ""
+    /// A list or a map without the part between its name and the number of an item or an
+    /// entry: `Tags.1.Key`.
+    pub flattened: bool = false
+    /// A map: the last part of the key of an entry's key and of its value, `key` and `value`
+    /// when nothing is given.
+    pub key: str = ""
+    pub value: str = ""
+    /// On a structure with one field: it travels as that field does. This is how a generated
+    /// enum is its value.
+    pub text: bool = false
+}
+
+/// A value that travels in the form of an awsQuery or ec2Query request.
+///
+/// A text, a number, a boolean, a timestamp (RFC 3339) and a `Blob` (base64) are one pair.
+/// `@derive(aws.Query)` makes a structure the pairs of its members, each under the
+/// structure's key, a dot and the member's name:
+///
+///     @derive(aws.Query, Default)
+///     pub struct CreateRoleRequest {
+///         @aws.Query(name: "RoleName")
+///         pub role_name: str
+///         @aws.Query(name: "Tags")
+///         pub tags: Option<Vec<Tag>> = .None
+///     }
+///
+/// is `RoleName=...&Tags.member.1.Key=...&Tags.member.1.Value=...`. An `Option` that is
+/// `None` writes nothing. A list numbers its items from 1; an empty one is `Tags=` in
+/// awsQuery and nothing in ec2Query. A map numbers its entries:
+/// `Attributes.entry.1.key=...&Attributes.entry.1.value=...`.
+///
+/// The two protocols name things differently, and the names given here are final: in
+/// ec2Query a member is called by its `aws.protocols#ec2QueryName`, or else by its
+/// `smithy.api#xmlName` or its own name with a capital first letter.
+@deriver(
+    aws.internal.derive_query,
+    attrs: aws.QueryAttrs,
+    uses: [
+        aws.internal.put_form, aws.internal.put_form_opt, aws.internal.put_form_list,
+        aws.internal.put_form_opt_list, aws.internal.put_form_map,
+        aws.internal.put_form_opt_map, aws.internal.put_form_inner,
+    ],
+)
+pub trait Query {
+    /// Writes `x` under `key`: one pair for a value that is one text, the pairs of its
+    /// members for a structure. The key of an operation's input is empty.
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer)
+}
+
+impl Query for str {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, x)
+    }
+}
+
+impl Query for bool {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, if x { "true" } else { "false" })
+    }
+}
+
+impl Query for i8 {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, "${x}")
+    }
+}
+
+impl Query for i16 {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, "${x}")
+    }
+}
+
+impl Query for i32 {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, "${x}")
+    }
+}
+
+impl Query for i64 {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, "${x}")
+    }
+}
+
+impl Query for f32 {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, aws.internal.number_text(x.to_f64(), "${x}"))
+    }
+}
+
+impl Query for f64 {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, aws.internal.number_text(x, "${x}"))
+    }
+}
+
+/// RFC 3339, the form a timestamp has in these protocols when its model names no other.
+impl Query for Timestamp {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, aws.internal.date_time(x.ns))
+    }
+}
+
+impl Query for DateTime {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, aws.internal.date_time(x.ns))
+    }
+}
+
+impl Query for HttpDate {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, aws.internal.http_date(x.ns))
+    }
+}
+
+impl Query for EpochSeconds {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, aws.internal.epoch_seconds(x.ns))
+    }
+}
+
+/// Standard base64.
+impl Query for Blob {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        w.pair(key, std.enc.base64_str(x.bytes, .Standard))
+    }
+}
+
+/// A `Boxed<T>` is just its `T`.
+impl<T: Query> Query for Boxed<T> {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        // A box whose value was taken out has nothing to write.
+        if !x.inner.is_empty() { aws.internal.put_form_inner<T>(x.inner.slot[0], key, mut w) }
+    }
+}
+
+namespace aws.internal
+
+/// The key of what is called `name` inside what has the key `key`.
+priv fn query_key(key: str, name: str) -> str {
+    if key.is_empty() { name.clone() } else { "${key}.${name}" }
+}
+
+/// `T.to_query`, for the deriver to call with the type written out.
+pub fn put_form_inner<T: aws.Query>(value: T, key: str, mut w: aws.query.Writer) {
+    T.to_query(value, key, mut w)
+}
+
+/// The member `name` of what has the key `key`.
+pub fn put_form<T: aws.Query>(mut w: aws.query.Writer, key: str, name: str, value: T) {
+    T.to_query(value, query_key(key, name), mut w)
+}
+
+/// A member that may be absent: `None` writes nothing.
+pub fn put_form_opt<T: aws.Query>(mut w: aws.query.Writer, key: str, name: str, value: Option<T>) {
+    if value is .Some(inner) { T.to_query(inner, query_key(key, name), mut w) }
+}
+
+/// A list: its items under `item` and their number from 1, or for a flattened list and in
+/// ec2Query under their number alone. An empty list is one pair without a value in awsQuery
+/// and nothing in ec2Query.
+pub fn put_form_list<T: aws.Query>(mut w: aws.query.Writer, key: str, name: str, item: str, flattened: bool, value: Vec<T>) {
+    let at = query_key(key, name)
+    if value.is_empty() {
+        if !w.is_ec2() { w.pair(at, "") }
+        return
+    }
+    let under = if flattened || w.is_ec2() { at } else { "${at}.${item}" }
+    for i in 0..value.len() {
+        T.to_query(value[i], "${under}.${i + 1}", mut w)
+    }
+}
+
+pub fn put_form_opt_list<T: aws.Query>(mut w: aws.query.Writer, key: str, name: str, item: str, flattened: bool, value: Option<Vec<T>>) {
+    if value is .Some(items) { put_form_list<T>(mut w, key, name, item, flattened, items) }
+}
+
+/// A map: the key and the value of each entry under `entry` and the entry's number from 1,
+/// or for a flattened map under the number alone. An empty map writes nothing.
+pub fn put_form_map<V: aws.Query>(mut w: aws.query.Writer, key: str, name: str, flattened: bool, key_name: str, value_name: str, map: Map<str, V>) {
+    let at = query_key(key, name)
+    let under = if flattened { at } else { "${at}.entry" }
+    let keys = map.keys_view()
+    let values = map.values_view()
+    for i in 0..keys.len() {
+        w.pair("${under}.${i + 1}.${key_name}", keys[i])
+        V.to_query(values[i], "${under}.${i + 1}.${value_name}", mut w)
+    }
+}
+
+pub fn put_form_opt_map<V: aws.Query>(mut w: aws.query.Writer, key: str, name: str, flattened: bool, key_name: str, value_name: str, map: Option<Map<str, V>>) {
+    if map is .Some(entries) { put_form_map<V>(mut w, key, name, flattened, key_name, value_name, entries) }
+}

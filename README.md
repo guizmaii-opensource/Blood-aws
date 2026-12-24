@@ -42,9 +42,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 ```
 
-Clients for **S3, SQS, DynamoDB, Lambda and EventBridge Scheduler** are checked in, and the
-generator writes one for **430 of AWS's 459 services**. It is a proof of concept: see
-[Limits](#limits).
+Clients for **S3, EC2, IAM, STS, SQS, SNS, DynamoDB, Lambda and EventBridge Scheduler** are
+checked in, and the generator writes one for **446 of AWS's 459 services**. It is a proof of
+concept: see [Limits](#limits).
 
 ## What the research found
 
@@ -81,11 +81,11 @@ The full write-up is in [docs/research.md](docs/research.md). In brief:
 
 | Path | Package | What it is |
 |---|---|---|
-| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the awsJson, restJson1 and restXml protocols, an XML reader and writer, retries, idempotency tokens, a SigV4 signer, and the derivers (`aws.Client`, `aws.RestInput`, `aws.RestOutput`, `aws.Xml`, `aws.HttpValue`) |
+| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the awsJson, restJson1, restXml, awsQuery and ec2Query protocols, an XML reader and writer, retries, idempotency tokens, a SigV4 signer, and the derivers (`aws.Client`, `aws.RestInput`, `aws.RestOutput`, `aws.Xml`, `aws.Query`, `aws.HttpValue`) |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c` and the layers that provide transport, signing and credentials |
-| `aws/s3/`, `aws/sqs/`, `aws/dynamodb/`, `aws/lambda/`, `aws/scheduler/` | `aws.s3`, ... | Generated clients. Do not edit |
+| `aws/s3/`, `aws/ec2/`, `aws/iam/`, `aws/sts/`, `aws/sqs/`, `aws/sns/`, `aws/dynamodb/`, `aws/lambda/`, `aws/scheduler/` | `aws.s3`, ... | Generated clients. Do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
-| `examples/` | `examples` | Six runnable programs |
+| `examples/` | `examples` | Nine runnable programs |
 | `scripts/` | | Building the CRT, generating, and the checks below |
 | `.github/` | | [CI](#ci) |
 
@@ -128,7 +128,7 @@ scripts/build-crt.sh
 # Unit tests of every package
 blood test
 
-# The six examples against AWS Emulator, AWS's own local emulator
+# The nine examples against AWS Emulator, AWS's own local emulator
 scripts/install-aws-emulator.sh    # once, on Debian or Ubuntu; checks the package's signature
 scripts/integration.sh
 ```
@@ -161,20 +161,23 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 | `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused | Creates and deletes the table `blood-aws-example` |
 | `examples.scheduler.main` | Creates, reads, updates, lists, tags and deletes a schedule | Creates and deletes the schedule group `blood-aws-example`. Needs an IAM role of that name that EventBridge Scheduler may assume |
 | `examples.s3.main` | Puts, heads and reads an object, a range of it, tags, a copy, a two-part multipart upload, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
+| `examples.iam.main` | Asks STS who is calling; creates, reads, tags, lists and assumes a role, gives it an inline policy, has a second role of that name refused | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
+| `examples.sns.main` | Subscribes a queue to a topic, publishes with message attributes, receives the message from the queue, lists the subscription | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
+| `examples.ec2.main` | Lists regions and zones; creates a VPC, a subnet and a security group with two ingress rules, finds them by tag and filter | Creates and deletes them. Starts no instance |
 
 ## What is tested
 
-`blood test` runs 286 tests. With the other checks:
+`blood test` runs 332 tests. With the other checks:
 
 | Check | Command | What it shows |
 |---|---|---|
-| Runtime | `blood test aws` | Endpoint resolution, headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the three protocols (members in the path, the query, the headers, a JSON or an XML body, payloads), the XML reader and writer, the derivers, clients called from parallel tasks. All against a scripted transport, with no network |
+| Runtime | `blood test aws` | Endpoint resolution, headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON or an XML body, payloads, forms), the XML reader and writer, the derivers, clients called from parallel tasks. The awsQuery and ec2Query tests are Smithy's own protocol tests. All against a scripted transport, with no network |
 | SigV4 test vectors | `blood test aws` | The pure Blood signer and the CRT signer both reproduce AWS's published signatures, including the Amazon S3 examples, and agree with each other on SDK-shaped requests |
 | CRT binding | `blood test aws/crt` | Requests over a real socket to an in-test server, error mapping, refusal of malformed input |
-| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering, and the generated SQS, DynamoDB, Scheduler, Lambda and S3 clients called against a fake `aws.Call` with the requests and responses of the API references |
+| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering, and the generated SQS, DynamoDB, Scheduler, Lambda, S3, STS, SNS, IAM and EC2 clients called against a fake `aws.Call` with the requests and responses of the API references, and with service answers recorded in botocore's test suite |
 | C shim under sanitizers | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, under ASan + UBSan and under TSan, linked against CRT builds instrumented the same way. No reports, and no CRT thread left after a runtime is freed |
-| Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 430 generated services type-check together with the runtime |
-| End to end | `scripts/integration.sh` | The six examples against AWS Emulator: see below |
+| Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 446 generated services type-check together with the runtime |
+| End to end | `scripts/integration.sh` | The nine examples against AWS Emulator: see below |
 
 ### End to end
 
@@ -188,7 +191,8 @@ with a request signed with another secret, which it has to refuse. It also enfor
 services enforce: EventBridge Scheduler there refuses a schedule group without an idempotency
 token, and a schedule whose role does not exist or cannot be assumed by
 `scheduler.amazonaws.com`. The first was a gap in the client and the second in its example;
-both are closed.
+both are closed. In the same way SNS there delivers to no queue whose policy does not let the
+topic send, and STS lets nobody assume a role that does not trust them.
 
 One thing is still **not** verified: a signed request accepted by AWS itself. The environment
 this was built in has no AWS credentials. Requests to the real SQS and KMS endpoints were
@@ -205,10 +209,10 @@ generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, `blood lint`, and the six examples built against the CRT |
+| Check, test, lint | `blood check`, `blood test`, `blood lint`, and the nine examples built against the CRT |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
-| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all 430 services are generated |
+| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all 446 services are generated |
 | Type-check all clients (1 to 4) | Four shards that type-check them |
 | CI | Succeeds when every job above did: the one check to require on a branch |
 
@@ -217,7 +221,8 @@ Blood's version comes from `workspace.blood`, AWS's models from the commit in
 
 ## Adding a service
 
-Any service that speaks awsJson 1.0 or 1.1, restJson1 or restXml can be generated:
+Any service that speaks awsJson 1.0 or 1.1, restJson1, restXml, awsQuery or ec2Query can be
+generated:
 
 ```sh
 scripts/fetch-models.sh api-models-aws    # AWS's models at the pinned commit
@@ -243,18 +248,27 @@ On the models of 2026-12-22:
 | restJson1 | 270 | 10,219 | Lambda, API Gateway, EKS, Bedrock, IoT, EventBridge Scheduler |
 | awsJson1_1 | 102 | 5,652 | KMS, ECS, Kinesis, Secrets Manager, SSM, CloudWatch Logs |
 | awsJson1_0 | 54 | 1,631 | DynamoDB, SQS, Step Functions |
+| awsQuery | 15 | 1,197 | IAM, STS, SNS, RDS, CloudFormation, Auto Scaling, ELB, SES, Redshift, ElastiCache |
+| ec2Query | 1 | 869 | EC2 |
 | restXml | 4 | 460 | S3, S3 Control, CloudFront, Route 53 |
-| **Generated** | **430 of 459** | **17,962 of 20,978** | 1.28 million lines of Blood, all of which type-check |
+| **Generated** | **446 of 459** | **20,028 of 20,978** | 1.42 million lines of Blood, all of which type-check |
 
-The other 29 services are refused with the reason: 15 speak awsQuery (IAM, STS, SNS, RDS,
-CloudFormation), one ec2Query (EC2), 8 only rpcv2Cbor, 2 are not signed with SigV4, and 3 have
-a JSON structure wider than Blood's JSON deriver expands within its step budget (QuickSight,
-Security Hub, Oracle Database@AWS).
+The other 13 services are refused with the reason: 8 speak only rpcv2Cbor, 2 are not signed
+with SigV4, and 3 have a JSON structure wider than Blood's JSON deriver expands within its step
+budget (QuickSight, Security Hub, Oracle Database@AWS).
+
+A client is a `service` declaration that `@derive(aws.Client)` implements. Blood bounds the
+work of one derive, and that deriver looks at every type its operations reach, so for the
+largest services (EC2 with its 869 operations, SageMaker, Connect) the generator writes the
+implementation out instead. The two forms are the same code.
 
 ## Limits
 
-- **No awsQuery, ec2Query or rpcv2Cbor.** That leaves out 24 services, among them IAM, STS,
-  SNS, RDS, CloudFormation and EC2.
+- **No rpcv2Cbor.** That leaves out the 8 services that speak nothing else: the models
+  `assurance`, `cloudwatchomni`, `context`, `elb-proxy`, `eventbridgev2`,
+  `partnercentral-marketing`, `partnercentral-revenue-measurement` and `startups`.
+- **Every request is signed.** The few operations a caller makes without credentials, such as
+  STS `AssumeRoleWithWebIdentity`, need credentials here all the same.
 - **Nothing streams.** A request or response body is whole in memory, an S3 object included
   (`aws.Blob`). The generator skips the operations it cannot get right, 36 in 20 services: 31
   with an event stream (S3 `SelectObjectContent`, Lambda `InvokeWithResponseStream`, Bedrock

@@ -43,6 +43,10 @@ priv struct Field {
     /// them; `key` and `value` otherwise.
     priv xml_key: str = ""
     priv xml_value: str = ""
+    /// The member's part of a key in the form of an awsQuery or ec2Query request. The rest
+    /// of what such a form needs to know is what an XML body needs: `xml_list`,
+    /// `xml_flattened`, `xml_key` and `xml_value`.
+    priv query: str = ""
 }
 
 priv struct StructDef {
@@ -59,6 +63,10 @@ priv struct StructDef {
     priv is_output: bool = false
     /// The service's bodies are XML.
     priv xml: bool = false
+    /// It travels in the form of an awsQuery or ec2Query request.
+    priv query: bool = false
+    /// That form is ec2Query's, where a list says nothing about the keys of its items.
+    priv ec2: bool = false
     /// The root element of the XML body the members of an input share.
     priv xml_root: str = ""
     /// The output of an operation whose XML body is the member itself, with no root around it.
@@ -78,6 +86,10 @@ priv struct EnumDef {
     /// HTML.
     priv doc: str
     priv members: Vec<ConstDef>
+    /// In an awsQuery or ec2Query service: whether the enum travels in the form of a
+    /// request, and whether it travels in the XML of an answer.
+    priv query: bool = false
+    priv xml: bool = false
 }
 
 priv struct OpDef {
@@ -104,8 +116,8 @@ priv struct OpDef {
     priv bucket: str = ""
     /// The service wants a checksum of the request body.
     priv checksum: bool = false
-    /// The JSON key of the idempotency token in an awsJson operation's input. A REST input
-    /// marks the member instead.
+    /// The key of the idempotency token in the input of an awsJson, awsQuery or ec2Query
+    /// operation. A REST input marks the member instead.
     priv token: str = ""
 }
 
@@ -122,7 +134,7 @@ priv struct Plan {
     priv sdk_id: str
     priv endpoint_prefix: str
     priv signing_name: str
-    /// `awsJson1_0`, `awsJson1_1`, `restJson1` or `restXml`.
+    /// `awsJson1_0`, `awsJson1_1`, `restJson1`, `restXml`, `awsQuery` or `ec2Query`.
     priv protocol: str
     priv target_prefix: str
     priv version: str
@@ -189,9 +201,9 @@ priv fn scalar_type(kind: Kind) -> str {
 }
 
 /// The protocols a client can be generated for, the preferred one first.
-priv const PROTOCOLS: [str; 4] = ["awsJson1_0", "awsJson1_1", "restJson1", "restXml"]
+priv const PROTOCOLS: [str; 6] = ["awsJson1_0", "awsJson1_1", "restJson1", "restXml", "awsQuery", "ec2Query"]
 
-/// "awsJson1_0, awsJson1_1, restJson1 and restXml".
+/// "awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query".
 priv fn supported_protocols() -> str {
     let out = ""
     for i in 0..PROTOCOLS.len() {
@@ -206,14 +218,37 @@ priv fn is_rest(protocol: str) -> bool {
     protocol == "restJson1" || protocol == "restXml"
 }
 
+/// Whether an input travels as a form and an output as an XML document.
+priv fn is_query(protocol: str) -> bool {
+    protocol == "awsQuery" || protocol == "ec2Query"
+}
+
+/// `text` with its first letter a capital.
+priv fn capitalized(text: str) -> str {
+    if text.is_empty() { return "" }
+    let first: str = text[0..1].clone()
+    let rest: str = text[1..].clone()
+    "${std.text.ascii_upper_str(first)}${rest}"
+}
+
+/// The member's part of a key in the form of a request. awsQuery calls it what an XML body
+/// would; ec2Query by its `aws.protocols#ec2QueryName`, or else that name with a capital
+/// first letter.
+priv fn query_name(m: Member, ec2: bool) -> str {
+    let plain = if m.xml_name.is_empty() { m.name.clone() } else { m.xml_name.clone() }
+    if !ec2 { return plain }
+    if !m.ec2_query_name.is_empty() { return m.ec2_query_name.clone() }
+    capitalized(plain)
+}
+
 /// The Blood type of a timestamp that `by` gives the format `format`
 /// (`smithy.api#timestampFormat`).
 ///
 /// Without a format it is `aws.Timestamp`, which travels in the form its place has by
-/// default: epoch seconds in a JSON body, RFC 3339 in an XML body, an HTTP date in a header,
-/// RFC 3339 in a query parameter or a label. The other types travel in their one form
-/// wherever they are. Every timestamp of an awsJson service is in a JSON body, where
-/// `epoch-seconds` is the default.
+/// default: epoch seconds in a JSON body, RFC 3339 in an XML body or a form, an HTTP date in
+/// a header, RFC 3339 in a query parameter or a label. The other types travel in their one
+/// form wherever they are. Every timestamp of an awsJson service is in a JSON body, where
+/// `epoch-seconds` is the default; `rest` says the service is not one of those.
 priv fn timestamp_type(format: str, by: str, rest: bool) -> str fails { Error } {
     if format.is_empty() { return "aws.Timestamp" }
     if format == "date-time" { return "aws.DateTime" }
@@ -602,8 +637,12 @@ priv struct Role {
     priv rest: bool
     /// Whether member names follow `smithy.api#jsonName`: restJson1 only.
     priv json_names: bool
-    /// Whether bodies are XML: restXml only.
+    /// Whether bodies are XML: restXml, and the answers of awsQuery and ec2Query.
     priv xml: bool
+    /// The structure travels in the form of an awsQuery or ec2Query request.
+    priv query: bool
+    /// The service speaks ec2Query.
+    priv ec2: bool
     priv in_body: bool
     priv is_input: bool
     priv is_output: bool
@@ -654,8 +693,9 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         let _ = taken.insert(name.clone())
         let key = member_key(at, mi)
         let ty = type_ref(model, names, role.rest, m.target, shape.id, 0)?
-        // Only what travels in the XML body has to fit XML: a header may be a map.
-        let in_xml = role.xml && (role.in_body || m.http_place.is_empty() || m.http_place == "payload")
+        // Only what travels in the XML body has to fit XML: a header may be a map. What a
+        // form can carry is what XML can.
+        let in_xml = role.xml && (role.in_body || role.query || m.http_place.is_empty() || m.http_place == "payload")
         if in_xml && payload_kind(model, m.target) == "data" { check_xml_member(model, shape, m)? }
         // A format on the member wins over the one on its shape.
         if !m.timestamp_format.is_empty() && kind_at(model, m.target) is .Some(.Timestamp) {
@@ -719,6 +759,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
             xml_ns_uri: if role.xml { m.xml_ns_uri.clone() } else { "" },
             xml_key,
             xml_value,
+            query: if role.query { query_name(m, role.ec2) } else { "" },
         })
     }
     StructDef {
@@ -730,6 +771,8 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         is_input: role.is_input,
         is_output: role.is_output,
         xml: role.xml,
+        query: role.query,
+        ec2: role.ec2,
         xml_root: if !role.xml { "" } else if shape.xml_name.is_empty() { shape.name.clone() } else { shape.xml_name.clone() },
         unwrapped: role.unwrapped,
     }
@@ -740,12 +783,15 @@ priv fn is_token(model: Model, m: Member) -> bool {
     m.idempotency_token && kind_at(model, m.target) is .Some(.String)
 }
 
-/// The member of the shape `input` that is its idempotency token, by name; empty when it
-/// has none.
-priv fn token_member(model: Model, input: str) -> str {
+/// The member of the shape `input` that is its idempotency token, by its key: its name in
+/// the JSON body of an awsJson operation, or what the form of an awsQuery or ec2Query
+/// operation calls it. Empty when the input has none.
+priv fn token_member(model: Model, input: str, protocol: str) -> str {
     let .Some(shape) = shape_at(model, input) else { return "" }
     for m in shape.members {
-        if is_token(model, m) { return m.name.clone() }
+        if is_token(model, m) {
+            return if is_query(protocol) { query_name(m, protocol == "ec2Query") } else { m.name.clone() }
+        }
     }
     ""
 }
@@ -764,7 +810,7 @@ priv fn bucket_label(model: Model, input: str, uri: str) -> str {
     ""
 }
 
-priv fn enum_def(model: Model, names: Vec<str>, at: u64) -> EnumDef {
+priv fn enum_def(model: Model, names: Vec<str>, at: u64, query: bool, xml: bool) -> EnumDef {
     let shape = model.shapes[at]
     let members: Vec<ConstDef> = []
     let taken: Set<str> = []
@@ -775,7 +821,7 @@ priv fn enum_def(model: Model, names: Vec<str>, at: u64) -> EnumDef {
         let value = if m.enum_value.is_empty() { m.name.clone() } else { m.enum_value.clone() }
         members.push(ConstDef { name, value, doc: m.doc.clone() })
     }
-    EnumDef { name: names[at].clone(), doc: shape.doc.clone(), members }
+    EnumDef { name: names[at].clone(), doc: shape.doc.clone(), members, query, xml }
 }
 
 /// Adds the errors `ids` of the operation `by` to its `names`, and those not seen before to
@@ -811,6 +857,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     }
     let rest = is_rest(protocol)
     let xml = protocol == "restXml"
+    let query = is_query(protocol)
     if traits.sdk_id.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.api#service` sdkId to name the package after") }
     if traits.signing_name.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.auth#sigv4` name: it is not signed with SigV4") }
     let endpoint_prefix = if !traits.endpoint_prefix.is_empty() {
@@ -836,6 +883,10 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let reasons: Vec<str> = []
     let roots: Vec<u64> = []
     let inner_roots: Vec<u64> = []
+    // What an awsQuery or ec2Query service sends is a form and what it answers is XML: a
+    // structure derives one, the other or both.
+    let sent_roots: Vec<u64> = []
+    let answered_roots: Vec<u64> = []
     let is_input = falses(model.shapes.len())
     let is_output = falses(model.shapes.len())
     let unwrapped = falses(model.shapes.len())
@@ -845,6 +896,10 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         if reason.is_empty() {
             push_shape(model, op.input, op.id, mut roots)?
             push_shape(model, op.output, op.id, mut roots)?
+            if query {
+                push_shape(model, op.input, op.id, mut sent_roots)?
+                push_shape(model, op.output, op.id, mut answered_roots)?
+            }
             if rest && find_shape(model, op.input) is .Some(input) {
                 is_input[input] = true
                 for m in model.shapes[input].members {
@@ -862,7 +917,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         reasons.push(reason)
     }
     let reached = reach(model, roots)?
-    let in_body = if rest { reach(model, inner_roots)? } else { reached.clone() }
+    let in_body = if rest { reach(model, inner_roots)? } else if query { reach(model, answered_roots)? } else { reached.clone() }
+    let sent = if query { reach(model, sent_roots)? } else { falses(model.shapes.len()) }
 
     // Type names, given out in name order so that the same model always gets the same ones.
     let typed: Vec<u64> = []
@@ -899,12 +955,14 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let enums: Vec<EnumDef> = []
     for at in typed {
         if model.shapes[at].kind == .Enum {
-            enums.push(enum_def(model, names, at))
+            enums.push(enum_def(model, names, at, sent[at], query && in_body[at]))
         } else {
             let role = Role {
-                rest,
+                rest: rest || query,
                 json_names: protocol == "restJson1",
-                xml,
+                xml: xml || query,
+                query: sent[at],
+                ec2: protocol == "ec2Query",
                 in_body: in_body[at],
                 is_input: is_input[at],
                 is_output: is_output[at],
@@ -916,16 +974,17 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     if needs_unit {
         structs.push(StructDef {
             name: UNIT_TYPE,
-            doc: if xml { "The value of a union member that carries no data. On the wire it is an empty element." } else { "The value of a union member that carries no data. On the wire it is an empty object." },
+            doc: if xml || query { "The value of a union member that carries no data. On the wire it is an empty element." } else { "The value of a union member that carries no data. On the wire it is an empty object." },
             is_union: false,
             fields: [],
-            xml,
+            xml: xml || query,
+            query,
         })
     }
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for d in structs {
-        if d.in_body && !xml && d.fields.len() > MAX_JSON_MEMBERS {
+        if d.in_body && !d.xml && d.fields.len() > MAX_JSON_MEMBERS {
             fail refuse("structure `${d.name}` has ${d.fields.len()} members: `@derive(std.Json)` runs out of steps on a structure wider than ${MAX_JSON_MEMBERS}")
         }
     }
@@ -946,8 +1005,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             note_errors(model, op.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
             note_errors(model, service_shape.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
         }
-        let input = if reasons[k].is_empty() && op.input != UNIT { type_ref(model, names, rest, op.input, op.id, 0)? } else { "" }
-        let output = if reasons[k].is_empty() && op.output != UNIT { type_ref(model, names, rest, op.output, op.id, 0)? } else { "" }
+        let input = if reasons[k].is_empty() && op.input != UNIT { type_ref(model, names, rest || query, op.input, op.id, 0)? } else { "" }
+        let output = if reasons[k].is_empty() && op.output != UNIT { type_ref(model, names, rest || query, op.output, op.id, 0)? } else { "" }
         ops.push(OpDef {
             name,
             wire: op.name.clone(),
@@ -962,7 +1021,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             // Only S3 has buckets, and only its endpoints take one in the host name.
             bucket: if rest && traits.sdk_id == "S3" { bucket_label(model, op.input, op.http_uri) } else { "" },
             checksum: rest && op.checksum_required,
-            token: if !rest && reasons[k].is_empty() { token_member(model, op.input) } else { "" },
+            token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
         })
     }
 
@@ -973,7 +1032,9 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         let shape = model.shapes[at]
         let name = unique_snake(upper_snake(shape.name), error_consts)
         let _ = error_consts.insert(name.clone())
-        errors.push(ConstDef { name, value: shape.name.clone(), doc: shape.doc.clone() })
+        // An awsQuery service may call an error something else than its shape.
+        let code = if query && !shape.query_error_code.is_empty() { shape.query_error_code.clone() } else { shape.name.clone() }
+        errors.push(ConstDef { name, value: code, doc: shape.doc.clone() })
     }
 
     Plan {
@@ -987,7 +1048,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         signing_name: traits.signing_name.clone(),
         xml_namespace: if xml { traits.xml_namespace.clone() } else { "" },
         protocol,
-        target_prefix: if rest { "" } else { service_shape.name.clone() },
+        target_prefix: if rest || query { "" } else { service_shape.name.clone() },
         version: traits.version.clone(),
         ops,
         structs,

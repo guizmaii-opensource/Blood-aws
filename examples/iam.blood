@@ -1,0 +1,173 @@
+/// Who is calling, and a role's life, with the generated STS and IAM clients: two awsQuery
+/// services, where a request is a form (`Action=CreateRole&Version=2010-05-08&RoleName=…`) and
+/// an answer is XML.
+///
+///     AWS_REGION=us-east-1 blood run examples.iam.main
+///
+/// It creates and deletes a role named `blood-aws-example-role` under the path `/blood-aws/`,
+/// so point it at an emulator (`scripts/integration.sh iam`) or at an account where that is
+/// fine. The role trusts its own account and nothing else, and what it may do is one inline
+/// policy that allows asking who is calling.
+namespace examples.iam
+
+priv const ROLE: str = "blood-aws-example-role"
+priv const PATH: str = "/blood-aws/"
+priv const POLICY: str = "who-am-i"
+priv const ALLOWS: str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"sts:GetCallerIdentity\",\"Resource\":\"*\"}]}"
+
+/// Who may assume the role: the account of the caller, `arn:aws:iam::123456789012:user/me`.
+priv fn trust(caller_arn: str, account: str) -> str {
+    let arn = std.text.split(caller_arn, ":")
+    let partition: str = if arn.len() > 1 { arn[1].clone() } else { "aws" }
+    "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:${partition}:iam::${account}:root\"},\"Action\":\"sts:AssumeRole\"}]}"
+}
+
+/// IAM hands a policy back percent-encoded.
+priv fn decoded(text: str) -> str {
+    let out: str = ""
+    let done = try std.url.decode_component(text, mut out)
+    if done is .Err(_) { return text.clone() }
+    out
+}
+
+/// On AWS a new role cannot be assumed the moment it exists: STS says `AccessDenied` until it
+/// has heard of the role, a few seconds later.
+priv fn assume(role_arn: str) -> aws.sts.AssumeRoleResponse needs { aws.sts.Sts, std.sys.Clock } fails { aws.Error } {
+    let attempts: u64 = 0
+    loop {
+        let outcome = try aws.sts.Sts.assume_role(aws.sts.AssumeRoleRequest {
+            role_arn: role_arn.clone(),
+            role_session_name: "blood-aws-example",
+            duration_seconds: .Some(900),
+        })
+        match outcome {
+            .Ok(session) => return session,
+            .Err(e) => {
+                attempts += 1
+                if e.code != "AccessDenied" || attempts >= 10 { fail e }
+                std.time.sleep(std.time.seconds(2))
+            },
+        }
+    }
+}
+
+priv fn run(role_arn: str, policy: str) needs { aws.iam.Iam, aws.sts.Sts, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // A structure in an answer: `<GetRoleResult><Role><Arn>…</Arn><CreateDate>…`.
+    let found = aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: ROLE })?.role
+    examples.say("it is ${found.role_id}, made at ${std.time.format_rfc3339(found.create_date.to_time())}: ${found.description ?? ""}")
+    examples.say("its sessions last up to ${found.max_session_duration ?? 0} s, and it trusts ${decoded(found.assume_role_policy_document ?? "")}")
+
+    // A list of structures in a form: `Tags.member.1.Key=stage&Tags.member.1.Value=example&…`.
+    let _ = aws.iam.Iam.tag_role(aws.iam.TagRoleRequest {
+        role_name: ROLE,
+        tags: [aws.iam.Tag { key: "stage", value: "example" }, aws.iam.Tag { key: "cost center", value: "R+D / 42 @ eu:1" }],
+    })?
+    let tagged = aws.iam.Iam.list_role_tags(aws.iam.ListRoleTagsRequest { role_name: ROLE })?
+    for tag in tagged.tags {
+        examples.say("tag ${tag.key}=${tag.value}")
+    }
+
+    aws.iam.Iam.put_role_policy(aws.iam.PutRolePolicyRequest { role_name: ROLE, policy_name: POLICY, policy_document: policy.clone() })?
+    let inline = aws.iam.Iam.list_role_policies(aws.iam.ListRolePoliciesRequest { role_name: ROLE })?
+    for name in inline.policy_names {
+        let document = aws.iam.Iam.get_role_policy(aws.iam.GetRolePolicyRequest { role_name: ROLE, policy_name: name.clone() })?
+        examples.say("policy ${document.policy_name}: ${decoded(document.policy_document)}")
+    }
+
+    let listed = aws.iam.Iam.list_roles(aws.iam.ListRolesRequest { path_prefix: .Some(PATH), max_items: .Some(10) })?
+    for role in listed.roles {
+        examples.say("listed ${role.path}${role.role_name}")
+    }
+
+    // STS, the other awsQuery service: temporary credentials for the role.
+    let session = assume(role_arn)?
+    if session.assumed_role_user is .Some(user) {
+        examples.say("assumed as ${user.arn}")
+    }
+    if session.credentials is .Some(credentials) {
+        // The credentials themselves are nobody's business; when they end is.
+        examples.say("its credentials are good until ${std.time.format_rfc3339(credentials.expiration.to_time())}")
+    }
+
+    // A failure is a value: match it by the error codes the generator took from the model.
+    // The model calls this one `EntityAlreadyExistsException`; the service says
+    // `EntityAlreadyExists`, and the constant holds what the service says.
+    let again = try aws.iam.Iam.create_role(aws.iam.CreateRoleRequest { path: .Some(PATH), role_name: ROLE, assume_role_policy_document: decoded(found.assume_role_policy_document ?? "") })
+    match again {
+        .Ok(_) => examples.say("unexpected: the role was made twice"),
+        .Err(e) => {
+            if e.is(aws.iam.error.ENTITY_ALREADY_EXISTS_EXCEPTION) {
+                examples.say("a second role of that name is refused, as expected: ${e.code} (HTTP ${e.status})")
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+priv fn with_role() needs { aws.iam.Iam, aws.sts.Sts, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // An input without members is a form of two pairs: `Action=GetCallerIdentity&Version=2011-06-15`.
+    let me = aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?
+    let account = me.account ?? ""
+    examples.say("calling as ${me.arn ?? "?"} of account ${account}")
+
+    let created = aws.iam.Iam.create_role(aws.iam.CreateRoleRequest {
+        path: .Some(PATH),
+        role_name: ROLE,
+        assume_role_policy_document: trust(me.arn ?? "", account),
+        description: .Some("made by examples.iam"),
+        max_session_duration: .Some(3600),
+        tags: .Some([aws.iam.Tag { key: "made-by", value: "blood-aws" }]),
+    })?
+    examples.say("created ${created.role.arn}")
+
+    // The role goes away whether or not the middle part worked, and so does its policy: IAM
+    // deletes no role that still has one. The policy is not there if the middle part failed
+    // before making it, and that alone is no failure.
+    let outcome = try run(created.role.arn, ALLOWS)
+    let cleared = try aws.iam.Iam.delete_role_policy(aws.iam.DeleteRolePolicyRequest { role_name: ROLE, policy_name: POLICY })
+    if cleared is .Err(e) {
+        if !e.is(aws.iam.error.NO_SUCH_ENTITY_EXCEPTION) { examples.say("the policy is still there: ${e.describe()}") }
+    }
+    aws.iam.Iam.delete_role(aws.iam.DeleteRoleRequest { role_name: ROLE })?
+    examples.say("deleted the role")
+    match outcome {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+
+    let missing = try aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: ROLE })
+    match missing {
+        .Ok(_) => examples.say("unexpected: the role is still there"),
+        .Err(e) => {
+            if e.is(aws.iam.error.NO_SUCH_ENTITY_EXCEPTION) {
+                examples.say("no such role, as expected: ${e.code} (HTTP ${e.status})")
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            // Two clients over the one `aws.Call`.
+            aws.iam.Iam.Live,
+            aws.sts.Sts.Live,
+        } {
+            with_role()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

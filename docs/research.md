@@ -6,10 +6,10 @@ the language. And if so, which AWS native library to wrap: the C one, or the Rus
 
 Short answers:
 
-- **Yes.** The proof of concept in this repository calls S3, SQS, DynamoDB, Lambda and
-  EventBridge Scheduler from Blood through clients generated from AWS's Smithy models, and KMS
-  through a client declared by hand. The same generator writes a client for 430 of AWS's 459
-  services, 86% of all operations, and all 430 type-check.
+- **Yes.** The proof of concept in this repository calls S3, EC2, IAM, STS, SQS, SNS,
+  DynamoDB, Lambda and EventBridge Scheduler from Blood through clients generated from AWS's
+  Smithy models, and KMS through a client declared by hand. The same generator writes a client
+  for 446 of AWS's 459 services, 95% of all operations, and all 446 type-check.
 - **Wrap C, but not an "AWS SDK for C": there is none.** The right target is the **AWS Common
   Runtime (CRT)**, the C libraries most official AWS SDKs sit on. It supplies the transport,
   TLS, request signing and credential resolution.
@@ -133,10 +133,10 @@ protocol for an SDK without CBOR support:
 | awsJson1_1 | 102 (22.2%) | 5,655 (27.0%) | **102 services, 5,652 operations** |
 | awsJson1_0 | 55 (12.0%) | 1,720 (8.2%) | **54 services, 1,631 operations** |
 | restXml | 4 (0.9%) | 462 (2.2%) | **4 services, 460 operations** |
-| awsQuery | 15 (3.3%) | 1,197 (5.7%) | no |
-| ec2Query | 1 (0.2%) | 869 (4.1%) | no |
+| awsQuery | 15 (3.3%) | 1,197 (5.7%) | **15 services, 1,197 operations** |
+| ec2Query | 1 (0.2%) | 869 (4.1%) | **1 service, 869 operations** |
 | rpcv2Cbor only | 8 (1.7%) | 320 (1.5%) | no |
-| **All** | **459** | **20,978** | **430 services (93.7%), 17,962 operations (85.6%)** |
+| **All** | **459** | **20,978** | **446 services (97.2%), 20,028 operations (95.5%)** |
 
 The two awsJson protocols are one protocol with two content types: every operation is a
 `POST /` with an `X-Amz-Target` header and a JSON body. The two REST protocols share everything
@@ -144,9 +144,14 @@ but the format of the body: an operation is a method and a path pattern, and eac
 its input and output has a place in the HTTP message. A label of the path, a query parameter,
 a header, the status code, the whole body, or one member of a JSON or XML document.
 
-What is left is the form-encoded pair, awsQuery and ec2Query (IAM, STS, SNS, RDS,
-CloudFormation, EC2: 16 services and a tenth of all operations), and the eight services that
-speak only rpcv2Cbor.
+The form-encoded pair, awsQuery and ec2Query (IAM, STS, SNS, RDS, CloudFormation, EC2: 16
+services and a tenth of all operations), is the oldest: every operation is a `POST /` whose
+body is a form, `Action=CreateRole&Version=2010-05-08&RoleName=…`, with the members of nested
+structures, lists and maps spelled into the keys (`Tags.member.1.Key`, `Filter.1.Value.2`).
+The answer is XML, which the restXml reader already reads. The two differ in how they name
+keys and number lists, and in the document an error comes in.
+
+What is left is the eight services that speak only rpcv2Cbor.
 
 ## The design
 
@@ -345,15 +350,17 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 The README lists the commands. In summary:
 
-- 286 unit tests: the runtime against a scripted transport, the binding against an in-test
-  server, the generator, and the five generated clients against a fake `aws.Call` with the
-  requests and responses of the API references. No network.
+- 332 unit tests: the runtime against a scripted transport, the binding against an in-test
+  server, the generator, and the nine generated clients against a fake `aws.Call` with the
+  requests and responses of the API references, and with answers of STS, SNS and EC2 recorded
+  in botocore's test suite. The awsQuery and ec2Query tests of the runtime are Smithy's own
+  protocol tests. No network.
 - AWS's published SigV4 test vectors and S3 examples, on both signers.
 - The shim driven from C under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer, linked against CRT builds instrumented the same way. ThreadSanitizer is what
   found the exit-time race described above.
-- All 430 generated clients type-check with the runtime.
-- Six examples end to end against AWS's own local emulator, below.
+- All 446 generated clients type-check with the runtime.
+- Nine examples end to end against AWS's own local emulator, below.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
 - GitHub Actions runs all but the last on every push, in about two and a half minutes once
   its caches are warm.
@@ -395,19 +402,23 @@ part of the runs.
 
 ## How far the generator carries
 
-Five clients are checked in. `scripts/generate.sh --all` generates every service the generator
+Nine clients are checked in. `scripts/generate.sh --all` generates every service the generator
 supports into a scratch workspace, and `scripts/check-clients.sh` type-checks them. On the
 model snapshot above:
 
-- **430 of the 459 services generate**: 17,962 operations, 59,201 structures and unions,
-  9,932 enums and 5,113 error codes, in 1.28 million lines of Blood (64 MB). Going through all
-  459 models, 187 MB of JSON, takes under three seconds.
-- **All 430 type-check**, together with the runtime. That is four and a half minutes of
-  compute on four cores, split over four jobs in CI. One package per service keeps that cost
-  away from a program that uses three of them.
-- **29 services are refused**, each with its reason: 15 speak awsQuery, one ec2Query and 8
-  only rpcv2Cbor; 2 are not signed with SigV4; and 3 have a JSON structure too wide for
-  Blood's JSON deriver, as below.
+- **446 of the 459 services generate**: 20,028 operations, 64,973 structures and unions,
+  10,844 enums and 5,915 error codes, in 1.42 million lines of Blood. Going through all 459
+  models, 187 MB of JSON, takes a few seconds.
+- **All 446 type-check**, together with the runtime, split over four jobs in CI. One package
+  per service keeps that cost away from a program that uses three of them.
+- **13 services are refused**, each with its reason: 8 speak only rpcv2Cbor; 2 are not signed
+  with SigV4; and 3 have a JSON structure too wide for Blood's JSON deriver, as below.
+- **Three clients are written out instead of derived.** `@derive(aws.Client)` looks at every
+  type the operations of a service reach, and Blood bounds the work of one derive
+  (`schema impl work limit`, a constant of the compiler that `@budget` does not move). EC2,
+  with 869 operations over 2,731 structures and 540 enums, is past it; SageMaker and Connect
+  are near it. Past 6,000 operations, structures, enums and members together, the generator
+  writes the `Live` layer itself: the same calls into the runtime the deriver would write.
 - **36 operations are skipped** in 20 services: 31 have an event stream (21 in the output, 10
   in the input), 4 carry a JSON document in a header, and S3's `WriteGetObjectResponse` goes
   to S3 Object Lambda, a host of its own.
@@ -472,12 +483,13 @@ Hard:
 
 ## From proof of concept to SDK
 
-Done since the first version of this document: restJson1, restXml with S3, idempotency tokens,
-CI, and the runs against AWS's own emulator. What remains, in rough order of value:
+Done since the first version of this document: restJson1, restXml with S3, awsQuery and
+ec2Query, idempotency tokens, CI, and the runs against AWS's own emulator. What remains, in
+rough order of value:
 
-1. **awsQuery and ec2Query.** IAM, STS, SNS, RDS, CloudFormation and EC2 are among their 16
-   services. The request is a form, a new serializer; the response is XML, which the runtime
-   now reads. That takes coverage from 86% to 95% of operations.
+1. **Operations without a signature.** A handful of operations are called without credentials
+   (STS `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML`, marked `smithy.api#optionalAuth`).
+   Every request is signed here, so they need credentials all the same.
 2. **Streaming.** S3 objects travel whole in memory today, and the 31 operations with event
    streams are skipped (Bedrock Runtime `ConverseStream`, Amazon Transcribe's streaming,
    Kinesis `SubscribeToShard`). The transport has to hand over bytes as they arrive. The CRT

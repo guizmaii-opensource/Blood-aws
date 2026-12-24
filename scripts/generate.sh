@@ -124,6 +124,10 @@ generate dynamodb aws/dynamodb
 generate scheduler aws/scheduler
 generate lambda aws/lambda
 generate s3 aws/s3
+generate sts aws/sts
+generate iam aws/iam
+generate sns aws/sns
+generate ec2 aws/ec2
 
 # The generated packages must type-check together with the runtime.
 (cd "$root" && blood check)

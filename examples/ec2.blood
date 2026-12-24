@@ -1,0 +1,168 @@
+/// A network's life with the generated EC2 client: the one ec2Query service, where a request
+/// is a form whose lists are numbered (`Filter.1.Name=vpc-id&Filter.1.Value.1=vpc-…`) and an
+/// answer is XML whose lists are sets of `<item>`.
+///
+///     AWS_REGION=us-east-1 blood run examples.ec2.main
+///
+/// It creates and deletes a VPC, a subnet and a security group tagged `blood-aws-example`, so
+/// point it at an emulator (`scripts/integration.sh ec2`) or at an account where that is fine.
+/// Nothing in it costs money: it starts no instance.
+namespace examples.ec2
+
+priv const NAME: str = "blood-aws-example"
+
+/// The tags of everything the example makes: `TagSpecification.1.ResourceType=vpc`,
+/// `TagSpecification.1.Tag.1.Key=Name`, `TagSpecification.1.Tag.1.Value=blood-aws-example`, …
+priv fn tagged(kind: aws.ec2.ResourceType) -> Option<Vec<aws.ec2.TagSpecification>> {
+    .Some([aws.ec2.TagSpecification {
+        resource_type: .Some(kind.clone()),
+        tags: .Some([
+            aws.ec2.Tag { key: .Some("Name"), value: .Some(NAME) },
+            aws.ec2.Tag { key: .Some("made-by"), value: .Some("blood-aws") },
+        ]),
+    }])
+}
+
+priv fn one(name: str, value: str) -> aws.ec2.Filter {
+    aws.ec2.Filter { name: .Some(name.clone()), values: .Some([value.clone()]) }
+}
+
+priv fn with_group(group_id: str) needs { aws.ec2.Ec2, std.sys.Stdio } fails { aws.Error } {
+    // Lists of structures inside a list of structures:
+    // `IpPermissions.1.IpProtocol=tcp&IpPermissions.1.IpRanges.1.CidrIp=10.0.0.0%2F16&…`.
+    let opened = aws.ec2.Ec2.authorize_security_group_ingress(aws.ec2.AuthorizeSecurityGroupIngressRequest {
+        group_id: .Some(group_id.clone()),
+        ip_permissions: .Some([
+            aws.ec2.IpPermission {
+                ip_protocol: .Some("tcp"),
+                from_port: .Some(443),
+                to_port: .Some(443),
+                ip_ranges: .Some([aws.ec2.IpRange { cidr_ip: .Some("10.0.0.0/16"), description: .Some("HTTPS from the VPC") }]),
+            },
+            aws.ec2.IpPermission {
+                ip_protocol: .Some("tcp"),
+                from_port: .Some(22),
+                to_port: .Some(22),
+                ip_ranges: .Some([aws.ec2.IpRange { cidr_ip: .Some("10.0.1.0/24"), description: .Some("SSH from the subnet") }]),
+            },
+        ]),
+    })?
+    examples.say("opened ${(opened.security_group_rules ?? []).len()} ways in")
+
+    let found = aws.ec2.Ec2.describe_security_groups(aws.ec2.DescribeSecurityGroupsRequest { group_ids: .Some([group_id.clone()]) })?
+    for group in found.security_groups ?? [] {
+        examples.say("group ${group.group_name ?? "?"}: ${group.description ?? ""}")
+        for permission in group.ip_permissions.clone() ?? [] {
+            for range in permission.ip_ranges.clone() ?? [] {
+                examples.say("  ${permission.ip_protocol ?? "?"} ${permission.from_port ?? 0} from ${range.cidr_ip ?? "?"}: ${range.description ?? ""}")
+            }
+        }
+    }
+}
+
+priv fn with_vpc(vpc_id: str) needs { aws.ec2.Ec2, std.sys.Stdio } fails { aws.Error } {
+    // Filters are a list of structures that hold a list: `Filter.1.Name=tag%3AName&Filter.1.Value.1=…`.
+    let found = aws.ec2.Ec2.describe_vpcs(aws.ec2.DescribeVpcsRequest {
+        filters: .Some([one("tag:Name", NAME), one("vpc-id", vpc_id)]),
+    })?
+    for vpc in found.vpcs ?? [] {
+        let state = vpc.state ?? aws.ec2.VpcState { value: "?" }
+        examples.say("found ${vpc.vpc_id ?? "?"}: ${vpc.cidr_block ?? "?"}, ${state.value}, ${(vpc.tags ?? []).len()} tags")
+    }
+
+    let subnet = aws.ec2.Ec2.create_subnet(aws.ec2.CreateSubnetRequest {
+        vpc_id: .Some(vpc_id.clone()),
+        cidr_block: .Some("10.0.1.0/24"),
+        tag_specifications: tagged(aws.ec2.ResourceType.SUBNET),
+    })?.subnet ?? aws.ec2.Subnet {}
+    let subnet_id = subnet.subnet_id ?? ""
+    examples.say("created ${subnet_id} in ${subnet.availability_zone ?? "?"} with ${subnet.available_ip_address_count ?? 0} addresses")
+
+    let group = try aws.ec2.Ec2.create_security_group(aws.ec2.CreateSecurityGroupRequest {
+        group_name: .Some(NAME),
+        description: .Some("made by examples.ec2"),
+        vpc_id: .Some(vpc_id.clone()),
+        tag_specifications: tagged(aws.ec2.ResourceType.SECURITY_GROUP),
+    })
+    // The subnet and the group go away whether or not the middle part worked.
+    let outcome: Result<(), aws.Error> = match group {
+        .Ok(made) => {
+            let group_id = made.group_id ?? ""
+            examples.say("created ${group_id}")
+            let ran = try with_group(group_id)
+            let _ = aws.ec2.Ec2.delete_security_group(aws.ec2.DeleteSecurityGroupRequest { group_id: .Some(group_id) })?
+            examples.say("deleted the group")
+            ran
+        },
+        .Err(e) => .Err(e),
+    }
+    aws.ec2.Ec2.delete_subnet(aws.ec2.DeleteSubnetRequest { subnet_id: .Some(subnet_id) })?
+    examples.say("deleted the subnet")
+    match outcome {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+}
+
+priv fn run() needs { aws.ec2.Ec2, std.sys.Stdio } fails { aws.Error } {
+    // An answer whose members sit right under its root: `<DescribeRegionsResponse><regionInfo><item>…`.
+    let regions = aws.ec2.Ec2.describe_regions(aws.ec2.DescribeRegionsRequest {})?.regions ?? []
+    examples.say("EC2 runs in ${regions.len()} regions here")
+    let zones = aws.ec2.Ec2.describe_availability_zones(aws.ec2.DescribeAvailabilityZonesRequest {
+        filters: .Some([one("state", "available")]),
+    })?.availability_zones ?? []
+    for zone in zones {
+        examples.say("zone ${zone.zone_name ?? "?"} (${zone.zone_id ?? "?"})")
+    }
+
+    let vpc = aws.ec2.Ec2.create_vpc(aws.ec2.CreateVpcRequest {
+        cidr_block: .Some("10.0.0.0/16"),
+        tag_specifications: tagged(aws.ec2.ResourceType.VPC),
+    })?.vpc ?? aws.ec2.Vpc {}
+    let vpc_id = vpc.vpc_id ?? ""
+    examples.say("created ${vpc_id}")
+
+    // The VPC goes away whether or not the middle part worked.
+    let outcome = try with_vpc(vpc_id)
+    aws.ec2.Ec2.delete_vpc(aws.ec2.DeleteVpcRequest { vpc_id: .Some(vpc_id.clone()) })?
+    examples.say("deleted the VPC")
+    match outcome {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+
+    // A failure is a value. EC2's model declares no errors, so there is no constant to match:
+    // the code is the text EC2 documents, `InvalidVpcID.NotFound`.
+    let missing = try aws.ec2.Ec2.describe_vpcs(aws.ec2.DescribeVpcsRequest { vpc_ids: .Some([vpc_id]) })
+    match missing {
+        .Ok(_) => examples.say("unexpected: the VPC is still there"),
+        .Err(e) => {
+            if e.is("InvalidVpcID.NotFound") {
+                examples.say("no such VPC, as expected: ${e.code} (HTTP ${e.status})")
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.ec2.Ec2.Live,
+        } {
+            run()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

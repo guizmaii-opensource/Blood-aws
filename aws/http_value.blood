@@ -53,10 +53,22 @@ priv fn narrow(value: i64, low: i64, high: i64) -> i64 fails { aws.Error } {
 priv fn float(texts: Vec<str>) -> f64 fails { aws.Error } {
     if texts.is_empty() { return 0.0 }
     let text = one_text(texts).trim()
+    // The three values a number cannot be have names.
+    if text == "NaN" { return std.f64.NAN }
+    if text == "Infinity" { return std.f64.INFINITY }
+    if text == "-Infinity" { return std.f64.NEG_INFINITY }
     // The decimal forms a service sends are JSON numbers.
     try { std.json.decode<f64>(text)? } catch {
         std.json.Bad { .. } => fail unreadable(text, "a number"),
     }
+}
+
+/// The text of a number that may not be one: `text` unless `x` is not finite, which the
+/// protocols spell `NaN`, `Infinity` and `-Infinity`.
+pub fn number_text(x: f64, text: str) -> str {
+    if std.f64.is_nan(x) { return "NaN" }
+    if std.f64.is_infinite(x) { return if x > 0.0 { "Infinity" } else { "-Infinity" } }
+    text.clone()
 }
 
 priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -231,7 +243,7 @@ impl HttpValue for i64 {
 
 impl HttpValue for f32 {
     fn to_http(x: Self, _at: Place, mut out: Vec<str>) {
-        out.push("${x}")
+        out.push(aws.internal.number_text(x.to_f64(), "${x}"))
     }
 
     fn from_http(texts: Vec<str>, _at: Place) -> f32 fails { Error } {
@@ -241,7 +253,7 @@ impl HttpValue for f32 {
 
 impl HttpValue for f64 {
     fn to_http(x: Self, _at: Place, mut out: Vec<str>) {
-        out.push("${x}")
+        out.push(aws.internal.number_text(x, "${x}"))
     }
 
     fn from_http(texts: Vec<str>, _at: Place) -> f64 fails { Error } {

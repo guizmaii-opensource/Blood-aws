@@ -6,15 +6,17 @@ namespace aws
 /// `target_prefix`; a restXml service may add the `xml_namespace` of its request bodies.
 pub trait api {}
 
-/// Operation attribute. `name` is the operation's name in the model, and all an awsJson
-/// operation needs: `@aws.op(name: "SendMessage")`. A REST operation adds its `method` and
-/// `uri`: `@aws.op(name: "GetFunction", method: "GET", uri: "/2015-03-31/functions/{FunctionName}")`.
+/// Operation attribute. `name` is the operation's name in the model, and all an operation
+/// of an awsJson, awsQuery or ec2Query service needs: `@aws.op(name: "SendMessage")`. A REST
+/// operation adds its `method` and `uri`:
+/// `@aws.op(name: "GetFunction", method: "GET", uri: "/2015-03-31/functions/{FunctionName}")`.
 ///
 /// Optional: `host_prefix` goes in front of the endpoint's host name, `bucket` names the
 /// label that is an S3 bucket, and `checksum: true` says the service wants a checksum of the
 /// request body.
 ///
-/// An awsJson operation with an idempotency token names the member's JSON key:
+/// An operation with an idempotency token names the member's key, in the JSON body of an
+/// awsJson service or in the form of an awsQuery or ec2Query one:
 /// `@aws.op(name: "CreateTable", token: "ClientToken")`. Left unset by the caller, the member
 /// is sent with a fresh token from `aws.Call.token`. In a REST service the member says so
 /// itself: `@aws.Http(body: "ClientToken", token: true)`.
@@ -29,8 +31,9 @@ pub trait op {}
 /// An operation takes no parameter or one input structure, returns `()` or one output
 /// structure, and declares `fails { aws.Error }`. In an awsJson service the structures derive
 /// `std.Json`; in a REST service the input derives `aws.RestInput` and the output
-/// `aws.RestOutput`. The derive refuses anything else, and any protocol it cannot speak, at
-/// compile time.
+/// `aws.RestOutput`; in an awsQuery or ec2Query service the input derives `aws.Query` and
+/// the output `aws.Xml`. The derive refuses anything else, and any protocol it cannot speak,
+/// at compile time.
 ///
 /// Declare the service `pub shareable service`: `Live` needs only `aws.Call`, which is
 /// shareable, and only a shareable service can be called from `std.tasks.par_map` and other
@@ -44,6 +47,8 @@ pub trait op {}
         aws.internal.call_json_empty, aws.internal.call_json_bare,
         aws.internal.call_rest, aws.internal.call_rest_unit,
         aws.internal.call_rest_empty, aws.internal.call_rest_bare,
+        aws.internal.call_query, aws.internal.call_query_unit,
+        aws.internal.call_query_empty, aws.internal.call_query_bare,
     ],
 )
 pub trait Client {}
@@ -113,6 +118,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let call_rest_unit = std.meta.declared_use(s, "aws.internal.call_rest_unit")?
     let call_rest_empty = std.meta.declared_use(s, "aws.internal.call_rest_empty")?
     let call_rest_bare = std.meta.declared_use(s, "aws.internal.call_rest_bare")?
+    let call_query = std.meta.declared_use(s, "aws.internal.call_query")?
+    let call_query_unit = std.meta.declared_use(s, "aws.internal.call_query_unit")?
+    let call_query_empty = std.meta.declared_use(s, "aws.internal.call_query_empty")?
+    let call_query_bare = std.meta.declared_use(s, "aws.internal.call_query_bare")?
 
     // The service description, from `@aws.api(...)`.
     let values: Map<str, str> = []
@@ -131,10 +140,11 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     }
     let protocol = values.get_cloned("protocol") ?? ""
     let rest = protocol == "restJson1" || protocol == "restXml"
-    if !rest && protocol != "awsJson1_0" && protocol != "awsJson1_1" {
-        fail refused(name, "protocol `${protocol}` is not supported: `aws.Client` speaks awsJson1_0, awsJson1_1, restJson1 and restXml")
+    let query = protocol == "awsQuery" || protocol == "ec2Query"
+    if !rest && !query && protocol != "awsJson1_0" && protocol != "awsJson1_1" {
+        fail refused(name, "protocol `${protocol}` is not supported: `aws.Client` speaks awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query")
     }
-    if !rest && !values.contains("target_prefix") { fail refused(name, "`@aws.api` is missing `target_prefix`") }
+    if !rest && !query && !values.contains("target_prefix") { fail refused(name, "`@aws.api` is missing `target_prefix`") }
 
     let b = std.meta.builder(s)
     let api_ty = std.meta.named_ty(mut b, api_def)
@@ -215,19 +225,24 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             }
             let wire_lit = std.meta.str_lit(mut b, wire)
             let prefix_lit = std.meta.str_lit(mut b, texts.get_cloned("host_prefix") ?? "")
+            // The same four shapes of call, in the form of the protocol.
+            let with_both = if query { call_query } else { call_json }
+            let with_input = if query { call_query_unit } else { call_json_unit }
+            let with_output = if query { call_query_empty } else { call_json_empty }
+            let with_neither = if query { call_query_bare } else { call_json_bare }
             if op.sig.params.len() == 1 {
                 let in_ty = op.sig.params[0].ty
                 let input = std.meta.param(mut b, 0)
                 let token_lit = std.meta.str_lit(mut b, token)
                 if returns_unit {
-                    quote { $call_json_unit::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
+                    quote { $with_input::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
                 } else {
-                    quote { $call_json::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
+                    quote { $with_both::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
                 }
             } else if returns_unit {
-                quote { $call_json_bare($api_call, $wire_lit, $prefix_lit)? }
+                quote { $with_neither($api_call, $wire_lit, $prefix_lit)? }
             } else {
-                quote { $call_json_empty::<$(out_ty)>($api_call, $wire_lit, $prefix_lit)? }
+                quote { $with_output::<$(out_ty)>($api_call, $wire_lit, $prefix_lit)? }
             }
         }
         fns.push(std.meta.ImplFn { name: op_name, overflow: .Default, body })
