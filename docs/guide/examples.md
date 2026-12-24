@@ -15,7 +15,7 @@ wiring. CI builds all of them and runs them against AWS Emulator on every push.
 | [`examples.sqs.main`](#sqs) | A queue's life, parallel sends, a typed error | Creates and deletes the queue `blood-aws-example` |
 | [`examples.dynamodb.main`](#dynamodb) | A table's life, a conditional put that is refused | Creates and deletes the table `blood-aws-example` |
 | [`examples.scheduler.main`](#scheduler) | A restJson1 service: path, query and body | Creates and deletes the schedule group `blood-aws-example` |
-| [`examples.s3.main`](#s3) | A restXml service: objects, tags, multipart, listing | Creates and deletes a bucket |
+| [`examples.s3.main`](#s3) | A restXml service: objects, tags, multipart, listing | Creates and deletes a bucket, and refuses one that exists |
 | [`examples.iam.main`](#iam) | Two awsQuery services: STS and IAM | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
 | [`examples.sns.main`](#sns) | An awsQuery service next to an awsJson one | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | [`examples.ec2.main`](#ec2) | The ec2Query service | Creates and deletes a VPC, a subnet and a security group. Starts no instance |
@@ -42,9 +42,27 @@ where the names above are free and creating them is fine.
 :::
 
 Every program ends the same way: `main` provides the stack, runs, and prints `e.describe()` and
-returns 1 when anything failed. All of them use one helper to print a line:
+returns 1 when anything failed. A program that makes something deletes it whether or not its middle
+part worked, and a call that had to be refused and went through fails the run: the exit status is the
+check that CI makes. Three helpers do that for all of them:
 
-<<< @/.vitepress/excerpts/say.blood
+<<< @/.vitepress/excerpts/examples-helpers.blood
+
+### Against AWS itself {#real-aws}
+
+These programs have only ever run to their end against AWS Emulator. Against a real account, expect
+what an emulator does not do:
+
+- **Names stay taken for a while.** SQS refuses a queue's name for 60 seconds after the queue was
+  deleted, and a deleted table or schedule group is still being deleted for a moment. Running `sqs`,
+  `sns`, `dynamodb` or `scheduler` twice in a row can fail at the first call.
+- **What a run leaves behind stops the next one.** The names are fixed, so a run that is interrupted
+  between creating and deleting leaves a table, a role, a group or a bucket that the next run finds
+  in its way: it fails at creation and deletes nothing. Delete the leftover by its name from the
+  table above. `s3` refuses a bucket that already exists for the same reason: it would empty it.
+- **AWS is eventually consistent.** A VPC, a security group, a role or a queue policy may not be
+  visible to the very next call. `iam` waits for its role to be assumable and `dynamodb` for its
+  table; `ec2` and `sns` do not wait, and may fail on a slow day.
 
 ## list
 
@@ -101,9 +119,10 @@ there with the AWS CLI. <SourceLink path="examples/scheduler.blood" />
 Puts, heads and reads an object and a range of it, tags it, copies it, uploads another in two parts,
 lists with pagination and deletes in a batch.
 
-Bucket names are shared by all of AWS. Against the real service, name one of your own with
-`BLOOD_AWS_EXAMPLE_BUCKET`. Against the emulator the default will do. [Amazon S3](/guide/s3) explains
-the calls. <SourceLink path="examples/s3.blood" />
+The bucket is deleted at the end with everything in it, so the program refuses a bucket that already
+exists. Bucket names are shared by all of AWS: against the real service, give it a name that no
+bucket has with `BLOOD_AWS_EXAMPLE_BUCKET`. Against the emulator the default will do.
+[Amazon S3](/guide/s3) explains the calls. <SourceLink path="examples/s3.blood" />
 
 ::: details Source
 <<< @/../examples/s3.blood{blood}

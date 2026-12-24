@@ -51,7 +51,7 @@ priv fn run(queue_url: str) needs { aws.sqs.Sqs, std.tasks.Tasks, std.sys.Stdio 
     // A failure is a value: match it by the error codes the generator took from the model.
     let missing = try aws.sqs.Sqs.get_queue_url(aws.sqs.GetQueueUrlRequest { queue_name: "blood-aws-no-such-queue" })
     match missing {
-        .Ok(found) => examples.say("unexpected: ${found.queue_url ?? ""} exists"),
+        .Ok(found) => fail examples.unexpected("the queue ${found.queue_url ?? ""} exists"),
         .Err(e) => {
             if e.is(aws.sqs.error.QUEUE_DOES_NOT_EXIST) {
                 examples.say("no such queue, as expected: ${e.code} (HTTP ${e.status})")
@@ -69,12 +69,8 @@ priv fn with_queue() needs { aws.sqs.Sqs, std.tasks.Tasks, std.sys.Stdio } fails
 
     // The queue goes away whether or not the middle part worked.
     let outcome = try run(queue_url)
-    aws.sqs.Sqs.delete_queue(aws.sqs.DeleteQueueRequest { queue_url })?
-    examples.say("deleted the queue")
-    match outcome {
-        .Ok(_) => (),
-        .Err(e) => fail e,
-    }
+    let deleted = try aws.sqs.Sqs.delete_queue(aws.sqs.DeleteQueueRequest { queue_url })
+    examples.finish(outcome, deleted, "the queue")?
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {

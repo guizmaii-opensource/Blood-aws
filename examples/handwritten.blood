@@ -55,9 +55,11 @@ priv fn run(region_name: str) needs { Kms, std.sys.Stdio } fails { aws.Error } {
     let bytes = (random.plaintext ?? aws.Blob { bytes: [] }).bytes
     examples.say("16 random bytes from KMS: ${std.enc.hex_str(bytes)}")
 
+    // One page, of ten keys at most.
     let listed = Kms.list_keys(ListKeysRequest { limit: .Some(10) })?
     let keys = listed.keys ?? []
-    examples.say("${keys.len()} KMS keys in ${region_name}")
+    let more = if listed.truncated ?? false { ", and more" } else { "" }
+    examples.say("${keys.len()} KMS keys in ${region_name}${more}")
     for key in keys {
         examples.say("  ${key.key_id ?? "?"}")
     }

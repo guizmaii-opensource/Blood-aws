@@ -91,7 +91,7 @@ priv fn run(topic_arn: str, queue_url: str) needs { aws.sns.Sns, aws.sqs.Sqs, st
     // A failure is a value: match it by the error codes the generator took from the model.
     let missing = try aws.sns.Sns.publish(aws.sns.PublishInput { topic_arn: .Some("${topic_arn}-no-such-topic"), message: "nobody home" })
     match missing {
-        .Ok(_) => examples.say("unexpected: a topic that does not exist took a message"),
+        .Ok(_) => fail examples.unexpected("a topic that does not exist took a message"),
         .Err(e) => {
             if e.is(aws.sns.error.NOT_FOUND_EXCEPTION) {
                 examples.say("no such topic, as expected: ${e.code} (HTTP ${e.status})")
@@ -120,18 +120,13 @@ priv fn with_topic() needs { aws.sns.Sns, aws.sqs.Sqs, std.sys.Stdio } fails { a
             let queue_url = made.queue_url ?? ""
             examples.say("created ${queue_url}")
             let ran = try run(topic_arn, queue_url)
-            aws.sqs.Sqs.delete_queue(aws.sqs.DeleteQueueRequest { queue_url })?
-            examples.say("deleted the queue")
-            ran
+            let removed = try aws.sqs.Sqs.delete_queue(aws.sqs.DeleteQueueRequest { queue_url })
+            try examples.finish(ran, removed, "the queue")
         },
         .Err(e) => .Err(e),
     }
-    aws.sns.Sns.delete_topic(aws.sns.DeleteTopicInput { topic_arn })?
-    examples.say("deleted the topic")
-    match outcome {
-        .Ok(_) => (),
-        .Err(e) => fail e,
-    }
+    let deleted = try aws.sns.Sns.delete_topic(aws.sns.DeleteTopicInput { topic_arn })
+    examples.finish(outcome, deleted, "the topic")?
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {

@@ -93,7 +93,7 @@ Reading it from the bottom:
   calls through, and the client. [Wiring a program](/guide/wiring) explains each.
 - `run` knows nothing of that. It needs `aws.sqs.Sqs`, and can fail with `aws.Error`.
 
-`examples.say` is the one helper of the examples package:
+`examples.say` is a helper of the examples package that prints one line:
 
 <<< @/.vitepress/excerpts/say.blood
 

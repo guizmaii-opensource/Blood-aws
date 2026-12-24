@@ -67,12 +67,18 @@ priv fn welcome(name: str) -> str needs { Greeter } {
 // #endregion concept-service
 
 // #region concept-errors
-/// `?` passes a failure on, `try` turns it into a value, `??` gives a default for what is
-/// absent or failed.
+/// `?` passes a failure on to the caller, and `??` gives a default for what is absent or
+/// failed.
+priv fn queue_url_of(name: str) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    let answer = aws.sqs.Sqs.get_queue_url(aws.sqs.GetQueueUrlRequest { queue_name: name.clone() })?
+    answer.queue_url ?? ""
+}
+
+/// `try` turns the failure into a value to look at, and `fail` raises one.
 priv fn queue_url_or_empty(name: str) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
-    let found = try aws.sqs.Sqs.get_queue_url(aws.sqs.GetQueueUrlRequest { queue_name: name.clone() })
+    let found = try queue_url_of(name)
     match found {
-        .Ok(answer) => answer.queue_url ?? "",
+        .Ok(url) => url,
         .Err(e) => {
             if e.is(aws.sqs.error.QUEUE_DOES_NOT_EXIST) { return "" }
             fail e
@@ -98,10 +104,12 @@ priv fn local_config() -> aws.Config {
 // #endregion config-explicit
 
 // #region config-env
-/// `AWS_REGION`, else `AWS_DEFAULT_REGION`; `AWS_ENDPOINT_URL` when it is set.
+/// What the environment says, and a name for the program. `from_env` reads `AWS_REGION`, else
+/// `AWS_DEFAULT_REGION`, then `AWS_ENDPOINT_URL`, `AWS_USE_FIPS_ENDPOINT` and
+/// `AWS_USE_DUALSTACK_ENDPOINT`; `..config` keeps all of it.
 priv fn config_from_environment() -> aws.Config needs { std.sys.Env } fails { aws.Error } {
     let config = aws.Config.from_env()?
-    aws.Config { region_name: config.region_name.clone(), endpoint_url: config.endpoint_url.clone(), app_id: "my-app" }
+    aws.Config { app_id: "my-app", ..config }
 }
 // #endregion config-env
 
@@ -256,9 +264,13 @@ priv fn is_directory_bucket(bucket: aws.s3.BucketInfo) -> bool {
 // ---------------------------------------------------------------------------------------
 
 // #region errors-match
-/// Match a service's error by the constant the generator took from the model.
+/// Match a service's error by the constant the generator took from the model. SQS hands back
+/// a queue that is already there with these attributes, and refuses the call when it is there
+/// with others.
 priv fn create_unless_there(name: str) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
-    let made = try aws.sqs.Sqs.create_queue(aws.sqs.CreateQueueRequest { queue_name: name.clone() })
+    let wanted: Map<str, str> = []
+    let _ = wanted.insert("VisibilityTimeout", "60")
+    let made = try aws.sqs.Sqs.create_queue(aws.sqs.CreateQueueRequest { queue_name: name.clone(), attributes: .Some(wanted) })
     match made {
         .Ok(created) => created.queue_url ?? "",
         .Err(e) => {
@@ -303,7 +315,8 @@ priv fn first_queue() -> str needs { aws.sqs.Sqs } fails { aws.Error } {
 // ---------------------------------------------------------------------------------------
 
 // #region retry-policy
-/// Five tries in all, 200 ms before the second, doubling from there, never above 5 s.
+/// Five tries in all: 100 to 200 ms before the second, twice that before each one after,
+/// never above 5 s.
 priv fn patient() -> aws.RetryPolicy {
     aws.RetryPolicy { max_attempts: 5, base_delay_ms: 200, max_delay_ms: 5_000 }
 }
@@ -446,6 +459,7 @@ priv fn read_note(bucket: str, key: str) -> str needs { aws.s3.S3 } fails { aws.
 }
 
 priv fn first_bytes(bucket: str, key: str, count: u64) -> Vec<u8> needs { aws.s3.S3 } fails { aws.Error } {
+    if count == 0 { return [] }
     let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest {
         bucket: bucket.clone(),
         key: key.clone(),
@@ -597,7 +611,7 @@ priv fn announce(names: Vec<str>) -> u64 needs { Outbox } fails { aws.Error } {
 namespace examples.guide.first
 
 // #region first
-/// Lists the SQS queues of a region.
+/// Lists the SQS queues of a region, the first ten of them.
 ///
 ///     AWS_REGION=eu-west-1 blood run examples.guide.first.main
 priv fn run() needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
@@ -607,6 +621,8 @@ priv fn run() needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
     for url in urls {
         examples.say("  ${url}")
     }
+    // One page: a token for the next one means there are more.
+    if page.next_token is .Some(_) { examples.say("  and more") }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {

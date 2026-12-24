@@ -4,3 +4,24 @@ namespace examples
 pub fn say(line: str) needs { std.sys.Stdio } {
     std.sys.Stdio.write_out("${line}\n") ?? ()
 }
+
+/// How an example ends once it has tried to delete what it made: `ran` is what its middle
+/// part came to, `cleaned` what deleting `what` came to. The failure of the middle part is
+/// the one to report, and a clean-up that failed as well is said before it, so that neither
+/// hides the other.
+pub fn finish<A, B>(ran: Result<A, aws.Error>, cleaned: Result<B, aws.Error>, what: str) needs { std.sys.Stdio } fails { aws.Error } {
+    match cleaned {
+        .Ok(_) => say("deleted ${what}"),
+        .Err(left) => {
+            if ran is .Ok(_) { fail left.clone() }
+            say("could not delete ${what}: ${left.describe()}")
+        },
+    }
+    if ran is .Err(e) { fail e.clone() }
+}
+
+/// What an example fails with when a call that had to be refused went through: the checks
+/// of the examples are their exit status.
+pub fn unexpected(what: str) -> aws.Error {
+    aws.Error { kind: .Service, code: "Unexpected", message: what.clone() }
+}

@@ -173,6 +173,11 @@ export const SOURCES = {
   'examples-package.blood': [() => read('examples/package.blood').trimEnd()],
   'workspace.blood': [() => read('workspace.blood').trimEnd()],
   'say.blood': [decl('examples/examples.blood', 'fn', 'say')],
+  'examples-helpers.blood': [
+    decl('examples/examples.blood', 'fn', 'say'),
+    decl('examples/examples.blood', 'fn', 'finish'),
+    decl('examples/examples.blood', 'fn', 'unexpected'),
+  ],
 
   // Where a call goes: an operation that hands the endpoint rules a member of its input, and
   // the function the generator wrote for it.

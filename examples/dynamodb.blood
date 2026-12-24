@@ -16,14 +16,21 @@ priv fn number(value: i64) -> aws.dynamodb.AttributeValue {
     aws.dynamodb.AttributeValue { n: .Some("${value}") }
 }
 
-/// Polls until the table can take writes. Waiters are not generated yet, so this is the
-/// `TableExists` waiter of the model, by hand.
+/// Polls until the table can take writes, as the `TableExists` waiter of the model does: a
+/// table that DescribeTable does not know yet is one to wait for. Waiters are not generated,
+/// so this is one by hand: it looks twice a second, for a minute.
 priv fn wait_until_active() needs { aws.dynamodb.DynamoDb, std.sys.Clock } fails { aws.Error } {
     loop (tries: u32 = 0) {
-        let described = aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: TABLE })?
-        let status = (described.table ?? aws.dynamodb.TableDescription {}).table_status ?? aws.dynamodb.TableStatus.CREATING
+        let described = try aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: TABLE })
+        let status = match described {
+            .Ok(found) => (found.table ?? aws.dynamodb.TableDescription {}).table_status ?? aws.dynamodb.TableStatus.CREATING,
+            .Err(e) => {
+                if !e.is(aws.dynamodb.error.RESOURCE_NOT_FOUND_EXCEPTION) { fail e }
+                aws.dynamodb.TableStatus.CREATING
+            },
+        }
         if status == aws.dynamodb.TableStatus.ACTIVE { break }
-        if tries >= 60 {
+        if tries >= 120 {
             fail aws.Error { kind: .Service, code: "TableNotActive", message: "${TABLE} is still ${status.value}" }
         }
         std.sys.Clock.sleep(std.time.millis(500))
@@ -65,7 +72,7 @@ priv fn run() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fail
         condition_expression: .Some("attribute_not_exists(pk)"),
     })
     match refused {
-        .Ok(_) => examples.say("unexpected: the conditional put went through"),
+        .Ok(_) => fail examples.unexpected("the conditional put went through"),
         .Err(e) => {
             if e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION) {
                 examples.say("conditional put refused, as expected: ${e.code}")
@@ -89,12 +96,8 @@ priv fn with_table() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio
 
     // The table goes away whether or not the middle part worked.
     let outcome = try run()
-    aws.dynamodb.DynamoDb.delete_table(aws.dynamodb.DeleteTableInput { table_name: TABLE })?
-    examples.say("deleted the table")
-    match outcome {
-        .Ok(_) => (),
-        .Err(e) => fail e,
-    }
+    let deleted = try aws.dynamodb.DynamoDb.delete_table(aws.dynamodb.DeleteTableInput { table_name: TABLE })
+    examples.finish(outcome, deleted, "the table")?
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {

@@ -94,7 +94,7 @@ priv fn run(role_arn: str, policy: str) needs { aws.iam.Iam, aws.sts.Sts, std.sy
     // `EntityAlreadyExists`, and the constant holds what the service says.
     let again = try aws.iam.Iam.create_role(aws.iam.CreateRoleRequest { path: .Some(PATH), role_name: ROLE, assume_role_policy_document: decoded(found.assume_role_policy_document ?? "") })
     match again {
-        .Ok(_) => examples.say("unexpected: the role was made twice"),
+        .Ok(_) => fail examples.unexpected("the role was made twice"),
         .Err(e) => {
             if e.is(aws.iam.error.ENTITY_ALREADY_EXISTS_EXCEPTION) {
                 examples.say("a second role of that name is refused, as expected: ${e.code} (HTTP ${e.status})")
@@ -129,16 +129,12 @@ priv fn with_role() needs { aws.iam.Iam, aws.sts.Sts, std.sys.Clock, std.sys.Std
     if cleared is .Err(e) {
         if !e.is(aws.iam.error.NO_SUCH_ENTITY_EXCEPTION) { examples.say("the policy is still there: ${e.describe()}") }
     }
-    aws.iam.Iam.delete_role(aws.iam.DeleteRoleRequest { role_name: ROLE })?
-    examples.say("deleted the role")
-    match outcome {
-        .Ok(_) => (),
-        .Err(e) => fail e,
-    }
+    let deleted = try aws.iam.Iam.delete_role(aws.iam.DeleteRoleRequest { role_name: ROLE })
+    examples.finish(outcome, deleted, "the role")?
 
     let missing = try aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: ROLE })
     match missing {
-        .Ok(_) => examples.say("unexpected: the role is still there"),
+        .Ok(_) => fail examples.unexpected("the role is still there"),
         .Err(e) => {
             if e.is(aws.iam.error.NO_SUCH_ENTITY_EXCEPTION) {
                 examples.say("no such role, as expected: ${e.code} (HTTP ${e.status})")

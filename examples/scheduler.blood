@@ -81,7 +81,7 @@ priv fn run(group_arn: str) needs { aws.scheduler.Scheduler, std.sys.Stdio } fai
     // A failure is a value: match it by the error codes the generator took from the model.
     let missing = try aws.scheduler.Scheduler.get_schedule(aws.scheduler.GetScheduleInput { name: SCHEDULE, group_name: .Some(NAME) })
     match missing {
-        .Ok(_) => examples.say("unexpected: the schedule is still there"),
+        .Ok(_) => fail examples.unexpected("the schedule is still there"),
         .Err(e) => {
             if e.is(aws.scheduler.error.RESOURCE_NOT_FOUND_EXCEPTION) {
                 examples.say("no such schedule, as expected: ${e.code} (HTTP ${e.status})")
@@ -100,12 +100,8 @@ priv fn with_group() needs { aws.scheduler.Scheduler, std.sys.Stdio } fails { aw
 
     // The group goes away whether or not the middle part worked.
     let outcome = try run(created.schedule_group_arn)
-    let _ = aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: NAME })?
-    examples.say("deleted the group")
-    match outcome {
-        .Ok(_) => (),
-        .Err(e) => fail e,
-    }
+    let deleted = try aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: NAME })
+    examples.finish(outcome, deleted, "the group")?
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {

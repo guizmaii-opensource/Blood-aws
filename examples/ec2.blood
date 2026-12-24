@@ -90,18 +90,13 @@ priv fn with_vpc(vpc_id: str) needs { aws.ec2.Ec2, std.sys.Stdio } fails { aws.E
             let group_id = made.group_id ?? ""
             examples.say("created ${group_id}")
             let ran = try with_group(group_id)
-            let _ = aws.ec2.Ec2.delete_security_group(aws.ec2.DeleteSecurityGroupRequest { group_id: .Some(group_id) })?
-            examples.say("deleted the group")
-            ran
+            let removed = try aws.ec2.Ec2.delete_security_group(aws.ec2.DeleteSecurityGroupRequest { group_id: .Some(group_id) })
+            try examples.finish(ran, removed, "the group")
         },
         .Err(e) => .Err(e),
     }
-    aws.ec2.Ec2.delete_subnet(aws.ec2.DeleteSubnetRequest { subnet_id: .Some(subnet_id) })?
-    examples.say("deleted the subnet")
-    match outcome {
-        .Ok(_) => (),
-        .Err(e) => fail e,
-    }
+    let deleted = try aws.ec2.Ec2.delete_subnet(aws.ec2.DeleteSubnetRequest { subnet_id: .Some(subnet_id) })
+    examples.finish(outcome, deleted, "the subnet")?
 }
 
 priv fn run() needs { aws.ec2.Ec2, std.sys.Stdio } fails { aws.Error } {
@@ -124,18 +119,14 @@ priv fn run() needs { aws.ec2.Ec2, std.sys.Stdio } fails { aws.Error } {
 
     // The VPC goes away whether or not the middle part worked.
     let outcome = try with_vpc(vpc_id)
-    aws.ec2.Ec2.delete_vpc(aws.ec2.DeleteVpcRequest { vpc_id: .Some(vpc_id.clone()) })?
-    examples.say("deleted the VPC")
-    match outcome {
-        .Ok(_) => (),
-        .Err(e) => fail e,
-    }
+    let deleted = try aws.ec2.Ec2.delete_vpc(aws.ec2.DeleteVpcRequest { vpc_id: .Some(vpc_id.clone()) })
+    examples.finish(outcome, deleted, "the VPC")?
 
     // A failure is a value. EC2's model declares no errors, so there is no constant to match:
     // the code is the text EC2 documents, `InvalidVpcID.NotFound`.
     let missing = try aws.ec2.Ec2.describe_vpcs(aws.ec2.DescribeVpcsRequest { vpc_ids: .Some([vpc_id]) })
     match missing {
-        .Ok(_) => examples.say("unexpected: the VPC is still there"),
+        .Ok(_) => fail examples.unexpected("the VPC is still there"),
         .Err(e) => {
             if e.is("InvalidVpcID.NotFound") {
                 examples.say("no such VPC, as expected: ${e.code} (HTTP ${e.status})")

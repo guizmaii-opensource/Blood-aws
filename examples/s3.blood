@@ -4,10 +4,10 @@
 ///
 ///     AWS_REGION=us-east-1 blood run examples.s3.main
 ///
-/// It creates a bucket, fills it, empties it and deletes it. Bucket names are shared by all
-/// of AWS, so against the real service give it one of your own:
-/// `BLOOD_AWS_EXAMPLE_BUCKET=some-name-nobody-has`. Against an emulator
-/// (`scripts/integration.sh s3`) the default will do.
+/// It creates a bucket, fills it, empties it and deletes it with all that is in it, so it
+/// takes no bucket that is already there. Bucket names are shared by all of AWS: against the
+/// real service give it a name that no bucket has, `BLOOD_AWS_EXAMPLE_BUCKET=some-name-nobody-has`.
+/// Against an emulator (`scripts/integration.sh s3`) the default will do.
 namespace examples.s3
 
 priv const DEFAULT_BUCKET: str = "blood-aws-example"
@@ -165,7 +165,7 @@ priv fn run(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } 
     // A failure is a value: match it by the error codes the generator took from the model.
     let missing = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: HELLO })
     match missing {
-        .Ok(_) => examples.say("unexpected: the object is still there"),
+        .Ok(_) => fail examples.unexpected("the object is still there"),
         .Err(e) => {
             if e.is(aws.s3.error.NO_SUCH_KEY) {
                 examples.say("no such key, as expected: ${e.code} (HTTP ${e.status})")
@@ -177,7 +177,7 @@ priv fn run(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } 
     // The answer to HEAD has no body, and so no code of its own: the status names it.
     let headless = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: HELLO })
     match headless {
-        .Ok(_) => examples.say("unexpected: the object is still there"),
+        .Ok(_) => fail examples.unexpected("HEAD still finds the object"),
         .Err(e) => {
             if e.status == 404 { examples.say("and HEAD says ${e.code} (HTTP ${e.status})") } else { fail e }
         },
@@ -185,6 +185,14 @@ priv fn run(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } 
 }
 
 priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    // What follows deletes the bucket and everything in it, so the bucket has to be this
+    // run's own. CreateBucket alone does not say: in us-east-1 it answers 200 for a bucket the
+    // caller already has.
+    let there = try aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: bucket.clone() })
+    if there is .Ok(_) {
+        fail aws.Error { kind: .Config, code: "BucketExists", message: "the bucket ${bucket} exists, and this example deletes its bucket with all that is in it: give it a name that no bucket has" }
+    }
+
     // Outside us-east-1 a bucket is created with the region it lives in.
     let place: Option<aws.s3.CreateBucketConfiguration> = if region_name == "us-east-1" {
         .None
@@ -200,12 +208,8 @@ priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, std.sys.St
         let emptied = try empty(bucket)
         if emptied is .Err(left) { examples.say("could not empty the bucket: ${left.describe()}") }
     }
-    let _ = aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })?
-    examples.say("deleted the bucket")
-    match outcome {
-        .Ok(_) => (),
-        .Err(e) => fail e,
-    }
+    let deleted = try aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })
+    examples.finish(outcome, deleted, "the bucket")?
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {

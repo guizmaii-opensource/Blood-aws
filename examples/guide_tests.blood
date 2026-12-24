@@ -62,6 +62,9 @@ priv fn new_script(answers: Vec<Result<aws.HttpResponse, aws.Error>>) -> std.syn
 priv fn next_answer(mut script: Script, req: aws.Request) -> Result<aws.HttpResponse, aws.Error> {
     let at = script.requests.len()
     script.requests.push(req.clone())
+    if script.answers.is_empty() {
+        return .Err(aws.Error { kind: .Config, code: "NoAnswer", message: "the script holds no answer for ${req.operation}" })
+    }
     let last = script.answers.len() - 1
     script.answers[if at < last { at } else { last }].clone()
 }
@@ -121,6 +124,9 @@ test "greet sends one message to the queue" {
 test "a queue that is not there is an empty URL, any other failure is passed on" {
     provide { Scripted([refused(400, aws.sqs.error.QUEUE_DOES_NOT_EXIST)]), aws.sqs.Sqs.Live } {
         assert queue_url_or_empty("nope")? == ""
+    }
+    provide { Scripted([ok("{\"QueueUrl\":\"https://sqs.eu-west-1.amazonaws.com/123456789012/jobs\"}")]), aws.sqs.Sqs.Live } {
+        assert queue_url_or_empty("jobs")? == "https://sqs.eu-west-1.amazonaws.com/123456789012/jobs"
     }
     provide { Scripted([refused(403, "AccessDenied")]), aws.sqs.Sqs.Live } {
         let outcome = try queue_url_or_empty("nope")
@@ -245,10 +251,6 @@ test "a layer over one client wraps the operations it names and no other" {
     }
 }
 
-priv fn no_lines() -> std.sync.Mutex<Vec<str>> {
-    std.sync.Mutex.new(Vec.new<str>())
-}
-
 test "Traced adds its header to every request" {
     provide { Scripted([ok("{}")]), Traced("Root=1-5759e988-bd862e3fe1be46a994272793"), aws.sqs.Sqs.Live } {
         greet("q")?
@@ -349,7 +351,7 @@ test "pagination follows every page" {
     }
 }
 
-test "parallel calls come back in order" {
+test "parallel calls: one request for each body" {
     provide { std.tasks.PoolTasks, Scripted([ok("{\"MessageId\":\"m\"}")]), aws.sqs.Sqs.Live } {
         assert send_all("q", ["a", "b", "c", "d"])? == 4
         assert Sent.requests().len() == 4
@@ -432,6 +434,13 @@ test "many objects are deleted by one request" {
         assert sent[0].method == "POST" && sent[0].path == "/?delete"
         assert std.text.from_utf8_lossy(sent[0].body) == "<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Object><Key>a/1</Key></Object><Object><Key>a/2</Key></Object><Quiet>true</Quiet></Delete>"
     }
+    // The request went through, and one of its objects did not: the answer says which.
+    provide {
+        Scripted([ok("<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Error><Key>a/2</Key><Code>AccessDenied</Code><Message>Access Denied</Message></Error></DeleteResult>")]),
+        aws.s3.S3.Live,
+    } {
+        assert delete_all("my-bucket", ["a/1", "a/2"])? == 1
+    }
 }
 
 test "an upload in parts sends each part and then the list of their ETags" {
@@ -472,6 +481,32 @@ test "an upload whose part fails is aborted" {
     }
 }
 
+test "an upload that can be neither finished nor aborted says both" {
+    provide {
+        Scripted([
+            ok("<InitiateMultipartUploadResult><UploadId>u-1</UploadId></InitiateMultipartUploadResult>"),
+            refused(500, "InternalError"),
+            refused(403, "AccessDenied"),
+        ]),
+        aws.s3.S3.Live,
+    } {
+        let outcome = try upload_in_parts("my-bucket", "big.bin", [std.bytes.of_str("one")])
+        let .Err(e) = outcome else { assert false; return }
+        // The failure of the abort, which names the failure of the part.
+        assert e.code == "AccessDenied" && e.status == 403
+        assert std.text.contains(e.message, "InternalError (HTTP 500)")
+    }
+}
+
+test "a fake without answers says so, and the first bytes of nothing ask for nothing" {
+    provide { Scripted([]), aws.s3.S3.Live } {
+        assert first_bytes("my-bucket", "notes/a.txt", 0)?.is_empty()
+        assert Sent.requests().is_empty()
+        let outcome = try read_note("my-bucket", "notes/a.txt")
+        assert outcome is .Err(e) && e.kind == .Config && e.code == "NoAnswer"
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Configuration and credentials
 // ---------------------------------------------------------------------------------------
@@ -489,6 +524,10 @@ test "the region and the keys come from the environment" {
         std.sys.Env.Test.set("AWS_ENDPOINT_URL", "https://localhost:9297")
         let config = config_from_environment()?
         assert config.region_name == "eu-west-1" && config.endpoint_url == "https://localhost:9297" && config.app_id == "my-app"
+        // The switches of the SDKs come along with the rest.
+        assert !config.use_fips
+        std.sys.Env.Test.set("AWS_USE_FIPS_ENDPOINT", "true")
+        assert config_from_environment()?.use_fips
 
         let no_keys = try keys_from_environment()
         assert no_keys is .Err(e) && e.kind == .Credentials && e.code == "NoCredentials"
@@ -557,6 +596,10 @@ priv shareable service Lines {
     fn all() -> Vec<str>
 }
 
+priv fn no_lines() -> std.sync.Mutex<Vec<str>> {
+    std.sync.Mutex.new(Vec.new<str>())
+}
+
 /// A `std.Log` and a `Meter` that keep one line for each event, in the order they came.
 priv layer Recorder: std.Log, Meter, Lines {
     let seen: std.sync.Mutex<Vec<str>> = no_lines()
@@ -608,7 +651,7 @@ test "Logged before Retry logs every try" {
     }
 }
 
-test "Retry before Logged logs the call once, with the time of all its tries" {
+test "Retry before Logged logs the call once" {
     provide {
         std.sys.Clock.Test,
         Recorder,
