@@ -39,9 +39,10 @@ priv fn bad(message: str) -> aws.Error {
     aws.Error { kind: .Signing, code: "InvalidRequest", message: message.clone() }
 }
 
-/// Headers the CRT signer leaves out of the signature; mirrored so both signers agree.
+/// Headers that stay out of the signature: the ones a proxy may rewrite on the way, which
+/// is the list the CRT signer means to leave out.
 priv fn skipped(lower: str) -> bool {
-    lower == "x-amzn-trace-id" || lower == "user-agent" || lower == "connection" || lower == "upgrade" || lower == "transfer-encoding" || lower == "sec-websocket-key" || lower == "sec-websocket-protocol" || lower == "sec-websocket-version"
+    lower == "x-amzn-trace-id" || lower == "user-agent" || lower == "connection" || lower == "expect" || lower == "upgrade" || lower == "transfer-encoding" || lower == "sec-websocket-key" || lower == "sec-websocket-protocol" || lower == "sec-websocket-version"
 }
 
 /// Headers a signature writes; a request that already has one is being signed again.
@@ -63,13 +64,10 @@ priv fn by_key_then_value(a: Pair, b: Pair) -> Ordering {
     }
 }
 
-/// Trims the ends and folds each run of spaces into one.
+/// Trims the ends and folds each run of white space into one space: a tab and a line break
+/// count like a space, as they do for the CRT signer.
 priv fn canonical_value(v: str) -> str {
-    let parts: Vec<str> = []
-    for part in v.trim().split(" ") {
-        if !part.is_empty() { parts.push(part.clone()) }
-    }
-    std.text.join(parts, " ")
+    std.text.join(std.text.split_whitespace(v), " ")
 }
 
 /// The path of `url` exactly as it is written. `std.url.parse` tidies a path, and an S3 key may
@@ -87,21 +85,27 @@ priv fn written_path(url: str) -> str {
     url[slash..end].clone()
 }
 
-/// The path a signature is computed from. For every service but S3 that is the tidied path,
-/// `.` and `..` resolved and empty segments dropped, with each segment percent-encoded once
-/// more. S3 signs the path it is sent.
-priv fn canonical_path(url: str, tidied: str, s3: bool) -> str {
-    if s3 { return written_path(url) }
-    let out = ""
-    let segments = tidied.split("/")
-    for i in 1..segments.len() {
-        // An empty segment is a doubled slash, which signing drops; the last one is the
-        // slash the path ends with.
-        if segments[i].is_empty() && i + 1 < segments.len() { continue }
-        out.push("/")
-        std.url.encode_component(mut out, segments[i])
+/// The path a signature is computed from. S3 signs the path it is sent. Every other service
+/// signs it tidied and then encoded once more, so that a `%20` on the wire is signed as
+/// `%2520`. It is tidied the way the CRT signer does it: an empty segment and `.` are
+/// dropped, `..` takes the segment before it with it, and the slash at the end stays.
+priv fn canonical_path(url: str, s3: bool) -> str {
+    let written = written_path(url)
+    if s3 { return written }
+    let kept: Vec<str> = []
+    for segment in written.split("/") {
+        if segment.is_empty() || segment == "." { continue }
+        if segment == ".." {
+            let _ = (try kept.pop()).ok()
+            continue
+        }
+        kept.push(segment.clone())
     }
-    if out.is_empty() { return "/" }
+    let out = "/"
+    for i in 0..kept.len() {
+        std.url.encode_component(mut out, kept[i])
+        if i + 1 < kept.len() || std.text.ends_with(written, "/") { out.push("/") }
+    }
     out
 }
 
@@ -118,9 +122,10 @@ priv fn canonical_query(query: str) -> str fails { aws.Error } {
         }
         let k = ""
         let v = ""
+        // A `+` is a plus sign here, as for the CRT signer, and not the space a form makes of it.
         try {
-            std.url.decode_component(raw_k, mut k)?
-            std.url.decode_component(raw_v, mut v)?
+            std.url.decode_segment(raw_k, mut k)?
+            std.url.decode_segment(raw_v, mut v)?
         } catch {
             std.Malformed { .. } => fail bad("the query string has a bad percent escape"),
         }
@@ -200,7 +205,7 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
     }
 
     let query = url.query ?? ""
-    let canonical_request = "${req.method}\n${canonical_path(req.url, url.path, s3)}\n${canonical_query(query)?}\n${canonical_headers}\n${signed_headers}\n${payload_hash}"
+    let canonical_request = "${req.method}\n${canonical_path(req.url, s3)}\n${canonical_query(query)?}\n${canonical_headers}\n${signed_headers}\n${payload_hash}"
     let credential_scope = "${date}/${signing_region}/${signing_name}/aws4_request"
     let string_to_sign = "AWS4-HMAC-SHA256\n${amz_date}\n${credential_scope}\n${std.enc.hex_str(std.crypto.sha256(canonical_request))}"
 

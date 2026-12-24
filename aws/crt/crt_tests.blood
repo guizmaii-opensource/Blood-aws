@@ -166,6 +166,35 @@ test "the CRT signer and the Blood signer agree on the AWS suite" {
     }
 }
 
+test "the CRT signer and the Blood signer agree on what a caller writes by hand" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
+        let none: Vec<aws.Header> = []
+
+        // The suite's paths: get-relative, get-slash-pointless-dot, get-space, get-utf8.
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/example/..", none, "", "")?) == "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/./example", none, "", "")?) == "ef75d96142cf21edca26f06005da7988e4f8dc83a165a80865db7089db637ec5"
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/example space/", none, "", "")?) == "652487583200325589f1fba4c7e578f72c47cb61beeca81406b39ddec1366741"
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/ሴ", none, "", "")?) == "8318018e0b0f223aa2bbf98705b62bb787dc9c0e678f255a891fd03141be5d85"
+        // Its queries: get-vanilla-query-order-encoded, get-vanilla-utf8-query.
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/?Param-3=Value3&Param=Value2&%E1%88%B4=Value1", none, "", "")?) == "371d3713e185cc334048618a97f809c9ffe339c62934c032af5a0e595648fcac"
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/?ሴ=bar", none, "", "")?) == "2cdec8eed098649ff3a119c94853b13c643bcf08f8b0a1d91e12c9027818dd04"
+
+        // What the suite leaves open: a path that ends in a dot segment, a plus sign in a
+        // query, a tab in a value, a header a proxy may rewrite.
+        let _ = both_sign(rt, "GET", "https://example.amazonaws.com/a/b/..", none, "", "")?
+        let _ = both_sign(rt, "GET", "https://example.amazonaws.com/a/./", none, "", "")?
+        let _ = both_sign(rt, "GET", "https://example.amazonaws.com/../a%20b/", none, "", "")?
+        let _ = both_sign(rt, "GET", "https://example.amazonaws.com/?q=a+b&r=a%20b&s=a%2Bb", none, "", "")?
+        let tabbed: Vec<aws.Header> = [aws.Header { name: "My-Header1", value: "\ta\t \tb " }]
+        let _ = both_sign(rt, "GET", "https://example.amazonaws.com/", tabbed, "", "")?
+        let expecting: Vec<aws.Header> = [aws.Header { name: "Expect", value: "100-continue" }]
+        let expected = both_sign(rt, "PUT", "https://example.amazonaws.com/", expecting, "", "")?
+        assert std.text.contains(expected, "SignedHeaders=host;x-amz-date,")
+    }
+}
+
 test "the CRT signer and the Blood signer agree on requests an SDK sends" {
     provide { Native } {
         let rt = Runtime.open(Options {})?
