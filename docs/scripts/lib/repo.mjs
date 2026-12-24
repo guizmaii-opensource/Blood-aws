@@ -90,6 +90,14 @@ export function runtimeSources() {
   return [...runtime, 'aws/crt/crt.blood']
 }
 
+/**
+ * The file the generator wrote the endpoint rule set of a client into, and its size. The file
+ * also holds the functions with which operations hand the rules members of their input.
+ */
+function rulesOf(path) {
+  return exists(path) ? { path, bytes: Buffer.byteLength(read(path)) } : null
+}
+
 /** The generated clients that are checked in: every directory of aws/ with a service.blood. */
 export function clients() {
   const out = []
@@ -112,6 +120,7 @@ export function clients() {
       enums: count(`aws/${dir}/enums.blood`, /^pub struct /gm),
       errors: count(`aws/${dir}/errors.blood`, /^pub const /gm),
       lines: linesOf(sources),
+      rules: rulesOf(`aws/${dir}/endpoint_rules.blood`),
     })
   }
   return out
@@ -138,6 +147,7 @@ export function repoFacts() {
   const awsAll = files('aws', isBlood)
   const crtAll = files('aws/crt', isBlood)
   const codegenAll = files('codegen', isBlood)
+  const conformanceAll = exists('conformance/package.blood') ? files('conformance', isBlood) : []
   const examplesAll = files('examples', isBlood)
   const runtime = awsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const codegen = codegenAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
@@ -175,18 +185,25 @@ export function repoFacts() {
       shim: lineCount(shim),
       shim_check: exists('aws/crt/shim_check.c') ? lineCount(read('aws/crt/shim_check.c')) : 0,
       generator: linesOf(codegen),
+      conformance: linesOf(conformanceAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))),
       generator_tests: linesOf(codegenAll.filter(isTest)),
       clients: generated.reduce((sum, c) => sum + c.lines, 0),
       examples: linesOf(examples().map((e) => e.path)),
     },
     native_functions: native.length,
+    // The files of a generated package, as the smallest checked-in one has them.
+    package_files: files('aws/sqs', isBlood).map((path) => path.slice('aws/sqs/'.length)),
     clients: generated.map((c) => ({
       dir: c.dir,
       package: c.package,
       service: c.service.name,
+      sdk_id: c.service.api.sdk_id || c.service.name,
       title: c.title,
       protocol: c.service.api.protocol || '',
       operations: c.service.operations.length,
+      // The operations that hand the endpoint rules members of their input.
+      endpoint_params: c.service.operations.filter((op) => op.endpoint_params !== '').length,
+      rules_bytes: c.rules ? c.rules.bytes : 0,
       skipped: c.service.skipped.length,
       structures: c.structures,
       enums: c.enums,

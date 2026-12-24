@@ -2,4 +2,4 @@
 import { data } from './data/facts.data'
 import { quotes } from './quotes'
 
-export const { $facts, $t, $n, $pct, $spoken, $missing, $list } = quotes(data)
+export const { $facts, $t, $n, $pct, $spoken, $missing, $list, $word } = quotes(data)

@@ -63,7 +63,8 @@ It prints one line that sums up the package, or the reason it refuses the model.
 
 ## What it writes
 
-Five files. This is the whole `package.blood` of `aws.sqs`:
+<span class="capitalize">{{ $word($facts.package_files.length) }}</span> files. This is the whole
+`package.blood` of `aws.sqs`:
 
 <<< @/.vitepress/excerpts/generated-package.blood
 
@@ -74,6 +75,7 @@ Five files. This is the whole `package.blood` of `aws.sqs`:
 | `types.blood` | Every structure and union the operations reach |
 | `enums.blood` | Every enum, as a structure with one `value` and a constant for each value |
 | `errors.blood` | A constant for each error code the model names |
+| `endpoint_rules.blood` | The endpoint rule set of the model, which says [where a call goes](/guide/endpoints), and the functions with which operations hand it members of their input |
 
 There is no implementation in them: nothing that encodes, sends or decodes. That is written by
 derivers when the package is compiled. The service of `aws.sqs` starts like this:
@@ -124,7 +126,7 @@ scripts/generate.sh --all api-models-aws/models /tmp/all-aws
 ```
 
 On the models of {{ $facts.measured.models.date }} that is {{ $n($t.generated_services) }} services
-and {{ $n($facts.measured.generated.lines) }} lines of Blood. Generating takes
+and {{ $n($t.generated_lines) }} lines of Blood. Generating takes
 {{ $facts.measured.timings.generate_all }}; type-checking takes a few minutes, which CI spreads over
 four machines. `/tmp/all-aws/report.tsv` says what became of each model.
 

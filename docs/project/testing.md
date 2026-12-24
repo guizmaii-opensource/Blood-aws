@@ -1,6 +1,6 @@
 ---
 title: What is tested
-description: The tests behind blood-aws - unit tests, SigV4 test vectors, the C shim under sanitizers, every generated client, the examples against AWS Emulator - and the one thing that is not verified.
+description: The tests behind blood-aws - unit tests, SigV4 test vectors, the C shim under sanitizers, every generated client, the endpoint tests of the models, the examples against AWS Emulator - and the one thing that is not verified.
 ---
 
 # What is tested
@@ -18,12 +18,13 @@ With the other checks:
 
 | Check | Command | What it shows |
 |---|---|---|
-| Runtime | `blood test aws` | Headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON or an XML body, payloads, forms), the XML reader and writer, the derivers, clients called from parallel tasks. The awsQuery and ec2Query tests are Smithy's own protocol tests. All against a scripted transport, with no network |
+| Runtime | `blood test aws` | Endpoint rules (Smithy's own tests of the rules language's functions among them), headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON or an XML body, payloads, forms), the XML reader and writer, the derivers, clients called from parallel tasks. The awsQuery and ec2Query tests are Smithy's own protocol tests. All against a scripted transport, with no network |
 | SigV4 test vectors | `blood test aws` | The signer written in Blood and the CRT's signer both reproduce AWS's published signatures, including the Amazon S3 examples, and agree with each other on SDK-shaped requests |
 | CRT binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input |
-| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering; and the generated SQS, DynamoDB, Scheduler, Lambda, S3, STS, SNS, IAM and EC2 clients called against a fake `aws.Call`, with the requests and responses of the API references and with service answers recorded in botocore's test suite |
+| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering; the generated {{ $list($facts.clients.map((c) => c.sdk_id)) }} clients called against a fake `aws.Call`, with the requests and responses of the API references and with service answers recorded in botocore's test suite; and where those clients send their calls and what they sign for, through the real `aws.Call.Live` |
 | C shim under sanitizers | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, under ASan with UBSan and under TSan, linked against CRT builds instrumented the same way. No reports, and no CRT thread left after a runtime is freed |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All {{ $n($t.generated_services) }} generated services type-check together with the runtime |
+| Endpoint rules | `aws.conformance.main` | The {{ $n($facts.conformance.model_tests) }} endpoint tests the AWS models carry pass on the rule set of each of the {{ $n($facts.conformance.models) }} models, and the {{ $n($facts.conformance.package_tests) }} of the generated services pass again on the rule set each generated package carries. Every generated operation is then asked where it goes: [see below](#endpoints) |
 | End to end | `scripts/integration.sh` | The {{ $facts.examples.length }} examples against AWS Emulator |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
 
@@ -48,6 +49,54 @@ It also enforces what the services enforce, and that found real gaps:
 - SNS there delivers to no queue whose policy does not let the topic send.
 - STS lets nobody assume a role that does not trust them.
 
+## Endpoint rules {#endpoints}
+
+Where a call goes is decided by the [endpoint rule set](/guide/endpoints) of its service, and the
+models carry tests of their rule sets: parameters, and the endpoint or the error they must give. The
+package `aws.conformance`, in <SourceLink path="conformance/main.blood" />, is a program that runs
+them with the interpreter the clients use, `aws.rules`:
+
+```sh
+scripts/fetch-models.sh /tmp/api-models-aws
+scripts/generate.sh --all --no-check /tmp/api-models-aws/models /tmp/clients
+blood build aws.conformance.main --release -o /tmp/conformance
+/tmp/conformance /tmp/api-models-aws/models /tmp/clients
+```
+
+It does three things, and fails when any of them finds a difference:
+
+1. **The models' tests on the models.** {{ $n($facts.conformance.model_tests) }} tests on the rule
+   sets of {{ $n($facts.conformance.models) }} models: the URL, the properties and the headers of the
+   endpoint, or the error.
+2. **The same tests on what was generated.** The generator rewrites a rule set when it writes it next
+   to a client: without its documentation, with the parameters the model fixes for single operations.
+   So the {{ $n($facts.conformance.package_tests) }} tests of the
+   {{ $n($facts.conformance.packages) }} generated services run again on the rule set each package
+   carries.
+3. **Every operation, asked the way a client asks.** Each generated operation is asked where it goes
+   for a client that knows its region and nothing else, as `aws.Call.Live` would ask:
+   {{ $n($facts.conformance.operations_asked) }} operations by name.
+   {{ $n($facts.conformance.services_reaching_every_operation) }} of the
+   {{ $n($facts.conformance.services_asked) }} services reach an endpoint for every operation.
+
+An operation that reaches no endpoint that way, and hands the rules members of its input, is asked
+again with the values the model's own tests use for them. Some operations are reached only so, as
+those of S3 Control, which have the account in their address:
+
+<ul>
+<li v-for="entry in $facts.conformance.input_needed" :key="entry.service"><code>{{ entry.service }}</code>: {{ $n(entry.operations) }} operations</li>
+</ul>
+
+And these are not reached, each for a reason the program knows; a service it does not know for it
+fails the run:
+
+<ul>
+<li v-for="entry in $facts.conformance.not_reached" :key="entry.service + entry.why"><code>{{ entry.service }}</code>, {{ $n(entry.operations) }} operations: {{ entry.why }}</li>
+</ul>
+
+See [Limits: only SigV4](/project/limits#sigv4). CI runs the program in the job that generates every
+client: [Contributing and CI](/project/contributing#ci).
+
 ## Not verified {#not-verified}
 
 One thing is still **not** verified: a signed request accepted by AWS itself.
@@ -67,6 +116,7 @@ AWS_REGION=eu-west-1 blood run examples.list.main
 
 {{ $n($t.generated_services) }} clients are generated and type-check. {{ $facts.clients.length }} of
 them are called by tests with recorded requests and answers, and by the examples against the emulator.
-For the others, what is known is that the declarations compile against the runtime, and that the
-runtime's handling of each protocol is tested. Whether every member of every operation of every service
+For the others, what is known is that the declarations compile against the runtime, that the
+runtime's handling of each protocol is tested, and that [their endpoint rules](#endpoints) give the
+endpoints the models' own tests expect. Whether every member of every operation of every service
 travels as that service expects is not something a type checker can show.

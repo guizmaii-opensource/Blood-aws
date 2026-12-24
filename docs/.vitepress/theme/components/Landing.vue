@@ -33,7 +33,7 @@ const stats = computed(() => [
     href: withBase('/services/protocols'),
   },
   {
-    value: millions(facts.measured.generated.lines),
+    value: millions(facts.coverage.totals.generated_lines),
     of: 'lines',
     label: 'of generated Blood, all of which type-check',
     href: withBase('/project/testing'),
@@ -56,7 +56,7 @@ const features = computed(() => [
   {
     icon: 'model',
     title: "Generated from AWS's own models",
-    text: 'A generator written in Blood turns the Smithy model of a service into a package. The same model always gives the same bytes, so a model update is a diff you can read.',
+    text: 'A generator written in Blood turns the Smithy model of a service into a package: its operations, its structures, and the endpoint rules that say where each call goes. The same model always gives the same bytes, so a model update is a diff you can read.',
     href: withBase('/guide/generating'),
     more: 'Generating a service',
   },

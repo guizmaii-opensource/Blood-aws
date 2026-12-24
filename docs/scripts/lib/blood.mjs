@@ -139,13 +139,18 @@ export function scanSource(text) {
   return { header, items, impls }
 }
 
-/** `key: "text"` and `key: true` pairs of one attribute's argument list. */
+/**
+ * The pairs of one attribute's argument list: `key: "text"`, `key: true`, and `key: a.path`,
+ * which names a function (`endpoint_rules: aws.sqs.endpoint_rules`). A path is kept as text;
+ * where the code calls the function instead of naming it, the call's parentheses are dropped.
+ */
 function attrArgs(text) {
   const out = {}
-  const pattern = /(\w+): (?:"((?:[^"\\]|\\.)*)"|(true|false))/g
+  const pattern = /(\w+): (?:"((?:[^"\\]|\\.)*)"|(true|false)\b|([A-Za-z_][\w.]*)(?:\(\))?)/g
   let m
   while ((m = pattern.exec(text))) {
-    out[m[1]] = m[3] !== undefined ? m[3] === 'true' : m[2].replace(/\\(.)/g, '$1')
+    if (m[4] !== undefined) out[m[1]] = m[4]
+    else out[m[1]] = m[3] !== undefined ? m[3] === 'true' : m[2].replace(/\\(.)/g, '$1')
   }
   return out
 }
@@ -274,6 +279,7 @@ export function parseService(text) {
         host_prefix: o.host_prefix || '',
         bucket: o.bucket || '',
         checksum: o.checksum === true,
+        endpoint_params: o.endpoint_params || '',
         token: o.token === true ? 'in the request' : o.token || '',
         input: m[2] || '',
         output: m[3] || '',

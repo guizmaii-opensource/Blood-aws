@@ -24,10 +24,11 @@ each can be replaced without the others noticing.
 
 | Path | Package | What it is | Lines |
 |---|---|---|---:|
-| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the protocols, an XML reader and writer, retries, idempotency tokens, a SigV4 signer, and the derivers | {{ $n($facts.lines.runtime) }} |
+| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the protocols, an XML reader and writer, an interpreter of the endpoint rules, retries, idempotency tokens, a SigV4 signer, and the derivers | {{ $n($facts.lines.runtime) }} |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `crt.blood` and `shim.c` | {{ $n($facts.lines.crt_binding) }} of Blood, {{ $n($facts.lines.shim) }} of C |
 | `aws/s3/`, `aws/ec2/`, ... | `aws.s3`, ... | {{ $facts.clients.length }} generated clients. Do not edit | {{ $n($facts.lines.clients) }} |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out | {{ $n($facts.lines.generator) }} |
+| `conformance/` | `aws.conformance` | A program that runs the endpoint tests the models carry, on the models and on the generated packages | {{ $n($facts.lines.conformance) }} |
 | `examples/` | `examples` | {{ $facts.examples.length }} runnable programs, and the snippets of this site | {{ $n($facts.lines.examples) }} |
 | `scripts/` | | Building the CRT, generating, and the checks | |
 | `docs/` | | This website | |
@@ -49,8 +50,10 @@ next to what they test.
    signature.
 3. **Wrapping layers** see it, outermost first: `Call.Retry` will send it again if it fails with a
    retryable error, `Call.Logged` times it (<SourceLink path="aws/call.blood" />).
-4. **`aws.Call.Live`** works out the URL from its `aws.Config`, adds `host` and `user-agent`, and asks
-   **`aws.Signer`** to sign the request with Signature Version 4.
+4. **`aws.Call.Live`** asks the endpoint rule set of the service where the call goes and what it is
+   signed for, with its `aws.Config` as the parameters (<SourceLink path="aws/rules.blood" />; see
+   [Where a call goes](/guide/endpoints)). It adds `host` and `user-agent`, and asks **`aws.Signer`**
+   to sign the request with Signature Version 4.
 5. **`aws.Transport`** sends the signed request and returns the whole response.
 6. With `aws.crt.Live`, steps 4 and 5 are each one blocking call into
    <SourceLink path="aws/crt/shim.c" />, which starts the CRT's asynchronous operation and waits for

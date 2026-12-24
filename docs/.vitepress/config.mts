@@ -98,6 +98,7 @@ const guide = [
     items: [
       { text: 'Wiring a program', link: '/guide/wiring' },
       { text: 'Configuration', link: '/guide/configuration' },
+      { text: 'Where a call goes', link: '/guide/endpoints' },
       { text: 'Credentials', link: '/guide/credentials' },
       { text: 'Calling services', link: '/guide/calling-services' },
       { text: 'Errors', link: '/guide/errors' },

@@ -1,13 +1,15 @@
 ---
 title: Generated packages
-description: The five files of a generated client package, the form each protocol's declarations take, and clients whose implementation is written out.
+description: The files of a generated client package, the form each protocol's declarations take, the endpoint rule set, and clients whose implementation is written out.
 ---
 
 # Generated packages
 
-The generator turns the Smithy model of one service into one Blood package of five files. They hold
-declarations and attributes; the code that encodes, sends and decodes is written by
-[derivers](/reference/attributes) when the package is compiled.
+The generator turns the Smithy model of one service into one Blood package of
+{{ $word($facts.package_files.length) }} files:
+{{ $list($facts.package_files) }}. They hold declarations, attributes and the endpoint rule set of the
+service; the code that encodes, sends and decodes is written by [derivers](/reference/attributes) when
+the package is compiled.
 
 Every generated file starts with the same line, naming the model it came from:
 
@@ -96,6 +98,24 @@ file of EventBridge Scheduler:
 
 [Errors](/guide/errors) shows how they are matched.
 
+## `endpoint_rules.blood` {#endpoint-rules}
+
+The endpoint rule set of the model, in a function that returns it as JSON text.
+`@aws.api(..., endpoint_rules: aws.sqs.endpoint_rules)` on the service names the function, and
+`aws.Call.Live` evaluates what it returns for every call:
+[Where a call goes](/guide/endpoints). The generator leaves the documentation of the rule set out and
+adds one member, `operationParams`, with the parameters the model fixes for single operations.
+
+This is the file of Amazon SQS, without most of its rules:
+
+<<< @/.vitepress/excerpts/generated-endpoint-rules.blood
+
+Where operations hand the rules members of their input, the functions that do so follow in the same
+file, in the namespace `endpoint` of the package, and `@aws.op(..., endpoint_params: ...)` names each
+at its operation:
+
+<<< @/.vitepress/excerpts/endpoint-params.blood
+
 ## Clients that are written out {#written-out}
 
 A client is normally a `service` that `@derive(aws.Client)` implements. Blood bounds the work of one
@@ -108,7 +128,8 @@ caller nothing changes. `aws.ec2.Ec2.Live` is provided like any other client, an
 [EC2 client](/services/ec2) lists its operations the same way.
 
 In such a package, `service.blood` has no `@derive(aws.Client)`, `@aws.api` or `@aws.op`. It declares
-the service, then the function that describes it, then the layer:
+the service, then the function that describes it (which calls `endpoint_rules()` where the attribute
+would name it), then the layer:
 
 <<< @/.vitepress/excerpts/written-out.blood
 

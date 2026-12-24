@@ -42,16 +42,19 @@ derivers write the implementation when it is compiled. See [Generating a service
 
 ## Which services are supported?
 
-Every service that speaks {{ $list($spoken) }}: {{ $n($t.generated_services) }} of
-{{ $n($t.services) }}. {{ $facts.clients.length }} are checked into the repository, and the others are
-two commands away. [Coverage](/services/) has the table.
+{{ $n($t.generated_services) }} of {{ $n($t.services) }}: the services that speak
+{{ $list($spoken) }}, but for a few the generator
+[refuses for another reason](/services/#services-that-are-refused).
+{{ $facts.clients.length }} are checked into the repository, and the others are two commands away.
+[Coverage](/services/) has the table.
 
 ## How much of it is actually tested?
 
 The runtime has unit tests for every protocol, the signer is checked against AWS's test vectors, the C
-shim runs under sanitizers, and every generated client is type-checked.
-{{ $facts.clients.length }} clients are called by tests and by examples against AWS Emulator. The
-others are known to compile. [What is tested](/project/testing) is precise about the difference.
+shim runs under sanitizers, every generated client is type-checked, and the endpoint rules of every
+service pass the tests its model carries. {{ $facts.clients.length }} clients are called by tests and
+by examples against AWS Emulator. The others are known to compile and to find their endpoints.
+[What is tested](/project/testing) is precise about the difference.
 
 ## Has it been run against real AWS?
 
@@ -81,6 +84,14 @@ Set `AWS_ENDPOINT_URL`, and `AWS_CA_BUNDLE` if the emulator has its own certific
 `aws.Config.from_env()` and `aws.crt.Options.from_env()`. `scripts/integration.sh` does exactly that
 for AWS Emulator. See [Testing your code](/guide/testing#against-aws-emulator).
 
+## Does it reach IAM, Route 53 and the other global services?
+
+Yes. A client carries the endpoint rule set of its service, so IAM is called at `iam.amazonaws.com`
+and signed for `us-east-1` from every commercial region, and FIPS and dual-stack endpoints are
+settings of `aws.Config`. [Where a call goes](/guide/endpoints) shows it, and
+[Limits](/project/limits#endpoints) what is missing: endpoints that only accept SigV4A, and DynamoDB's
+endpoints per account.
+
 ## Can I call a service that has no checked-in client?
 
 Yes, in two ways: [generate it](/guide/generating), or
@@ -107,8 +118,9 @@ writes the same code out for them. See
 | The binding to the CRT, in Blood | {{ $n($facts.lines.crt_binding) }} |
 | The C shim | {{ $n($facts.lines.shim) }} |
 | The generator | {{ $n($facts.lines.generator) }} |
+| The endpoint conformance program | {{ $n($facts.lines.conformance) }} |
 | The {{ $facts.clients.length }} checked-in clients, generated | {{ $n($facts.lines.clients) }} |
-| All {{ $n($t.generated_services) }} clients, generated | {{ $n($facts.measured.generated.lines) }} |
+| All {{ $n($t.generated_services) }} clients, generated | {{ $n($t.generated_lines) }} |
 
 ## Which version of Blood?
 

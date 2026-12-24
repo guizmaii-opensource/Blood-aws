@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - protocols, streaming, S3 features, endpoints, pagination, typed errors, platforms.
+description: What blood-aws does not do - protocols, signing other than SigV4, streaming, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
 ---
 
 # Limits
@@ -36,6 +36,16 @@ a JSON structure wider than Blood's JSON deriver expands within its step budget.
 The few operations a caller makes without credentials, such as STS `AssumeRoleWithWebIdentity`, need
 credentials here all the same.
 
+## Only SigV4 {#sigv4}
+
+Every request is signed with Signature Version 4. An endpoint that can be signed with nothing else is
+refused before anything is sent, with a `Config` error whose code is `UnsupportedAuth`:
+
+- every operation of CloudFront KeyValueStore, the global endpoints of EventBridge (`PutEvents` with
+  an `EndpointId`), the multi-region endpoints of SES and the Multi-Region Access Points of S3, which
+  all want SigV4A, the signature for more than one region;
+- the directory buckets of S3 Express, which sign with a session.
+
 ## Nothing streams {#streaming}
 
 A request or response body is whole in memory, an S3 object included (`aws.Blob`). An answer larger
@@ -52,39 +62,47 @@ S3's `WriteGetObjectResponse`, which goes to S3 Object Lambda.
 
 ## Amazon S3 is the plain path {#s3}
 
-Requests to a bucket, signed the way S3 wants, with `Content-MD5` where S3 requires a checksum.
+Requests to a bucket or an access point, addressed the way S3's endpoint rules say (virtual-hosted,
+path-style, FIPS, dual stack), signed the way S3 wants, with `Content-MD5` where S3 requires a
+checksum. [Where a call goes](/guide/endpoints#s3) shows the addresses.
 
-Not there: presigned URLs, the flexible checksums (CRC32, SHA-256), access points, Outposts, S3 Express
-session authentication, multi-region access points (SigV4A), transfer acceleration, dual-stack and FIPS
-endpoints, following a redirect to the bucket's region, and a transfer manager.
+Not there:
+
+- presigned URLs;
+- the flexible checksums (CRC32, SHA-256);
+- directory buckets and Multi-Region Access Points, which are [refused](#sigv4) before anything is
+  sent;
+- transfer acceleration;
+- following a redirect to the bucket's region;
+- a transfer manager.
+
+Access points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the way the
+SDKs do.
+
+With `aws.Config.endpoint_url` a bucket always goes in the path, the way emulators and most proxies
+want it, where the SDKs would put it in the host name unless told otherwise.
 
 An error S3 sends after answering 200 fails the call, but `aws.Call.Retry` does not send the request
 again: it has seen a 200.
 
-## Endpoints {#endpoints}
+## Endpoints follow the rule sets, with three gaps {#endpoints}
 
-*Everything this site says about where a call goes is in this section.*
+Where a call goes is decided by the endpoint rule set of its service:
+[Where a call goes](/guide/endpoints). Three things are missing there:
 
-A call goes to the regional endpoint of its service, or to the one address you give:
+- **No endpoints per account.** The rules never learn the account of the credentials, so DynamoDB
+  stays on its regional endpoints and never uses the ones per account.
+- **No `operationContextParams`.** DynamoDB's batch and transaction operations do not hand the rules
+  their table ARNs (`smithy.rules#operationContextParams`).
+- **No cache.** The rule set is parsed again for every call, which costs
+  {{ $facts.measured.endpoints.cost[0].microseconds }} microseconds for
+  {{ $facts.measured.endpoints.cost[0].service }} and
+  {{ $facts.measured.endpoints.cost.at(-1).microseconds }} for
+  {{ $facts.measured.endpoints.cost.at(-1).service }}, whose rules are
+  {{ $facts.measured.endpoints.cost.at(-1).kilobytes }} KB.
 
-- **By default**, `https://{service}.{region}.{partition suffix}`: `https://sqs.eu-west-1.amazonaws.com`.
-  The suffix follows the region's partition: `amazonaws.com`, or `amazonaws.com.cn` for a region
-  whose name starts with `cn-`, and so on for the other partitions.
-- **With an override**, the address in `aws.Config.endpoint_url`, which `aws.Config.from_env()` reads
-  from `AWS_ENDPOINT_URL`. It replaces the endpoint of every service of the stack, which is how a
-  program is pointed at an emulator.
-- **For Amazon S3**, the bucket goes in front of the host name (`my-bucket.s3.eu-west-1.amazonaws.com`)
-  when its name can be part of a host name, and into the path otherwise, or when an override is set.
-- A region name that is not made of lower-case letters, digits and dashes is refused with a `Config`
-  error, `InvalidRegion`, before anything is sent.
-
-What is missing: the models carry an endpoint rule set for each service, and those rule sets are not
-evaluated. So:
-
-- Services with one global endpoint, such as CloudFront and Route 53, need
-  `aws.Config.endpoint_url`.
-- FIPS and dual-stack endpoints, account-based endpoints, and S3's access points and directory buckets
-  are not resolved.
+A service [declared by hand](/guide/endpoints#by-hand) without rules gets the regional pattern, which
+knows no global service, no FIPS and no dual stack.
 
 ## No pagination helpers or waiters {#pagination}
 

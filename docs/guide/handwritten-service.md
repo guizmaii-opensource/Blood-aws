@@ -25,6 +25,11 @@ service's API reference:
 
 <!--@include: @/.vitepress/excerpts/keys-api.md-->
 
+`endpoint_rules` is the one key a declaration by hand usually leaves out, as the one above does. The
+service is then taken to live at its regional endpoint,
+`https://{endpoint_prefix}.{region}.{suffix of the region's partition}`, which is right for KMS and
+wrong for a global service such as IAM: see [Where a call goes](/guide/endpoints#by-hand).
+
 `@derive(aws.Client)` writes two things from the declaration: `Kms.api()`, which returns that
 description, and the layer `Kms.Live`, which needs `aws.Call`. Declare the service
 `pub shareable service` so that it can be called from parallel tasks.

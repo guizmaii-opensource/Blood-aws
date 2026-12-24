@@ -44,7 +44,7 @@ The kind says which stage failed, and so who has to act:
 | `Credentials` | No credentials were found, or they could not be resolved in time |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
-| `Config` | The client is not set up: no region, an endpoint that is not a URL |
+| `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors) |
 
 ### Codes made on this side
 

@@ -50,9 +50,9 @@ it.
 Every client of every service calls through this one service, which is why there is one connection
 pool, one set of credentials and one retry policy however many clients a program provides.
 
-`config` says which region to call. Where a call goes from there is one topic, described in one place:
-[Limits: endpoints](/project/limits#endpoints). [Configuration](/guide/configuration) covers the
-structure itself.
+`config` says which region to call. From there the endpoint rule set of each service decides where a
+call goes and what it is signed for: [Where a call goes](/guide/endpoints).
+[Configuration](/guide/configuration) covers the structure itself.
 
 ### Wrapping layers
 

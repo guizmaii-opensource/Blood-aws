@@ -11,7 +11,9 @@ description: Every environment variable the library, the AWS Common Runtime, the
 |---|---|---|
 | `AWS_REGION` | `aws.Config.from_env()` | The region to call |
 | `AWS_DEFAULT_REGION` | `aws.Config.from_env()` | The region, when `AWS_REGION` is not set |
-| `AWS_ENDPOINT_URL` | `aws.Config.from_env()` | An address that replaces AWS's for every service: see [Limits: endpoints](/project/limits#endpoints) |
+| `AWS_ENDPOINT_URL` | `aws.Config.from_env()` | An address that replaces AWS's for every service: see [Where a call goes](/guide/endpoints#settings) |
+| `AWS_USE_FIPS_ENDPOINT` | `aws.Config.from_env()` | `true`, in any case, to call the FIPS 140 endpoints |
+| `AWS_USE_DUALSTACK_ENDPOINT` | `aws.Config.from_env()` | `true`, in any case, to call the endpoints that answer over IPv6 as well as IPv4 |
 | `AWS_CA_BUNDLE` | `aws.crt.Options.from_env()` | A PEM bundle that replaces the system's trust store |
 | `AWS_ACCESS_KEY_ID` | `aws.Credentials.from_env()` | The access key |
 | `AWS_SECRET_ACCESS_KEY` | `aws.Credentials.from_env()` | The secret key |

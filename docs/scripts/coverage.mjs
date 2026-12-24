@@ -6,7 +6,9 @@
 // MODELS_DIR is the `models` directory of a checkout of https://github.com/aws/api-models-aws
 // (scripts/fetch-models.sh fetches the pinned commit). REPORT_TSV is the `report.tsv` that
 // `scripts/generate.sh --all` writes: one line per model, `generated` or `refused`, the
-// model's directory, and the generator's summary line or its reason for refusing.
+// model's directory, and the generator's summary line or its reason for refusing. It is read
+// where the script wrote it, at the top of the generated workspace: the packages the report
+// lists are measured too (their lines, their size, the size of their endpoint rule sets).
 //
 // The output is a function of those two inputs alone, and is written the same way every
 // time: services sorted by model directory, keys in a fixed order, two-space indentation, a
@@ -14,7 +16,7 @@
 // CI job can require that the checked-in file is current.
 //
 // Everything the website says about coverage (how many services, operations, protocols,
-// what is refused and why) is read from this file.
+// what is refused and why, how much Blood the generator writes) is read from this file.
 import { readFileSync, readdirSync, writeFileSync, existsSync, statSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -111,7 +113,12 @@ function readModel(path) {
   const api = traits['aws.api#service'] || {}
   const operations = operationIds(shapes, serviceId)
   const withTrait = (trait) => operations.filter((id) => shapes[id] && shapes[id].traits && trait in shapes[id].traits).length
+  const endpointTests = traits['smithy.rules#endpointTests']
   return {
+    bytes: statSync(path).size,
+    // The tests of its endpoint rule set that the model carries.
+    endpointTests: endpointTests && Array.isArray(endpointTests.testCases) ? endpointTests.testCases.length : 0,
+    endpointRules: 'smithy.rules#endpointRuleSet' in traits,
     paginated: withTrait('smithy.api#paginated'),
     waitable: withTrait('smithy.waiters#waitable'),
     shapes,
@@ -223,6 +230,27 @@ function parseSummary(line, where) {
   }
 }
 
+/**
+ * What the generator wrote for the package `name` (`aws.sqs`) in the workspace at `root`:
+ * the lines and the bytes of its Blood files, and the bytes of its endpoint rule set.
+ */
+function measurePackage(root, name) {
+  const dir = join(root, ...name.split('.'))
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
+  }
+  const out = { lines: 0, bytes: 0, rules: 0 }
+  for (const file of readdirSync(dir).sort()) {
+    if (!file.endsWith('.blood')) continue
+    const text = readFileSync(join(dir, file))
+    out.bytes += text.length
+    // Lines as `wc -l` counts them.
+    for (const byte of text) if (byte === 10) out.lines += 1
+    if (file === 'endpoint_rules.blood') out.rules += text.length
+  }
+  return out
+}
+
 function main() {
   const args = process.argv.slice(2)
   if (args.length < 2 || args.length > 3) usage()
@@ -245,7 +273,9 @@ function main() {
   })
 
   const services = []
-  const modelStats = { shapes: 0, paginated: 0, waitable: 0 }
+  const workspace = dirname(reportPath)
+  const modelStats = { shapes: 0, paginated: 0, waitable: 0, bytes: 0, endpointTests: 0, endpointRules: 0 }
+  const written = { lines: 0, bytes: 0, rules: 0, endpointTests: 0 }
   // Byte order, as `LC_ALL=C sort` gives it: the same on every machine.
   const dirs = readdirSync(modelsDir)
     .filter((name) => statSync(join(modelsDir, name)).isDirectory())
@@ -260,6 +290,9 @@ function main() {
     modelStats.shapes += Object.keys(model.shapes).length
     modelStats.paginated += model.paginated
     modelStats.waitable += model.waitable
+    modelStats.bytes += model.bytes
+    modelStats.endpointTests += model.endpointTests
+    if (model.endpointRules) modelStats.endpointRules += 1
 
     const entry = {
       model: dir,
@@ -278,6 +311,11 @@ function main() {
         fail(`${dir}: the report has ${s.generated} generated and ${s.skipped.length} skipped operations, the model has ${model.operations.length}: the report is not of these models`)
       }
       const byName = new Map(model.operations.map((id) => [shapeName(id), id]))
+      const measured = measurePackage(workspace, s.package)
+      written.lines += measured.lines
+      written.bytes += measured.bytes
+      written.rules += measured.rules
+      written.endpointTests += model.endpointTests
       entry.protocol = s.protocol
       entry.package = s.package
       entry.service = s.service
@@ -318,6 +356,17 @@ function main() {
     shapes: modelStats.shapes,
     paginated_operations: modelStats.paginated,
     waitable_operations: modelStats.waitable,
+    // The size of the models read, and of what the generator wrote from them.
+    model_bytes: modelStats.bytes,
+    generated_lines: written.lines,
+    generated_bytes: written.bytes,
+    // Endpoints: the models with a rule set, the tests of the rule sets the models carry
+    // (all of them, and those of the generated services), and the size of the rule sets the
+    // generator wrote next to the clients.
+    endpoint_rule_sets: modelStats.endpointRules,
+    endpoint_tests: modelStats.endpointTests,
+    generated_endpoint_tests: written.endpointTests,
+    generated_endpoint_rules_bytes: written.rules,
   }
   const perProtocol = new Map()
   const perRefusal = new Map()

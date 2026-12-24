@@ -71,6 +71,21 @@ function writtenOutSource(text, name, count) {
   return `${api}\n\n${out.join('\n')}`
 }
 const writtenOutLayer = (file, name, count) => () => writtenOutSource(read(file), name, count)
+
+/**
+ * The head of a generated `endpoint_rules.blood`: everything up to where the rules begin, and
+ * then how much was left out. The rules of the smallest service are a few thousand
+ * characters on three lines.
+ */
+function rulesSource(text) {
+  const lines = text.split('\n')
+  const at = lines.indexOf('"rules":[')
+  const end = lines.findIndex((line, i) => i > at && line.endsWith('"#'))
+  if (at < 0 || end < 0 || lines[end + 1] !== '}') throw new Error('the file is not laid out as a generated rule set is')
+  const left = Buffer.byteLength(lines.slice(at + 1, end + 1).join('\n'))
+  return [...lines.slice(0, at + 1), `... ${(left / 1024).toFixed(1)} KB of rules: conditions, and the endpoint or the error each set of them leads to ...`, ']}"#', '}'].join('\n')
+}
+const rulesHead = (file) => () => rulesSource(read(file))
 const service = (file, fns) => () => serviceExcerpt(read(file), fns)
 const stringEnum = (file, name) => () => enumSource(read(file), name)
 const comment = (text) => () => `// ${text}`
@@ -137,6 +152,7 @@ export const SOURCES = {
   'generated-service-query.blood': [comment('aws/sts/service.blood'), service('aws/sts/service.blood', ['get_caller_identity'])],
   'generated-package.blood': [() => read('aws/sqs/package.blood').trimEnd()],
   'generated-errors.blood': [() => read('aws/scheduler/errors.blood').trimEnd()],
+  'generated-endpoint-rules.blood': [rulesHead('aws/sqs/endpoint_rules.blood')],
   // The protocols page: one exchange of each protocol, as the generator's tests assert it.
   'wire-json.blood': [test('codegen/generated_tests.blood', 'SQS send_message sends the request as awsJson1.0 and decodes the result')],
   'wire-rest-json.blood': [test('codegen/generated_rest_tests.blood', 'Scheduler create_schedule puts the name in the path and the rest in a JSON body')],
@@ -152,16 +168,48 @@ export const SOURCES = {
   'examples-package.blood': [() => read('examples/package.blood').trimEnd()],
   'workspace.blood': [() => read('workspace.blood').trimEnd()],
   'say.blood': [decl('examples/examples.blood', 'fn', 'say')],
+
+  // Where a call goes: an operation that hands the endpoint rules a member of its input, and
+  // the function the generator wrote for it.
+  'endpoint-params.blood': [
+    service('aws/dynamodb/service.blood', ['create_table']),
+    decl('aws/dynamodb/endpoint_rules.blood', 'fn', 'create_table'),
+  ],
+  'config-target.blood': [decl('aws/call.blood', 'struct', 'Target')],
 }
 
 /**
- * `name -> { file, struct, as, notes, more }`: a table with a row for each field of a structure.
- * `as: 'keys'` writes the fields as the keys of an attribute: `label: "..."`, `flattened: true`.
+ * `name -> { file, heading }`: the first table under a heading of a Markdown file of the
+ * repository, as it is written there. The README's table of where calls go is quoted this
+ * way, so that the site and the README cannot say different things.
+ */
+export const QUOTED_TABLES = {
+  'where-calls-go.md': { file: 'README.md', heading: '### Where a call goes' },
+}
+
+function quotedTable({ file, heading }) {
+  const lines = read(file).split('\n')
+  const at = lines.indexOf(heading)
+  if (at < 0) throw new Error(`${file} has no heading "${heading}"`)
+  let from = at + 1
+  while (from < lines.length && !lines[from].startsWith('|') && !lines[from].startsWith('#')) from++
+  if (from >= lines.length || !lines[from].startsWith('|')) throw new Error(`${file} has no table under "${heading}"`)
+  let to = from
+  while (to < lines.length && lines[to].startsWith('|')) to++
+  return lines.slice(from, to).join('\n') + '\n'
+}
+
+/**
+ * `name -> { file, struct, as, notes, more, omit, kinds }`: a table with a row for each field
+ * of a structure. `as: 'keys'` writes the fields as the keys of an attribute: `label: "..."`,
+ * `flattened: true`.
  *
  * The meaning of a field is its `///` comment. `notes` gives the meaning of a field that has
  * none in the source, in this site's own words; a note for a field that has a comment, or
  * for a field that is gone, fails the build. `more` adds rows for keys that are not fields
- * of the structure.
+ * of the structure. `omit` names the fields that are not keys of the attribute, and `kinds`
+ * says what a key takes when that is not what the field holds: both fail the build for a
+ * field that is gone.
  */
 export const TABLES = {
   'config.md': { file: 'aws/config.blood', struct: 'Config' },
@@ -207,13 +255,28 @@ export const TABLES = {
     struct: 'Options',
     notes: { connect_timeout_ms: 'Bounds opening a connection.' },
   },
-  'keys-api.md': { file: 'aws/call.blood', struct: 'Api', as: 'keys' },
+  'keys-api.md': {
+    file: 'aws/call.blood',
+    struct: 'Api',
+    as: 'keys',
+    // The attribute names the function that returns the rule set; the field holds what it returned.
+    kinds: { endpoint_rules: 'the path of a function' },
+    // Filled for each call by the client, from `@aws.op(..., endpoint_params: ...)`.
+    omit: ['endpoint_params'],
+  },
   'keys-op.md': {
     file: 'aws/rest.blood',
     struct: 'RestOp',
     as: 'keys',
     notes: { method: 'The HTTP method of a REST operation: `GET`, `PUT`.' },
-    more: [['token', 'text', 'In an awsJson, awsQuery or ec2Query service: the key of the input member that is the idempotency token. A REST input marks the member itself, with `@aws.Http(token: true)`.']],
+    more: [
+      ['token', 'text', 'In an awsJson, awsQuery or ec2Query service: the key of the input member that is the idempotency token. A REST input marks the member itself, with `@aws.Http(token: true)`.'],
+      [
+        'endpoint_params',
+        'the path of a function',
+        'A function from the input of the operation to the parameters it gives the endpoint rules, `fn(Input) -> Vec<aws.rules.Param>`: `endpoint_params: aws.s3control.endpoint.get_access_point`. The generator writes one for an operation whose input has members the model binds to a rule parameter.',
+      ],
+    ],
   },
   'keys-http.md': { file: 'aws/rest.blood', struct: 'HttpAttrs', as: 'keys' },
   'keys-xml.md': { file: 'aws/xml_value.blood', struct: 'XmlAttrs', as: 'keys' },
@@ -246,9 +309,13 @@ function meaning(fields, at, notes) {
   return ''
 }
 
-function fieldsTable({ file, struct, as, notes = {}, more = [] }) {
-  const fields = structFields(declaration(read(file), 'struct', struct))
-  if (fields.length === 0) throw new Error(`struct ${struct} of ${file} has no fields`)
+function fieldsTable({ file, struct, as, notes = {}, more = [], omit = [], kinds = {} }) {
+  const all = structFields(declaration(read(file), 'struct', struct))
+  if (all.length === 0) throw new Error(`struct ${struct} of ${file} has no fields`)
+  for (const name of [...omit, ...Object.keys(kinds)]) {
+    if (!all.some((f) => f.name === name)) throw new Error(`the table names the field ${name}, which ${struct} of ${file} does not have`)
+  }
+  const fields = all.filter((f) => !omit.includes(f.name))
   for (const name of Object.keys(notes)) {
     const field = fields.find((f) => f.name === name)
     if (!field) throw new Error(`a note is for the field ${name}, which ${struct} of ${file} does not have`)
@@ -258,7 +325,7 @@ function fieldsTable({ file, struct, as, notes = {}, more = [] }) {
   if (as === 'keys') {
     out.push('| Key | Value | Meaning |', '|---|---|---|')
     fields.forEach((f, at) => {
-      const value = f.type === 'bool' ? '`true`' : f.type === 'str' ? 'text' : `\`${f.type}\``
+      const value = kinds[f.name] !== undefined ? kinds[f.name] : f.type === 'bool' ? '`true`' : f.type === 'str' ? 'text' : `\`${f.type}\``
       out.push(`| \`${f.name}\` | ${value} | ${cell(prose(meaning(fields, at, notes)))} |`)
     })
     for (const [key, value, text] of more) out.push(`| \`${key}\` | ${value} | ${cell(prose(text))} |`)
@@ -279,9 +346,14 @@ function errorCodes() {
   const kinds = [...declaration(read('aws/error.blood'), 'enum', 'ErrorKind').matchAll(/^ {4}(\w+)$/gm)].map((m) => m[1])
   const found = new Map()
   for (const path of runtimeSources()) {
-    for (const m of read(path).matchAll(/kind: \.(\w+),\s*code: "(\w+)"/g)) {
-      const key = `${m[1]} ${m[2]}`
-      if (!found.has(key)) found.set(key, { kind: m[1], code: m[2], files: [] })
+    const text = read(path)
+    // A code is written out, or it is a constant of the same file: `code: NO_ENDPOINT`.
+    const constants = new Map([...text.matchAll(/^pub const (\w+): str = "(\w+)"$/gm)].map((m) => [m[1], m[2]]))
+    for (const m of text.matchAll(/kind: \.(\w+),\s*code: (?:"(\w+)"|([A-Z][A-Z0-9_]*)\b)/g)) {
+      const code = m[2] !== undefined ? m[2] : constants.get(m[3])
+      if (code === undefined) throw new Error(`${path}: an error has the code ${m[3]}, which is not a text constant of the file`)
+      const key = `${m[1]} ${code}`
+      if (!found.has(key)) found.set(key, { kind: m[1], code, files: [] })
       const entry = found.get(key)
       if (!entry.files.includes(path)) entry.files.push(path)
     }
@@ -304,6 +376,13 @@ export function excerpts() {
     }
   }
   out['error-codes.md'] = errorCodes()
+  for (const [name, spec] of Object.entries(QUOTED_TABLES)) {
+    try {
+      out[name] = quotedTable(spec)
+    } catch (e) {
+      throw new Error(`table ${name}: ${e.message}`)
+    }
+  }
   for (const [name, spec] of Object.entries(TABLES)) {
     try {
       out[name] = fieldsTable(spec)

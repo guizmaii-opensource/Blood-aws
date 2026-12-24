@@ -283,10 +283,22 @@ function clientPage(client) {
     out.push('What `@aws.api(...)` says on the declaration, which is all the client knows about the service:', '')
   }
   out.push('| Key | Value |', '|---|---|')
-  for (const key of ['sdk_id', 'endpoint_prefix', 'signing_name', 'protocol', 'version', 'target_prefix', 'xml_namespace']) {
+  for (const key of ['sdk_id', 'endpoint_prefix', 'signing_name', 'protocol', 'version', 'target_prefix', 'xml_namespace', 'endpoint_rules']) {
     if (api[key] !== undefined) out.push(`| \`${key}\` | \`${String(api[key]).replace(/\|/g, '\\|')}\` |`)
   }
   out.push('')
+  if (api.endpoint_rules !== undefined && client.rules) {
+    const handing = service.operations.filter((op) => op.endpoint_params !== '').length
+    out.push(
+      `Where a call goes is not in that table: \`${api.endpoint_rules}\` returns the endpoint rule set of the model, a JSON document, ` +
+        `and \`aws.Call.Live\` evaluates it for every call. It is in <SourceLink path="${client.rules.path}" /> (${number(Math.round(client.rules.bytes / 1024))} KB)` +
+        (handing > 0
+          ? `, with the functions through which ${plural(handing, 'operation')} of the ${number(service.operations.length)} hand the rules members of their input`
+          : '') +
+        '. See [Where a call goes](../guide/endpoints).',
+      '',
+    )
+  }
 
   out.push(`## Operations {#operations}`, '')
   out.push(
@@ -324,6 +336,9 @@ function clientPage(client) {
     }
     if (op.bucket !== '') out.push(`<dt>Bucket</dt><dd>the label <code>${escapeHtml(op.bucket)}</code> names the bucket the call is about</dd>`)
     if (op.host_prefix !== '') out.push(`<dt>Host prefix</dt><dd><code>${escapeHtml(op.host_prefix)}</code></dd>`)
+    if (op.endpoint_params !== '') {
+      out.push(`<dt>Endpoint</dt><dd><code>${escapeHtml(op.endpoint_params)}</code> gives the endpoint rules members of the request</dd>`)
+    }
     if (op.checksum) out.push('<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body</dd>')
     if (errorList !== '') out.push(`<dt>Error codes</dt><dd class="op-errors">${errorList}</dd>`)
     out.push('</dl>', '</div>', '', '</section>', '')

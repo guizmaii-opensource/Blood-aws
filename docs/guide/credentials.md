@@ -93,6 +93,7 @@ the emulator's files: see <SourceLink path="scripts/integration.sh" />.
 - **Unsigned operations.** A few operations are meant to be called without credentials, such as STS
   `AssumeRoleWithWebIdentity`. Every request is signed here, so they need credentials all the same.
 - **SSO and login profiles** in the default chain: see the workaround above.
-- **SigV4A**, which multi-region access points of Amazon S3 need.
+- **SigV4A**, the signature for more than one region. An endpoint that accepts nothing else is
+  refused before anything is sent: see [Limits: only SigV4](/project/limits#sigv4).
 
 See [Limits](/project/limits).

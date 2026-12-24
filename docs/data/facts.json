@@ -1,25 +1,27 @@
 {
-  "//": "The numbers on the website that no checked-in file settles, each with where it was measured. Everything else is computed when the site is built: from the sources (docs/scripts/lib/repo.mjs) and from coverage.json (docs/scripts/coverage.mjs). Change a number here and every page that quotes it follows.",
+  "//": "The one place for numbers on the website that no program settles: each was measured by hand, and says where. Everything else is computed: from the sources when the site is built (docs/scripts/lib/repo.mjs), from the models and the generated workspace (docs/data/coverage.json, written by docs/scripts/coverage.mjs) and from the endpoint conformance program (docs/data/conformance.json, written by docs/scripts/conformance.mjs). Change a number here and every page that quotes it follows.",
   "models": {
-    "//": "The snapshot of https://github.com/aws/api-models-aws that scripts/fetch-models.sh pins: the date of its commit, and the size of its JSON files.",
-    "date": "2026-12-22",
-    "megabytes": 187
-  },
-  "generated": {
-    "//": "scripts/generate.sh --all on that snapshot: the lines and the size of the Blood packages it writes.",
-    "lines": 1422808,
-    "megabytes": 72
+    "//": "The date of the commit of https://github.com/aws/api-models-aws that scripts/fetch-models.sh pins.",
+    "date": "2026-12-22"
   },
   "timings": {
     "//": "As docs/research.md and README.md report them.",
     "generate_all": "a few seconds",
     "build_crt": "about a minute on four cores",
-    "ci": "about two and a half minutes once its caches are warm",
-    "largest_model": {
-      "service": "SageMaker",
-      "megabytes": 4.3,
-      "operations": 454,
-      "milliseconds": 55
-    }
+    "ci": "about two and a half minutes once its caches are warm"
+  },
+  "endpoints": {
+    "//": "As README.md (Where a call goes; Limits) and docs/research.md (Endpoints) report them. pattern_wrong: the services whose endpoint is not https://{service}.{region}.amazonaws.com, in any partition and in the commercial one, out of `services`. cost: what asking a rule set where a call goes takes on a release build, in microseconds, with the size of the rule set in kilobytes; the rule set is parsed for every call.",
+    "pattern_wrong": {
+      "services": 459,
+      "in_some_partition": 102,
+      "in_the_commercial_partition": 95
+    },
+    "cost": [
+      { "service": "SQS", "kilobytes": 4, "microseconds": 7 },
+      { "service": "IAM", "kilobytes": 17, "microseconds": 21 },
+      { "service": "Kinesis", "kilobytes": 62, "microseconds": 82 },
+      { "service": "S3", "kilobytes": 119, "microseconds": 150 }
+    ]
   }
 }

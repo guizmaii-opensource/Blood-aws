@@ -76,7 +76,7 @@ every generated client in parallel shards, and one final job to require.
 | Check, test, lint | `blood check`, `blood test`, `blood lint`, and the {{ $facts.examples.length }} examples built against the CRT |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
-| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated |
+| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages |
 | Type-check all clients (1 to 4) | Four shards that type-check them |
 | CI | Succeeds when every job above did: the one check to require on a branch |
 
@@ -89,7 +89,8 @@ How it is put together:
   toolchain by version, the CRT by the hash of `scripts/build-crt.sh`.
 - The sanitized copies of the CRT are cached too, by the hash of the two scripts that build them.
 - The generated workspace is built once, packed, and handed to the four type-checking jobs as an
-  artifact.
+  artifact. The same job builds `aws.conformance.main` and runs it on the models and on that
+  workspace; what it prints is in the job's summary.
 - The workflow's token can only read the repository.
 - Actions are pinned by commit, which Dependabot keeps current.
 - A newer push to the same branch cancels the run of the older one.

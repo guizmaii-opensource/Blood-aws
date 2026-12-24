@@ -11,8 +11,8 @@ rough order of value, as the [research write-up](/research#from-proof-of-concept
 ## Done so far
 
 The awsJson protocols, restJson1, restXml with Amazon S3, awsQuery and ec2Query; idempotency tokens;
-CI; the runs against AWS's own emulator; a client generated for {{ $n($t.generated_services) }} of
-{{ $n($t.services) }} services.
+endpoint rules; CI; the runs against AWS's own emulator; a client generated for
+{{ $n($t.generated_services) }} of {{ $n($t.services) }} services.
 
 ## What remains
 
@@ -31,11 +31,20 @@ for parallel transfers.
 
 <CoverageNumbers show="skips" />
 
-### 3. Endpoint rules
+### 3. The rest of endpoint resolution
 
-Every model carries an endpoint rule set that covers FIPS, dual stack, global endpoints and S3's access
-points and directory buckets. They are not evaluated. [Limits: endpoints](/project/limits#endpoints)
-says what happens instead.
+The endpoint rule sets of the models are evaluated: [Where a call goes](/guide/endpoints). What is
+left:
+
+- SigV4A, which the CRT signs, for Multi-Region Access Points, CloudFront KeyValueStore and the global
+  endpoints of EventBridge and SES;
+- S3 Express session authentication;
+- the account of the credentials as a parameter of the rules, for DynamoDB's endpoints per account;
+- `smithy.rules#operationContextParams`;
+- the Outposts ARNs of S3 Control;
+- a cache, so that a rule set is parsed once.
+
+[Limits](/project/limits#endpoints) says what a caller sees of each today.
 
 ### 4. Typed errors
 
@@ -54,8 +63,8 @@ task instead.
 
 ### 7. The rest of the CRT
 
-Standard and adaptive retry strategies with retry quotas, SigV4A, presigned URLs, flexible checksums,
-and the SSO and login credential providers. The CRT has both providers, but its default chain does not
+Standard and adaptive retry strategies with retry quotas, presigned URLs, flexible checksums, and the
+SSO and login credential providers. The CRT has both providers, but its default chain does not
 reach them yet: the profile provider in aws-c-auth
 {{ $facts.crt.find((l) => l.name === 'aws-c-auth').tag }} marks SSO and login profiles as not yet
 supported.

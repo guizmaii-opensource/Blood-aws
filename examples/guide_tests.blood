@@ -648,3 +648,114 @@ test "two wrapping layers without arguments stack the same way whichever is writ
     assert one.len() == 2 && other.len() == 2
     assert one[0] == other[0] && one[1] == other[1]
 }
+
+// ---------------------------------------------------------------------------------------
+// Where a call goes
+// ---------------------------------------------------------------------------------------
+
+// #region test-endpoints
+priv shareable service Route {
+    /// The requests that left, in order: `METHOD URL, signed for REGION/NAME`.
+    fn taken() -> Vec<str>
+}
+
+/// A signer that stamps what it is asked to sign for and a transport that notes where each
+/// request goes, under the real `aws.Call.Live`: the endpoint rules of the service decide
+/// both.
+priv layer Signpost: aws.Transport, aws.Signer, Route {
+    let seen: std.sync.Mutex<Vec<str>> = no_lines()
+
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        let line = "${req.method} ${req.url}, signed for ${req.header("x-signed-for") ?? "nobody"}"
+        seen.with { mut all => all.push(line.clone()) }
+        aws.HttpResponse { status: 200 }
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let headers = req.headers.clone()
+        headers.push(aws.Header { name: "x-signed-for", value: "${signing_region}/${signing_name}" })
+        aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+
+    fn taken() -> Vec<str> {
+        seen.with { mut all => all.clone() }
+    }
+}
+
+/// Where IAM's `ListRoles` goes with `config`. The answer of the fake transport is not one
+/// IAM would give, so the call itself fails: only the address matters here.
+priv fn iam_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    provide { Signpost, aws.Call.Live(config), aws.iam.Iam.Live } {
+        let _answer = try aws.iam.Iam.list_roles(aws.iam.ListRolesRequest {})
+        Route.taken()[0].clone()
+    }
+}
+
+priv fn sqs_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    provide { Signpost, aws.Call.Live(config), aws.sqs.Sqs.Live } {
+        let _answer = try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})
+        Route.taken()[0].clone()
+    }
+}
+
+/// Where S3's `HeadObject` goes for the object `notes.txt` of `bucket`.
+priv fn s3_goes(config: aws.Config, bucket: str) -> str needs { std.sys.Random } {
+    provide { Signpost, aws.Call.Live(config), aws.s3.S3.Live } {
+        let _answer = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: "notes.txt" })
+        Route.taken()[0].clone()
+    }
+}
+
+test "the rules of a service say where its calls go and what they are signed for" {
+    provide { std.sys.Random.Fixed } {
+        let ireland = aws.Config { region_name: "eu-west-1" }
+
+        // One endpoint for a whole partition, signed for the region the partition names.
+        assert iam_goes(ireland) == "POST https://iam.amazonaws.com/, signed for us-east-1/iam"
+        assert iam_goes(aws.Config { region_name: "cn-northwest-1" }) == "POST https://iam.cn-north-1.amazonaws.com.cn/, signed for cn-north-1/iam"
+
+        // FIPS and dual stack are settings of the client.
+        assert sqs_goes(ireland) == "POST https://sqs.eu-west-1.amazonaws.com/, signed for eu-west-1/sqs"
+        assert sqs_goes(aws.Config { region_name: "us-east-1", use_fips: true }) == "POST https://sqs-fips.us-east-1.amazonaws.com/, signed for us-east-1/sqs"
+        assert sqs_goes(aws.Config { region_name: "eu-west-1", use_dual_stack: true }) == "POST https://sqs.eu-west-1.api.aws/, signed for eu-west-1/sqs"
+
+        // A bucket goes in the host name when its name can be part of one, else in the path.
+        assert s3_goes(ireland, "my-bucket") == "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/notes.txt, signed for eu-west-1/s3"
+        assert s3_goes(ireland, "my.bucket") == "HEAD https://s3.eu-west-1.amazonaws.com/my.bucket/notes.txt, signed for eu-west-1/s3"
+
+        // An access point is named by its ARN where a bucket goes, and signed for the ARN's region.
+        let point = "arn:aws:s3:us-west-2:123456789012:accesspoint:reports"
+        assert s3_goes(ireland, point) == "HEAD https://reports-123456789012.s3-accesspoint.us-west-2.amazonaws.com/notes.txt, signed for us-west-2/s3"
+
+        // An address of your own is used as it is, a bucket goes in its path, and the
+        // request is signed for the client's region.
+        let local = aws.Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566" }
+        assert iam_goes(local) == "POST http://127.0.0.1:4566/, signed for eu-west-1/iam"
+        assert s3_goes(local, "my-bucket") == "HEAD http://127.0.0.1:4566/my-bucket/notes.txt, signed for eu-west-1/s3"
+    }
+}
+// #endregion test-endpoints
+
+// #region test-no-endpoint
+test "a call the rules have no endpoint for fails before anything is sent" {
+    provide { std.sys.Random.Fixed } {
+        // FIPS is a property of AWS's own endpoints: the rules refuse it with an address of
+        // your own.
+        let both = aws.Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566", use_fips: true }
+        provide { Signpost, aws.Call.Live(both), aws.sqs.Sqs.Live } {
+            let answer = try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})
+            assert answer is .Err(e) && e.kind == .Config && e.code == aws.rules.NO_ENDPOINT
+                && e.message == "Invalid Configuration: FIPS and custom endpoint are not supported"
+            assert Route.taken().len() == 0
+        }
+
+        // A Multi-Region Access Point is signed with SigV4A, which this client does not do.
+        provide { Signpost, aws.Call.Live(aws.Config { region_name: "eu-west-1" }), aws.s3.S3.Live } {
+            let request = aws.s3.HeadObjectRequest { bucket: "arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap", key: "notes.txt" }
+            let answer = try aws.s3.S3.head_object(request)
+            assert answer is .Err(e) && e.kind == .Config && e.code == "UnsupportedAuth"
+            assert Route.taken().len() == 0
+        }
+    }
+}
+// #endregion test-no-endpoint

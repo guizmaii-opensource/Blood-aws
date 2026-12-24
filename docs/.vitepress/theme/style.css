@@ -138,6 +138,31 @@
   white-space: nowrap;
 }
 
+/* A table of addresses: a host name may break anywhere, so that the table needs no scrolling. */
+.vp-doc .addresses table {
+  display: table;
+  width: 100%;
+}
+
+.vp-doc .addresses td code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.vp-doc .addresses td:last-child code,
+.vp-doc .addresses td:first-child code {
+  white-space: nowrap;
+}
+
+/* The address is the widest cell: the call beside it may wrap instead. */
+.vp-doc .addresses th:first-child {
+  width: 28%;
+}
+
+.vp-doc .addresses th:last-child {
+  width: 17%;
+}
+
 .vp-doc td.wrap code {
   white-space: normal;
 }
@@ -400,4 +425,13 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
   }
+}
+
+/* A quoted word at the start of a sentence. */
+.vp-doc .capitalize {
+  display: inline-block;
+}
+
+.vp-doc .capitalize::first-letter {
+  text-transform: uppercase;
 }
