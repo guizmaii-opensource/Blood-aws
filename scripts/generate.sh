@@ -11,7 +11,9 @@
 #         next to a copy of the runtime, and type-checks the lot. This is how far the
 #         generator and the runtime carry today; the check takes a few minutes. With
 #         --no-check the workspace is only written: scripts/check-clients.sh type-checks it
-#         later, whole or one shard at a time.
+#         later, whole or one shard at a time. OUT_DIR/report.tsv says what became of each
+#         model, one line each: `generated` or `refused`, the model's directory, and the
+#         generator's summary of the package or its reason for refusing.
 #
 # MODELS_DIR is the `models` directory of a checkout of https://github.com/aws/api-models-aws,
 # laid out as <service>/service/<version>/<service>-<version>.json. scripts/fetch-models.sh
@@ -96,6 +98,7 @@ if [ "$all" = yes ]; then
     done
     generated=0
     : > "$work/refused"
+    : > "$out/report.tsv"
     for dir in "$models"/*/; do
         service=$(basename "$dir")
         model=$(newest_model "$service")
@@ -104,8 +107,10 @@ if [ "$all" = yes ]; then
         if "$work/aws-codegen" "$model" "$out/aws/$package" > "$work/line" 2> "$work/reason"; then
             generated=$((generated + 1))
             cat "$work/line"
+            printf 'generated\t%s\t%s\n' "$service" "$(tr '\n' ' ' < "$work/line" | sed 's/ *$//')" >> "$out/report.tsv"
         else
             cat "$work/reason" >> "$work/refused"
+            printf 'refused\t%s\t%s\n' "$service" "$(sed -e 's/^aws\.codegen: .*\.json: //' "$work/reason" | tr '\n' ' ' | sed 's/ *$//')" >> "$out/report.tsv"
         fi
     done
     echo "== generated $generated services into $out; not generated, by reason:"
