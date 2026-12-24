@@ -143,6 +143,15 @@ priv fn xml_body_member(s: std.meta.Schema, f: std.meta.Field, name: str) -> Xml
     m
 }
 
+/// Whether `ty`, or what its `Option` holds, is a structure.
+priv fn is_struct(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    let inner = std.meta.instance_item(s, ty, "std.Option") ?? ty
+    if std.meta.ty_node(s, inner) is std.meta.TyNode.Named { def, .. } {
+        return std.meta.def_info(s, def).shape is std.meta.DefShape.Struct { .. }
+    }
+    false
+}
+
 /// The root element of a payload that is an XML document: what `body` names.
 priv fn payload_root(f: std.meta.Field) -> str fails { std.meta.Refused } {
     let root = std.meta.attr_str(f.attrs, "body", "")?
@@ -165,6 +174,7 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
     let end_json = std.meta.declared_use(s, "aws.internal.end_json")?
     let put_payload_raw = std.meta.declared_use(s, "aws.internal.put_payload_raw")?
     let put_payload_json = std.meta.declared_use(s, "aws.internal.put_payload_json")?
+    let put_payload_json_struct = std.meta.declared_use(s, "aws.internal.put_payload_json_struct")?
 
     let begin_xml = std.meta.declared_use(s, "aws.internal.begin_xml")?
     let end_xml = std.meta.declared_use(s, "aws.internal.end_xml")?
@@ -226,6 +236,8 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
                 } else {
                     quote { $put_payload_xml::<$(ty)>(mut $parts, $root, $value) }
                 }
+            } else if bound.name == "data" && is_struct(s, ty) && !std.meta.attr_bool(f.attrs, "union")? {
+                quote { $put_payload_json_struct::<$(ty)>(mut $parts, $value) }
             } else if bound.name == "data" {
                 quote { $put_payload_json::<$(ty)>(mut $parts, $value) }
             } else {

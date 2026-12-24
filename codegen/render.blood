@@ -220,6 +220,8 @@ priv fn http_attr(f: Field, xml: bool) -> str {
     if xml && f.place == "payload" && f.place_name == "data" { what.push(", body: ${string_literal(f.wire)}") }
     if f.place.is_empty() && !f.xml_list.is_empty() { what.push(", list: ${string_literal(f.xml_list)}") }
     if f.place.is_empty() && f.xml_flattened { what.push(", flattened: true") }
+    // In XML neither a union nor a structure that is not set sends a body.
+    if !xml && f.union { what.push(", union: true") }
     if !f.media_type.is_empty() { what.push(", media_type: ${string_literal(f.media_type)}") }
     if !f.host_label.is_empty() { what.push(", host_label: ${string_literal(f.host_label)}") }
     if f.token { what.push(", token: true") }

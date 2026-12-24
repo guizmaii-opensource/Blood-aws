@@ -129,6 +129,15 @@ An instant is a number of nanoseconds since 1970 in an `i64`, like Blood's own
 `std.i64.MAX` or `std.i64.MIN` in the value's `ns`. Nothing fails, and the date that was sent is not
 kept.
 
+## Floats that are not numbers {#floats}
+
+In a JSON body, a float that is NaN or infinite does not travel. Smithy has them written there as the
+strings `"NaN"`, `"Infinity"` and `"-Infinity"`. The bodies are read and written by Blood's
+`std.json`, which writes such a float as `null` and reads no string as a float. So a restJson1 input
+leaves the member out, an awsJson input sends it as `null`, and an answer that holds one fails with
+`MalformedResponse`. In a header, a query parameter, a form, an XML body and a CBOR body they travel
+as Smithy says.
+
 ## Unions {#unions}
 
 A union is a structure of optional members; nothing checks that exactly one is set.
@@ -141,7 +150,7 @@ generated. See [Errors](/guide/errors).
 ## Calls block {#blocking}
 
 A call holds a Blood worker thread until the CRT answers. Calls made at once are spelled out with
-`std.tasks.par_map` or `fork`, as <SourceLink path="examples/sqs.blood" /> does.
+`std.tasks.par_map`, as <SourceLink path="examples/sqs.blood" /> does, or with `fork`.
 
 ## Credentials {#credentials}
 

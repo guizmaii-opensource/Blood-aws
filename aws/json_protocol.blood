@@ -112,7 +112,8 @@ priv fn json_error(resp: aws.HttpResponse) -> aws.Error {
     if raw.is_empty() { raw = body_str(c, "code") }
     if raw.is_empty() { raw = body_str(c, "Code") }
     let code = bare_code(raw)
-    if code.is_empty() { code = "UnknownError" }
+    // An answer that names no error, as a load balancer's page does, is named after its status.
+    if code.is_empty() { code = status_code_name(resp.status) }
     let message = body_str(c, "message")
     if message.is_empty() { message = body_str(c, "Message") }
     if message.is_empty() { message = body_str(c, "errorMessage") }

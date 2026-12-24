@@ -121,6 +121,19 @@ pub struct ConfigDocument {
     pub owner: Option<RestTag> = .None
 }
 
+/// What Smithy's `HttpPayloadWithUnion` takes: a union, which is a structure here.
+@derive(aws.RestInput, aws.RestOutput, Default)
+pub struct ChoiceDocument {
+    @aws.Http(payload: "data", union: true)
+    pub choice: Option<RestChoice> = .None
+}
+
+@derive(std.Json, Default)
+pub struct RestChoice {
+    @std.Json(rename: "greeting")
+    pub greeting: Option<str> = .None
+}
+
 /// What Smithy's `MediaTypeHeader` takes and gives: a JSON document in a header.
 @derive(aws.RestInput, aws.RestOutput, Default)
 pub struct MediaHeaders {
@@ -197,6 +210,9 @@ pub shareable service Shelves {
 
     @aws.op(name: "PutConfig", method: "PUT", uri: "/config")
     fn put_config(input: ConfigDocument) -> ConfigDocument fails { Error }
+
+    @aws.op(name: "PutChoice", method: "PUT", uri: "/choice")
+    fn put_choice(input: ChoiceDocument) -> ChoiceDocument fails { Error }
 
     @aws.op(name: "Order", method: "POST", uri: "/shelves/{Shelf}/orders")
     fn order(input: OrderInput) fails { Error }
@@ -313,9 +329,10 @@ test "absent body members are left out, and the object is sent all the same" {
         let _ = Shelves.put_thing(PutThingInput { shelf: "s", name: "n" })?
         let req = RestSeen.last()
         assert req.path == "/shelves/s/things/n?kind=thing&strict"
-        // A member that is not an `Option` is always sent.
+        // A member that is not an `Option` is always sent: an empty list is an empty array
+        // in the body and a header with no value.
         assert std.text.from_utf8_lossy(req.body) == "{\"Owners\":[]}"
-        assert pairs(req.headers) == "content-type: application/json"
+        assert pairs(req.headers) == "x-flags:  | content-type: application/json"
     }
 }
 
@@ -597,8 +614,17 @@ test "a structure payload is the whole JSON body" {
         assert out.revision == .Some(8)
         assert (out.owner ?? RestTag { key: "", value: "" }).value == "b"
 
-        // An absent payload is no body at all.
+        // A structure that is not set is still the empty object: Smithy's
+        // RestJsonHttpWithHeadersButNoPayload.
         let _ = Shelves.put_config(ConfigDocument {})?
+        assert std.text.from_utf8_lossy(RestSeen.last().body) == "{}"
+        assert pairs(RestSeen.last().headers) == "content-type: application/json"
+
+        // A union that is not set sends no body at all: RestJsonHttpPayloadWithUnsetUnion.
+        let _ = Shelves.put_choice(ChoiceDocument { choice: .Some(RestChoice { greeting: .Some("hello") }) })?
+        assert std.text.from_utf8_lossy(RestSeen.last().body) == "{\"greeting\":\"hello\"}"
+        assert pairs(RestSeen.last().headers) == "content-type: application/json"
+        let _ = Shelves.put_choice(ChoiceDocument {})?
         assert RestSeen.last().body.is_empty()
         assert RestSeen.last().headers.is_empty()
     }
@@ -613,6 +639,13 @@ priv fn texts<T: HttpValue>(value: T, at: Place) -> str {
     let out: Vec<str> = []
     T.to_http(value, at, mut out)
     std.text.join(out, "|")
+}
+
+/// How many texts `value` is.
+priv fn count<T: HttpValue>(value: T, at: Place) -> u64 {
+    let out: Vec<str> = []
+    T.to_http(value, at, mut out)
+    out.len()
 }
 
 priv fn read<T: HttpValue>(text: str, at: Place) -> T fails { Error } {
@@ -638,6 +671,22 @@ test "values travel as the text each place wants" {
     let many: Vec<i32> = [1, 2, 3]
     assert texts<Vec<i32>>(many, .Query) == "1|2|3"
     assert texts<Vec<i32>>(many, .Header) == "1, 2, 3"
+    // Smithy's NullAndEmptyHeaders: a list with no element is a header with no value, and no
+    // query parameter at all. A list that is not set is neither.
+    let no_numbers: Vec<i32> = []
+    assert count<Vec<i32>>(no_numbers, .Header) == 1 && texts<Vec<i32>>(no_numbers, .Header) == ""
+    assert count<Vec<i32>>(no_numbers, .Query) == 0
+    let unset: Option<Vec<i32>> = .None
+    assert count<Option<Vec<i32>>>(unset, .Header) == 0
+    assert count<Option<Vec<i32>>>(.Some(no_numbers), .Header) == 1
+    assert count<str>("", .Header) == 1
+    // Its InputAndOutputWithTimestampHeaders: a list of dates has no quotes, whatever commas
+    // the dates hold. A string that holds a comma has them.
+    let stamp = Timestamp { ns: 1_576_540_098_000_000_000 }
+    let stamps: Vec<Timestamp> = [stamp, stamp]
+    assert texts<Vec<Timestamp>>(stamps, .Header) == "Mon, 16 Dec 2019 23:48:18 GMT, Mon, 16 Dec 2019 23:48:18 GMT"
+    let commas: Vec<str> = ["a, b", "Mon, 16 Dec 2019 23:48:18 UTC"]
+    assert texts<Vec<str>>(commas, .Header) == "\"a, b\", \"Mon, 16 Dec 2019 23:48:18 UTC\""
     let empty: Vec<i32> = []
     assert texts<Vec<i32>>(empty, .Header) == ""
 
@@ -695,6 +744,28 @@ test "values are read back from any form a service sends" {
     assert read_nothing<Option<i64>>()? == .None
     assert read_nothing<i64>()? == 0
     assert read_nothing<Vec<str>>()?.is_empty()
+    // A header with no value is a list with no element.
+    assert read<Vec<str>>("", .Header)?.is_empty()
+    assert (read<Option<Vec<i32>>>("", .Header)? ?? [7]).is_empty()
+
+    // A list of dates, as Smithy sends it and with the quotes an older client put.
+    let dates = read<Vec<Timestamp>>("Mon, 16 Dec 2019 23:48:18 GMT, Mon, 16 Dec 2019 23:48:18 GMT", .Header)?
+    assert dates.len() == 2 && dates[0].ns == 1_576_540_098_000_000_000 && dates[1].ns == dates[0].ns
+    let quoted = read<Vec<HttpDate>>("\"Mon, 16 Dec 2019 23:48:18 GMT\", \"Tue, 17 Dec 2019 23:48:18 GMT\"", .Header)?
+    assert quoted.len() == 2 && quoted[1].ns == 1_576_626_498_000_000_000
+    let mixed = read<Vec<Timestamp>>("2019-12-16T23:48:18Z, Mon, 16 Dec 2019 23:48:18 GMT, 1576540098", .Header)?
+    assert mixed.len() == 3 && mixed[0].ns == mixed[1].ns && mixed[1].ns == mixed[2].ns
+    // What is no date alone and none with its neighbour fails as itself.
+    let .Err(half) = try read<Vec<Timestamp>>("Mon, 16 Dec 2019", .Header) else {
+            assert false
+            return
+        }
+    assert half.message == "`Mon` is not a timestamp"
+    let .Err(word) = try read<Vec<i32>>("1, two, 3", .Header) else {
+            assert false
+            return
+        }
+    assert word.message == "`two` is not a whole number"
 }
 
 test "a value that cannot be read says what it was" {

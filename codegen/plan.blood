@@ -33,6 +33,8 @@ priv struct Field {
     priv token: bool = false
     /// The content type of a payload whose shape names one (`smithy.api#mediaType`).
     priv media_type: str = ""
+    /// The payload is a union: not set, it sends no body, where a structure sends `{}`.
+    priv union: bool = false
     /// A header whose string is a document of its own (`smithy.api#mediaType`): it travels in
     /// base64.
     priv base64: bool = false
@@ -537,8 +539,6 @@ priv fn binding_reason(model: Model, m: Member, role: str, xml: bool) -> str {
             if shape.kind == .List && shape_at(model, shape.element) is .Some(item) && !item.media_type.is_empty() {
                 return "${what} is a header that lists documents (`${item.media_type}`)"
             }
-            // An HTTP date has a comma of its own, so a list of them cannot be told apart.
-            if shape.kind == .List && kind_at(model, shape.element) is .Some(.Timestamp) { return "${what} is a header that lists timestamps" }
         }
     } else if m.http_place == "query_map" {
         if !is_text_map(model, m.target, true) { return "${what} gives the query parameters, but is not a map of strings" }
@@ -854,6 +854,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
             rule_param: m.context_param.clone(),
             token: token && role.is_input && token_place && !m.host_label,
             media_type,
+            union: m.http_place == "payload" && kind_at(model, m.target) is .Some(.Union),
             base64,
             xml_list,
             xml_flattened: role.xml && m.xml_flattened,

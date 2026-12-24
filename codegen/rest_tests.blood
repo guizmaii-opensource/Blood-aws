@@ -420,6 +420,22 @@ test "an operation whose members cannot travel where the model puts them is skip
     }
 }
 
+test "a union that is the payload is marked: not set, it sends no body" {
+    // `Events` without its stream is a union like any other, and the payload of `ListenResult`.
+    let stream = "{\"Tick\": {\"target\": \"com.example#Tick\"}},\n            \"traits\": {\"smithy.api#streaming\": {}}"
+    let .Ok(p) = plan_text(rest_with(stream, "{\"Tick\": {\"target\": \"com.example#Tick\"}}")) else {
+        assert false
+        return
+    }
+    assert the_op(p, "Listen").skipped == ""
+    let choice = the_field(p, "ListenResult", "Events")
+    assert choice.place == "payload" && choice.place_name == "data" && choice.union
+    assert render_field(choice, the_struct(p, "ListenResult")) == "    @aws.Http(payload: \"data\", union: true)\n    pub events: Option<Events> = .None\n"
+    // A structure is not: not set, it is the empty object.
+    let whole = the_field(rest_plan(), "ConfigRequest", "Config")
+    assert whole.place_name == "data" && !whole.union
+}
+
 test "a header whose string is a document of its own is marked to travel in base64" {
     // `smithy.api#mediaType` on the string a header targets, in an input and in an output.
     let range = "\"Range\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#httpHeader\": \"Range\"}}"

@@ -203,9 +203,11 @@ priv fn header_list(value: str) -> Vec<str> {
     out
 }
 
-/// One element of a header list: quoted when it holds a comma or a quote.
+/// One element of a header list: quoted when it holds a comma or a quote. An HTTP date has a
+/// comma of its own and is sent as it is all the same: that is how Smithy lists dates.
 priv fn header_item(text: str) -> str {
     if !text.contains(",") && !text.contains("\"") { return text.clone() }
+    if http_date_ns(text) is .Some(ns) && http_date(ns) == text { return text.clone() }
     let escaped = std.text.replace(std.text.replace(text, "\\", "\\\\"), "\"", "\\\"")
     "\"${escaped}\""
 }
@@ -350,7 +352,8 @@ impl<T: HttpValue> HttpValue for Option<T> {
 }
 
 /// A list is one query parameter for each element, or one header whose value separates the
-/// elements with commas.
+/// elements with commas. A list with no element is no query parameter, and a header with an
+/// empty value: Smithy has a client send the header of a list that is set.
 impl<T: HttpValue> HttpValue for Vec<T> {
     fn to_http(x: Self, at: Place, mut out: Vec<str>) {
         if at != .Header {
@@ -359,7 +362,6 @@ impl<T: HttpValue> HttpValue for Vec<T> {
             }
             return
         }
-        if x.is_empty() { return }
         let items: Vec<str> = []
         for value in x {
             let texts: Vec<str> = []
@@ -374,14 +376,29 @@ impl<T: HttpValue> HttpValue for Vec<T> {
     fn from_http(texts: Vec<str>, at: Place) -> Vec<T> fails { Error } {
         let out: Vec<T> = []
         for text in texts {
-            if at == .Header {
-                for item in aws.internal.header_list(text) {
-                    let one: Vec<str> = [item.clone()]
-                    out.push(T.from_http(one, at)?)
-                }
-            } else {
+            if at != .Header {
                 let one: Vec<str> = [text.clone()]
                 out.push(T.from_http(one, at)?)
+                continue
+            }
+            let items = aws.internal.header_list(text)
+            let i: u64 = 0
+            while i < items.len() {
+                let one: Vec<str> = [items[i].clone()]
+                let alone = try T.from_http(one, at)
+                match alone {
+                    .Ok(value) => out.push(value),
+                    .Err(e) => {
+                        // An HTTP date has a comma of its own, and a list of dates comes
+                        // without quotes: what reads as nothing alone may read with the
+                        // item after it.
+                        if i + 1 >= items.len() { fail e }
+                        let two: Vec<str> = ["${items[i]}, ${items[i + 1]}"]
+                        out.push((try T.from_http(two, at)).ok() ?? fail e)
+                        i += 1
+                    },
+                }
+                i += 1
             }
         }
         out

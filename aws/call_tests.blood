@@ -163,7 +163,9 @@ test "throttling and server errors can be retried, client errors cannot" {
 
         // A load balancer's 503 has no JSON body at all.
         let bare = echo_error([reply(503, "<html>Service Unavailable</html>")])
-        assert bare.kind == .Service && bare.code == "UnknownError" && bare.status == 503 && bare.retryable
+        assert bare.kind == .Service && bare.code == "ServiceUnavailable" && bare.status == 503 && bare.retryable
+        // A status with no name of its own stays an error nobody named.
+        assert echo_error([reply(418, "")]).code == "UnknownError"
     }
 }
 

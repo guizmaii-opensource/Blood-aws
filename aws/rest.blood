@@ -72,8 +72,12 @@ pub struct HttpAttrs {
     /// An output member that is the response's status code.
     pub status: bool = false
     /// The member is the whole body: `blob` for bytes, `text` for a string, `data` for a
-    /// structure in the protocol's body format.
+    /// structure in the protocol's body format. A structure that is not set sends `{}` in
+    /// JSON, and nothing in XML.
     pub payload: str = ""
+    /// With `payload: "data"`: the structure stands for a union. Not set, it sends no body in
+    /// JSON either.
+    pub union: bool = false
     /// The member's name in a body that several members share: a JSON key or an XML element.
     /// With `payload: "data"` in XML, the root element.
     pub body: str = ""
@@ -115,7 +119,7 @@ pub trait Http {}
         aws.internal.put_query_map, aws.internal.put_header, aws.internal.put_prefix_headers,
         aws.internal.put_header_base64, aws.internal.put_header_base64_opt,
         aws.internal.begin_json, aws.internal.put_json, aws.internal.end_json,
-        aws.internal.put_payload_raw, aws.internal.put_payload_json,
+        aws.internal.put_payload_raw, aws.internal.put_payload_json, aws.internal.put_payload_json_struct,
         aws.internal.begin_xml, aws.internal.end_xml, aws.internal.put_payload_xml,
         aws.internal.put_payload_xml_opt, aws.internal.put_xml, aws.internal.put_xml_opt,
         aws.internal.put_xml_list, aws.internal.put_xml_opt_list, aws.internal.put_xml_flat,
@@ -299,7 +303,8 @@ pub fn begin_json(mut parts: aws.HttpParts) {
     parts.json = "{"
 }
 
-/// One member of the shared JSON body; an absent one is left out.
+/// One member of the shared JSON body; an absent one is left out. So is a float that is not
+/// a number or not finite, which `std.json` writes as `null`.
 pub fn put_json<T: std.Json>(mut parts: aws.HttpParts, name: str, value: T) {
     let text = std.json.encode(value)
     if text == "null" { return }
@@ -323,10 +328,19 @@ pub fn put_payload_raw<P: aws.Payload>(mut parts: aws.HttpParts, value: P, media
     parts.content_type = media_type.clone()
 }
 
+/// A payload written as JSON that is a union or a document: one that is not set sends no body.
 pub fn put_payload_json<T: std.Json>(mut parts: aws.HttpParts, value: T) {
     let text = std.json.encode(value)
     if text == "null" { return }
     parts.body = std.bytes.of_str(text)
+    parts.content_type = "application/json"
+}
+
+/// A payload that is a structure: one that is not set is still the empty object, as Smithy's
+/// restJson1 has it.
+pub fn put_payload_json_struct<T: std.Json>(mut parts: aws.HttpParts, value: T) {
+    let text = std.json.encode(value)
+    parts.body = std.bytes.of_str(if text == "null" { "{}" } else { text })
     parts.content_type = "application/json"
 }
 

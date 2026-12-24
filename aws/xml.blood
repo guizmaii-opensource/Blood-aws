@@ -411,8 +411,9 @@ priv struct Started {
 /// root element and puts everything else inside it; `close` ends the innermost open element
 /// and `finish` ends them all.
 ///
-/// What is written reads back the same through `parse`, but for the one thing `parse` drops:
-/// text that is only spaces and tabs next to a child element.
+/// What is written reads back the same through `parse`, with two exceptions. `parse` drops
+/// text that is only spaces and tabs next to a child element, and it refuses a document that
+/// holds a NUL, which is written like any other character.
 pub struct Writer {
     priv out: str = ""
     /// The elements still open, outermost first.

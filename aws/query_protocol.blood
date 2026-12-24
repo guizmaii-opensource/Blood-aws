@@ -47,13 +47,20 @@ priv fn query_output<O: aws.Xml>(api: aws.Api, operation: str, resp: aws.HttpRes
     get_xml_inner<O>(aws.xml.Node { name: wanted })?
 }
 
+/// The same, and a failure to read the answer says which answer it was.
+priv fn query_decoded<O: aws.Xml>(api: aws.Api, operation: str, resp: aws.HttpResponse) -> O fails { aws.Error } {
+    try { query_output<O>(api, operation, resp)? } catch {
+        aws.Error { kind, code, message, retryable, .. } => fail aws.Error { kind, code, message, status: resp.status, request_id: request_id(resp), retryable },
+    }
+}
+
 /// An operation with an input and an output structure. `host_prefix` goes in front of the
 /// endpoint's host name; most operations have none. `token` is the key of the input's
 /// idempotency token; most operations have none either.
 pub fn call_query<I: aws.Query, O: aws.Xml>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> O needs { aws.Call } fails { aws.Error } {
     let body = query_body<I>(api, operation, token, input)?
     let resp = aws.Call.send(query_request(api, operation, host_prefix, move body))?
-    query_output<O>(api, operation, resp)?
+    query_decoded<O>(api, operation, resp)?
 }
 
 /// An operation with no output.
@@ -66,7 +73,7 @@ pub fn call_query_unit<I: aws.Query>(api: aws.Api, operation: str, host_prefix: 
 pub fn call_query_empty<O: aws.Xml>(api: aws.Api, operation: str, host_prefix: str) -> O needs { aws.Call } fails { aws.Error } {
     let body = std.bytes.of_str(query_form(api, operation).finish())
     let resp = aws.Call.send(query_request(api, operation, host_prefix, move body))?
-    query_output<O>(api, operation, resp)?
+    query_decoded<O>(api, operation, resp)?
 }
 
 /// An operation with neither input nor output.
