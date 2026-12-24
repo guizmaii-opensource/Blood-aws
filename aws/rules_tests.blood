@@ -1,0 +1,426 @@
+namespace aws
+
+// The rule sets and the cases of the first tests are Smithy's own conformance tests for the
+// standard library of the rules engine (`smithy-rules-engine-tests`), written as JSON.
+
+priv fn one(name: str, value: str) -> Vec<aws.rules.Param> {
+    let params: Vec<aws.rules.Param> = []
+    params.push(aws.rules.Param { name: name.clone(), value: aws.rules.Value.Text { value: value.clone() } })
+    params
+}
+
+priv fn case(id: str, input: str) -> Vec<aws.rules.Param> {
+    let params = one("TestCaseId", id)
+    params.push(aws.rules.Param { name: "Input", value: aws.rules.Value.Text { value: input.clone() } })
+    params
+}
+
+/// The URL the rules give, or `error: ` and the message they end in.
+priv fn outcome(rules: str, params: Vec<aws.rules.Param>) -> str {
+    let resolved = try aws.rules.resolve(rules, "", params, [])
+    match resolved {
+        .Ok(endpoint) => endpoint.url.clone(),
+        .Err(e) => if e.code == aws.rules.NO_ENDPOINT { "error: ${e.message}" } else { "broken: ${e.message}" },
+    }
+}
+
+priv const PARSE_URL_RULES: str = r#"{"version": "1.0", "parameters": {"Endpoint": {"type": "string"}}, "rules": [
+  {"conditions": [{"fn": "isSet", "argv": [{"ref": "Endpoint"}]}, {"fn": "parseURL", "argv": ["{Endpoint}"], "assign": "url"}],
+   "rules": [
+     {"conditions": [{"fn": "booleanEquals", "argv": [{"fn": "getAttr", "argv": [{"ref": "url"}, "isIp"]}, true]}],
+      "endpoint": {"url": "{url#scheme}://{url#authority}{url#normalizedPath}is-ip-addr"}, "type": "endpoint"},
+     {"conditions": [{"fn": "stringEquals", "argv": ["{url#path}", "/port"]}],
+      "endpoint": {"url": "{url#scheme}://{url#authority}/uri-with-port"}, "type": "endpoint"},
+     {"conditions": [{"fn": "stringEquals", "argv": ["{url#normalizedPath}", "/"]}],
+      "endpoint": {"url": "https://{url#scheme}-{url#authority}-nopath.example.com"}, "type": "endpoint"},
+     {"conditions": [], "endpoint": {"url": "https://{url#scheme}-{url#authority}.example.com/path-is{url#path}"}, "type": "endpoint"}
+   ], "type": "tree"},
+  {"error": "endpoint was invalid", "conditions": [], "type": "error"}
+]}"#
+
+test "parseURL takes http and https URLs apart, and nothing else" {
+    let cases: Vec<[str; 2]> = [
+        ["https://authority.com/custom-path", "https://https-authority.com.example.com/path-is/custom-path"],
+        ["https://authority.com", "https://https-authority.com-nopath.example.com"],
+        ["https://authority.com/", "https://https-authority.com-nopath.example.com"],
+        ["https://authority.com:8000/port", "https://authority.com:8000/uri-with-port"],
+        ["http://authority.com:8000/port", "http://authority.com:8000/uri-with-port"],
+        ["acbd://example.com", "error: endpoint was invalid"],
+        ["http://99_ab.com", "https://http-99_ab.com-nopath.example.com"],
+        ["http://99_ab-.com", "https://http-99_ab-.com-nopath.example.com"],
+        ["http://abc.com:a/foo", "error: endpoint was invalid"],
+        ["http://192.168.1.1/foo/", "http://192.168.1.1/foo/is-ip-addr"],
+        ["http://192.168.1.1:1234/foo/", "http://192.168.1.1:1234/foo/is-ip-addr"],
+        ["https://[2001:db8:85a3:8d3:1319:8a2e:370:7348]:443", "https://[2001:db8:85a3:8d3:1319:8a2e:370:7348]:443/is-ip-addr"],
+        ["https://999.999.abc.blah", "https://https-999.999.abc.blah-nopath.example.com"],
+        ["https://example.com/path?query1=foo", "error: endpoint was invalid"],
+    ]
+    for c in cases {
+        assert outcome(PARSE_URL_RULES, one("Endpoint", c[0])) == c[1]
+    }
+    // Without the parameter the first rule does not match.
+    assert outcome(PARSE_URL_RULES, []) == "error: endpoint was invalid"
+}
+
+priv const SUBSTRING_RULES: str = r#"{"version": "1.0", "parameters": {"TestCaseId": {"type": "string", "required": true}, "Input": {"type": "string", "required": true}}, "rules": [
+  {"conditions": [{"fn": "stringEquals", "argv": ["{TestCaseId}", "1"]}, {"fn": "substring", "argv": ["{Input}", 0, 4, false], "assign": "output"}],
+   "error": "The value is: `{output}`", "type": "error"},
+  {"conditions": [{"fn": "stringEquals", "argv": ["{TestCaseId}", "2"]}, {"fn": "substring", "argv": ["{Input}", 0, 4, true], "assign": "output"}],
+   "error": "The value is: `{output}`", "type": "error"},
+  {"conditions": [{"fn": "stringEquals", "argv": ["{TestCaseId}", "3"]}, {"fn": "substring", "argv": ["{Input}", 1, 3, false], "assign": "output"}],
+   "error": "The value is: `{output}`", "type": "error"},
+  {"conditions": [{"fn": "stringEquals", "argv": ["{TestCaseId}", "4"]}, {"fn": "uriEncode", "argv": ["{Input}"], "assign": "output"}],
+   "error": "The value is: `{output}`", "type": "error"},
+  {"conditions": [], "error": "No tests matched", "type": "error"}
+]}"#
+
+test "substring counts bytes of ASCII from either end" {
+    let cases: Vec<[str; 3]> = [
+        ["1", "abcdefg", "error: The value is: `abcd`"],
+        ["1", "abcd", "error: The value is: `abcd`"],
+        ["1", "abc", "error: No tests matched"],
+        ["1", "", "error: No tests matched"],
+        ["1", "\u{fdfd}", "error: No tests matched"],
+        ["1", "\u{7f}abcdef", "error: The value is: `\u{7f}abc`"],
+        ["2", "abcdefg", "error: The value is: `defg`"],
+        ["2", "defg", "error: The value is: `defg`"],
+        ["2", "abc", "error: No tests matched"],
+        ["2", "", "error: No tests matched"],
+        ["2", "\u{fdfd}", "error: No tests matched"],
+        ["3", "defg", "error: The value is: `ef`"],
+        ["3", "def", "error: The value is: `ef`"],
+        ["3", "ab", "error: No tests matched"],
+        ["3", "", "error: No tests matched"],
+        ["3", "\u{fdfd}", "error: No tests matched"],
+    ]
+    for c in cases {
+        assert outcome(SUBSTRING_RULES, case(c[0], c[1])) == c[2]
+    }
+    // A required parameter nobody gave stops the evaluation before the first rule.
+    assert outcome(SUBSTRING_RULES, one("TestCaseId", "1")) == "error: the endpoint rules need a value for `Input`"
+}
+
+test "uriEncode leaves letters, digits and -_.~ alone" {
+    let cases: Vec<[str; 2]> = [
+        ["abcdefg", "abcdefg"],
+        ["abc:defg", "abc%3Adefg"],
+        ["/:,?#[]{}|@! $$&'()*+;=%<>\"^`\\", "%2F%3A%2C%3F%23%5B%5D%7B%7D%7C%40%21%20%24%26%27%28%29%2A%2B%3B%3D%25%3C%3E%22%5E%60%5C"],
+        ["0123456789.underscore_dash-Tilda~", "0123456789.underscore_dash-Tilda~"],
+        ["\u{1f639}", "%F0%9F%98%B9"],
+        ["", ""],
+    ]
+    for c in cases {
+        assert outcome(SUBSTRING_RULES, case("4", c[0])) == "error: The value is: `${c[1]}`"
+    }
+}
+
+priv const HOST_LABEL_RULES: str = r#"{"version": "1.0", "parameters": {"Region": {"type": "string", "required": true}}, "rules": [
+  {"conditions": [{"fn": "isValidHostLabel", "argv": [{"ref": "Region"}, false]}], "endpoint": {"url": "https://{Region}.amazonaws.com"}, "type": "endpoint"},
+  {"conditions": [{"fn": "isValidHostLabel", "argv": [{"ref": "Region"}, true]}], "endpoint": {"url": "https://{Region}-subdomains.amazonaws.com"}, "type": "endpoint"},
+  {"conditions": [], "error": "Invalid hostlabel", "type": "error"}
+]}"#
+
+test "isValidHostLabel takes one label, or several when dots are allowed" {
+    let cases: Vec<[str; 2]> = [
+        ["us-east-1", "https://us-east-1.amazonaws.com"],
+        ["3aws4", "https://3aws4.amazonaws.com"],
+        ["part1.part2", "https://part1.part2-subdomains.amazonaws.com"],
+        ["part1 part2", "error: Invalid hostlabel"],
+        ["", "error: Invalid hostlabel"],
+        ["part1.", "error: Invalid hostlabel"],
+        ["part1..part2", "error: Invalid hostlabel"],
+        ["part1.-part2", "error: Invalid hostlabel"],
+    ]
+    for c in cases {
+        assert outcome(HOST_LABEL_RULES, one("Region", c[0])) == c[1]
+    }
+    let long = "a23456789012345678901234567890123456789012345678901234567890123"
+    assert aws.rules.is_valid_host_label(long, false)
+    assert !aws.rules.is_valid_host_label("${long}4", false)
+}
+
+test "getAttr follows keys and indexes, and finds nothing past the end" {
+    let arn = aws.rules.parse_arn("arn:aws:s3:us-west-2:123456789012:accesspoint/my-point:object/a/b")
+    assert (aws.rules.get_attr(arn, "partition")?.as_text() ?? "") == "aws"
+    assert (aws.rules.get_attr(arn, "service")?.as_text() ?? "") == "s3"
+    assert (aws.rules.get_attr(arn, "region")?.as_text() ?? "") == "us-west-2"
+    assert (aws.rules.get_attr(arn, "accountId")?.as_text() ?? "") == "123456789012"
+    assert (aws.rules.get_attr(arn, "resourceId[0]")?.as_text() ?? "") == "accesspoint"
+    assert (aws.rules.get_attr(arn, "resourceId[1]")?.as_text() ?? "") == "my-point"
+    assert (aws.rules.get_attr(arn, "resourceId[4]")?.as_text() ?? "") == "b"
+    assert (aws.rules.get_attr(arn, "resourceId[-1]")?.as_text() ?? "") == "b"
+    assert aws.rules.get_attr(arn, "resourceId[5]")? is .Unset
+    assert aws.rules.get_attr(arn, "nothing")? is .Unset
+    assert aws.rules.get_attr(arn, "nothing.at.all")? is .Unset
+
+    let url = aws.rules.parse_url("https://example.com:8443/a/b")
+    assert (aws.rules.get_attr(url, "authority")?.as_text() ?? "") == "example.com:8443"
+    assert (aws.rules.get_attr(url, "normalizedPath")?.as_text() ?? "") == "/a/b/"
+    assert (aws.rules.get_attr(url, "isIp")?.as_flag() ?? true) == false
+
+    let bad = try aws.rules.get_attr(arn, "resourceId[x]")
+    assert bad is .Err(e) && e.code == aws.rules.INVALID_RULES
+}
+
+test "aws.parseArn wants six parts and a resource" {
+    assert (aws.rules.parse_arn("arn:aws:iam::123456789012:role/admin").member("region").as_text() ?? "?") == ""
+    assert (aws.rules.parse_arn("arn:aws:sns:eu-west-1:123456789012:topic").member("resourceId").item(0).as_text() ?? "") == "topic"
+    assert (aws.rules.parse_arn("arn:aws:s3:::bucket/key").member("accountId").as_text() ?? "?") == ""
+    assert aws.rules.parse_arn("") is .Unset
+    assert aws.rules.parse_arn("bucket") is .Unset
+    assert aws.rules.parse_arn("arn:aws:s3") is .Unset
+    assert aws.rules.parse_arn("arn:aws:s3:us-east-1:123456789012") is .Unset
+    assert aws.rules.parse_arn("arn:aws:s3:us-east-1:123456789012:") is .Unset
+    assert aws.rules.parse_arn("arn::s3:us-east-1:123456789012:x") is .Unset
+    assert aws.rules.parse_arn("arn:aws::us-east-1:123456789012:x") is .Unset
+    assert aws.rules.parse_arn("urn:aws:s3:us-east-1:123456789012:x") is .Unset
+}
+
+test "aws.isVirtualHostableS3Bucket knows which names can lead a host name" {
+    assert aws.rules.is_virtual_hostable_s3_bucket("my-bucket", false)
+    assert aws.rules.is_virtual_hostable_s3_bucket("99-bucket-1", false)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("my.bucket", false)
+    assert aws.rules.is_virtual_hostable_s3_bucket("my.bucket", true)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("my..bucket", true)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("my-.bucket", true)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("my.-bucket", true)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("192.168.5.4", true)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("ab", false)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("My-Bucket", false)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("my_bucket", false)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("-bucket", false)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("bucket-", false)
+    assert !aws.rules.is_virtual_hostable_s3_bucket("a234567890123456789012345678901234567890123456789012345678901234", false)
+}
+
+test "aws.partition places a region, a pseudo-region and a name nobody knows" {
+    let cases: Vec<[str; 4]> = [
+        ["us-east-1", "aws", "amazonaws.com", "api.aws"],
+        ["eu-central-2", "aws", "amazonaws.com", "api.aws"],
+        ["mx-central-1", "aws", "amazonaws.com", "api.aws"],
+        ["aws-global", "aws", "amazonaws.com", "api.aws"],
+        ["cn-north-1", "aws-cn", "amazonaws.com.cn", "api.amazonwebservices.com.cn"],
+        ["aws-cn-global", "aws-cn", "amazonaws.com.cn", "api.amazonwebservices.com.cn"],
+        ["us-gov-west-1", "aws-us-gov", "amazonaws.com", "api.aws"],
+        ["us-iso-east-1", "aws-iso", "c2s.ic.gov", "api.aws.ic.gov"],
+        ["us-isob-east-1", "aws-iso-b", "sc2s.sgov.gov", "api.aws.scloud"],
+        ["eu-isoe-west-1", "aws-iso-e", "cloud.adc-e.uk", "api.cloud-aws.adc-e.uk"],
+        ["us-isof-south-1", "aws-iso-f", "csp.hci.ic.gov", "api.aws.hci.ic.gov"],
+        ["eusc-de-east-1", "aws-eusc", "amazonaws.eu", "api.amazonwebservices.eu"],
+        // A new area, a name of another shape and no name at all fall back on `aws`.
+        ["zz-north-1", "aws", "amazonaws.com", "api.aws"],
+        ["us-east-1-fips", "aws", "amazonaws.com", "api.aws"],
+        ["", "aws", "amazonaws.com", "api.aws"],
+    ]
+    for c in cases {
+        let p = aws.rules.partition(c[0])
+        assert (p.member("name").as_text() ?? "") == c[1]
+        assert (p.member("dnsSuffix").as_text() ?? "") == c[2]
+        assert (p.member("dualStackDnsSuffix").as_text() ?? "") == c[3]
+        assert (p.member("supportsFIPS").as_flag() ?? false)
+        assert (p.member("supportsDualStack").as_flag() ?? false)
+    }
+    assert (aws.rules.partition("us-gov-east-1").member("implicitGlobalRegion").as_text() ?? "") == "us-gov-west-1"
+    assert (aws.rules.partition("cn-north-1").member("implicitGlobalRegion").as_text() ?? "") == "cn-northwest-1"
+    assert dns_suffix("cn-northwest-1") == "amazonaws.com.cn"
+}
+
+priv const NEWER_RULES: str = r#"{"version": "1.1", "parameters": {"Bucket": {"type": "string"}, "Fallback": {"type": "string"}, "Fips": {"type": "boolean", "required": true, "default": false}}, "rules": [
+  {"conditions": [{"fn": "isSet", "argv": [{"ref": "Bucket"}]}, {"fn": "split", "argv": [{"ref": "Bucket"}, "--", 0], "assign": "parts"},
+                  {"fn": "getAttr", "argv": [{"ref": "parts"}, "[1]"], "assign": "zone"}],
+   "endpoint": {"url": "https://{zone}.example.com"}, "type": "endpoint"},
+  {"conditions": [{"fn": "coalesce", "argv": [{"ref": "Bucket"}, {"ref": "Fallback"}], "assign": "name"}],
+   "endpoint": {"url": "https://{name}.example.com"}, "type": "endpoint"},
+  {"conditions": [], "endpoint": {"url": {"fn": "ite", "argv": [{"ref": "Fips"}, "https://fips.example.com", "https://example.com"]}}, "type": "endpoint"}
+]}"#
+
+test "split, coalesce and ite of version 1.1 work" {
+    assert outcome(NEWER_RULES, one("Bucket", "name--use1-az4--x-s3")) == "https://use1-az4.example.com"
+    assert outcome(NEWER_RULES, one("Bucket", "plain")) == "https://plain.example.com"
+    assert outcome(NEWER_RULES, one("Fallback", "other")) == "https://other.example.com"
+    assert outcome(NEWER_RULES, []) == "https://example.com"
+    let fips: Vec<aws.rules.Param> = []
+    fips.push(aws.rules.Param { name: "Fips", value: aws.rules.Value.Flag { value: true } })
+    assert outcome(NEWER_RULES, fips) == "https://fips.example.com"
+
+    assert (aws.rules.split("a--b--c", "--", 0).item(2).as_text() ?? "") == "c"
+    assert (aws.rules.split("a--b--c", "--", 2).item(1).as_text() ?? "") == "b--c"
+    assert aws.rules.split("a--b--c", "--", 2).item(2) is .Unset
+    assert (aws.rules.split("a--b--c", "--", 1).item(0).as_text() ?? "") == "a--b--c"
+    assert (aws.rules.split("", "--", 0).item(0).as_text() ?? "?") == ""
+    assert (aws.rules.split("--", "--", 0).item(1).as_text() ?? "?") == ""
+    assert (aws.rules.split("--b--", "--", 0).item(2).as_text() ?? "?") == ""
+}
+
+/// A service in the manner of the AWS models: one host for the whole partition that is
+/// signed for a fixed region, a FIPS variant, a custom endpoint, and one operation the model
+/// sends elsewhere.
+priv const LEDGER_RULES: str = r#"{"version": "1.0",
+"parameters": {
+  "Region": {"builtIn": "AWS::Region", "required": false, "type": "String"},
+  "UseDualStack": {"builtIn": "AWS::UseDualStack", "required": true, "default": false, "type": "Boolean"},
+  "UseFIPS": {"builtIn": "AWS::UseFIPS", "required": true, "default": false, "type": "Boolean"},
+  "Endpoint": {"builtIn": "SDK::Endpoint", "required": false, "type": "String"},
+  "Plane": {"required": false, "type": "String"}
+},
+"rules": [
+  {"conditions": [{"fn": "isSet", "argv": [{"ref": "Endpoint"}]}], "rules": [
+    {"conditions": [{"fn": "booleanEquals", "argv": [{"ref": "UseFIPS"}, true]}], "error": "Invalid Configuration: FIPS and custom endpoint are not supported", "type": "error"},
+    {"conditions": [], "endpoint": {"url": {"ref": "Endpoint"}, "properties": {}, "headers": {}}, "type": "endpoint"}
+  ], "type": "tree"},
+  {"conditions": [{"fn": "isSet", "argv": [{"ref": "Region"}]}, {"fn": "aws.partition", "argv": [{"ref": "Region"}], "assign": "PartitionResult"}], "rules": [
+    {"conditions": [{"fn": "booleanEquals", "argv": [{"ref": "UseDualStack"}, true]}], "error": "DualStack is enabled but this partition does not support DualStack", "type": "error"},
+    {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "data"]}],
+     "endpoint": {"url": "https://data.ledger.{Region}.{PartitionResult#dualStackDnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv4a", "signingRegionSet": ["*"]}, {"name": "sigv4", "signingName": "ledger-data", "signingRegion": "{Region}"}]},
+                  "headers": {"x-ledger-plane": ["data"]}}, "type": "endpoint"},
+    {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "everywhere"]}],
+     "endpoint": {"url": "https://ledger.global.{PartitionResult#dualStackDnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv4a", "signingRegionSet": ["*"]}]}}, "type": "endpoint"},
+    {"conditions": [{"fn": "booleanEquals", "argv": [{"ref": "UseFIPS"}, true]}],
+     "endpoint": {"url": "https://ledger-fips.{PartitionResult#dnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv4", "signingRegion": "{PartitionResult#implicitGlobalRegion}"}]}}, "type": "endpoint"},
+    {"conditions": [],
+     "endpoint": {"url": "https://ledger.{PartitionResult#dnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv4", "signingRegion": "{PartitionResult#implicitGlobalRegion}"}]}}, "type": "endpoint"}
+  ], "type": "tree"},
+  {"conditions": [], "error": "Invalid Configuration: Missing Region", "type": "error"}
+],
+"operationParams": {"Append": {"Plane": "data"}, "Replicate": {"Plane": "everywhere"}}
+}"#
+
+priv fn ledger_rules() -> str {
+    LEDGER_RULES
+}
+
+@derive(std.Json)
+priv struct AuditInput {
+    @std.Json(rename: "Plane")
+    plane: str
+    @std.Json(rename: "Note", omit_empty: true)
+    note: Option<str> = .None
+}
+
+/// What `Audit` gives the endpoint rules: the plane its input names.
+priv fn audit_params(input: AuditInput) -> Vec<aws.rules.Param> {
+    let out: Vec<aws.rules.Param> = []
+    aws.internal.endpoint_param(mut out, "Plane", input.plane)
+    aws.internal.endpoint_param_opt(mut out, "Note", input.note)
+    out
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Ledger", endpoint_prefix: "ledger", signing_name: "ledger", protocol: "awsJson1_0", target_prefix: "Ledger", version: "2024-01-01", endpoint_rules: aws.ledger_rules)
+priv shareable service Ledger {
+    @aws.op(name: "Balance")
+    fn balance() fails { Error }
+
+    @aws.op(name: "Audit", endpoint_params: aws.audit_params)
+    fn audit(input: AuditInput) fails { Error }
+
+    @aws.op(name: "Append", host_prefix: "tenant-")
+    fn append() fails { Error }
+
+    @aws.op(name: "Replicate")
+    fn replicate() fails { Error }
+}
+
+/// What one `Ledger.balance` call with `config` was sent to and signed for: `url region/name`.
+priv fn balance_with(config: Config) -> str needs { std.sys.Random } {
+    provide { Taped([reply(200, "{}")]), Call.Live(config), Ledger.Live } {
+        let out = try Ledger.balance()
+        match out {
+            .Ok(_) => {
+                let sent = TapeCtl.sent()
+                "${sent[0].url} ${sent[0].header("x-signed-for") ?? ""}"
+            },
+            .Err(e) => "${e.kind.name()} ${e.code}: ${e.message}",
+        }
+    }
+}
+
+test "Call.Live sends where the endpoint rules say and signs for what they say" {
+    provide { std.sys.Random.Fixed } {
+        // One host for the partition, signed for its global region whatever the client's is.
+        assert balance_with(Config { region_name: "eu-west-1" }) == "https://ledger.amazonaws.com/ us-east-1/ledger"
+        assert balance_with(Config { region_name: "cn-north-1" }) == "https://ledger.amazonaws.com.cn/ cn-northwest-1/ledger"
+        assert balance_with(Config { region_name: "us-gov-east-1" }) == "https://ledger.amazonaws.com/ us-gov-west-1/ledger"
+        assert balance_with(Config { region_name: "eu-west-1", use_fips: true }) == "https://ledger-fips.amazonaws.com/ us-east-1/ledger"
+
+        // What the rules refuse never reaches the network.
+        assert balance_with(Config { region_name: "eu-west-1", use_dual_stack: true }) == "config NoEndpoint: DualStack is enabled but this partition does not support DualStack"
+        assert balance_with(Config { region_name: "" }) == "config NoEndpoint: Invalid Configuration: Missing Region"
+        assert balance_with(Config { region_name: "eu-west-1", use_fips: true, endpoint_url: "http://127.0.0.1:4566" }) == "config NoEndpoint: Invalid Configuration: FIPS and custom endpoint are not supported"
+        assert balance_with(Config { region_name: "x.attacker.example/" }) == "config InvalidRegion: `x.attacker.example/` is not a region name"
+
+        // A custom endpoint is taken as it is and signed for the client's region.
+        assert balance_with(Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566/" }) == "http://127.0.0.1:4566/ eu-west-1/ledger"
+        assert balance_with(Config { region_name: "eu-west-1", endpoint_url: "https://proxy.example.com/aws/ledger" }) == "https://proxy.example.com/aws/ledger/ eu-west-1/ledger"
+    }
+}
+
+test "an operation's fixed parameters, its host prefix and the endpoint's headers reach the request" {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(Config { region_name: "ap-south-1" }), Ledger.Live } {
+        Ledger.append()?
+        let sent = TapeCtl.sent()
+        assert sent[0].url == "https://tenant-data.ledger.ap-south-1.api.aws/"
+        assert (sent[0].header("host") ?? "") == "tenant-data.ledger.ap-south-1.api.aws"
+        // The first way of signing the client knows is taken: sigv4a is passed over.
+        assert (sent[0].header("x-signed-for") ?? "") == "ap-south-1/ledger-data"
+        assert (sent[0].header("x-ledger-plane") ?? "") == "data"
+        assert (sent[0].header("x-amz-target") ?? "") == "Ledger.Append"
+
+        // An endpoint that offers nothing but sigv4a is refused before anything is sent.
+        let out = try Ledger.replicate()
+        assert out is .Err(e) && e.kind == .Config && e.code == "UnsupportedAuth"
+        assert out is .Err(e) && e.message == "https://ledger.global.api.aws/ is signed with sigv4a, and this client signs with sigv4 only"
+        assert TapeCtl.sent().len() == 1
+    }
+    // With a custom endpoint the host prefix stays away, as without rules.
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(Config { region_name: "ap-south-1", endpoint_url: "http://localhost:9000" }), Ledger.Live } {
+        Ledger.append()?
+        assert TapeCtl.sent()[0].url == "http://localhost:9000/"
+    }
+}
+
+test "an operation gives the endpoint rules the members of its input the model binds to them" {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(Config { region_name: "ap-south-1" }), Ledger.Live } {
+        Ledger.audit(AuditInput { plane: "data" })?
+        Ledger.audit(AuditInput { plane: "control", note: .Some("n") })?
+        Ledger.balance()?
+        let sent = TapeCtl.sent()
+        assert sent.len() == 3
+        assert sent[0].url == "https://data.ledger.ap-south-1.api.aws/"
+        assert (sent[0].header("x-signed-for") ?? "") == "ap-south-1/ledger-data"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"Plane\":\"data\"}"
+        // A parameter the rules do not know is no trouble, and one call's parameters are not
+        // the next call's.
+        assert sent[1].url == "https://ledger.amazonaws.com/"
+        assert sent[2].url == "https://ledger.amazonaws.com/"
+        assert Ledger.api().endpoint_params.len() == 0
+    }
+}
+
+test "rules that cannot be evaluated say so" {
+    let cases: Vec<[str; 2]> = [
+        ["not json", "they are not JSON"],
+        ["{}", "they have no rules"],
+        [r#"{"rules": []}"#, "no rule matched"],
+        [r#"{"rules": [{"conditions": [], "rules": [], "type": "tree"}]}"#, "no rule of a tree matched"],
+        [r#"{"rules": [{"conditions": [], "type": "riddle"}]}"#, "a rule is of the type `riddle`"],
+        [r#"{"rules": [{"conditions": [{"fn": "nope", "argv": []}], "error": "x", "type": "error"}]}"#, "the function `nope` is not known"],
+        [r#"{"rules": [{"conditions": [], "endpoint": {"url": "https://{Region}.example.com"}, "type": "endpoint"}]}"#, "`Region` in the template `https://{Region}.example.com` is not a string"],
+        [r#"{"rules": [{"conditions": [], "endpoint": {"url": "https://{Region.example.com"}, "type": "endpoint"}]}"#, "never closes a brace"],
+        [r#"{"rules": [{"conditions": [], "endpoint": {"url": "https://Region}.example.com"}, "type": "endpoint"}]}"#, "closes a brace it never opened"],
+        [r#"{"rules": [{"conditions": [{"fn": "not", "argv": ["yes"]}], "error": "x", "type": "error"}]}"#, "argument 1 of `not` is not a boolean"],
+        [r#"{"parameters": {"Region": {"type": "boolean"}}, "rules": []}"#, "the parameter `Region` is not a boolean"],
+    ]
+    for c in cases {
+        let out = try aws.rules.resolve(c[0], "", one("Region", "eu-west-1"), [])
+        assert out is .Err(e) && e.kind == .Config && e.code == aws.rules.INVALID_RULES
+        assert out is .Err(e) && std.text.contains(e.message, c[1])
+    }
+    // Doubled braces are braces.
+    let braces = r#"{"parameters": {"Region": {"type": "string"}}, "rules": [{"conditions": [], "error": "{{Region}} is {Region}", "type": "error"}]}"#
+    assert outcome(braces, one("Region", "eu-west-1")) == "error: {Region} is eu-west-1"
+}

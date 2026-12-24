@@ -257,7 +257,8 @@ maps. With the restXml protocol on top it comes to about 1,200 lines.
 
 - The bucket is part of the address, not of the path: `bucket.s3.eu-west-1.amazonaws.com`
   when the name can be a host label, the first segment of the path when it cannot or when the
-  endpoint is overridden.
+  endpoint is overridden. The client takes the bucket out of the path and hands it to S3's
+  [endpoint rules](#endpoints), which decide.
 - S3 computes a signature from the path as it was sent, where every other service tidies the
   path and encodes each segment once more, and it wants the SHA-256 of the body in a signed
   header. Both signers do that for S3's signing names.
@@ -267,6 +268,61 @@ maps. With the restXml protocol on top it comes to about 1,200 lines.
   document. That is the failure of the call, not its result. `Call.Retry` does not send such
   a request again, though: it has seen a 200.
 - An error may have no body at all (the answer to a `HEAD`), and then its status names it.
+
+### Endpoints
+
+The first versions built `https://{prefix}.{region}.{partition suffix}` and put an S3 bucket
+in front. The endpoint tests in the models show how far that goes: for 102 of the 459
+services it is the wrong host in some partition, and for 95 of them in the commercial one.
+IAM, Route 53, CloudFront and WAF have one endpoint for a partition and are signed for a
+fixed region; newer services live under `api.aws`; some have a region in their name that is
+not the caller's.
+
+Every model says where its service lives, as a `smithy.rules#endpointRuleSet`: a decision
+tree whose conditions call a dozen functions (`isSet`, `stringEquals`, `aws.partition`,
+`parseURL`, `aws.parseArn`, `substring`, `isValidHostLabel`, ...) and whose leaves are an
+endpoint, with the URL, what to sign for and headers to add, or an error. The client now
+evaluates them:
+
+- **The interpreter is Blood**, `aws.rules`: 800 lines with the table of partitions. The CRT
+  has an engine for the same language (`aws-c-sdkutils`), and binding it was the plan. An
+  interpreter in the runtime won because it needs no FFI, so the endpoint of a call can be
+  tested with a scripted transport like everything else in the runtime, and because the
+  models bring their own tests to hold it to.
+- **The rule set travels with the client.** The generator writes it into the package as a
+  function returning the JSON document, without its documentation
+  (`aws/sqs/endpoint_rules.blood`), and `@aws.api(..., endpoint_rules: aws.sqs.endpoint_rules)`
+  names it. The 446 rule sets come to 2 MB; a program carries those of the services it uses.
+- **`aws.Call.Live` asks the rules for every call.** `aws.Config` supplies what the SDKs call
+  built-ins: the region, `use_fips`, `use_dual_stack` and `endpoint_url`. The answer is the
+  URL, the region and the name to sign for when the endpoint names them, and headers.
+- **Parameters that belong to one operation** come from the model in two ways. What it fixes
+  (`smithy.rules#staticContextParams`: 413 values on 396 operations of 11 services, such as
+  the control or the data plane of a Kinesis operation) the generator adds to the document,
+  under `operationParams`. What it binds to a member of the input
+  (`smithy.rules#contextParam`: 439 members in 13 services, all strings) becomes a generated
+  function from the input to the parameters, which `@aws.op(..., endpoint_params: ...)` names
+  and the client calls. A parameter no rule looks at is not passed: S3 binds `Key` and
+  `Prefix`, and its rules use neither.
+- **A host prefix the rules already apply is dropped.** S3 Control's operations carry the
+  host prefix `{AccountId}.`, and its rules put the account in front of the host too. A
+  client that did both would send to `account.account.s3-control...`; botocore removes the
+  prefix for the same reason.
+- **An endpoint the client cannot sign for is refused.** The rules offer ways of signing in
+  their order of preference, and the client takes the first SigV4 one. When there is none
+  (SigV4A for a Multi-Region Access Point, a session for S3 Express) the call fails with
+  `UnsupportedAuth` before anything is sent.
+
+Two choices differ from the SDKs. With `endpoint_url` an S3 bucket always goes in the path,
+because an emulator or a proxy seldom answers under `bucket.its-host`; the SDKs would need
+`forcePathStyle` for that. And the rules never get the account of the credentials or an
+account endpoint mode, so DynamoDB stays on its regional endpoints.
+
+The cost is the JSON parser's: the document is parsed again for every call. Measured on a
+release build, resolving takes 7 microseconds for SQS (4 KB of rules), 21 for IAM (17 KB),
+82 for Kinesis (62 KB) and 150 for S3 (119 KB), of which the evaluation itself is 3 to 8. A
+cache in `Call.Live` would remove most of it; next to a request over TLS it has not mattered
+yet.
 
 ### Idempotency tokens
 
@@ -350,11 +406,21 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 The README lists the commands. In summary:
 
-- 332 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 358 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, and the nine generated clients against a fake `aws.Call` with the
   requests and responses of the API references, and with answers of STS, SNS and EC2 recorded
   in botocore's test suite. The awsQuery and ec2Query tests of the runtime are Smithy's own
-  protocol tests. No network.
+  protocol tests, and the tests of the rules language's functions are Smithy's too. No
+  network.
+- The endpoint tests the models carry (`smithy.rules#endpointTests`), 14,917 cases: all pass
+  on the rule sets of the 459 models, and the 14,700 cases of the generated services pass
+  again on the rule sets the generated packages carry. A copy of two models with six
+  expectations changed by hand fails in exactly those six.
+- Every operation of every generated service asked where it goes, the way `aws.Call.Live`
+  asks, with a region and nothing else: 445 of 446 services reach an endpoint for every
+  operation. 94 operations of S3 Control and S3 Tables do so only with the member of their
+  input the rules ask for, with the values the models' tests use. The one service that
+  reaches nothing is CloudFront KeyValueStore, whose endpoints are signed with SigV4A.
 - AWS's published SigV4 test vectors and S3 examples, on both signers.
 - The shim driven from C under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer, linked against CRT builds instrumented the same way. ThreadSanitizer is what
@@ -407,7 +473,7 @@ supports into a scratch workspace, and `scripts/check-clients.sh` type-checks th
 model snapshot above:
 
 - **446 of the 459 services generate**: 20,028 operations, 64,973 structures and unions,
-  10,844 enums and 5,915 error codes, in 1.42 million lines of Blood. Going through all 459
+  10,844 enums and 5,915 error codes, in 1.43 million lines of Blood. Going through all 459
   models, 187 MB of JSON, takes a few seconds.
 - **All 446 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
@@ -484,8 +550,8 @@ Hard:
 ## From proof of concept to SDK
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
-ec2Query, idempotency tokens, CI, and the runs against AWS's own emulator. What remains, in
-rough order of value:
+ec2Query, idempotency tokens, endpoint rules, CI, and the runs against AWS's own emulator.
+What remains, in rough order of value:
 
 1. **Operations without a signature.** A handful of operations are called without credentials
    (STS `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML`, marked `smithy.api#optionalAuth`).
@@ -494,17 +560,18 @@ rough order of value:
    streams are skipped (Bedrock Runtime `ConverseStream`, Amazon Transcribe's streaming,
    Kinesis `SubscribeToShard`). The transport has to hand over bytes as they arrive. The CRT
    has `aws-c-event-stream`, and `aws-c-s3` for parallel transfers.
-3. **Endpoint rules.** The proof of concept builds `https://{prefix}.{region}.{suffix}` and
-   puts an S3 bucket in front. Every model carries an endpoint rule set covering FIPS, dual
-   stack, global endpoints (CloudFront, Route 53) and S3's access points and directory
-   buckets, and the CRT already has the engine that evaluates them (`aws-c-sdkutils`).
+3. **The rest of endpoint resolution.** SigV4A, which the CRT signs, for Multi-Region
+   Access Points, CloudFront KeyValueStore and the global endpoints of EventBridge and SES;
+   S3 Express session authentication; the account of the credentials as a parameter of the
+   rules, for DynamoDB's endpoints per account; `smithy.rules#operationContextParams`; the
+   Outposts ARNs of S3 Control; and a cache, so that a rule set is parsed once.
 4. **Typed errors.** Each operation lists its errors in the model. Blood's `fails { }` rows
    could carry them per operation instead of one `aws.Error` matched by code.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
    and 262 operations.
 6. **Non-blocking FFI.** A call currently holds a Blood worker thread until the CRT answers.
    The CRT's callbacks should complete a Blood task instead.
-7. **The rest of the CRT**: standard and adaptive retry strategies with retry quotas, SigV4a,
+7. **The rest of the CRT**: standard and adaptive retry strategies with retry quotas,
    presigned URLs, flexible checksums, and the SSO and login credential providers. The CRT
    has both providers, but its default chain does not reach them yet: the profile provider in
    aws-c-auth 1.2.1 marks SSO and login profiles "not yet supported".
@@ -528,6 +595,12 @@ them.
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,
   and `.github/workflows/ci.yml`, which the CI here is modelled on)
 - AWS service models: <https://github.com/aws/api-models-aws>
+- The Smithy rules engine, for the language of the endpoint rule sets: its specification and
+  standard library (`docs/source-2.0/additional-specs/rules-engine/`), the reference
+  evaluator and functions (`smithy-rules-engine`, `smithy-aws-endpoints` with
+  `partitions.json`) and its tests (`smithy-rules-engine-tests`), in
+  <https://github.com/smithy-lang/smithy>; and botocore's `handlers.py`, for what an SDK does
+  with S3 Control's host prefix
 - AWS CRT: <https://github.com/awslabs/aws-c-common>, <https://github.com/awslabs/aws-c-cal>,
   <https://github.com/awslabs/aws-c-io>, <https://github.com/awslabs/aws-c-compression>,
   <https://github.com/awslabs/aws-c-http>, <https://github.com/awslabs/aws-c-sdkutils>,

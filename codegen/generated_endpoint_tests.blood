@@ -1,0 +1,306 @@
+/// Where the generated clients send their calls: every call goes through the derived `Live`
+/// layer and the real `aws.Call.Live`, which asks the rule set of the service, into a fake
+/// transport and a fake signer. The addresses are the ones the endpoint tests of the AWS
+/// models expect for the same settings.
+namespace aws.codegen
+
+priv fn net() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> {
+    std.sync.Shared.new_mutex<Vec<str>>([])
+}
+
+/// The requests the fake transport saw, in order: `METHOD URL for REGION/NAME`.
+priv fn net_sent(w: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(w, |mut lines: Vec<str>| -> Vec<str> { lines.clone() })
+}
+
+priv fn net_hang_up(move w: std.sync.Shared<std.sync.Mutex<Vec<str>>>) {
+    std.sync.Shared.release_mutex<Vec<str>>(move w)
+}
+
+/// A signer that stamps what it was asked to sign for, and a transport that notes where every
+/// request goes and answers nothing a client can decode: these tests look at the address only.
+priv layer NetFake(w: std.sync.Shared<std.sync.Mutex<Vec<str>>>): aws.Transport, aws.Signer {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        let line = "${req.method} ${req.url} for ${req.header("x-signed-for") ?? "nobody"}"
+        std.sync.Shared.with_mutex<Vec<str>, bool>(w, |mut lines: Vec<str>| -> bool {
+            lines.push(line)
+            true
+        })
+        aws.HttpResponse { status: 200 }
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let headers = req.headers.clone()
+        headers.push(aws.Header { name: "x-signed-for", value: "${signing_region}/${signing_name}" })
+        aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+}
+
+/// The one request that was sent, or why none was.
+priv fn went(lines: Vec<str>, failure: Option<aws.Error>) -> str {
+    if lines.len() == 1 { return lines[0].clone() }
+    if lines.len() > 1 { return "${lines.len()} requests" }
+    match failure {
+        .Some(e) => "${e.code}: ${e.message}",
+        .None => "nothing was sent and nothing failed",
+    }
+}
+
+priv fn failure_of<T>(out: Result<T, aws.Error>) -> Option<aws.Error> {
+    match out {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e.clone()),
+    }
+}
+
+priv fn in_region(name: str) -> aws.Config {
+    aws.Config { region_name: name.clone() }
+}
+
+priv fn iam_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.iam.Iam.Live } {
+        failure_of<aws.iam.ListRolesResponse>(try aws.iam.Iam.list_roles(aws.iam.ListRolesRequest {}))
+    }
+    went(net_sent(w), failure)
+}
+
+test "IAM is one endpoint for a partition, signed for the region the partition names" {
+    provide { std.sys.Random.Fixed } {
+        assert iam_goes(in_region("eu-west-1")) == "POST https://iam.amazonaws.com/ for us-east-1/iam"
+        assert iam_goes(in_region("us-east-1")) == "POST https://iam.amazonaws.com/ for us-east-1/iam"
+        assert iam_goes(in_region("ap-southeast-2")) == "POST https://iam.amazonaws.com/ for us-east-1/iam"
+        assert iam_goes(in_region("cn-northwest-1")) == "POST https://iam.cn-north-1.amazonaws.com.cn/ for cn-north-1/iam"
+        assert iam_goes(in_region("us-gov-east-1")) == "POST https://iam.us-gov.amazonaws.com/ for us-gov-west-1/iam"
+        assert iam_goes(in_region("eusc-de-east-1")) == "POST https://iam.eusc-de-east-1.amazonaws.eu/ for eusc-de-east-1/iam"
+        assert iam_goes(aws.Config { region_name: "eu-west-1", use_fips: true }) == "POST https://iam-fips.amazonaws.com/ for us-east-1/iam"
+        assert iam_goes(aws.Config { region_name: "eu-west-1", use_dual_stack: true }) == "POST https://iam.global.api.aws/ for us-east-1/iam"
+        // An emulator is addressed as given and signed for the client's own region.
+        assert iam_goes(aws.Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566" }) == "POST http://127.0.0.1:4566/ for eu-west-1/iam"
+        assert iam_goes(aws.Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566", use_fips: true }) == "NoEndpoint: Invalid Configuration: FIPS and custom endpoint are not supported"
+        assert iam_goes(in_region("")) == "NoEndpoint: Invalid Configuration: Missing Region"
+    }
+}
+
+priv fn sts_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.sts.Sts.Live } {
+        failure_of<aws.sts.GetCallerIdentityResponse>(try aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {}))
+    }
+    went(net_sent(w), failure)
+}
+
+test "STS is regional, and global only when asked for" {
+    provide { std.sys.Random.Fixed } {
+        assert sts_goes(in_region("eu-west-1")) == "POST https://sts.eu-west-1.amazonaws.com/ for eu-west-1/sts"
+        assert sts_goes(in_region("us-east-1")) == "POST https://sts.us-east-1.amazonaws.com/ for us-east-1/sts"
+        assert sts_goes(in_region("aws-global")) == "POST https://sts.amazonaws.com/ for us-east-1/sts"
+        assert sts_goes(in_region("cn-north-1")) == "POST https://sts.cn-north-1.amazonaws.com.cn/ for cn-north-1/sts"
+        assert sts_goes(aws.Config { region_name: "us-west-2", use_fips: true }) == "POST https://sts-fips.us-west-2.amazonaws.com/ for us-west-2/sts"
+        // GovCloud's STS endpoints are FIPS endpoints under their plain names.
+        assert sts_goes(aws.Config { region_name: "us-gov-east-1", use_fips: true }) == "POST https://sts.us-gov-east-1.amazonaws.com/ for us-gov-east-1/sts"
+        assert sts_goes(aws.Config { region_name: "us-east-1", use_dual_stack: true }) == "POST https://sts.us-east-1.api.aws/ for us-east-1/sts"
+    }
+}
+
+priv fn sqs_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.sqs.Sqs.Live } {
+        failure_of<aws.sqs.ListQueuesResult>(try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {}))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn dynamodb_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
+        failure_of<aws.dynamodb.ListTablesOutput>(try aws.dynamodb.DynamoDb.list_tables(aws.dynamodb.ListTablesInput {}))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn lambda_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.lambda.Lambda.Live } {
+        failure_of<aws.lambda.ListFunctionsResponse>(try aws.lambda.Lambda.list_functions(aws.lambda.ListFunctionsRequest {}))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn scheduler_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.scheduler.Scheduler.Live } {
+        failure_of<aws.scheduler.ListSchedulesOutput>(try aws.scheduler.Scheduler.list_schedules(aws.scheduler.ListSchedulesInput {}))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn sns_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.sns.Sns.Live } {
+        failure_of<aws.sns.ListTopicsResponse>(try aws.sns.Sns.list_topics(aws.sns.ListTopicsInput {}))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn ec2_goes(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.ec2.Ec2.Live } {
+        failure_of<aws.ec2.DescribeRegionsResult>(try aws.ec2.Ec2.describe_regions(aws.ec2.DescribeRegionsRequest {}))
+    }
+    went(net_sent(w), failure)
+}
+
+test "the regional services follow the region, FIPS and dual stack as their models say" {
+    provide { std.sys.Random.Fixed } {
+        assert sqs_goes(in_region("eu-west-1")) == "POST https://sqs.eu-west-1.amazonaws.com/ for eu-west-1/sqs"
+        assert sqs_goes(aws.Config { region_name: "us-east-1", use_fips: true }) == "POST https://sqs-fips.us-east-1.amazonaws.com/ for us-east-1/sqs"
+        assert sqs_goes(aws.Config { region_name: "us-east-1", use_dual_stack: true }) == "POST https://sqs.us-east-1.api.aws/ for us-east-1/sqs"
+        // GovCloud's SQS is FIPS under its plain name.
+        assert sqs_goes(aws.Config { region_name: "us-gov-west-1", use_fips: true }) == "POST https://sqs.us-gov-west-1.amazonaws.com/ for us-gov-west-1/sqs"
+        assert sqs_goes(in_region("cn-north-1")) == "POST https://sqs.cn-north-1.amazonaws.com.cn/ for cn-north-1/sqs"
+        assert sqs_goes(aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:4566/" }) == "POST http://localhost:4566/ for eu-west-1/sqs"
+
+        assert dynamodb_goes(in_region("eu-west-1")) == "POST https://dynamodb.eu-west-1.amazonaws.com/ for eu-west-1/dynamodb"
+        assert dynamodb_goes(aws.Config { region_name: "us-east-1", use_fips: true }) == "POST https://dynamodb-fips.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        assert dynamodb_goes(in_region("local")) == "POST http://localhost:8000/ for us-east-1/dynamodb"
+
+        assert lambda_goes(in_region("eu-west-1")) == "GET https://lambda.eu-west-1.amazonaws.com/2015-03-31/functions for eu-west-1/lambda"
+        assert lambda_goes(aws.Config { region_name: "eu-west-1", use_dual_stack: true }) == "GET https://lambda.eu-west-1.api.aws/2015-03-31/functions for eu-west-1/lambda"
+        assert lambda_goes(aws.Config { region_name: "us-west-2", use_fips: true }) == "GET https://lambda-fips.us-west-2.amazonaws.com/2015-03-31/functions for us-west-2/lambda"
+
+        assert scheduler_goes(in_region("eu-west-1")) == "GET https://scheduler.eu-west-1.amazonaws.com/schedules for eu-west-1/scheduler"
+        assert scheduler_goes(aws.Config { region_name: "eu-west-1", use_dual_stack: true }) == "GET https://scheduler.eu-west-1.api.aws/schedules for eu-west-1/scheduler"
+
+        assert sns_goes(in_region("ap-northeast-1")) == "POST https://sns.ap-northeast-1.amazonaws.com/ for ap-northeast-1/sns"
+        assert sns_goes(aws.Config { region_name: "us-gov-west-1", use_fips: true }) == "POST https://sns.us-gov-west-1.amazonaws.com/ for us-gov-west-1/sns"
+
+        assert ec2_goes(in_region("eu-west-1")) == "POST https://ec2.eu-west-1.amazonaws.com/ for eu-west-1/ec2"
+        assert ec2_goes(aws.Config { region_name: "us-east-1", use_fips: true }) == "POST https://ec2-fips.us-east-1.amazonaws.com/ for us-east-1/ec2"
+        assert ec2_goes(aws.Config { region_name: "eu-west-1", use_dual_stack: true }) == "POST https://ec2.eu-west-1.api.aws/ for eu-west-1/ec2"
+
+        // A name that is no region name is refused before the rules see it.
+        assert sqs_goes(in_region("x.attacker.example/")) == "InvalidRegion: `x.attacker.example/` is not a region name"
+    }
+}
+
+priv fn s3_get(config: aws.Config, bucket: str, key: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.s3.S3.Live } {
+        failure_of<aws.s3.GetObjectOutput>(try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn s3_head_bucket(config: aws.Config, bucket: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.s3.S3.Live } {
+        failure_of<aws.s3.HeadBucketOutput>(try aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: bucket.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn s3_list_buckets(config: aws.Config) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.s3.S3.Live } {
+        failure_of<aws.s3.ListBucketsOutput>(try aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest {}))
+    }
+    went(net_sent(w), failure)
+}
+
+test "S3 puts a bucket in the host name when the name allows it, else in the path" {
+    provide { std.sys.Random.Fixed } {
+        assert s3_get(in_region("eu-west-1"), "my-bucket", "a/b c.txt") == "GET https://my-bucket.s3.eu-west-1.amazonaws.com/a/b%20c.txt?x-id=GetObject for eu-west-1/s3"
+        assert s3_get(in_region("us-east-1"), "my-bucket", "k") == "GET https://my-bucket.s3.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+        assert s3_get(in_region("aws-global"), "my-bucket", "k") == "GET https://my-bucket.s3.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+        assert s3_get(in_region("cn-north-1"), "my-bucket", "k") == "GET https://my-bucket.s3.cn-north-1.amazonaws.com.cn/k?x-id=GetObject for cn-north-1/s3"
+        assert s3_get(aws.Config { region_name: "us-west-2", use_fips: true }, "my-bucket", "k") == "GET https://my-bucket.s3-fips.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        assert s3_get(aws.Config { region_name: "us-west-2", use_dual_stack: true }, "my-bucket", "k") == "GET https://my-bucket.s3.dualstack.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+
+        // A dot would break the certificate's wildcard, and these are no host names at all.
+        assert s3_get(in_region("eu-west-1"), "my.bucket", "k") == "GET https://s3.eu-west-1.amazonaws.com/my.bucket/k?x-id=GetObject for eu-west-1/s3"
+        assert s3_get(in_region("eu-west-1"), "My_Bucket", "k") == "GET https://s3.eu-west-1.amazonaws.com/My_Bucket/k?x-id=GetObject for eu-west-1/s3"
+        assert s3_get(in_region("eu-west-1"), "bucket name", "k") == "GET https://s3.eu-west-1.amazonaws.com/bucket%20name/k?x-id=GetObject for eu-west-1/s3"
+
+        // An operation on the bucket itself, and one on no bucket.
+        assert s3_head_bucket(in_region("eu-west-1"), "my-bucket") == "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/ for eu-west-1/s3"
+        assert s3_head_bucket(in_region("eu-west-1"), "my.bucket") == "HEAD https://s3.eu-west-1.amazonaws.com/my.bucket for eu-west-1/s3"
+        assert s3_list_buckets(in_region("eu-west-1")) == "GET https://s3.eu-west-1.amazonaws.com/?x-id=ListBuckets for eu-west-1/s3"
+        assert s3_list_buckets(in_region("")) == "NoEndpoint: A region must be set when sending requests to S3."
+    }
+}
+
+test "S3 behind a custom endpoint keeps the bucket in the path" {
+    provide { std.sys.Random.Fixed } {
+        let local = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566" }
+        assert s3_get(local, "my-bucket", "a/b.txt") == "GET http://127.0.0.1:4566/my-bucket/a/b.txt?x-id=GetObject for us-east-1/s3"
+        assert s3_head_bucket(local, "my-bucket") == "HEAD http://127.0.0.1:4566/my-bucket for us-east-1/s3"
+        assert s3_list_buckets(local) == "GET http://127.0.0.1:4566/?x-id=ListBuckets for us-east-1/s3"
+        let proxied = aws.Config { region_name: "eu-west-1", endpoint_url: "https://proxy.example.com/s3/" }
+        assert s3_get(proxied, "my-bucket", "k") == "GET https://proxy.example.com/s3/my-bucket/k?x-id=GetObject for eu-west-1/s3"
+        assert s3_list_buckets(proxied) == "GET https://proxy.example.com/s3/?x-id=ListBuckets for eu-west-1/s3"
+    }
+}
+
+test "S3 reaches an access point by its ARN and signs for the region of the ARN" {
+    provide { std.sys.Random.Fixed } {
+        let point = "arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint"
+        assert s3_get(in_region("us-east-1"), point, "k") == "GET https://myendpoint-123456789012.s3-accesspoint.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        assert s3_get(in_region("us-east-1"), "arn:aws:not-s3:us-west-2:123456789012:accesspoint:myendpoint", "k") == "NoEndpoint: Invalid ARN: The ARN was not for the S3 service, found: not-s3"
+        assert s3_get(in_region("cn-north-1"), point, "k") == "NoEndpoint: Client was configured for partition `aws-cn` but ARN (`arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint`) has `aws`"
+
+        // What needs a way of signing this client does not have is refused, not sent unsigned:
+        // a Multi-Region Access Point is signed with SigV4A, a directory bucket with a session.
+        assert s3_get(in_region("us-east-1"), "arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap", "k") == "UnsupportedAuth: https://mfzwi23gnjvgw.mrap.accesspoint.s3-global.amazonaws.com/k?x-id=GetObject is signed with sigv4a, and this client signs with sigv4 only"
+        assert s3_get(in_region("us-east-1"), "mybucket--use1-az4--x-s3", "k") == "UnsupportedAuth: https://mybucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/k?x-id=GetObject is signed with sigv4-s3express, and this client signs with sigv4 only"
+    }
+}
+
+test "every generated service carries the rule set of its model" {
+    let apis: Vec<aws.Api> = [
+        aws.sqs.Sqs.api(), aws.dynamodb.DynamoDb.api(), aws.scheduler.Scheduler.api(), aws.lambda.Lambda.api(), aws.s3.S3.api(),
+        aws.sts.Sts.api(), aws.iam.Iam.api(), aws.sns.Sns.api(), aws.ec2.Ec2.api(),
+    ]
+    for api in apis {
+        assert api.endpoint_rules.starts_with("{\"version\":\"1.")
+        assert std.text.contains(api.endpoint_rules, "\"builtIn\":\"AWS::Region\"")
+        assert !std.text.contains(api.endpoint_rules, "\"documentation\"")
+        let parsed = try std.json.Doc.parse(api.endpoint_rules)
+        assert parsed is .Ok(_)
+    }
+    // What the models fix for single operations travels with the rules.
+    assert std.text.contains(aws.s3.endpoint_rules(), "\"operationParams\":{")
+    assert std.text.contains(aws.s3.endpoint_rules(), "\"CreateBucket\":{\"UseS3ExpressControlEndpoint\":true,\"DisableAccessPoints\":true}")
+    assert !std.text.contains(aws.sqs.endpoint_rules(), "operationParams")
+}
+
+priv fn dynamodb_describe(config: aws.Config, table: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
+        failure_of<aws.dynamodb.DescribeTableOutput>(try aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: table.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+test "DynamoDB hands its rules the table, and stays regional while nobody asks for account endpoints" {
+    provide { std.sys.Random.Fixed } {
+        // The model binds the table's name to the rules' `ResourceArn`. The rules send a call
+        // to the endpoint of the table's account only in an account endpoint mode, which this
+        // client does not set.
+        assert aws.dynamodb.endpoint.describe_table(aws.dynamodb.DescribeTableInput { table_name: "jobs" }).len() == 1
+        assert dynamodb_describe(in_region("us-east-1"), "jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        assert dynamodb_describe(in_region("us-east-1"), "arn:aws:dynamodb:us-east-1:222222222222:table/jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+    }
+}

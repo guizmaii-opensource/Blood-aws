@@ -25,7 +25,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         provide {
             aws.crt.Native,
             aws.crt.Live(aws.crt.Options.from_env()),             // transport, SigV4, credentials: the AWS CRT
-            aws.Call.Live(config),                                // endpoint, headers, error decoding
+            aws.Call.Live(config),                                // endpoint rules, headers, error decoding
             aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),  // an "aspect": wraps every call
             aws.s3.S3.Live,                                       // the clients, derived at compile time
             aws.sqs.Sqs.Live,
@@ -81,10 +81,11 @@ The full write-up is in [docs/research.md](docs/research.md). In brief:
 
 | Path | Package | What it is |
 |---|---|---|
-| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the awsJson, restJson1, restXml, awsQuery and ec2Query protocols, an XML reader and writer, retries, idempotency tokens, a SigV4 signer, and the derivers (`aws.Client`, `aws.RestInput`, `aws.RestOutput`, `aws.Xml`, `aws.Query`, `aws.HttpValue`) |
+| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the awsJson, restJson1, restXml, awsQuery and ec2Query protocols, an XML reader and writer, the endpoint rules engine (`aws.rules`), retries, idempotency tokens, a SigV4 signer, and the derivers (`aws.Client`, `aws.RestInput`, `aws.RestOutput`, `aws.Xml`, `aws.Query`, `aws.HttpValue`) |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c` and the layers that provide transport, signing and credentials |
 | `aws/s3/`, `aws/ec2/`, `aws/iam/`, `aws/sts/`, `aws/sqs/`, `aws/sns/`, `aws/dynamodb/`, `aws/lambda/`, `aws/scheduler/` | `aws.s3`, ... | Generated clients. Do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
+| `conformance/` | `aws.conformance` | Runs the endpoint tests the AWS models carry: see [What is tested](#what-is-tested) |
 | `examples/` | `examples` | Nine runnable programs |
 | `scripts/` | | Building the CRT, generating, and the checks below |
 | `.github/` | | [CI](#ci) |
@@ -110,6 +111,34 @@ pub shareable service Scheduler {
     // ...
 }
 ```
+
+### Where a call goes
+
+The model of a service says where it lives, as an endpoint rule set: a small decision tree
+over the region, FIPS, dual stack, a custom endpoint and, for a few services, members of the
+request. The generator writes it next to the client (`aws/iam/endpoint_rules.blood`), and
+`aws.Call.Live` evaluates it for every call with `aws.rules`, an interpreter of the rules
+language in pure Blood. The answer is the URL and what to sign for:
+
+| Call | Goes to | Signed for |
+|---|---|---|
+| IAM, from any commercial region | `iam.amazonaws.com` | `us-east-1` |
+| IAM, from `cn-northwest-1` | `iam.cn-north-1.amazonaws.com.cn` | `cn-north-1` |
+| SQS in `us-east-1` with `use_fips` | `sqs-fips.us-east-1.amazonaws.com` | `us-east-1` |
+| Lambda in `eu-west-1` with `use_dual_stack` | `lambda.eu-west-1.api.aws` | `eu-west-1` |
+| S3, bucket `my-bucket` | `my-bucket.s3.eu-west-1.amazonaws.com` | `eu-west-1` |
+| S3, bucket `my.bucket` | `s3.eu-west-1.amazonaws.com/my.bucket` | `eu-west-1` |
+| S3, an access point ARN in `us-west-2` as the bucket | `name-123456789012.s3-accesspoint.us-west-2.amazonaws.com` | `us-west-2` |
+| S3 Control, account `123456789012` | `123456789012.s3-control.eu-west-1.amazonaws.com` | `eu-west-1` |
+| Kinesis `PutRecord` with a stream ARN | `123456789012.data-kinesis.eu-west-1.amazonaws.com` | `eu-west-1` |
+| Anything, with `endpoint_url` | that URL, an S3 bucket in its path | the client's region |
+
+The regional pattern `https://{service}.{region}.amazonaws.com` is wrong for 102 of the 459
+services in some partition, and for 95 of them in the commercial one, so this is what makes
+IAM, Route 53, CloudFront, WAF and the newer `api.aws` services reachable without an override.
+`aws.Config.from_env` reads `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` next to
+the region and `AWS_ENDPOINT_URL`. A service declared by hand may leave the rules out and
+gets the regional pattern.
 
 ## Try it
 
@@ -167,16 +196,17 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 
 ## What is tested
 
-`blood test` runs 332 tests. With the other checks:
+`blood test` runs 358 tests. With the other checks:
 
 | Check | Command | What it shows |
 |---|---|---|
-| Runtime | `blood test aws` | Endpoint resolution, headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON or an XML body, payloads, forms), the XML reader and writer, the derivers, clients called from parallel tasks. The awsQuery and ec2Query tests are Smithy's own protocol tests. All against a scripted transport, with no network |
+| Runtime | `blood test aws` | Endpoint rules (Smithy's own tests of the rules language's functions among them), headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON or an XML body, payloads, forms), the XML reader and writer, the derivers, clients called from parallel tasks. The awsQuery and ec2Query tests are Smithy's own protocol tests. All against a scripted transport, with no network |
 | SigV4 test vectors | `blood test aws` | The pure Blood signer and the CRT signer both reproduce AWS's published signatures, including the Amazon S3 examples, and agree with each other on SDK-shaped requests |
 | CRT binding | `blood test aws/crt` | Requests over a real socket to an in-test server, error mapping, refusal of malformed input |
-| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering, and the generated SQS, DynamoDB, Scheduler, Lambda, S3, STS, SNS, IAM and EC2 clients called against a fake `aws.Call` with the requests and responses of the API references, and with service answers recorded in botocore's test suite |
+| Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering, and the generated SQS, DynamoDB, Scheduler, Lambda, S3, STS, SNS, IAM and EC2 clients called against a fake `aws.Call` with the requests and responses of the API references, and with service answers recorded in botocore's test suite; and where the nine clients send their calls and what they sign for, through the real `aws.Call.Live` |
 | C shim under sanitizers | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, under ASan + UBSan and under TSan, linked against CRT builds instrumented the same way. No reports, and no CRT thread left after a runtime is freed |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 446 generated services type-check together with the runtime |
+| Endpoint rules | `blood run aws.conformance.main -- MODELS GENERATED` | The 14,917 endpoint tests the AWS models carry pass on the rule set of each of the 459 models, and the 14,700 of the generated services pass again on the rule set each generated package carries. Every generated operation is then asked where it goes, the way `aws.Call.Live` asks: 445 of the 446 services reach an endpoint for every operation (see [Limits](#limits) for the one that does not) |
 | End to end | `scripts/integration.sh` | The nine examples against AWS Emulator: see below |
 
 ### End to end
@@ -212,7 +242,7 @@ generated client in parallel shards, and one final job to require.
 | Check, test, lint | `blood check`, `blood test`, `blood lint`, and the nine examples built against the CRT |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
-| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all 446 services are generated |
+| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all 446 services are generated, and the models' endpoint tests are run on the models and on the generated packages |
 | Type-check all clients (1 to 4) | Four shards that type-check them |
 | CI | Succeeds when every job above did: the one check to require on a branch |
 
@@ -251,7 +281,7 @@ On the models of 2026-12-22:
 | awsQuery | 15 | 1,197 | IAM, STS, SNS, RDS, CloudFormation, Auto Scaling, ELB, SES, Redshift, ElastiCache |
 | ec2Query | 1 | 869 | EC2 |
 | restXml | 4 | 460 | S3, S3 Control, CloudFront, Route 53 |
-| **Generated** | **446 of 459** | **20,028 of 20,978** | 1.42 million lines of Blood, all of which type-check |
+| **Generated** | **446 of 459** | **20,028 of 20,978** | 1.43 million lines of Blood, all of which type-check |
 
 The other 13 services are refused with the reason: 8 speak only rpcv2Cbor, 2 are not signed
 with SigV4, and 3 have a JSON structure wider than Blood's JSON deriver expands within its step
@@ -274,16 +304,26 @@ implementation out instead. The two forms are the same code.
   with an event stream (S3 `SelectObjectContent`, Lambda `InvokeWithResponseStream`, Bedrock
   Runtime `ConverseStream`), 4 with a JSON document in a header, and S3's
   `WriteGetObjectResponse`, which goes to S3 Object Lambda.
-- **S3 is the plain path.** Virtual-hosted or path-style requests to a bucket, signed the way
-  S3 wants, with `Content-MD5` where S3 requires a checksum. Not there: presigned URLs, the
-  flexible checksums (CRC32, SHA-256), access points, Outposts, S3 Express session
-  authentication, multi-region access points (SigV4A), transfer acceleration, dual-stack and
-  FIPS endpoints, following a redirect to the bucket's region, and a transfer manager. An
-  error S3 sends after answering 200 fails the call, but `Call.Retry` does not send the
-  request again: it has seen a 200.
-- Endpoints are `https://{service}.{region}.{partition suffix}` or an override. The endpoint
-  rule sets in the models are not evaluated, so services with one global endpoint (CloudFront,
-  Route 53) need `Config.endpoint_url`.
+- **S3 is the plain path.** Requests to a bucket or an access point, addressed the way S3's
+  endpoint rules say (virtual-hosted, path-style, FIPS, dual stack), signed the way S3 wants,
+  with `Content-MD5` where S3 requires a checksum. Not there: presigned URLs, the flexible
+  checksums (CRC32, SHA-256), directory buckets (S3 Express signs with a session) and
+  Multi-Region Access Points (SigV4A), which are refused before anything is sent, transfer
+  acceleration, following a redirect to the bucket's region, and a transfer manager. Access
+  points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the
+  way the SDKs do. An error S3 sends after answering 200 fails the call, but `Call.Retry`
+  does not send the request again: it has seen a 200.
+- **Only SigV4.** An endpoint that can be signed with nothing else is refused with
+  `UnsupportedAuth`: the six operations of CloudFront KeyValueStore, the global endpoints of
+  EventBridge (`PutEvents` with an `EndpointId`) and the multi-region ones of SES, all SigV4A.
+- **Endpoints follow the rule sets, with three gaps.** The rules never learn the account of
+  the credentials, so DynamoDB stays on its regional endpoints and never uses the ones per
+  account. DynamoDB's batch and transaction operations do not hand the rules their table
+  ARNs (`smithy.rules#operationContextParams`). And the rule set is parsed again for every
+  call, which costs 7 microseconds for SQS and 150 for S3, whose rules are 120 KB: there is
+  no cache.
+- With `Config.endpoint_url` an S3 bucket always goes in the path, the way emulators and most
+  proxies want it, where the SDKs would put it in the host name unless told otherwise.
 - No pagination helpers or waiters.
 - A union is a structure of optional members; nothing checks that exactly one is set.
 - Every operation fails with one `aws.Error`, matched by code. Per-operation error types are
