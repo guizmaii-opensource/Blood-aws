@@ -41,7 +41,7 @@ jobs:
           grep -q '^ok: 0 lint findings' "$RUNNER_TEMP/lint.out"
       - name: Build the examples
         run: |
-          for example in handwritten sqs dynamodb list scheduler s3; do
+          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2; do
             blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
           done
 

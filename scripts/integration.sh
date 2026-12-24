@@ -2,7 +2,8 @@
 # Runs the examples end to end against AWS Emulator, AWS's own local emulator
 # (https://github.com/aws/aws-emulator), on localhost:
 #
-#     scripts/integration.sh [EXAMPLE...]      # default: handwritten sqs dynamodb list scheduler s3
+#     scripts/integration.sh [EXAMPLE...]
+#         default: handwritten sqs dynamodb list scheduler s3 iam sns ec2
 #
 # The examples reach the emulator the way they reach AWS: over TLS, trusting the certificate it
 # publishes, with the access key it makes for the run. It verifies the Signature Version 4 of
@@ -104,7 +105,7 @@ refuses_forgery() {
   fi
 }
 
-[ "$#" -gt 0 ] || set -- handwritten sqs dynamodb list scheduler s3
+[ "$#" -gt 0 ] || set -- handwritten sqs dynamodb list scheduler s3 iam sns ec2
 with_role=no
 for example in "$@"; do
   if [ "$example" = scheduler ]; then with_role=yes; fi
