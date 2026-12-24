@@ -67,6 +67,10 @@ A `0` for one of the three timeouts or for `max_connections` means the default t
 byte of the body, so it also covers the wait for a free connection when all `max_connections` of an
 endpoint are busy. `credentials_timeout_ms` bounds the resolution of credentials.
 
+Free connections go to the calls that wait for one in the order they asked. One wait lasts
+{{ $n($facts.shim.acquire_wait_seconds) }} seconds at most: a call with a longer `request_timeout_ms`
+then asks again, behind the calls that came after it.
+
 An exchange that runs out of time fails with a `Transport` error, code `Timeout`, and a connection
 that cannot be opened with a `Transport` error, code `ConnectionError`:
 [`aws.Call.Retry`](/guide/retries-logging) sends both again. Credentials that are not resolved in time
@@ -79,7 +83,7 @@ A TLS handshake that fails is reported 10 to 30 seconds late, whatever these say
 
 The system's trust store is used unless `ca_file` names a PEM bundle, which then replaces it.
 `aws.crt.Options.from_env()` takes that bundle from `AWS_CA_BUNDLE`. TLS 1.2 is the oldest version
-spoken.
+spoken with an endpoint.
 
 With no `ca_file`, the certificates that `SSL_CERT_FILE` and `SSL_CERT_DIR` name are trusted as well:
 AWS-LC, the cryptography library underneath, reads those two variables. A machine with no CA
@@ -92,16 +96,28 @@ Unless `proxy_from_env` is `false`, a request goes through the proxy the environ
 one, unless `no_proxy` or `NO_PROXY` lists the host. When both spellings of a name are set, the one in
 small letters wins.
 
-- **Write the port.** A proxy URL is `http://host:port`. One without a port fails every call with a
-  `Config` error, code `InvalidRequest`, whose message says so.
+- **Write the port.** A proxy URL is `http://host:port`. One without a port fails every call that
+  would go through it with a `Config` error, code `InvalidRequest`, whose message says so.
 - **The credential chain follows them too.** What the chain fetches itself, from the instance metadata
   service, a container endpoint or STS, goes through the same proxy. On a machine with a proxy
-  variable, list the two metadata addresses in `NO_PROXY`: `169.254.169.254` and `169.254.170.2`.
-- **An `https://` proxy is verified against the system's trust store,** not against `ca_file`.
+  variable, list the metadata addresses in `NO_PROXY`: `169.254.169.254` for an instance,
+  `169.254.170.2` for a container of ECS and `169.254.170.23` for EKS Pod Identity. Where they are
+  reached over IP version 6 they are `fd00:ec2::254` and `fd00:ec2::23`, written in that list without
+  brackets.
+- **An `https://` proxy is verified against the system's trust store,** not against `ca_file`. The
+  connection to the proxy itself takes the CRT's defaults, which go down to TLS 1.0: the floor of 1.2
+  is the endpoint's, behind it.
 - **`AWS_PROXY_NO_VERIFY_PEER` stops the layer from starting.** With that variable set, to any value,
-  the CRT does not verify the certificate of an `https://` proxy. Nothing here talks to a peer it has
-  not verified, so the layer fails with a `Config` error, code `CrtStartFailed`, until the variable is
-  unset or `proxy_from_env` is `false`.
+  the CRT does not verify the certificate of an `https://` proxy. So that nothing here talks to a peer
+  it has not verified, the layer fails with a `Config` error, code `CrtStartFailed`, until the variable
+  is unset or `proxy_from_env` is `false`. That is looked at when the layer starts. The CRT reads the
+  variable each time it connects through such a proxy, so a program that sets it later, in its own
+  process, switches the verification off from then on.
+- **A proxy for `http` endpoints is asked for a whole URL,** and the CRT cannot write every one. A
+  path or query whose first colon is followed by a slash, as in `?next=http://...`, is refused with a
+  `Config` error, code `InvalidRequest`, and so is a host that is an address of IP version 6. Written
+  as `%3A`, the colon passes. The generated clients encode it themselves, so this is about requests
+  built by hand: see [Limits](/project/limits#proxies).
 
 ## Retries
 

@@ -33,8 +33,10 @@ in time, a call fails with a `Credentials` error, code `NoCredentials`, which
 
 What the chain fetches goes through the [proxy the environment names](/guide/configuration#proxies),
 like every other request. On a machine that sets a proxy variable, keep the metadata addresses out of
-it with `NO_PROXY=169.254.169.254,169.254.170.2`, or the role of an instance or a container is asked
-for through the proxy.
+it with `NO_PROXY=169.254.169.254,169.254.170.2,169.254.170.23`, or the role of an instance, of a
+container or of a pod is asked for through the proxy. The three are the instance metadata service, the
+container credentials of ECS and EKS Pod Identity; [Proxies](/guide/configuration#proxies) has their
+addresses of IP version 6.
 
 ### IAM Identity Center (SSO) profiles {#sso}
 

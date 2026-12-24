@@ -57,6 +57,10 @@ than {{ $size($facts.shim.max_body_bytes) }}, or one whose headers come to more 
 {{ $size($facts.shim.max_headers_bytes) }}, fails with a `Transport` error, code `ResponseTooLarge`,
 which is not sent again.
 
+The limit on headers counts whole lines. A line that a server never ends, be it the status line, a
+header or the size of a chunk, is held as it arrives, with no limit but `request_timeout_ms`: such a
+call fails as `Timeout`, after holding what the server sent until then.
+
 The generator skips the operations it cannot get right, {{ $n($t.skipped_operations) }} in
 {{ $t.services_with_skipped }} services:
 
@@ -220,6 +224,11 @@ when the call returns, not before. The timeouts that bound a call are those of
 Credentials come from the CRT's default chain or from static keys. SSO profiles need
 [a workaround](/guide/credentials#sso).
 
+A question of the chain that its endpoint never answers stays the CRT's to wait for. Until that
+endpoint closes the connection, every lookup runs into `credentials_timeout_ms` and fails as
+`NoCredentials`, and stopping the layer takes the {{ $n($facts.shim.stop_wait_seconds) }} seconds it
+waits for the CRT's threads.
+
 ## Retries {#retries}
 
 One simple policy: exponential backoff with jitter, for errors marked retryable. The standard and
@@ -237,12 +246,31 @@ have one, and there the CRT rests on Windows's own TLS and cryptography, Schanne
 
 The CRT is built from source by a script, into the repository's own directory.
 
+## Proxies {#proxies}
+
+A proxy for `http` endpoints is asked for the whole URL of a request, and the CRT writes that URL by
+reading the path and the query once more, as if they were a URL themselves. Two shapes do not survive
+that. The shim refuses both with a `Config` error, code `InvalidRequest`, and sends nothing:
+
+- A path or query whose first colon is followed by a slash, such as
+  `/redirect?next=http://other.example/page`. Left to itself the CRT would ask the proxy for `/page`
+  on the same host, and hand back the answer to that. Written as `%3A`, the colon passes. Every
+  generated client encodes a colon in a path and in a query, so this is about a request that a
+  program builds itself and gives to `aws.Transport`.
+- A host that is an address of IP version 6, as in `http://[fd00::1]:8080/`.
+
+Through a proxy for `https` endpoints, such an address does not work either, and nothing refuses it:
+the CRT asks the proxy for a tunnel to the address without its brackets, `CONNECT fd00::1:8443`.
+
+A host that `NO_PROXY` lists is reached directly, and none of this applies to it.
+
 ## TLS {#tls}
 
-TLS 1.2 is the oldest version spoken. A handshake that fails is reported 10 to 30 seconds late, which
-is s2n's doing and deliberate: see [The C shim](/reference/shim#tls-failure). An `https://` proxy is
-verified against the system's trust store, whatever `ca_file` says, and the layer does not start
-while `AWS_PROXY_NO_VERIFY_PEER` is set: see [Proxies](/guide/configuration#proxies).
+TLS 1.2 is the oldest version spoken with an endpoint. The connection to an `https://` proxy takes the
+CRT's defaults instead, which go down to TLS 1.0. A handshake that fails is reported 10 to 30 seconds
+late, which is s2n's doing and deliberate: see [The C shim](/reference/shim#tls-failure). An
+`https://` proxy is verified against the system's trust store, whatever `ca_file` says, and the layer
+does not start while `AWS_PROXY_NO_VERIFY_PEER` is set: see [Proxies](/guide/configuration#proxies).
 
 ## Distribution {#distribution}
 
