@@ -20,6 +20,12 @@ pub struct Api {
     pub target_prefix: str = ""
     /// The XML namespace of a restXml service's request bodies.
     pub xml_namespace: str = ""
+    /// Headers every call of the service carries, as lines of `name: value`: what the service
+    /// wants on each request and its model does not say, so that the official SDKs add it by
+    /// hand. Amazon S3 Glacier wants its API version (`x-amz-glacier-version: 2012-06-01`),
+    /// and Amazon API Gateway answers in JSON only when asked (`accept: application/json`).
+    /// A header of that name the call already has is left as it is.
+    pub headers: str = ""
     /// The endpoint rule set of the service, a JSON document: the model's
     /// `smithy.rules#endpointRuleSet`, to which the generator adds the parameters the model
     /// fixes for single operations. `Call.Live` evaluates it with `aws.rules.resolve` to learn
@@ -87,6 +93,18 @@ priv fn host_of(url: str) -> str fails { Error } {
     let host = parsed.host.clone()
     if parsed.port is .Some(p) { host.push(":${p}") }
     host
+}
+
+/// Adds the headers `api.headers` lists to `headers`, but for those already there.
+priv fn add_fixed_headers(api: Api, mut headers: Vec<Header>) {
+    if api.headers.is_empty() { return }
+    for line in api.headers.split("\n") {
+        let colon = std.text.find_byte_in(line, 0, line.len(), ':')
+        if colon == line.len() { continue }
+        let name = std.text.trim(line[0..colon].clone())
+        if name.is_empty() || find_header(headers, name) is .Some(_) { continue }
+        headers.push(Header { name, value: std.text.trim(line[colon + 1..line.len()].clone()) })
+    }
 }
 
 priv fn user_agent(config: Config) -> str {
@@ -280,6 +298,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
     fn send(req: Request) -> HttpResponse fails { Error } {
         let target = config.target(req)?
         let headers = req.headers.clone()
+        add_fixed_headers(req.api, mut headers)
         for wanted in target.headers {
             headers.push(Header { name: wanted.name.clone(), value: wanted.value.clone() })
         }

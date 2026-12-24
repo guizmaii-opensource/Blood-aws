@@ -13,6 +13,10 @@ namespace aws
 ///
 /// `auth` says how the service's requests are authenticated when that is not Signature
 /// Version 4: `auth: "bearer"` for a service that takes a token (see `aws.Api.auth`).
+///
+/// `headers` lists what every call of the service carries besides what its operations say,
+/// as lines of `name: value`: `headers: "x-amz-glacier-version: 2012-06-01"` (see
+/// `aws.Api.headers`).
 pub trait api {}
 
 /// Operation attribute. `name` is the operation's name in the model, and all an operation
@@ -95,9 +99,10 @@ priv fn attr_flag(owner: str, arg: std.meta.AttrArg) -> bool fails { std.meta.Re
 /// The `@aws.api(...)` keys a service must give. They are fields of `aws.Api`.
 priv const API_KEYS: [str; 5] = ["sdk_id", "endpoint_prefix", "signing_name", "protocol", "version"]
 
-/// The `@aws.api(...)` keys only some protocols use: an awsJson and an rpcv2Cbor service
-/// must give `target_prefix`, a restXml service may give `xml_namespace`.
-priv const API_OPTIONAL_KEYS: [str; 2] = ["target_prefix", "xml_namespace"]
+/// The `@aws.api(...)` keys only some services use: an awsJson and an rpcv2Cbor service
+/// must give `target_prefix`, a restXml service may give `xml_namespace`, and any service
+/// may give `headers`.
+priv const API_OPTIONAL_KEYS: [str; 3] = ["target_prefix", "xml_namespace", "headers"]
 
 /// The `@aws.api(...)` key that names the function returning the endpoint rule set of the
 /// service: `endpoint_rules: aws.sqs.endpoint_rules`. What it returns becomes

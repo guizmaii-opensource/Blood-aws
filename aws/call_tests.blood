@@ -107,6 +107,33 @@ test "Call.Live resolves the regional endpoint, signs and sends" {
     }
 }
 
+/// A service that wants a header on every call that its model does not give it.
+@derive(aws.Client)
+@aws.api(sdk_id: "Archive", endpoint_prefix: "archive", signing_name: "archive", protocol: "awsJson1_0", target_prefix: "Archive_20200101", version: "2020-01-01", headers: "x-archive-version: 2020-01-01\n Accept :  application/json \nx-amz-target: Elsewhere\nno colon\n: no name")
+priv shareable service Archive {
+    @aws.op(name: "Open")
+    fn open() fails { Error }
+}
+
+test "the headers a service wants on every call are sent and signed, the call's own first" {
+    assert Archive.api().headers.starts_with("x-archive-version: 2020-01-01\n")
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(eu()), Archive.Live } {
+        Archive.open()?
+        let sent = TapeCtl.sent()
+        assert (sent[0].header("x-archive-version") ?? "") == "2020-01-01"
+        assert (sent[0].header("accept") ?? "") == "application/json"
+        // What the call says itself is left alone, and a line that is no header is passed over.
+        assert (sent[0].header("x-amz-target") ?? "") == "Archive_20200101.Open"
+        let names: Vec<str> = []
+        for h in sent[0].headers {
+            names.push(h.name.clone())
+        }
+        assert names == ["content-type", "x-amz-target", "x-archive-version", "Accept", "host", "user-agent", "x-signed-for"]
+    }
+    // A service without such headers sends none.
+    assert Demo.api().headers.is_empty()
+}
+
 test "Call.Live sends to the endpoint override" {
     let local = Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566/" }
     provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(local), Demo.Live } {
