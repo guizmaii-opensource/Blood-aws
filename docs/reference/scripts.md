@@ -121,12 +121,13 @@ AWS's documentation, and expects AWS's own refusal: `UnrecognizedClientException
 That is as far as a machine without an AWS account gets, and it is a real exchange all the same: the
 name is resolved, TLS is negotiated and the certificate verified against the trust store of the
 machine, the request is in a form the service reads, and its error is decoded. No other check sends
-a request of the library off the machine, or has it read the system's trust store: the examples talk
-to AWS Emulator, which brings a certificate authority of its own.
+a request of the library off the machine, or verifies a certificate against the system's trust
+store: the examples talk to AWS Emulator, which brings a certificate authority of its own.
 
 It depends on the network, so it tries three times before it fails. A proxy and a CA bundle are taken
-from the environment, `HTTPS_PROXY` and `AWS_CA_BUNDLE`, as by any program of this library. CI runs it
-on every platform.
+from the environment, `HTTPS_PROXY` and `AWS_CA_BUNDLE`, as by any program of this library; the
+switches for FIPS and dual-stack endpoints are not, so that the host named above is the one that
+answers. CI runs it on every platform.
 
 ## `fetch-models.sh` {#fetch-models}
 
@@ -136,7 +137,8 @@ scripts/fetch-models.sh DIR [SERVICE...]
 
 Fetches [aws/api-models-aws](https://github.com/aws/api-models-aws) at the commit the checked-in
 packages were generated from, into `DIR/models`. With services (directories of `models/`, such as
-`sqs` or `dynamodb`) only those are checked out. Running it again on the same directory does nothing.
+`sqs` or `dynamodb`) only those are checked out, and without any, all of them, also in a directory
+that held only some before. Running it again with the same arguments does nothing.
 
 The pinned commit is <code>{{ $facts.models_commit }}</code>. `MODELS_COMMIT` picks another one, to try
 newer models.
@@ -158,6 +160,13 @@ written, and `check-clients.sh` type-checks it later. `OUT_DIR/report.tsv` says 
 model, one line each: `generated` or `refused`, the model's directory, and the generator's summary of
 the package or its reason for refusing.
 
+A model the generator refuses is counted, and the run goes on. Anything else that goes wrong with a
+model stops the run: the generator tells the two apart by its exit status, 3 for a model it refuses
+and 1 for a file it cannot read or write. A directory of `MODELS_DIR` that holds no model where the
+script looks for one stops it too. `OUT_DIR` is new, empty, or what an earlier run wrote. The
+packages of that run are removed first, so that none stays from a service that is no longer
+generated; a directory with anything else in it is refused.
+
 The script builds the generator from a copy of its sources in a workspace of its own, so that it builds
 whatever state the generated packages are in.
 
@@ -169,7 +178,8 @@ scripts/check-clients.sh OUT_DIR 2/8      # the second of eight shards
 ```
 
 Type-checks a workspace written by `generate.sh --all`. Shard K/N is every Nth package in name order,
-starting at the Kth, type-checked together with the runtime. CI checks the shards in parallel jobs.
+starting at the Kth, type-checked together with the runtime. CI checks the shards in parallel jobs. A
+workspace or a shard without a package is an error, because nothing would have been checked.
 
 ## `check-shim.sh` {#check-shim}
 
@@ -199,6 +209,9 @@ it, and that key against the fingerprint the AWS Emulator User Guide gives:
 
 <p><code>{{ $facts.emulator_key }}</code></p>
 
+A signature of that key which GnuPG does not call good, because the key has expired or was revoked,
+is refused like one of another key.
+
 It needs `curl`, `gpg` and root, through `sudo` when it is not run as root. `apt-get remove
 aws-emulator` takes it away again.
 
@@ -220,8 +233,13 @@ It also enforces what the services enforce: a schedule needs an IAM role that ex
 makes that role with the AWS CLI.
 
 It needs the `aws-emulator` command, `curl`, the AWS CLI for the scheduler example, `blood` on `PATH`
-and the CRT built by `build-crt.sh`. The emulator runs for the duration of the script, on
-`AWS_EMULATOR_PORT`, with its telemetry off.
+or in `~/.blood/bin`, and the CRT built by `build-crt.sh`: what is missing is said before anything
+starts. The emulator runs for the duration of the script, on `AWS_EMULATOR_PORT`, with its telemetry
+off, and is stopped however the script ends.
+
+Nothing of the caller's own AWS configuration reaches the examples. The script unsets the keys, the
+profile and the switches for FIPS and dual-stack endpoints, and adds `127.0.0.1` to `NO_PROXY`, so
+that a proxy of the environment is not asked for the emulator.
 
 What it sets for each example is what a program of your own needs to reach an emulator:
 

@@ -82,7 +82,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2> /dev/null || true)
+          # Only "this repository has no Pages site" means that it is not set up. Any other
+          # failure to ask fails the job: a deployment is not skipped on a guess.
+          if ! build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2> "$RUNNER_TEMP/pages.err"); then
+            if ! grep -q 'HTTP 404' "$RUNNER_TEMP/pages.err"; then
+              cat "$RUNNER_TEMP/pages.err" >&2
+              echo "::error::could not ask GitHub whether Pages is set up"
+              exit 1
+            fi
+            build_type=
+          fi
           if [ "$build_type" = workflow ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else

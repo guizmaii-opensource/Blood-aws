@@ -26,6 +26,7 @@ esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/aws-emulator.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT QUIT PIPE TERM
 # A keyring of its own: the only key in it is the one fetched here.
 export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"
@@ -41,9 +42,12 @@ if ! gpg --batch --with-colons --fingerprint | grep -q "^fpr:.*:$FINGERPRINT:"; 
   gpg --batch --fingerprint >&2
   exit 1
 fi
-# VALIDSIG ends with the fingerprint of the primary key that vouches for the signature.
-if ! gpg --batch --status-fd 1 --verify "$work/$package.sig" "$work/$package" 2>"$work/verify.log" |
-  grep -q "^\[GNUPG:\] VALIDSIG .* $FINGERPRINT\$"; then
+# Three things have to hold: gpg itself accepts the signature, it calls it good (GOODSIG: a
+# signature of an expired or revoked key is EXPKEYSIG or REVKEYSIG, though it verifies), and
+# the primary key that vouches for it, which ends the VALIDSIG line, is the one pinned above.
+if ! gpg --batch --status-fd 3 --verify "$work/$package.sig" "$work/$package" 3>"$work/status" 2>"$work/verify.log" ||
+  ! grep -q '^\[GNUPG:\] GOODSIG ' "$work/status" ||
+  ! grep -q "^\[GNUPG:\] VALIDSIG .* $FINGERPRINT\$" "$work/status"; then
   echo "$package is not signed by $FINGERPRINT: nothing was installed" >&2
   cat "$work/verify.log" >&2
   exit 1

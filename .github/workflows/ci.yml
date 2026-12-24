@@ -1,7 +1,9 @@
 name: CI
 
 # Every push is built. A pull request from a branch of this repository is already built by
-# its pushes, so the `pull_request` runs are for forks only (see `if:` on the jobs).
+# its pushes, so the `pull_request` runs are for forks only (see `if:` on the jobs). Such a
+# pull request's own run skips every job, `CI` included, and GitHub counts a skipped job as
+# passed: if `CI` is ever made a required check, require it of the push, not of this run.
 on:
   push:
   pull_request:
@@ -12,7 +14,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A newer push replaces the run of a branch, but every commit of the default branch is
+  # checked to the end.
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
 
 defaults:
   run:
@@ -170,6 +174,15 @@ jobs:
             sed -n '/^== generated/,$p' "$RUNNER_TEMP/generate.out"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # On the pinned models every service is generated, and the website says so. A change
+      # that makes the generator refuse one has to be seen here, not in a summary.
+      - name: No model is refused
+        run: |
+          if grep '^refused' "$RUNNER_TEMP/clients/report.tsv"; then
+            echo "::error::the generator refuses the models listed above; it generated all of them before"
+            exit 1
+          fi
+          test "$(grep -c '^generated' "$RUNNER_TEMP/clients/report.tsv")" -gt 0
       # The models carry their own endpoint tests. They are run on the rule set of every
       # model and again on the rule set every generated package carries, and every generated
       # operation is asked where it goes the way `aws.Call.Live` asks.
@@ -216,6 +229,9 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/clients"
           tar -C "$RUNNER_TEMP/clients" -xzf "$RUNNER_TEMP/clients.tar.gz"
+      # Each shard takes every Nth package, so the list above has to name all N of them.
+      - name: The matrix lists every shard
+        run: test "${{ strategy.job-total }}" -eq "$CLIENT_SHARDS"
       - name: Type-check shard ${{ matrix.shard }} of ${{ env.CLIENT_SHARDS }}
         run: scripts/check-clients.sh "$RUNNER_TEMP/clients" "${{ matrix.shard }}/$CLIENT_SHARDS"
 
@@ -231,7 +247,9 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS"
-          if echo "$RESULTS" | grep -E '"result": "(failure|cancelled|skipped)"'; then
+          # Anything but success fails: a job that failed, was cancelled or was skipped, and
+          # a list that is empty or not what this expects.
+          if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null; then
             echo "::error::not every job succeeded"
             exit 1
           fi

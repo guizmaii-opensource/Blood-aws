@@ -9,9 +9,10 @@
 //                             (see excerpts.mjs)
 //
 // `npm run build` and `npm run dev` run it first. None of this is checked in: it is whatever
-// the sources say when the site is built.
+// the sources say when the site is built. It also checks what VitePress would let through:
+// that every `<<< @/file#region` of a page names a file and a region that exist.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { DOCS, clients, examples, exists, read, runtimeSources } from './lib/repo.mjs'
 import { docToMarkdown, escapeHtml, firstSentence, scanSource } from './lib/blood.mjs'
 import { excerpts } from './excerpts.mjs'
@@ -374,6 +375,53 @@ function clientPage(client) {
 
 // ---------------------------------------------------------------------------------------
 
+/**
+ * Every `<<< @/file#region` of the pages has to name a file that exists and a region that
+ * file holds. VitePress would build all the same: where it finds no such region it shows the
+ * whole file.
+ */
+function checkSnippets() {
+  const problems = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'cache') continue
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(path)
+        continue
+      }
+      if (!entry.name.endsWith('.md')) continue
+      let fence = ''
+      readFileSync(path, 'utf8')
+        .split('\n')
+        .forEach((line, at) => {
+          const mark = /^\s*(```+|~~~+)/.exec(line)
+          if (mark) {
+            if (fence === '') fence = mark[1]
+            else if (mark[1].startsWith(fence)) fence = ''
+            return
+          }
+          if (fence !== '') return
+          const quote = /^\s*<<<\s*@\/([^\s#{]+)(?:#([\w-]+))?/.exec(line)
+          if (!quote) return
+          const [, file, region] = quote
+          const where = `${relative(DOCS, path)}:${at + 1}`
+          const source = join(DOCS, file)
+          if (!existsSync(source)) {
+            problems.push(`${where} quotes ${file}, which does not exist`)
+          } else if (region && !readFileSync(source, 'utf8').split('\n').some((text) => new RegExp(`#region ${region}\\s*$`).test(text))) {
+            problems.push(`${where} quotes the region ${region} of ${file}, which holds no region of that name`)
+          }
+        })
+    }
+  }
+  walk(DOCS)
+  if (problems.length > 0) {
+    for (const problem of problems) console.error(`pages.mjs: ${problem}`)
+    process.exit(1)
+  }
+}
+
 function main() {
   clean('reference/api')
   clean('services')
@@ -404,6 +452,8 @@ function main() {
       process.exit(1)
     }
   }
+
+  checkSnippets()
 
   console.log(
     `pages.mjs: ${pages.length + 1} API pages, ${generated.length} client pages (${generated.map((c) => c.dir).join(', ')}), ${Object.keys(quoted).length} excerpts`,

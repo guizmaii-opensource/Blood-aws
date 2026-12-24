@@ -14,11 +14,13 @@
 #
 # Needs the `aws-emulator` command (scripts/install-aws-emulator.sh installs it on Debian and
 # Ubuntu; $AWS_EMULATOR_BIN names another one), curl, `aws` for the scheduler example, blood on
-# PATH and the CRT built by scripts/build-crt.sh. The emulator runs for the duration of the
-# script, on $AWS_EMULATOR_PORT (default 9297), with its telemetry off.
+# PATH or in ~/.blood/bin, and the CRT built by scripts/build-crt.sh. The emulator runs for the
+# duration of the script, on $AWS_EMULATOR_PORT (default 9297), with its telemetry off.
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+PATH="$HOME/.blood/bin:$PATH"
+export PATH
 LOGS=$(mktemp -d "${TMPDIR:-/tmp}/blood-aws-integration.XXXXXX")
 EMULATOR_BIN=${AWS_EMULATOR_BIN:-aws-emulator}
 EMULATOR_PORT=${AWS_EMULATOR_PORT:-9297}
@@ -30,10 +32,11 @@ PUBLISHED=$LOGS/home/.aws/emulator/$EMULATOR_PORT
 ROLE=blood-aws-example
 ROLE_TRUST='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 
-# The emulator, once started; stopped when the script ends.
+# The emulator, once started; stopped when the script ends, however it ends: a signal that is
+# not turned into an exit would end the shell without the first of these two.
 emulator=
 trap 'if [ -n "$emulator" ]; then kill "$emulator" 2>/dev/null || true; wait "$emulator" 2>/dev/null || true; fi; rm -rf "$LOGS"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1' HUP INT QUIT PIPE TERM
 
 # taken PORT: true when something accepts connections on PORT.
 taken() {
@@ -56,7 +59,8 @@ start() {
     >"$LOGS/aws-emulator.log" 2>&1 &
   emulator=$!
 
-  # A minute at most, and as long as the emulator runs.
+  # 600 looks, a tenth of a second apart, and as long as the emulator runs: a minute while
+  # nothing listens on the port, which is refused at once.
   tries=0
   until ready; do
     tries=$((tries + 1))
@@ -70,13 +74,18 @@ start() {
   echo "== AWS Emulator, $("$EMULATOR_BIN" --version | head -n 1), on port $EMULATOR_PORT"
 
   # Nothing of the caller's own configuration is used: the region, the endpoint, the
-  # certificate to trust and the credentials are the emulator's.
+  # certificate to trust and the credentials are the emulator's. The switches that pick
+  # another endpoint are off, and no proxy stands between the examples and this machine.
   export AWS_REGION=us-east-1
   export AWS_ENDPOINT_URL="https://127.0.0.1:$EMULATOR_PORT"
   export AWS_CA_BUNDLE="$PUBLISHED/ca.pem"
   export AWS_SHARED_CREDENTIALS_FILE="$PUBLISHED/emulator_credentials"
   export AWS_CONFIG_FILE="$PUBLISHED/config"
   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_REGION
+  unset AWS_USE_FIPS_ENDPOINT AWS_USE_DUALSTACK_ENDPOINT AWS_IGNORE_CONFIGURED_ENDPOINT_URLS
+  NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
+  no_proxy=$NO_PROXY
+  export NO_PROXY no_proxy
 }
 
 # make_role: makes the IAM role of examples.scheduler in the emulator.
@@ -122,6 +131,14 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 if [ "$with_role" = yes ] && ! command -v aws >/dev/null 2>&1; then
   echo "examples.scheduler needs an IAM role, which this script makes with the AWS CLI: install \`aws\`, or name the examples to run" >&2
+  exit 1
+fi
+if ! command -v blood >/dev/null 2>&1; then
+  echo "no \`blood\` command on PATH or in ~/.blood/bin: install the Blood toolchain" >&2
+  exit 1
+fi
+if [ ! -f "$ROOT/aws/crt/vendor/lib/libaws-c-auth.a" ] && [ ! -f /usr/local/lib/blood-aws-crt/libaws-c-auth.a ]; then
+  echo "the AWS Common Runtime is not built: run scripts/build-crt.sh" >&2
   exit 1
 fi
 if taken "$EMULATOR_PORT"; then

@@ -45,7 +45,7 @@ fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/aws-consumer.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1' HUP INT QUIT PIPE TERM
 
 say() { printf '== %s\n' "$*"; }
 
@@ -54,11 +54,12 @@ if [ -z "$source" ]; then
   say "a repository with one tag, from the tracked files of $ROOT"
   mkdir "$work/repo"
   (cd "$ROOT" && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$work/repo"
+  # The scratch repository takes nothing from the caller's git: no signing, no hooks.
   git -C "$work/repo" init -q --object-format=sha1 -b main
   git -C "$work/repo" add -A
   git -C "$work/repo" -c user.name=check -c user.email=check@example.invalid \
-    commit -q -m "The checkout"
-  git -C "$work/repo" tag v0.0.0
+    -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m "The checkout"
+  git -C "$work/repo" -c tag.gpgsign=false tag v0.0.0
   source="file://$work/repo"
   set -- --tag v0.0.0
 
@@ -138,9 +139,13 @@ say "blood build"
 blood build app.main -o "$work/app.bin"
 
 say "run: a signed request to a port nothing listens on"
+# The request has to go to that port: the caller's proxy and the switches that pick another
+# endpoint stay out of it.
+unset AWS_SESSION_TOKEN AWS_USE_FIPS_ENDPOINT AWS_USE_DUALSTACK_ENDPOINT
 set +e
 out=$(AWS_REGION=us-east-1 AWS_ENDPOINT_URL=http://127.0.0.1:1 \
   AWS_ACCESS_KEY_ID=AKIDCONSUMERCHECK AWS_SECRET_ACCESS_KEY=not-a-secret \
+  NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
   "$work/app.bin" 2>&1)
 code=$?
 set -e

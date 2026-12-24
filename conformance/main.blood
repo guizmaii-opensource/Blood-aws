@@ -5,12 +5,17 @@ priv const USAGE: str = "usage: aws.conformance MODELS_DIR [GENERATED_DIR]\n\nMO
 /// How many differences are printed before the rest is only counted.
 priv const SHOWN: u64 = 40
 
-/// The services with operations a generated client is known not to reach, and why. Any other
-/// service with such an operation fails the run.
+/// The error that the operations of `service` are known to end in where a generated client
+/// reaches no endpoint for them; nothing for a service that is known to reach them all. Any
+/// other service with such an operation fails the run, and so does one of these whose
+/// operations end in another error, or reach an endpoint after all.
 ///
 /// - `cloudfront-keyvaluestore`: every endpoint of its rules is signed with SigV4A, the
 ///   signature for more than one region, and the clients sign with SigV4 only.
-priv const KNOWN_UNREACHED: [str; 1] = ["cloudfront-keyvaluestore"]
+priv fn known_unreached(service: str) -> Option<str> {
+    if service == "cloudfront-keyvaluestore" { return .Some("UnsupportedAuth: ") }
+    .None
+}
 
 /// A JSON value as a value of the rules language.
 priv fn value_of(node: std.json.DocNode) -> aws.rules.Value {
@@ -107,11 +112,17 @@ priv fn shown(v: aws.rules.Value) -> str {
 priv struct Tally {
     models: u64 = 0
     cases: u64 = 0
+    /// Everything that is not as it should be: the cases that differ, and what could not be
+    /// tested at all (a model without rules, a package without a model).
     failed: u64 = 0
-    /// What differed, one line a case; the first `SHOWN` only.
+    /// The cases among them.
+    failed_cases: u64 = 0
+    /// What differed, one line each; the first `SHOWN` only.
     lines: Vec<str> = []
-    /// The generated packages whose rule sets were tested, and the cases run on them.
+    /// The generated packages whose rule sets were tested, their directories, and the cases
+    /// run on them.
     packages: u64 = 0
+    package_dirs: Vec<str> = []
     package_cases: u64 = 0
     /// The operations of the generated clients that say their names (`@aws.op`).
     operations: u64 = 0
@@ -129,6 +140,12 @@ priv struct Tally {
 priv fn Tally.differs(mut tally: Tally, service: str, case: str, why: str) {
     tally.failed += 1
     if tally.lines.len() < SHOWN { tally.lines.push("${service}: ${case}: ${why}") }
+}
+
+/// A case that was run and did not come out as its test expects.
+priv fn Tally.case_differs(mut tally: Tally, service: str, case: str, why: str) {
+    tally.failed_cases += 1
+    tally.differs(service, case, why)
 }
 
 /// The headers a test expects, `{name: [values]}`, one header a value.
@@ -375,13 +392,18 @@ priv fn survey(service: str, package: Package, cases: Option<std.json.DocNode>, 
         }
     }
     if with_input > 0 { tally.with_input.push("${service} (${with_input})") }
+    let excused = known_unreached(service)
     if reasons.is_empty() {
         tally.reached += 1
+        if excused is .Some(_) { tally.differs(service, "the survey", "it is listed as a service with operations that reach no endpoint, and all of them do: take it off the list") }
         return
     }
-    let known = false
-    for expected in KNOWN_UNREACHED {
-        if expected == service { known = true }
+    // Excused for the error it is known for, and for no other.
+    let known = excused is .Some(_)
+    if excused is .Some(code) {
+        for reason in reasons {
+            if !std.text.contains(reason, code) { known = false }
+        }
     }
     if !known { tally.unexpected += 1 }
     for i in 0..reasons.len() {
@@ -401,12 +423,20 @@ priv fn run_model(service: str, path: str, generated: str, mut tally: Tally) nee
         std.json.Bad { at, .. } => fail aws.Error { kind: .Config, code: "Unreadable", message: "${path} is not JSON at byte ${at}" },
     }
     let root = doc.root()
-    let .Some(shapes) = root.get("shapes") else { return }
+    let .Some(shapes) = root.get("shapes") else {
+        tally.differs(service, "the model", "${path} has no shapes")
+        return
+    }
+    let services: u64 = 0
     let it = shapes.fields()
     while it.next(shapes) is .Some(field) {
         let .Some(kind) = field.value.get("type") else { continue }
         if (kind.as_str() ?? "") != "service" { continue }
-        let .Some(traits) = field.value.get("traits") else { continue }
+        services += 1
+        let .Some(traits) = field.value.get("traits") else {
+            tally.differs(service, "the model", "its service has no traits, and so no endpoint rule set")
+            continue
+        }
         let .Some(rule_set) = traits.get("smithy.rules#endpointRuleSet") else {
             tally.differs(service, "the model", "it has no endpoint rule set")
             continue
@@ -414,7 +444,11 @@ priv fn run_model(service: str, path: str, generated: str, mut tally: Tally) nee
         let rules = rule_set.encode()
         tally.models += 1
         // `scripts/generate.sh --all` names a package after the model's directory.
-        let package: Option<Package> = if generated.is_empty() { .None } else { generated_package(generated, std.text.replace(service, "-", "")) }
+        let package_dir = std.text.replace(service, "-", "")
+        let package: Option<Package> = if generated.is_empty() { .None } else { generated_package(generated, package_dir) }
+        if !generated.is_empty() && package is .None {
+            tally.differs(service, "the generated package", "aws/${package_dir} is not in the generated directory, or its endpoint_rules.blood cannot be read")
+        }
         let carried: Option<str> = match package {
             .Some(read) => .Some(read.rules.clone()),
             .None => .None,
@@ -425,6 +459,7 @@ priv fn run_model(service: str, path: str, generated: str, mut tally: Tally) nee
         }
         if package is .Some(read) {
             tally.packages += 1
+            tally.package_dirs.push(package_dir.clone())
             survey(service, read, known_cases, mut tally)
         }
         let .Some(cases) = known_cases else { continue }
@@ -435,16 +470,61 @@ priv fn run_model(service: str, path: str, generated: str, mut tally: Tally) nee
                 .None => "",
             }
             tally.cases += 1
-            if run_case(rules, case) is .Some(why) { tally.differs(service, title, why) }
+            if run_case(rules, case) is .Some(why) { tally.case_differs(service, title, why) }
             if carried is .Some(text) {
                 tally.package_cases += 1
-                if run_case(text, case) is .Some(why) { tally.differs("${service} as generated", title, why) }
+                if run_case(text, case) is .Some(why) { tally.case_differs("${service} as generated", title, why) }
             }
         }
     }
+    if services == 0 { tally.differs(service, "the model", "${path} defines no service") }
 }
 
-/// The model files under `models`: `<service>/service/<version>/<file>.json`.
+/// The model of the service `name` under `models`, `<name>/service/<version>/<name>-<version>.json`:
+/// the newest version when there are several, which is the one `scripts/generate.sh`
+/// generates from. Nothing when the directory holds no such file.
+priv fn newest_model(models: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let versions_dir = std.path.join(std.path.join(models, name), "service")
+    let versions = try { std.sys.Fs.list(versions_dir)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let dirs: Vec<str> = []
+    for version in versions {
+        if version.kind == .Dir { dirs.push(version.name.clone()) }
+    }
+    dirs.sort()
+    let newest: Option<str> = .None
+    for version in dirs {
+        let dir = std.path.join(versions_dir, version)
+        let files = try { std.sys.Fs.list(dir)? } catch {
+            std.sys.IoError { .. } => continue,
+        }
+        let found: Vec<str> = []
+        for file in files {
+            if file.name.starts_with("${name}-") && file.name.ends_with(".json") { found.push(file.name.clone()) }
+        }
+        found.sort()
+        if !found.is_empty() { newest = .Some(std.path.join(dir, found[found.len() - 1])) }
+    }
+    newest
+}
+
+/// The packages of `generated` that no model of the run stands behind.
+priv fn orphans(generated: str, mut tally: Tally) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(std.path.join(generated, "aws"))? } catch {
+        std.sys.IoError { .. } => return,
+    }
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.kind == .Dir && !tally.package_dirs.contains(entry.name) { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    for name in names {
+        tally.differs(name, "the generated package", "no model of the models directory is generated into aws/${name}")
+    }
+}
+
+/// The model files under `models`, one for each service.
 priv fn run_all(models: str, generated: str, mut tally: Tally) needs { std.sys.Fs } fails { aws.Error } {
     let services = try { std.sys.Fs.list(models)? } catch {
         std.sys.IoError { kind, .. } => fail aws.Error { kind: .Config, code: "Unreadable", message: "${models}: ${kind.message()}" },
@@ -455,21 +535,13 @@ priv fn run_all(models: str, generated: str, mut tally: Tally) needs { std.sys.F
     }
     names.sort()
     for name in names {
-        let versions_dir = std.path.join(std.path.join(models, name), "service")
-        let versions = try { std.sys.Fs.list(versions_dir)? } catch {
-            std.sys.IoError { .. } => continue,
+        let .Some(path) = newest_model(models, name) else {
+            tally.differs(name, "the model", "no ${name}-<version>.json under ${name}/service/<version>/")
+            continue
         }
-        for version in versions {
-            if version.kind != .Dir { continue }
-            let dir = std.path.join(versions_dir, version.name)
-            let files = try { std.sys.Fs.list(dir)? } catch {
-                std.sys.IoError { .. } => continue,
-            }
-            for file in files {
-                if file.name.ends_with(".json") { run_model(name, std.path.join(dir, file.name), generated, mut tally)? }
-            }
-        }
+        run_model(name, path, generated, mut tally)?
     }
+    if !generated.is_empty() { orphans(generated, mut tally) }
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
@@ -489,7 +561,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
         std.sys.Stdio.eprintln(line)
     }
     if tally.failed > tally.lines.len() { std.sys.Stdio.eprintln("... and ${tally.failed - tally.lines.len()} more") }
-    let report = "endpoint tests: ${tally.cases + tally.package_cases - tally.failed} of ${tally.cases + tally.package_cases} pass: ${tally.cases} on the rule sets of ${tally.models} models"
+    let run = tally.cases + tally.package_cases
+    let report = "endpoint tests: ${run - tally.failed_cases} of ${run} pass: ${tally.cases} on the rule sets of ${tally.models} models"
     if !generated.is_empty() {
         report.push(", ${tally.package_cases} on those of ${tally.packages} generated packages\n")
         report.push("${tally.reached} of ${tally.packages} generated services reach an endpoint for every operation (${tally.operations} operations asked by name)")
