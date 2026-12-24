@@ -498,7 +498,7 @@ against the key AWS publishes, and `scripts/integration.sh` runs the emulator wi
 telemetry off. The runs were made in GitHub Actions: the sandbox this was written in cannot
 reach AWS's download host.
 
-Up to commit `b736977` the examples also ran against [moto](https://github.com/getmoto/moto).
+Up to commit `56f4439` the examples also ran against [moto](https://github.com/getmoto/moto).
 moto accepts any signature and both of the things above, so it ran behind a proxy that
 recomputed the signature of every request with botocore, the signer of boto3 and the AWS CLI.
 botocore agreed with all 53 requests of the last run. moto and the proxy were then removed:
@@ -698,6 +698,6 @@ them.
   EventBridge Scheduler requires), and its user guide,
   <https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html>
 - moto and botocore, which checked the signatures of the end-to-end runs up to commit
-  `b736977`: <https://github.com/getmoto/moto>, <https://github.com/boto/botocore>
+  `56f4439`: <https://github.com/getmoto/moto>, <https://github.com/boto/botocore>
 - The Amazon S3 API reference, for S3's signature examples and the requests and responses in
   the tests: <https://docs.aws.amazon.com/AmazonS3/latest/API/>
