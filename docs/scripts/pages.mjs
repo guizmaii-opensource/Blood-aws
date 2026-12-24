@@ -207,6 +207,9 @@ function clientPage(client) {
   const tokens = tokenMembers(client.dir)
   const errors = errorCodes(client.dir)
   const json = api.protocol === 'awsJson1_0' || api.protocol === 'awsJson1_1'
+  const query = api.protocol === 'awsQuery' || api.protocol === 'ec2Query'
+  // The example programs that call this client; the one named after it is shown whole.
+  const users = examples().filter((e) => read(e.path).includes(`${pkg}.`))
   const first = service.operations.find((op) => op.input !== '') || service.operations[0]
 
   const out = []
@@ -247,16 +250,33 @@ function clientPage(client) {
     `- A function that calls it says \`needs { ${pkg}.${service.name} } fails { aws.Error }\`, and an operation is a function of the service: \`${pkg}.${service.name}.${first ? first.fn : 'operation'}(...)\`. [Calling services](../guide/calling-services) shows how requests are built and answers read.`,
     '',
   )
-  if (exists(`examples/${client.dir}.blood`)) {
+  const own = users.find((e) => e.name === client.dir)
+  const others = users.filter((e) => e !== own)
+  if (own) {
     out.push(
-      `A whole program with this client is in the repository, <SourceLink path="examples/${client.dir}.blood" />. \`scripts/integration.sh ${client.dir}\` runs it against AWS Emulator:`,
+      `A whole program with this client is in the repository, <SourceLink path="${own.path}" />. \`scripts/integration.sh ${own.name}\` runs it against AWS Emulator:`,
       '',
-      `<<< @/../examples/${client.dir}.blood{blood}`,
+      `<<< @/../${own.path}{blood}`,
+      '',
+    )
+  }
+  if (others.length > 0) {
+    out.push(
+      `${own ? 'It is also called by' : 'In the repository it is called by'} ${others.map((e) => `<SourceLink path="${e.path}" />`).join(', ')}: see [the example programs](../guide/examples).`,
       '',
     )
   }
   out.push('## The service {#service}', '')
-  out.push('What `@aws.api(...)` says on the declaration, which is all the client knows about the service:', '')
+  if (service.written_out) {
+    out.push(
+      `What \`${pkg}.${service.name}.api()\` returns, which is all the client knows about the service. ` +
+        `This service is one of the few too large for one derive, so the generator writes \`${service.name}.api\` and \`${service.name}.Live\` out ` +
+        'instead of leaving them to `@derive(aws.Client)`: see [Generated packages](../reference/generated-packages#written-out).',
+      '',
+    )
+  } else {
+    out.push('What `@aws.api(...)` says on the declaration, which is all the client knows about the service:', '')
+  }
   out.push('| Key | Value |', '|---|---|')
   for (const key of ['sdk_id', 'endpoint_prefix', 'signing_name', 'protocol', 'version', 'target_prefix', 'xml_namespace']) {
     if (api[key] !== undefined) out.push(`| \`${key}\` | \`${String(api[key]).replace(/\|/g, '\\|')}\` |`)
@@ -288,6 +308,8 @@ function clientPage(client) {
       out.push(`<dt>HTTP</dt><dd><span class="op-method op-${escapeHtml(op.method.toLowerCase())}">${escapeHtml(op.method)}</span> <code>${escapeHtml(op.uri)}</code></dd>`)
     } else if (json) {
       out.push(`<dt>HTTP</dt><dd><span class="op-method op-post">POST</span> <code>/</code> with <code>X-Amz-Target: ${escapeHtml(`${api.target_prefix}.${op.name}`)}</code></dd>`)
+    } else if (query) {
+      out.push(`<dt>HTTP</dt><dd><span class="op-method op-post">POST</span> <code>/</code> with a form that starts <code>${escapeHtml(`Action=${op.name}&Version=${api.version}`)}</code></dd>`)
     }
     out.push(`<dt>Request</dt><dd>${op.input !== '' ? `<code>${escapeHtml(`${pkg}.${op.input}`)}</code>` : 'none'}</dd>`)
     out.push(`<dt>Response</dt><dd>${op.output !== '' ? `<code>${escapeHtml(`${pkg}.${op.output}`)}</code>` : 'none'}</dd>`)
@@ -295,7 +317,7 @@ function clientPage(client) {
     if (token !== '') {
       out.push(`<dt>Idempotency token</dt><dd><code>${escapeHtml(token)}</code>: the client makes one when the request leaves it unset</dd>`)
     }
-    if (op.bucket !== '') out.push(`<dt>Bucket</dt><dd>the label <code>${escapeHtml(op.bucket)}</code> goes into the host name when it can</dd>`)
+    if (op.bucket !== '') out.push(`<dt>Bucket</dt><dd>the label <code>${escapeHtml(op.bucket)}</code> names the bucket the call is about</dd>`)
     if (op.host_prefix !== '') out.push(`<dt>Host prefix</dt><dd><code>${escapeHtml(op.host_prefix)}</code></dd>`)
     if (op.checksum) out.push('<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body</dd>')
     if (errorList !== '') out.push(`<dt>Error codes</dt><dd class="op-errors">${errorList}</dd>`)

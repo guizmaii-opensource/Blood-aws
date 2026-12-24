@@ -13,6 +13,8 @@ const totals = facts.coverage.totals
 const spoken = computed(() => facts.coverage.protocols.filter((p: any) => p.generated_services > 0))
 const missing = computed(() => facts.coverage.protocols.filter((p: any) => p.generated_services === 0))
 const share = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`
+// The operations left out for want of streaming: the ones with an event stream.
+const streams = facts.coverage.skips.filter((s: any) => s.kind.startsWith('event-stream')).reduce((sum: number, s: any) => sum + s.operations, 0)
 const millions = (value: number) => `${(value / 1_000_000).toFixed(2)}M`
 
 const stats = computed(() => [
@@ -330,8 +332,8 @@ const mapping = [
               and a later Blood may not compile it.
             </li>
             <li>
-              <b>Nothing streams.</b> A request or response body is whole in memory, an S3 object included, and
-              {{ n(totals.skipped_operations) }} operations that need a stream are not generated.
+              <b>Nothing streams.</b> A request or response body is whole in memory, an S3 object included, and the
+              {{ n(streams) }} operations with an event stream are not generated.
             </li>
             <li v-if="missing.length > 0">
               <b>{{ n(totals.refused_services) }} services have no client yet</b>, among them the ones that speak
@@ -354,7 +356,10 @@ const mapping = [
     <section class="band final">
       <div class="wrap">
         <h2>Try it in a few minutes.</h2>
-        <p class="lead">Install Blood, build the runtime once, and run six programs against AWS's own local emulator.</p>
+        <p class="lead">
+          Install Blood, build the runtime once, and run {{ facts.examples.length }} example programs against AWS's own local
+          emulator.
+        </p>
         <div class="actions center">
           <a class="btn primary" :href="withBase('/guide/getting-started')">Getting started</a>
           <a class="btn" :href="withBase('/guide/examples')">The example programs</a>

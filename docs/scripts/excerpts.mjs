@@ -9,7 +9,7 @@
 // A declaration that is renamed or removed fails the build here, with its name, instead of
 // leaving a page that describes code that is gone.
 import { declaration, serviceExcerpt, structFields } from './lib/blood.mjs'
-import { read } from './lib/repo.mjs'
+import { read, runtimeSources } from './lib/repo.mjs'
 
 /** A structure that stands for a string enum, and the constants declared after it. */
 function enumSource(text, name) {
@@ -28,9 +28,63 @@ function enumSource(text, name) {
 }
 
 const decl = (file, kind, name, options) => () => declaration(read(file), kind, name, options)
+/** A trait with its documentation, without the `@deriver(...)` attribute that lists what the deriver uses. */
+function traitSource(text, name) {
+  const out = []
+  let inAttribute = false
+  for (const line of declaration(text, 'trait', name).split('\n')) {
+    if (inAttribute) {
+      if (line === ')') inAttribute = false
+      continue
+    }
+    if (line.startsWith('@deriver(')) {
+      inAttribute = !line.endsWith(')')
+      continue
+    }
+    out.push(line)
+  }
+  return out.join('\n')
+}
+const trait = (file, name) => () => traitSource(read(file), name)
+/**
+ * The implementation of a client the generator wrote out: `fn {T}.api()`, and the layer
+ * `{T}.Live` with its first `count` operations.
+ */
+function writtenOutSource(text, name, count) {
+  const lines = text.split('\n')
+  const api = declaration(text, 'fn', `${name}.api`)
+  const at = lines.findIndex((line) => line.startsWith(`pub layer ${name}.Live:`))
+  if (at < 0) throw new Error(`no layer ${name}.Live written out in the file`)
+  let start = at
+  while (lines[start - 1] !== undefined && lines[start - 1].startsWith('///')) start--
+  let end = at
+  while (end < lines.length - 1 && lines[end] !== '}') end++
+  const operations = lines.slice(at + 1, end).filter((line) => /^ {4}fn /.test(line)).length
+  if (operations <= count) throw new Error(`layer ${name}.Live has only ${operations} operations`)
+  const out = lines.slice(start, at + 1)
+  let seen = 0
+  for (let i = at + 1; i < end && seen < count; i++) {
+    out.push(lines[i])
+    if (lines[i] === '    }') seen++
+  }
+  out.push('', `    // ... and ${operations - count} more operations`, '}')
+  return `${api}\n\n${out.join('\n')}`
+}
+const writtenOutLayer = (file, name, count) => () => writtenOutSource(read(file), name, count)
 const service = (file, fns) => () => serviceExcerpt(read(file), fns)
 const stringEnum = (file, name) => () => enumSource(read(file), name)
 const comment = (text) => () => `// ${text}`
+
+/** One test of a test file, whole: the exchange a page describes, as the test pins it down. */
+function testSource(text, name) {
+  const lines = text.split('\n')
+  const at = lines.indexOf(`test "${name}" {`)
+  if (at < 0) throw new Error(`no test "${name}" in the file`)
+  let end = at
+  while (end < lines.length - 1 && lines[end] !== '}') end++
+  return lines.slice(at, end + 1).join('\n')
+}
+const test = (file, name) => () => `// ${file}\n\n${testSource(read(file), name)}`
 
 /** `name -> parts`: the parts are joined by a blank line. */
 export const SOURCES = {
@@ -49,7 +103,6 @@ export const SOURCES = {
   'call-logged.blood': [decl('aws/call.blood', 'layer', 'Call.Logged')],
   'retry-policy.blood': [decl('aws/call.blood', 'struct', 'RetryPolicy'), decl('aws/call.blood', 'fn', 'RetryPolicy.delay_ms')],
   'config.blood': [decl('aws/config.blood', 'struct', 'Config'), decl('aws/config.blood', 'fn', 'Config.from_env')],
-  'dns-suffix.blood': [decl('aws/config.blood', 'fn', 'dns_suffix')],
   'credentials.blood': [
     decl('aws/credentials.blood', 'struct', 'Credentials'),
     decl('aws/credentials.blood', 'service', 'CredentialsProvider'),
@@ -78,24 +131,93 @@ export const SOURCES = {
   'generated-service-json.blood': [comment('aws/sqs/service.blood'), service('aws/sqs/service.blood', ['send_message'])],
   'generated-service-rest.blood': [comment('aws/scheduler/service.blood'), service('aws/scheduler/service.blood', ['create_schedule_group'])],
   'generated-service-xml.blood': [comment('aws/s3/service.blood'), service('aws/s3/service.blood', ['put_object', 'delete_objects'])],
+  'generated-token-json.blood': [comment('aws/dynamodb/service.blood'), service('aws/dynamodb/service.blood', ['transact_write_items'])],
+  'generated-token-rest.blood': [decl('aws/scheduler/types.blood', 'struct', 'CreateScheduleGroupInput')],
+  'generated-query.blood': [decl('aws/sns/types.blood', 'struct', 'Tag'), decl('aws/sts/types.blood', 'struct', 'GetCallerIdentityResponse')],
+  'generated-service-query.blood': [comment('aws/sts/service.blood'), service('aws/sts/service.blood', ['get_caller_identity'])],
+  'generated-package.blood': [() => read('aws/sqs/package.blood').trimEnd()],
+  'generated-errors.blood': [() => read('aws/scheduler/errors.blood').trimEnd()],
+  // The protocols page: one exchange of each protocol, as the generator's tests assert it.
+  'wire-json.blood': [test('codegen/generated_tests.blood', 'SQS send_message sends the request as awsJson1.0 and decodes the result')],
+  'wire-rest-json.blood': [test('codegen/generated_rest_tests.blood', 'Scheduler create_schedule puts the name in the path and the rest in a JSON body')],
+  'wire-rest-xml.blood': [test('codegen/generated_s3_tests.blood', 'S3 delete_objects sends an XML document with its checksum, and reads what went wrong')],
+  'wire-query.blood': [test('codegen/generated_query_tests.blood', 'STS get_caller_identity has an input without members, and a failure has a code')],
+  'wire-ec2.blood': [test('codegen/generated_query_tests.blood', 'EC2 says what went wrong in a document of its own')],
+  'rest-derivers.blood': [trait('aws/rest.blood', 'RestInput'), trait('aws/rest.blood', 'RestOutput')],
+  'xml-deriver.blood': [trait('aws/xml_value.blood', 'Xml')],
+  'http-value-deriver.blood': [trait('aws/http_value.blood', 'HttpValue')],
+  'crt-package.blood': [() => read('aws/crt/package.blood').trimEnd()],
+  'written-out.blood': [comment('aws/ec2/service.blood'), writtenOutLayer('aws/ec2/service.blood', 'Ec2', 2)],
+  'query-deriver.blood': [trait('aws/query.blood', 'Query')],
+  'examples-package.blood': [() => read('examples/package.blood').trimEnd()],
+  'workspace.blood': [() => read('workspace.blood').trimEnd()],
+  'say.blood': [decl('examples/examples.blood', 'fn', 'say')],
 }
 
 /**
- * `name -> { file, struct, columns }`: a table with a row for each field of a structure.
+ * `name -> { file, struct, as, notes, more }`: a table with a row for each field of a structure.
  * `as: 'keys'` writes the fields as the keys of an attribute: `label: "..."`, `flattened: true`.
+ *
+ * The meaning of a field is its `///` comment. `notes` gives the meaning of a field that has
+ * none in the source, in this site's own words; a note for a field that has a comment, or
+ * for a field that is gone, fails the build. `more` adds rows for keys that are not fields
+ * of the structure.
  */
 export const TABLES = {
   'config.md': { file: 'aws/config.blood', struct: 'Config' },
-  'credentials.md': { file: 'aws/credentials.blood', struct: 'Credentials' },
-  'error.md': { file: 'aws/error.blood', struct: 'Error' },
-  'retry-policy.md': { file: 'aws/call.blood', struct: 'RetryPolicy' },
-  'request.md': { file: 'aws/call.blood', struct: 'Request' },
-  'crt-options.md': { file: 'aws/crt/crt.blood', struct: 'Options' },
-  'http-parts.md': { file: 'aws/rest.blood', struct: 'HttpParts' },
+  'credentials.md': {
+    file: 'aws/credentials.blood',
+    struct: 'Credentials',
+    notes: {
+      access_key_id: 'The access key id.',
+      secret_access_key: 'The secret access key.',
+      session_token: 'The session token of temporary credentials. Empty for long-term keys.',
+    },
+  },
+  'error.md': {
+    file: 'aws/error.blood',
+    struct: 'Error',
+    notes: {
+      kind: 'Which stage failed: see the kinds below.',
+      code: "The service's error code (`ResourceNotFoundException`), or the runtime's own for a failure on this side (`NoRegion`, `Timeout`).",
+      message: 'What the service, the AWS Common Runtime or the runtime says about it.',
+      request_id: 'The request id the service answered with, when it sent one.',
+    },
+  },
+  'retry-policy.md': {
+    file: 'aws/call.blood',
+    struct: 'RetryPolicy',
+    notes: {
+      base_delay_ms: 'The pause before the second try. It doubles with each further try.',
+      max_delay_ms: 'No pause is longer than this.',
+    },
+  },
+  'request.md': {
+    file: 'aws/call.blood',
+    struct: 'Request',
+    notes: {
+      api: 'The service the call goes to.',
+      method: 'The HTTP method.',
+      headers: "The headers the protocol sets. `Call.Live` adds `host` and `user-agent`, and the signer its own.",
+      body: 'The encoded body.',
+    },
+  },
+  'crt-options.md': {
+    file: 'aws/crt/crt.blood',
+    struct: 'Options',
+    notes: { connect_timeout_ms: 'Bounds opening a connection.' },
+  },
   'keys-api.md': { file: 'aws/call.blood', struct: 'Api', as: 'keys' },
-  'keys-op.md': { file: 'aws/rest.blood', struct: 'RestOp', as: 'keys' },
+  'keys-op.md': {
+    file: 'aws/rest.blood',
+    struct: 'RestOp',
+    as: 'keys',
+    notes: { method: 'The HTTP method of a REST operation: `GET`, `PUT`.' },
+    more: [['token', 'text', 'In an awsJson, awsQuery or ec2Query service: the key of the input member that is the idempotency token. A REST input marks the member itself, with `@aws.Http(token: true)`.']],
+  },
   'keys-http.md': { file: 'aws/rest.blood', struct: 'HttpAttrs', as: 'keys' },
   'keys-xml.md': { file: 'aws/xml_value.blood', struct: 'XmlAttrs', as: 'keys' },
+  'keys-query.md': { file: 'aws/query.blood', struct: 'QueryAttrs', as: 'keys' },
 }
 
 const cell = (text) => text.replace(/\|/g, '\\|')
@@ -112,9 +234,10 @@ function prose(text) {
  * What a field's comment says. A field without one is often explained by the comment of the
  * field before it (`ns_prefix` and `ns_uri`, `key` and `value`): the table then points there.
  */
-function meaning(fields, at) {
+function meaning(fields, at, notes) {
   const field = fields[at]
   if (field.doc !== '') return field.doc
+  if (notes[field.name] !== undefined) return notes[field.name]
   for (let i = at - 1; i >= 0; i--) {
     if (fields[i].doc === '') continue
     const names = new RegExp('[`<]' + field.name.replace(/^r#/, '') + '[`>]')
@@ -123,22 +246,50 @@ function meaning(fields, at) {
   return ''
 }
 
-function fieldsTable({ file, struct, as }) {
+function fieldsTable({ file, struct, as, notes = {}, more = [] }) {
   const fields = structFields(declaration(read(file), 'struct', struct))
   if (fields.length === 0) throw new Error(`struct ${struct} of ${file} has no fields`)
+  for (const name of Object.keys(notes)) {
+    const field = fields.find((f) => f.name === name)
+    if (!field) throw new Error(`a note is for the field ${name}, which ${struct} of ${file} does not have`)
+    if (field.doc !== '') throw new Error(`a note is for the field ${name} of ${struct}, which has a comment of its own now: drop the note`)
+  }
   const out = []
   if (as === 'keys') {
     out.push('| Key | Value | Meaning |', '|---|---|---|')
     fields.forEach((f, at) => {
       const value = f.type === 'bool' ? '`true`' : f.type === 'str' ? 'text' : `\`${f.type}\``
-      out.push(`| \`${f.name}\` | ${value} | ${cell(prose(meaning(fields, at)))} |`)
+      out.push(`| \`${f.name}\` | ${value} | ${cell(prose(meaning(fields, at, notes)))} |`)
     })
+    for (const [key, value, text] of more) out.push(`| \`${key}\` | ${value} | ${cell(prose(text))} |`)
   } else {
     out.push('| Field | Type | Default | Meaning |', '|---|---|---|---|')
     fields.forEach((f, at) => {
-      out.push(`| \`${f.name}\` | \`${cell(f.type)}\` | ${f.default === '' ? 'required' : `\`${cell(f.default)}\``} | ${cell(prose(meaning(fields, at)))} |`)
+      out.push(`| \`${f.name}\` | \`${cell(f.type)}\` | ${f.default === '' ? 'required' : `\`${cell(f.default)}\``} | ${cell(prose(meaning(fields, at, notes)))} |`)
     })
   }
+  return out.join('\n') + '\n'
+}
+
+/**
+ * The error codes the runtime itself makes, read from where it makes them: every
+ * `Error { kind: .K, code: "C" ... }` of its sources.
+ */
+function errorCodes() {
+  const kinds = [...declaration(read('aws/error.blood'), 'enum', 'ErrorKind').matchAll(/^ {4}(\w+)$/gm)].map((m) => m[1])
+  const found = new Map()
+  for (const path of runtimeSources()) {
+    for (const m of read(path).matchAll(/kind: \.(\w+),\s*code: "(\w+)"/g)) {
+      const key = `${m[1]} ${m[2]}`
+      if (!found.has(key)) found.set(key, { kind: m[1], code: m[2], files: [] })
+      const entry = found.get(key)
+      if (!entry.files.includes(path)) entry.files.push(path)
+    }
+  }
+  const rows = [...found.values()].sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || (a.code < b.code ? -1 : 1))
+  if (rows.length === 0) throw new Error('the runtime makes no error with a literal kind and code')
+  const out = ['| Kind | Code | Made in |', '|---|---|---|']
+  for (const row of rows) out.push(`| \`${row.kind}\` | \`${row.code}\` | ${row.files.map((f) => `\`${f}\``).join(', ')} |`)
   return out.join('\n') + '\n'
 }
 
@@ -152,6 +303,7 @@ export function excerpts() {
       throw new Error(`excerpt ${name}: ${e.message}`)
     }
   }
+  out['error-codes.md'] = errorCodes()
   for (const [name, spec] of Object.entries(TABLES)) {
     try {
       out[name] = fieldsTable(spec)

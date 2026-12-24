@@ -35,5 +35,11 @@ export default {
     app.config.globalProperties.$t = facts.coverage.totals
     app.config.globalProperties.$n = (value: number) => format.format(value)
     app.config.globalProperties.$pct = (part: number, whole: number) => (whole === 0 ? '0%' : `${Math.round((part / whole) * 100)}%`)
+    // The protocols a client is generated for, and the ones nothing is generated for yet.
+    app.config.globalProperties.$spoken = facts.coverage.protocols.filter((p: any) => p.generated_services > 0).map((p: any) => p.name)
+    app.config.globalProperties.$missing = facts.coverage.protocols.filter((p: any) => p.generated_services === 0).map((p: any) => p.name)
+    // `a, b and c`.
+    app.config.globalProperties.$list = (items: string[]) =>
+      items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
   },
 } satisfies Theme

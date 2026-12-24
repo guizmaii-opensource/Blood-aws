@@ -1,0 +1,124 @@
+---
+title: FAQ
+description: Short answers - is it official, can I use it in production, why C, why Smithy models, which services, which platforms.
+---
+
+# FAQ
+
+## Is this an official AWS or Anomaly project?
+
+No. It is an independent proof of concept. It is not affiliated with, endorsed by or sponsored by
+Amazon Web Services or Anomaly. It uses AWS's public API models and AWS's open-source C libraries.
+
+## Can I use it in production?
+
+No. Blood is early pre-alpha and makes no compatibility promise, and this library is a proof of
+concept: nothing streams, a signed request has not been verified against AWS itself, and it runs on
+Linux only. [Limits](/project/limits) has the whole list.
+
+## What is it good for, then?
+
+For judging whether a native AWS SDK for Blood is feasible, and what it would look like. The answer
+this project gives is yes: a client for {{ $n($t.generated_services) }} of {{ $n($t.services) }}
+services is generated and type-checks, and {{ $facts.examples.length }} programs run end to end against
+AWS's own emulator. [Roadmap](/project/roadmap) lists what separates that from an SDK.
+
+## Why bind C, and not the AWS SDK for Rust or C++?
+
+There is no AWS SDK for C. The Rust and C++ SDKs have every service client, but neither has a C ABI:
+each operation would need a C wrapper and then a Blood binding, and every structure would cross the
+boundary twice, to reuse code that is itself generated from models.
+
+What C does offer is the AWS Common Runtime: the libraries under most official AWS SDKs, with HTTP,
+TLS, Signature Version 4 and the credential chain. So the hard, security-sensitive parts are AWS's own
+code, and the clients are generated directly in Blood. [Research](/research#which-native-library)
+compares the candidates.
+
+## Where do the clients come from?
+
+From AWS's [Smithy models](https://github.com/aws/api-models-aws), the way they do in the AWS SDKs for
+Swift and Kotlin. A generator written in Blood turns one model into one package of declarations, and
+derivers write the implementation when it is compiled. See [Generating a service](/guide/generating).
+
+## Which services are supported?
+
+Every service that speaks {{ $list($spoken) }}: {{ $n($t.generated_services) }} of
+{{ $n($t.services) }}. {{ $facts.clients.length }} are checked into the repository, and the others are
+two commands away. [Coverage](/services/) has the table.
+
+## How much of it is actually tested?
+
+The runtime has unit tests for every protocol, the signer is checked against AWS's test vectors, the C
+shim runs under sanitizers, and every generated client is type-checked.
+{{ $facts.clients.length }} clients are called by tests and by examples against AWS Emulator. The
+others are known to compile. [What is tested](/project/testing) is precise about the difference.
+
+## Has it been run against real AWS?
+
+Not with credentials. Unsigned requests to real endpoints were answered by AWS as expected, with an
+error. A signed request accepted by AWS itself is the one thing not verified. If you run
+`examples.list.main`, which only reads, with real credentials, you close that gap.
+
+## Does it work on macOS or Windows?
+
+No. Only the Linux link settings exist. The CRT supports all three, so it is a matter of work, not of
+design.
+
+## Do I need Go, Perl or Rust to build it?
+
+No. `scripts/build-crt.sh` needs `git`, `cmake`, `ninja` or `make`, and a C compiler. The rest is
+Blood.
+
+## Why does every program wire `aws.crt.Live` itself?
+
+Because Blood only lets a layer of a package that binds C be provided from the `main`, or a test, of a
+package that was granted that capability. A library cannot hide C code behind a convenience function.
+It is a sound rule, and it costs two lines in `main`.
+
+## How do I point it at an emulator?
+
+Set `AWS_ENDPOINT_URL`, and `AWS_CA_BUNDLE` if the emulator has its own certificate, and use
+`aws.Config.from_env()` and `aws.crt.Options.from_env()`. `scripts/integration.sh` does exactly that
+for AWS Emulator. See [Testing your code](/guide/testing#against-aws-emulator).
+
+## Can I call a service that has no checked-in client?
+
+Yes, in two ways: [generate it](/guide/generating), or
+[declare the operations you need by hand](/guide/handwritten-service).
+
+## Why is there no `async`?
+
+A call blocks until AWS has answered. Blood's FFI calls block the worker they run on, and the shim
+waits for the CRT's callback. Calls made at once use `std.tasks.par_map`. See
+[Pagination and parallel calls](/guide/pagination-concurrency).
+
+## Why are some clients written out instead of derived?
+
+Blood bounds the work of one derive. The deriver that writes a client looks at every type its
+operations reach, and for EC2, SageMaker and Connect that is more than the bound allows. The generator
+writes the same code out for them. See
+[Generated packages](/reference/generated-packages#written-out).
+
+## How big is it?
+
+| Part | Lines |
+|---|---:|
+| The runtime, in Blood | {{ $n($facts.lines.runtime) }} |
+| The binding to the CRT, in Blood | {{ $n($facts.lines.crt_binding) }} |
+| The C shim | {{ $n($facts.lines.shim) }} |
+| The generator | {{ $n($facts.lines.generator) }} |
+| The {{ $facts.clients.length }} checked-in clients, generated | {{ $n($facts.lines.clients) }} |
+| All {{ $n($t.generated_services) }} clients, generated | {{ $n($facts.measured.generated.lines) }} |
+
+## Which version of Blood?
+
+{{ $facts.blood_version }}, pinned in `workspace.blood`. A later Blood may not compile it.
+
+## How do I update to newer AWS models?
+
+Fetch another commit of the models, regenerate, and read the diff:
+[Generating a service](/guide/generating#updating-the-models).
+
+## What is the licence?
+
+Apache License 2.0.

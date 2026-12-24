@@ -342,6 +342,22 @@ pub layer Traced(trace_id: str): aws.Call needs { aws.Call } {
 }
 // #endregion own-header
 
+// #region own-typed
+/// A layer over one client sees requests and answers as the structures they are. It wraps
+/// the operations it names and leaves the others to the layer underneath.
+pub layer Audited: aws.sqs.Sqs needs { aws.sqs.Sqs, Meter } {
+    fn send_message(input: aws.sqs.SendMessageRequest) -> aws.sqs.SendMessageResult fails { aws.Error } {
+        let result = try aws.sqs.Sqs.send_message(input)
+        Meter.count("SQS", "SendMessage to ${input.queue_url}", result is .Ok(_))
+        match result {
+            .Ok(sent) => sent,
+            .Err(e) => fail e,
+        }
+    }
+    ..
+}
+// #endregion own-typed
+
 // ---------------------------------------------------------------------------------------
 // Pagination and parallel calls
 // ---------------------------------------------------------------------------------------

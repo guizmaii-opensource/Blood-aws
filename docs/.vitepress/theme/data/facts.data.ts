@@ -13,7 +13,7 @@ export default {
   load() {
     const coverage = JSON.parse(readFileSync(join(DOCS, 'data/coverage.json'), 'utf8'))
     const measured = JSON.parse(readFileSync(join(DOCS, 'data/facts.json'), 'utf8'))
-    const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/blood-aws').replace(/\/+$/, '')
+    const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/Blood-aws').replace(/\/+$/, '')
     return {
       ...repoFacts(),
       repository,

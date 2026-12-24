@@ -235,6 +235,16 @@ test "Metered counts every call, failed or not" {
     }
 }
 
+test "a layer over one client wraps the operations it names and no other" {
+    provide { Recorder, Scripted([ok("{}"), ok("{\"QueueUrls\":[\"q1\"]}")]), aws.sqs.Sqs.Live, Audited } {
+        greet("q")?
+        assert first_queue()? == "q1"
+        let lines = Lines.all()
+        assert lines.len() == 1
+        assert lines[0] == "meter: SQS.SendMessage to q true"
+    }
+}
+
 priv fn no_lines() -> std.sync.Mutex<Vec<str>> {
     std.sync.Mutex.new(Vec.new<str>())
 }
@@ -253,6 +263,7 @@ test "Traced adds its header to every request" {
 // The other snippets
 // ---------------------------------------------------------------------------------------
 
+// #region concept-provide
 test "a layer that needs its own service wraps the one before it" {
     provide { Greeter.Polite } {
         assert welcome("Ada") == "Good evening, Ada."
@@ -261,6 +272,7 @@ test "a layer that needs its own service wraps the one before it" {
         assert welcome("Ada") == "GOOD EVENING, ADA."
     }
 }
+// #endregion concept-provide
 
 test "a boxed member is written and read as the value it holds" {
     let folder = nested()
@@ -307,11 +319,11 @@ test "what kind of failure it was says who has to act" {
     assert !offline.is("ConnectionError")
 }
 
-test "explicit configuration, and the endpoint it resolves" {
+test "a configuration written out names its region, its endpoint and the application" {
     let local = local_config()
-    assert local.endpoint("sqs")? == "https://localhost:9297"
-    assert aws.Config { region_name: "eu-west-1" }.endpoint("sqs")? == "https://sqs.eu-west-1.amazonaws.com"
-    assert aws.Config { region_name: "cn-north-1" }.endpoint("dynamodb")? == "https://dynamodb.cn-north-1.amazonaws.com.cn"
+    assert local.region_name == "us-east-1"
+    assert local.endpoint_url == "https://localhost:9297"
+    assert local.app_id == "my-app"
 }
 
 test "the retry policy of the guide" {

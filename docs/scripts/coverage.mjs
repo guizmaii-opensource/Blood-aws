@@ -23,8 +23,8 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_OUT = resolve(HERE, '../data/coverage.json')
 
 // A service that declares several protocols is counted under the first of these it has.
-// The first four are the generator's own order of preference (PROTOCOLS in
-// codegen/plan.blood); the others follow, so that "rpcv2Cbor" means "nothing but".
+// This is the generator's own order of preference (PROTOCOLS in codegen/plan.blood), then
+// the protocols it does not speak, so that "rpcv2Cbor" means "nothing but".
 const PREFERENCE = ['awsJson1_0', 'awsJson1_1', 'restJson1', 'restXml', 'awsQuery', 'ec2Query', 'rpcv2Cbor']
 
 // The operations a resource binds besides `operations` and `collectionOperations`

@@ -1,4 +1,5 @@
-# Keeps the actions the workflows pin by commit up to date.
+# Keeps the actions the workflows pin by commit up to date, and the packages the website is
+# built with (docs/package.json).
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,4 +10,11 @@ updates:
       interval: weekly
     groups:
       actions:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /docs
+    schedule:
+      interval: weekly
+    groups:
+      website:
         patterns: ["*"]

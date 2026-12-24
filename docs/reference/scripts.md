@@ -1,0 +1,164 @@
+---
+title: Scripts
+description: The shell scripts of the repository - building the CRT, fetching models, generating clients, checking the shim, running the examples against AWS Emulator.
+---
+
+# Scripts
+
+Everything a contributor or CI runs is a POSIX shell script in <SourceLink path="scripts" />. Each one
+says what it does and what it needs in the comment at its top. Run them from the root of the
+repository.
+
+| Script | What it does |
+|---|---|
+| [`build-crt.sh`](#build-crt) | Builds the AWS Common Runtime into `aws/crt/vendor` |
+| [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
+| [`generate.sh`](#generate) | Generates the checked-in clients, or every client |
+| [`check-clients.sh`](#check-clients) | Type-checks a workspace of generated clients, whole or in shards |
+| [`check-shim.sh`](#check-shim) | Runs the C shim's own checks, plain and under sanitizers |
+| [`install-aws-emulator.sh`](#install-aws-emulator) | Installs AWS Emulator from AWS's Debian package |
+| [`integration.sh`](#integration) | Runs the examples end to end against AWS Emulator |
+
+## `build-crt.sh` {#build-crt}
+
+```sh
+scripts/build-crt.sh            # fetch pinned tags, build, install
+CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
+```
+
+Builds the C libraries that the package `aws.crt` binds, as static libraries, into `aws/crt/vendor`:
+headers in `include/`, archives in `lib/`. Blood only links C code that lives inside the package that
+declares it, which is why they are installed there. The directory is not checked in.
+
+It needs `git`, `cmake` 3.9 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
+Perl. It takes {{ $facts.measured.timings.build_crt }}, once.
+
+The libraries and the tags it pins:
+
+<table>
+  <thead><tr><th>Library</th><th>Tag</th></tr></thead>
+  <tbody>
+    <tr v-for="lib in $facts.crt" :key="lib.name">
+      <td><a :href="lib.repository" target="_blank" rel="noreferrer">{{ lib.name }}</a></td>
+      <td><code>{{ lib.tag }}</code></td>
+    </tr>
+  </tbody>
+</table>
+
+`CRT_PREFIX` and `CRT_CFLAGS` build a second copy elsewhere, for example one that ThreadSanitizer can
+see into:
+
+```sh
+CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt.sh
+```
+
+Sources and build trees go to `CRT_WORK_DIR`, `~/.cache/blood-aws/crt` by default.
+
+## `fetch-models.sh` {#fetch-models}
+
+```sh
+scripts/fetch-models.sh DIR [SERVICE...]
+```
+
+Fetches [aws/api-models-aws](https://github.com/aws/api-models-aws) at the commit the checked-in
+packages were generated from, into `DIR/models`. With services (directories of `models/`, such as
+`sqs` or `dynamodb`) only those are checked out. Running it again on the same directory does nothing.
+
+The pinned commit is <code>{{ $facts.models_commit }}</code>. `MODELS_COMMIT` picks another one, to try
+newer models.
+
+## `generate.sh` {#generate}
+
+```sh
+scripts/generate.sh MODELS_DIR
+scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
+```
+
+The first form regenerates the service packages checked into the workspace, then type-checks it. To add
+a service, add a `generate` line at the end of the script: see
+[Generating a service](/guide/generating).
+
+The second form generates every service the generator supports into a scratch workspace at `OUT_DIR`,
+next to a copy of the runtime, and type-checks the lot. With `--no-check` the workspace is only
+written, and `check-clients.sh` type-checks it later. `OUT_DIR/report.tsv` says what became of each
+model, one line each: `generated` or `refused`, the model's directory, and the generator's summary of
+the package or its reason for refusing.
+
+The script builds the generator from a copy of its sources in a workspace of its own, so that it builds
+whatever state the generated packages are in.
+
+## `check-clients.sh` {#check-clients}
+
+```sh
+scripts/check-clients.sh OUT_DIR          # every package
+scripts/check-clients.sh OUT_DIR 2/8      # the second of eight shards
+```
+
+Type-checks a workspace written by `generate.sh --all`. Shard K/N is every Nth package in name order,
+starting at the Kth, type-checked together with the runtime. CI checks the shards in parallel jobs.
+
+## `check-shim.sh` {#check-shim}
+
+```sh
+scripts/check-shim.sh
+```
+
+Runs <SourceLink path="aws/crt/shim_check.c" />, a C program that drives the shim directly, three
+times: plain, under AddressSanitizer with UndefinedBehaviorSanitizer, and under ThreadSanitizer.
+
+The sanitizer runs link their own copies of the CRT, built with the same sanitizer, so that the checks
+reach into the CRT. Those copies are built on first use, about a minute each, into `SHIM_CHECK_CACHE`.
+It needs clang with its sanitizer runtimes (on Debian and Ubuntu, `libclang-rt-dev`) and what
+`build-crt.sh` needs. See [The C shim](/reference/shim#checked).
+
+## `install-aws-emulator.sh` {#install-aws-emulator}
+
+```sh
+scripts/install-aws-emulator.sh
+```
+
+Installs [AWS Emulator](https://github.com/aws/aws-emulator) from AWS's Debian package, for Debian and
+Ubuntu on x86-64 and arm64. It takes the current long-term-support release.
+
+Before anything is installed, the package's signature is checked against the key AWS publishes beside
+it, and that key against the fingerprint the AWS Emulator User Guide gives:
+
+<p><code>{{ $facts.emulator_key }}</code></p>
+
+It needs `curl`, `gpg` and root, through `sudo` when it is not run as root. `apt-get remove
+aws-emulator` takes it away again.
+
+## `integration.sh` {#integration}
+
+```sh
+scripts/integration.sh [EXAMPLE...]
+```
+
+Runs the examples end to end against AWS Emulator on localhost. Without arguments it runs all of them:
+{{ $facts.examples.map((e) => e.name).join(', ') }}.
+
+The examples reach the emulator the way they reach AWS: over TLS, trusting the certificate it
+publishes, with the access key it makes for the run. The emulator verifies the Signature Version 4 of
+every request with the signer of the AWS SDK for Rust. To show that it looks, the script ends with a
+request signed with another secret, which has to be refused.
+
+It also enforces what the services enforce: a schedule needs an IAM role that exists, and the script
+makes that role with the AWS CLI.
+
+It needs the `aws-emulator` command, `curl`, the AWS CLI for the scheduler example, `blood` on `PATH`
+and the CRT built by `build-crt.sh`. The emulator runs for the duration of the script, on
+`AWS_EMULATOR_PORT`, with its telemetry off.
+
+What it sets for each example is what a program of your own needs to reach an emulator:
+
+| Variable | Value |
+|---|---|
+| `AWS_REGION` | `us-east-1` |
+| `AWS_ENDPOINT_URL` | the emulator's address on localhost |
+| `AWS_CA_BUNDLE` | the certificate the emulator publishes |
+| `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE` | the files with the keys the emulator made |
+
+## The website's scripts
+
+The scripts that build this site are in <SourceLink path="docs/scripts" /> and run on Node:
+[This website](/project/website).

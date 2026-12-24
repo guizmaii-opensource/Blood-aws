@@ -1,0 +1,95 @@
+name: Website
+
+# The documentation website (docs/, built with VitePress). Every push builds it, which checks
+# its links and that every excerpt it quotes still exists in the sources. A pull request from a
+# branch of this repository is already built by its pushes, so the `pull_request` runs are for
+# forks only (see `if:` on the build job). The default branch also publishes it to GitHub Pages.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-${{ github.event.pull_request.number || github.ref }}
+  # A newer push replaces a build, but never a deployment that has started.
+  cancel-in-progress: ${{ github.ref_name != github.event.repository.default_branch }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build the website
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Install the site's dependencies
+        working-directory: docs
+        run: npm ci
+      - name: Build the site
+        working-directory: docs
+        env:
+          # GitHub Pages serves a project's site under the repository's name.
+          DOCS_BASE: /${{ github.event.repository.name }}/
+          DOCS_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: npm run build
+      - name: The build leaves the checkout as it was
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::building the website changed or added files that are not ignored"
+            git status --short
+            exit 1
+          fi
+      - name: Pack the site for GitHub Pages
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # Publishing is switched on by a person: Settings > Pages > Source: GitHub Actions.
+      # Until then the site is built and checked, and this job says why it published nothing.
+      - name: Is GitHub Pages set up to deploy from GitHub Actions?
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2> /dev/null || true)
+          if [ "$build_type" = workflow ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The website was built but not published: GitHub Pages is not set up to deploy from GitHub Actions (Settings > Pages > Source: GitHub Actions)."
+          fi
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+        if: steps.pages.outputs.enabled == 'true'
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        if: steps.pages.outputs.enabled == 'true'
+        id: deployment

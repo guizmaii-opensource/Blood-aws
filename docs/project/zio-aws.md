@@ -1,0 +1,85 @@
+---
+title: Coming from zio-aws
+description: How the ideas of zio-aws map onto Blood - layers, the environment, the error channel, aspects - and what is different.
+---
+
+# Coming from zio-aws
+
+This project started from one question: can Blood have what
+[zio-aws](https://github.com/zio/zio-aws) gives Scala? zio-aws is an AWS wrapper for ZIO for all AWS
+services, built on the AWS SDK for Java. Its generator reads the service models and writes one module
+for each service, each wrapping the Java SDK's client.
+
+The shape carried over almost one to one, because Blood's services and layers are close to ZIO's.
+
+## The mapping
+
+| zio-aws | Here |
+|---|---|
+| `AwsConfig` | `aws.Config`, given to `aws.Call.Live(config)` |
+| The HTTP client layer (`zio-aws-netty`, `-http4s`, `-crt-http`) | `aws.Transport`, provided by `aws.crt.Live(options)` |
+| The credentials provider in `AwsConfig` | `aws.CredentialsProvider`: the CRT's default chain, or `CredentialsProvider.Static` |
+| `Sqs.live` | `aws.sqs.Sqs.Live` |
+| `Sqs.sendMessage(req): ZIO[Sqs, AwsError, ...]` | `aws.sqs.Sqs.send_message(req)` in a function that `needs { aws.sqs.Sqs } fails { aws.Error }` |
+| `AwsCallAspect`, attached with `@@@` | Wrapping layers: `aws.Call.Retry(policy)`, `aws.Call.Logged`, your own |
+| `AwsError` | `aws.Error`: kind, code, message, HTTP status, request id, retryable flag |
+| A stub service for tests | Any other layer of the service, or a fake `aws.Call` under every service |
+| `ZStream` for pagination, bytes and events | Not there: see below |
+
+## The same idea, in Blood's words
+
+| ZIO | Blood |
+|---|---|
+| The environment `R` of `ZIO[R, E, A]` | `needs { ... }` on a function |
+| The error channel `E` | `fails { ... }` on a function |
+| `ZLayer` | `layer` |
+| `ZLayer.make`, `provide` | `provide { ... } { ... }` |
+| An aspect | A layer that provides a service and needs it too |
+
+A function that calls two services and can fail:
+
+<<< @/../examples/guide.blood#hero{blood}
+
+The wiring, once, where the program starts:
+
+<<< @/../examples/guide.blood#wiring-main{blood}
+
+An aspect of your own:
+
+<<< @/../examples/guide.blood#own-layer{blood}
+
+## What is different
+
+**There is no SDK underneath.** zio-aws wraps the AWS SDK for Java, which does the real work:
+protocols, signing, credentials, endpoints, retries. Blood has no such SDK to wrap, so this project
+supplies that layer itself: the protocols in Blood, and HTTP, TLS, signing and the credential chain
+from AWS's C libraries. [Architecture](/project/architecture) shows where each part lives.
+
+**The generator reads Smithy models, and writes declarations.** zio-aws generates wrappers around
+client methods that exist. Here there is no client to wrap, so the generated package only declares the
+service and its types, and derivers write the implementation when it is compiled.
+
+**Effects are not values.** A ZIO is a description that you compose and then run. A Blood function runs
+when it is called; `needs` and `fails` are checked by the compiler, and there is no `flatMap`. An
+aspect is therefore not attached to one call with an operator: it is a layer, and it applies to every
+call made inside the `provide` block that holds it.
+
+**Calls block.** A call returns when AWS has answered. There is no fiber to suspend: calls made at once
+are spelled out with `std.tasks.par_map`. See
+[Pagination and parallel calls](/guide/pagination-concurrency).
+
+**No streams.** zio-aws gives pagination, byte streams and event streams as `ZStream`. Here a paginated
+operation is called in a loop, a body is whole in memory, and operations with event streams are not
+generated. See [Limits](/project/limits).
+
+**One error type, matched by code.** `aws.Error` plays the part of `AwsError`. The generated constants
+(`aws.sqs.error.QUEUE_DOES_NOT_EXIST`) name the codes of each service. See [Errors](/guide/errors).
+
+**Coverage.** zio-aws covers every service the Java SDK does. Here the generator covers
+{{ $n($t.generated_services) }} of {{ $n($t.services) }}: [Coverage](/services/).
+
+## The CI is modelled on it too
+
+The workflow here is modelled on zio-aws's: the core first, the examples against a local emulator, then
+every generated client in parallel shards, and one final job to require. See
+[Contributing and CI](/project/contributing#ci).
