@@ -81,6 +81,17 @@ input::placeholder {
   white-space: nowrap;
 }
 
+/* While it sticks, nothing of the page shows in the gap above it. */
+.op-filter::before {
+  content: '';
+  position: absolute;
+  right: -1px;
+  bottom: 100%;
+  left: -1px;
+  height: 10px;
+  background: var(--vp-c-bg);
+}
+
 /* Under what sticks above it: the bar that names the page between 960 and 1280 px, and
    that bar alone on a phone, where the navigation scrolls away. An operation the page jumps
    to then lands below the filter, not under it. */
