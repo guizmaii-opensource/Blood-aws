@@ -206,16 +206,16 @@ only one built with `default()` carries the zero where the model wanted its defa
 Every operation fails with one `aws.Error`, matched by code. Per-operation error types are not
 generated. See [Errors](/guide/errors).
 
-## Calls block {#blocking}
+## What still blocks {#blocking}
 
-A call holds a Blood worker thread until the CRT answers. Calls made at once are spelled out with
-`std.tasks.par_map`, as <SourceLink path="examples/sqs.blood" /> does, or with `fork`, and about as
-many are in flight as the task pool has workers: one for each CPU, or as many as
-[`BLOOD_THREADS`](/guide/pagination-concurrency#what-blocks-and-for-how-long) says.
+A call returns when AWS has answered: there is no future to hold. Calls made at once are spelled out
+with `std.tasks.for_n_bounded`, as <SourceLink path="examples/sqs.blood" /> does, or with `fork`.
 
-Blood's own timeout does not end such a wait early: a `with_timeout` block around a call is left
-when the call returns, not before. The timeouts that bound a call are those of
-[`aws.crt.Options`](/guide/configuration#timeouts).
+The wait for a response keeps no worker of Blood's task pool, and a `with_timeout` around a call ends
+it. Three things are still done inside a C call, which keeps its worker until it returns: signing,
+resolving credentials, and on Windows the wait for a response itself. A task that waits for a response
+is a parked thread, of which Blood 0.0.22 allows 254 on a machine of up to 16 processors. See
+[what blocks, and for how long](/guide/pagination-concurrency#what-blocks-and-for-how-long).
 
 ## Credentials {#credentials}
 

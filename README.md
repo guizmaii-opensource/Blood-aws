@@ -354,7 +354,8 @@ only reads, with real credentials would close that gap.
 - **S3 is the plain path**: no flexible checksums, no directory buckets, no transfer manager.
 - **No pagination helpers or waiters.** A union is a structure of optional members. Every
   operation fails with one `aws.Error`, matched by code.
-- **Calls block** a Blood worker thread until the CRT answers.
+- **No futures.** A call returns when AWS has answered. The wait keeps no worker of Blood's
+  pool, but signing and resolving credentials do.
 - **rpcv2Cbor has met no service**: neither AWS nor AWS Emulator has answered a request of it.
 - **No Windows**: it runs on Linux and macOS, and the CRT is built from source by a script.
 

@@ -124,8 +124,8 @@ client's page shows each signature.
 
 ## What a call does
 
-A call blocks the thread it runs on until AWS has answered or the call has failed. It does not return
-a future. To make several calls at once, see
+A call returns when AWS has answered or the call has failed. It does not return a future: the task
+that makes it waits. To make several calls at once, see
 [Pagination and parallel calls](/guide/pagination-concurrency).
 
 A call fails with an [`aws.Error`](/guide/errors) and, unless a [retry layer](/guide/retries-logging)

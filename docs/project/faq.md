@@ -108,8 +108,9 @@ Yes, in two ways: [generate it](/guide/generating), or
 
 ## Why is there no `async`?
 
-A call blocks until AWS has answered. Blood's FFI calls block the worker they run on, and the shim
-waits for the CRT's callback. Calls made at once use `std.tasks.par_map`. See
+Blood has none: a function runs when it is called, and a call returns when AWS has answered. The task
+that makes it waits without keeping a worker of the pool, so many can wait at once. Calls made at once
+use `std.tasks.for_n_bounded` or `fork`. See
 [Pagination and parallel calls](/guide/pagination-concurrency).
 
 ## Why are some clients written out instead of derived?

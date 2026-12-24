@@ -17,15 +17,15 @@ Written innermost first. Each layer may use what the layers before it provide.
 | Layer | Provides | Needs | What it does |
 |---|---|---|---|
 | `aws.crt.Native` | `aws.crt.Native` | | The C functions of the shim. It must stand next to a layer of `aws.crt` |
-| `aws.crt.Live(options)` | `aws.Transport`, `aws.Signer`, `aws.CredentialsProvider` | `Native`, `std.sys.Clock` | HTTP over TLS, Signature Version 4 and the default credential chain, all from the AWS Common Runtime |
+| `aws.crt.Live(options)` | `aws.Transport`, `aws.Signer`, `aws.CredentialsProvider` | `Native`, `std.sys.Clock`, `std.sys.Poll` | HTTP over TLS, Signature Version 4 and the default credential chain, all from the AWS Common Runtime |
 | `aws.Call.Live(config)` | `aws.Call` | `aws.Signer`, `aws.Transport`, `std.sys.Random` | Sends one call: works out the URL, adds `host` and `user-agent`, signs, sends, and turns an error response into an `aws.Error` |
 | `aws.Call.Retry(policy)` | `aws.Call` | `aws.Call`, `std.sys.Clock` | Sends a failed call again when its error says a retry can succeed |
 | `aws.Call.Logged` | `aws.Call` | `aws.Call`, `std.Log`, `std.sys.Clock` | Logs every call: service, operation, status, duration |
 | `aws.Call.Bearer(signing_name, token)` | `aws.Call` | `aws.Call` | Gives the calls of one service their [bearer token](/guide/credentials#bearer) |
 | `aws.s3.S3.Live`, `aws.sqs.Sqs.Live`, ... | the client | `aws.Call` | Encodes each operation for the service's protocol and decodes the answer. Written by `@derive(aws.Client)` |
 
-`std.sys.Host`, which `main` needs, brings the clock, the random numbers, the environment and standard
-output that these layers use.
+`std.sys.Host`, which `main` needs, brings the clock, the poller, the random numbers, the environment
+and standard output that these layers use.
 
 ### `aws.crt.Native` and `aws.crt.Live`
 
@@ -101,8 +101,8 @@ See [Credentials](/guide/credentials).
 
 ### Calls in parallel
 
-`std.tasks.par_map` runs on `std.tasks.Tasks`, which `std.sys.Host` does not bring. A program that
-makes calls in parallel provides a pool of threads:
+`std.tasks.for_n_bounded` and `fork` run on `std.tasks.Tasks`, which `std.sys.Host` does not bring. A
+program that makes calls in parallel provides a pool of threads:
 
 <<< @/../examples/guide.blood#wiring-parallel{blood}
 
@@ -125,8 +125,8 @@ run. [Testing your code](/guide/testing) shows the layers to swap.
 4. `aws.Call.Live` works out the URL, adds `host` and `user-agent`, and asks `aws.Signer` to sign,
    unless the service takes a [bearer token](/guide/credentials#bearer) or the model leaves the
    operation [unsigned](/guide/credentials#unsigned).
-5. `aws.Transport` sends it. With `aws.crt.Live`, signing and sending are one blocking call each into
-   the CRT.
+5. `aws.Transport` sends it. With `aws.crt.Live`, signing is one call into the CRT, and sending
+   starts the request there and [waits for its end](/reference/shim#waiting) with `std.sys.Poll`.
 6. A 2xx answer goes back up and the client decodes it into the response structure. Anything else
    becomes an [`aws.Error`](/guide/errors).
 

@@ -7,7 +7,7 @@ description: The one C file between Blood and the AWS Common Runtime - its funct
 
 The only C in the project that is not AWS's is one file, <SourceLink path="aws/crt/shim.c" />:
 {{ $n($facts.lines.shim) }} lines, {{ $facts.native_functions }} functions for Blood to call. It is a
-small blocking facade over the AWS Common Runtime (CRT) for the Blood package `aws.crt`.
+small facade over the AWS Common Runtime (CRT) for the Blood package `aws.crt`.
 
 ## Why a shim
 
@@ -15,9 +15,10 @@ The CRT is asynchronous and driven by callbacks: aws-c-http runs requests on eve
 aws-c-auth resolves credentials and signs on them too. Blood's FFI is at its best with plain calls that
 take slices and return integers or opaque handles.
 
-So every entry point of the shim starts the CRT operation, waits for its callback on a condition
-variable, with a deadline, and hands back a result the caller copies out. No CRT type, no callback and
-no pointer arithmetic crosses into Blood.
+So no CRT type, no callback and no pointer arithmetic crosses into Blood, and every result is one the
+caller copies out. Signing and resolving credentials are one call each: it starts the CRT operation and
+waits for its callback on a condition variable, with a deadline. A request is several calls, because
+[the wait for its response belongs to Blood](#waiting).
 
 ## The functions
 
@@ -28,7 +29,11 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | Function | What it does |
 |---|---|
 | `runtime_new`, `runtime_free` | Start and stop one CRT: event loops, DNS cache, TLS context, connection pools, the default credential chain |
-| `http_send` | Send one request and wait for the whole response, or for the deadline |
+| `http_start` | Start one request and return at once, with a call and a descriptor that becomes readable when the exchange is over |
+| `http_left_ns` | How long the call still has, in nanoseconds |
+| `http_wait` | Wait inside C until the exchange is over or its time is up: for a caller that has no descriptor |
+| `http_take` | The outcome of a call: the whole response, or the reason there is none. Asked of a call that is still going, it ends it |
+| `http_drop` | The end of a call, whatever became of it: closes the descriptor and ends an exchange that is still going |
 | `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given |
 | `credentials_get` | Resolve credentials from the default chain |
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
@@ -41,6 +46,31 @@ The package's manifest says which symbols may be bound, which C file is compiled
 where the libraries are looked for:
 
 <<< @/.vitepress/excerpts/crt-package.blood
+
+## How a request waits {#waiting}
+
+A C call keeps the place its task has in Blood's pool until it returns, and a wait that Blood's
+scheduler knows about does not: see [what blocks](/guide/pagination-concurrency#what-blocks-and-for-how-long).
+So the binding does not wait for a response inside C:
+
+1. `http_start` copies the request, takes a connection from the pool and returns. The exchange goes on
+   on the CRT's event loop threads.
+2. The task waits with `std.sys.Poll` on the descriptor of the call, for as long as `http_left_ns` says.
+   The shim writes to that descriptor once, when the response is whole or the exchange has failed.
+3. `http_take` hands over the response. If the exchange is still going, it closes the connection and
+   reports a `Timeout` when the time of the call is up, and `Cancelled` when it is not: the task was
+   cancelled, or a `with_timeout` around the call ran out.
+4. `http_drop` closes the descriptor and gives the call up. It runs however the task ends, a failure
+   and a cancellation included.
+
+The descriptor is an `eventfd` on Linux and a pipe on macOS. On Windows there is none that Blood's
+poller could wait on, so the task waits in `http_wait`, inside C, as it does on any system when the
+process has no descriptor left to give.
+
+A call that is ended while its exchange is under way costs the connection, which is closed and not put
+back in the pool. One that was still waiting for a connection costs none. Nothing waits for the CRT to
+notice: the call is reference counted, and what the CRT still writes goes into memory that stays until
+its last callback has run.
 
 ## Conventions
 
@@ -63,7 +93,8 @@ boundary, the runtime's included; the binding's are the rows made in `aws/crt/cr
 
 `Timeout` and `ConnectionError` are retryable, and nothing else is. A request the caller got wrong
 (`InvalidRequest`, `InvalidHeader`) and a response past a limit (`ResponseTooLarge`) would fail the
-same way again. Credentials that are not resolved in time fail as `NoCredentials`, not as `Timeout`.
+same way again, and nobody waits for a call that was `Cancelled`. Credentials that are not resolved in
+time fail as `NoCredentials`, not as `Timeout`.
 
 ## What a request must look like {#requests}
 
@@ -108,9 +139,10 @@ because the CRT's condition variables wait on the wall clock. A wall clock that 
 wait early. One that is set back while a call waits can lengthen that wait by as much as it was set
 back.
 
-One wait has no deadline. A call that has run out of time closes its connection and then waits for the
-CRT to say that the exchange is over, because until then the CRT's callbacks write into the call. The
-CRT says so as soon as the connection is closed.
+A task that waits for a response on a descriptor waits on the poller's clock, which is not the
+shim's. The binding goes by the shim's: when a wait ends with nothing to read, it asks the shim how
+much time is left and waits again for that long. Only Blood saying that the scope of the task is
+cancelled ends the wait before then.
 
 ### A failed TLS handshake is reported late {#tls-failure}
 
@@ -163,8 +195,8 @@ the shim's own checks do under ThreadSanitizer.
 In Blood the layers are how several tasks share one. `aws.crt.Runtime`, the value behind them, is
 linear: it is closed exactly once, and it stays with the task that opened it.
 
-A call blocks the Blood worker it runs on until the CRT answers. That is the main thing a second
-version of this boundary would change: see [Roadmap](/project/roadmap).
+A request does not keep its task's place in the pool while it waits: see [How a request waits](#waiting).
+Signing and resolving credentials do, for as long as each takes: see [Roadmap](/project/roadmap).
 
 ## How it is checked {#checked}
 
@@ -183,6 +215,10 @@ It covers:
 - a server that never answers, which is the deadline path, and a connection that cannot be had in time;
 - a refused connection;
 - a call the caller abandons, and stopping the runtime right after;
+- the steps of a request taken apart: many exchanges waited for by one thread on their descriptors, a
+  call asked for its outcome early, a response taken twice, and calls dropped at every moment of an
+  exchange;
+- that no descriptor is left open at the end;
 - a body and headers at exactly their limit, and one byte past it;
 - URLs: what is sent for each shape, and what is refused;
 - more endpoints than a runtime keeps pools for, from several threads;

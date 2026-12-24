@@ -47,9 +47,10 @@ transport. A change to how something travels needs a test that asserts the bytes
 **The generator** (`codegen/`). The same model must always give the same bytes. CI regenerates the
 checked-in packages and fails when the result differs from what is committed.
 
-**The C shim.** Keep it small: one blocking call for each thing Blood needs, no CRT type across the
-boundary. `aws/crt/shim_check.c` drives it from C under sanitizers; a new path through the shim needs
-a case there. See [The C shim](/reference/shim).
+**The C shim.** Keep it small: plain calls that take slices and return numbers or handles, no CRT type
+across the boundary, and no wait for the network inside a call that Blood makes on a path it uses for
+every request. `aws/crt/shim_check.c` drives it from C under sanitizers; a new path through the shim
+needs a case there. See [The C shim](/reference/shim).
 
 **The guide's snippets.** Every Blood snippet on this site is a region of
 <SourceLink path="examples/guide.blood" /> or <SourceLink path="examples/guide_tests.blood" />, or an

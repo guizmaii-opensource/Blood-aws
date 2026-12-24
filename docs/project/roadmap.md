@@ -56,10 +56,14 @@ operation, instead of one `aws.Error` matched by code.
 Generated from the marks in the models: {{ $n($t.paginated_operations) }} paginated operations and
 {{ $n($t.waitable_operations) }} to wait for.
 
-### Non-blocking FFI
+### The rest of the waiting
 
-A call holds a Blood worker thread until the CRT answers. The CRT's callbacks should complete a Blood
-task instead.
+A request waits for its response on a descriptor, which is a wait Blood's scheduler knows about.
+Signing and resolving credentials still wait inside a C call, and so does a request on Windows. And a
+task that waits is still a parked thread. Blood has no public way yet to say that a C call blocks
+([anomalyco/blood#1558](https://github.com/anomalyco/blood/issues/1558)), nor one for a C thread to
+complete a task without a descriptor
+([anomalyco/blood#3776](https://github.com/anomalyco/blood/issues/3776)).
 
 ### The rest of the CRT
 

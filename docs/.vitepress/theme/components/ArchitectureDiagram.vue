@@ -8,7 +8,7 @@ const summary =
   `At run time, your code needs a service such as aws.s3.S3. Its layer, aws.s3.S3.Live, is derived at compile time and ` +
   `sends every operation through aws.Call, which is provided by Call.Live and wrapped by Call.Retry and Call.Logged. ` +
   `aws.Call asks aws.Signer to sign a request and aws.Transport to send it; aws.CredentialsProvider says where the keys ` +
-  `come from. aws.crt.Live provides all three through ${functions} blocking C functions of aws/crt/shim.c over the AWS ` +
+  `come from. aws.crt.Live provides all three through ${functions} C functions of aws/crt/shim.c over the AWS ` +
   `Common Runtime. At build time, aws.codegen turns a Smithy model into a package of declarations, and the aws.Client ` +
   `deriver writes the layer from them.`
 </script>
@@ -69,7 +69,7 @@ const summary =
 
         <rect x="60" y="420" width="520" height="64" rx="12" class="box box-c" />
         <text x="84" y="448" class="title mono">aws.crt.Live</text>
-        <text x="84" y="469" class="sub">aws/crt/shim.c: {{ functions }} blocking C functions</text>
+        <text x="84" y="469" class="sub">aws/crt/shim.c: {{ functions }} C functions</text>
 
         <path d="M320 484v24" class="wire" marker-end="url(#arch-arrow)" />
 
@@ -151,7 +151,7 @@ const summary =
 
       <rect x="12" y="424" width="336" height="62" rx="12" class="box box-c" />
       <text x="28" y="450" class="title mono">aws.crt.Live</text>
-      <text x="28" y="470" class="sub">aws/crt/shim.c: {{ functions }} blocking C functions</text>
+      <text x="28" y="470" class="sub">aws/crt/shim.c: {{ functions }} C functions</text>
       <path d="M180 486v20" class="wire" marker-end="url(#arch-arrow-tall)" />
 
       <rect x="12" y="508" width="336" height="80" rx="12" class="box box-c" />

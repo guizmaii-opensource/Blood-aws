@@ -66,7 +66,7 @@ library.
 
 | Variable | Meaning |
 |---|---|
-| `BLOOD_THREADS` | How many workers the task pool has, instead of one for each CPU. It bounds how many [calls are in flight at once](/guide/pagination-concurrency#what-blocks-and-for-how-long) |
+| `BLOOD_THREADS` | How many tasks run Blood code at once, instead of one for each processor. It does not bound how many [calls wait for AWS at once](/guide/pagination-concurrency#what-blocks-and-for-how-long) |
 | `BLOOD_TOOLCHAIN` | The Blood to build with, instead of the one the project pins |
 
 ## Read by the examples

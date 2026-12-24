@@ -57,9 +57,10 @@ next to what they test.
    of an operation the model leaves unsigned, is not signed: see
    [Credentials](/guide/credentials#unsigned).
 5. **`aws.Transport`** sends the request and returns the whole response.
-6. With `aws.crt.Live`, steps 4 and 5 are each one blocking call into
-   <SourceLink path="aws/crt/shim.c" />, which starts the CRT's asynchronous operation and waits for
-   it. See [The C shim](/reference/shim).
+6. With `aws.crt.Live`, steps 4 and 5 go through <SourceLink path="aws/crt/shim.c" />. Signing is
+   one call, which starts the CRT's asynchronous operation and waits for it. Sending starts the
+   request and returns: the task waits for the end on a descriptor, with `std.sys.Poll`, and then takes
+   the response. See [The C shim](/reference/shim#waiting).
 7. Back in `aws.Call.Live`: a status that is not 2xx becomes an `aws.Error`, read from the response
    the way the protocol writes errors.
 8. Back in the client layer: the body is decoded into the response structure.

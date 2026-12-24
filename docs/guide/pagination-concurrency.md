@@ -41,38 +41,77 @@ a number of tries or a deadline.
 
 ## Calls at once
 
-A call blocks the thread it runs on until AWS has answered. To make several at once, give them to
-`std.tasks.par_map`, which runs a function for each item of a list on a pool of workers and returns
-the results in the order of the items:
+A call returns when AWS has answered. To make several at once, give them to
+`std.tasks.for_n_bounded`, which runs a function for each index up to a count, as many at once as it is
+told, and returns the results in the order of the indices:
 
 <<< @/../examples/guide.blood#parallel{blood}
 
 Three things make this work:
 
-- **The client is `shareable`.** Workers can only reach services declared `shareable`. Every generated
+- **The client is `shareable`.** Tasks can only reach services declared `shareable`. Every generated
   client is, and so are `aws.Call` and the layers of `aws.crt`.
-- **One CRT serves all workers.** `aws.crt.Live` is safe to use from several workers at once: they
-  share its connection pool, which keeps up to `max_connections` connections for each endpoint, 16 by
+- **One CRT serves all tasks.** `aws.crt.Live` is safe to use from several tasks at once: they share
+  its connection pool, which keeps up to `max_connections` connections for each endpoint, 16 by
   default.
 - **The program provides the pool.** `std.tasks.Tasks` is not part of `std.sys.Host`:
 
 <<< @/../examples/guide.blood#wiring-parallel{blood}
 
-Each outcome is a `Result`, because the function given to `par_map` cannot fail the caller on its own:
-`try` turns the call's failure into a value, and the caller decides what one failure among many means.
+Each outcome is a `Result`, because the function given to `for_n_bounded` cannot fail the caller on
+its own: `try` turns the call's failure into a value, and the caller decides what one failure among
+many means.
 
 <SourceLink path="examples/sqs.blood" /> sends three messages this way.
 
+`std.tasks.par_map` is made for work that keeps a processor busy, not for calls: it cuts a list into
+as many runs as the pool is wide, one for each processor unless `BLOOD_THREADS` says otherwise, and
+makes the calls of a run one after the other. Two calls of different kinds at once are two `fork`s in a
+`scope`.
+
 ### What blocks, and for how long
 
-A call holds one worker from the moment it is made until the answer is whole in memory. Under it, the
-CRT is asynchronous, but the binding waits for it: see [The C shim](/reference/shim). So about as many
-calls are in flight as the pool has workers, and a slow call is bounded by `request_timeout_ms`, one
-minute by default.
+A task that makes a call waits until the answer is whole in memory, and it does not keep a worker of
+the pool while it waits. The binding starts the request in the CRT, which is asynchronous, and the task
+waits for the end on a descriptor, with `std.sys.Poll`. That is a wait Blood's scheduler knows about:
+the task's thread is parked, and its place in the pool goes to another task. See
+[The C shim](/reference/shim#waiting).
 
-The pool has a worker for each CPU of the machine. `BLOOD_THREADS`, a variable Blood itself reads when
-the program starts, sets another number, and that is how a program keeps more calls in flight than it
-has CPUs. Eight calls that each take a second, made at once on four CPUs: four are answered after one
-second and the last after two. With `BLOOD_THREADS=8`, all eight are answered after one.
+So the width of the pool, one worker for each processor, does not bound how many calls are under way.
+Three other numbers do:
 
-Making the binding hand the wait back to Blood's scheduler is on the [roadmap](/project/roadmap).
+- **What the program asks for.** `for_n_bounded` runs 64 at once at most, whatever it is told. `fork`
+  has no bound of its own.
+- **`max_connections`**, 16 for each endpoint unless [`aws.crt.Options`](/guide/configuration#aws-crt-options)
+  says otherwise. A call past that number waits for a connection, inside its own `request_timeout_ms`.
+- **The threads of the pool.** A task that waits is a parked thread, and Blood 0.0.22 lets 254 threads
+  hold a task at once on a machine of up to 16 processors.
+
+Measured with Blood 0.0.22 on Linux, on four processors: 48 requests to a local server that answers
+none of them before it has read them all were all answered after 0.1 seconds. And without AWS in the
+picture, 250 tasks that each waited a second on a descriptor were all back after 1.1 seconds; of 300,
+the last was back after 2.
+
+A `with_timeout` around a call ends it when that time is up, and so does the cancellation of the scope
+it runs in: the wait ends, the connection of the call is closed, and the call fails with a `Transport`
+error, code `Cancelled`, which [`aws.Call.Retry`](/guide/retries-logging) does not send again. Left
+alone, a slow call is bounded by `request_timeout_ms`, one minute by default.
+
+Three things still happen inside a C call, and a C call keeps its worker until it returns:
+
+- **Signing** with `aws.crt.Live`, which is computation and not a wait.
+- **Resolving credentials**, which is part of signing with `aws.crt.Live`. It returns at once when
+  the CRT has them cached. When the chain has to ask a service for them, on the first call and when
+  they expire, it can take up to `credentials_timeout_ms`.
+- **The wait for a response on Windows**, where Blood's poller takes sockets only. A call there keeps
+  its worker until AWS has answered, and a `with_timeout` around it is noticed only then.
+
+A pool whose workers are all inside C calls is slowed down, not stuck: Blood 0.0.22 starts another
+thread for a task that waits to run. Thirty-two tasks that each spent four seconds in a C call, on four
+processors: four started at once, the fifth after 0.2 seconds and one more about every 0.4 seconds
+after that, and the last was back after 11 seconds.
+
+`BLOOD_THREADS`, a variable Blood itself reads when the program starts, sets the width of the pool:
+how many tasks run Blood code at once.
+
+What is left to hand back to Blood's scheduler is on the [roadmap](/project/roadmap).

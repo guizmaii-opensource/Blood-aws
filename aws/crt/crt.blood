@@ -17,8 +17,12 @@
 /// }
 /// ```
 ///
-/// The CRT is callback driven; `shim.c` turns each operation into one blocking call with a
-/// deadline, so a call holds the worker it runs on until the CRT answers.
+/// The CRT is callback driven, and a C call holds the worker it runs on until it returns. So a
+/// request is not one C call: `shim.c` starts it and hands back a descriptor that becomes
+/// readable when the response is there, and the task waits on that with `std.sys.Poll`, a wait
+/// Blood's scheduler knows about. The worker is free for other tasks meanwhile, and a timeout or
+/// a cancellation around the call ends the wait, and the exchange with it. Signing and resolving
+/// credentials are still one blocking call each, with a deadline.
 namespace aws.crt
 
 priv const ERR_INVALID_ARG: i32 = -1
@@ -27,6 +31,7 @@ priv const ERR_IO: i32 = -3
 priv const ERR_CREDENTIALS: i32 = -4
 priv const ERR_SIGNING: i32 = -5
 priv const ERR_TOO_LARGE: i32 = -7
+priv const ERR_CANCELLED: i32 = -8
 
 priv const ERR_CAP: u64 = 512
 /// Room for an access key, a secret key or a session token. AWS states no limit for a session
@@ -48,17 +53,32 @@ pub shareable extern service Native {
 
     priv fn runtime_free(runtime: std.ffi.MutPtr<u8>) = "blood_aws_runtime_free"
 
-    priv fn http_send(
+    priv fn http_start(
         runtime: std.ffi.MutPtr<u8>,
         method: [u8],
         url: [u8],
         headers: [u8],
         body: [u8],
         timeout_ms: u64,
+        with_descriptor: u32,
+        mut fd: i32,
         mut code: i32,
         mut err_buf: [u8],
         mut err_len: std.ffi.CSize,
-    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_http_send"
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_http_start"
+
+    priv fn http_left_ns(call: std.ffi.MutPtr<u8>) -> u64 = "blood_aws_http_left_ns"
+
+    priv fn http_wait(call: std.ffi.MutPtr<u8>) = "blood_aws_http_wait"
+
+    priv fn http_take(
+        call: std.ffi.MutPtr<u8>,
+        mut code: i32,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_http_take"
+
+    priv fn http_drop(call: std.ffi.MutPtr<u8>) = "blood_aws_http_drop"
 
     priv fn sign(
         runtime: std.ffi.MutPtr<u8>,
@@ -180,6 +200,10 @@ priv fn failure(code: i32, message: str, resolving: bool) -> aws.Error {
         // The same request gets the same answer: not one to send again.
         return aws.Error { kind: .Transport, code: "ResponseTooLarge", message: message.clone() }
     }
+    if code == ERR_CANCELLED {
+        // The task was cancelled, or a timeout around the call ran out: nobody wants another try.
+        return aws.Error { kind: .Transport, code: "Cancelled", message: message.clone() }
+    }
     aws.Error { kind: .Transport, code: "CrtFailure", message: message.clone() }
 }
 
@@ -268,22 +292,61 @@ pub fn Runtime.close(move rt: Runtime) needs { Native } {
     close_handle(handle)
 }
 
-priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native } fails { aws.Error } {
+/// Waits on `fd` until the exchange of `call` is over, its time is up, or the task is cancelled.
+///
+/// `Poll.wait` answers nothing after a signal, at the end of the time it was given, and when
+/// the scope of the task is cancelled. Only the last ends the wait here. The other two go
+/// around: the shim says how much time is left, on its own clock, which is not the poller's.
+priv fn poll_until_over(call: std.ffi.MutPtr<u8>, fd: i32) needs { Native, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let left = Native.http_left_ns(call)
+        if left == 0 { break }
+        // An hour at most in one wait: no poller is asked for more than it can count.
+        let asked = if left > 3_600_000_000_000 { 3_600_000_000_000 } else { left }
+        let ready = std.sys.Poll.wait(mut poller, mut events, .Some(asked))?
+        if ready > 0 || std.tasks.scope_cancelled() { break }
+    }
+}
+
+/// How `send_on` waits for a response.
+priv enum Waiting {
+    /// On the descriptor of the call: the worker is free meanwhile.
+    OnDescriptor,
+    /// Inside a C call, which holds the worker: what is left where there is no descriptor.
+    InC,
+}
+
+priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64, how: Waiting) -> aws.HttpResponse needs { Native, std.sys.Poll } fails { aws.Error } {
     let headers = pack_headers(req.headers)?
     let err_buf = std.Vec.zeroed_u8(ERR_CAP)
     let err_len = std.ffi.CSize.from_u64(0)
     let code: i32 = 0
-    let .Some(result) = Native.http_send(
+    let fd: i32 = -1
+    let .Some(call) = Native.http_start(
         h.ptr,
         req.method,
         req.url,
         headers,
         req.body,
         timeout_ms,
+        if how is .OnDescriptor { 1u32 } else { 0u32 },
+        mut fd,
         mut code,
         mut err_buf.slice_mut(0, ERR_CAP),
         mut err_len,
     ) else {
+        fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
+    }
+    // The exchange is under way on the CRT's threads. Whatever ends this function, a timeout or
+    // a cancellation around it included, ends the exchange with it.
+    defer Native.http_drop(call)
+    let polled = if fd >= 0 { (try poll_until_over(call, fd)) is .Ok(_) } else { false }
+    if !polled { Native.http_wait(call) }
+    let .Some(result) = Native.http_take(call, mut code, mut err_buf.slice_mut(0, ERR_CAP), mut err_len) else {
         fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
     }
     defer Native.result_free(result)
@@ -296,11 +359,15 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpRes
 
 /// Sends `req` over a pooled connection and returns the whole response.
 ///
+/// The task waits for it without holding its worker. A `with_timeout` around the call ends it
+/// when its own time is up, and so does the cancellation of the task. An exchange that is cut
+/// short, by `timeout_ms` or from outside, costs its connection, which is closed.
+///
 /// A failure says what kind it is: `Timeout` and `ConnectionError` may pass on another try;
-/// `InvalidRequest` (a URL, a method or a header the CRT will not write) and `ResponseTooLarge`
-/// will not.
-pub fn Runtime.send(rt: Runtime, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native } fails { aws.Error } {
-    send_on(rt.handle, req, timeout_ms)?
+/// `InvalidRequest` (a URL, a method or a header the CRT will not write), `ResponseTooLarge` and
+/// `Cancelled` (the call was ended from outside) will not.
+pub fn Runtime.send(rt: Runtime, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native, std.sys.Poll } fails { aws.Error } {
+    send_on(rt.handle, req, timeout_ms, .OnDescriptor)?
 }
 
 priv fn sign_request(
@@ -462,12 +529,12 @@ pub fn error_text(code: i32) -> str needs { Native } {
 ///
 /// Requests go over HTTP/1.1 on pooled TLS connections, are signed with Signature Version 4 by
 /// aws-c-auth, and the default credential provider chain supplies the keys.
-pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider needs { Native, std.sys.Clock } fails { aws.Error } {
+pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error } {
     let handle: Handle = open_handle(options)?
     defer close_handle(handle)
 
     fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
-        send_on(handle, req, options.request_timeout_ms)?
+        send_on(handle, req, options.request_timeout_ms, .OnDescriptor)?
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
@@ -481,12 +548,12 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
 
 /// The CRT as transport and signer, signing with whatever `aws.CredentialsProvider` is provided:
 /// `aws.CredentialsProvider.Static(creds)` for an emulator, or a provider of your own.
-pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock } fails { aws.Error } {
+pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock, std.sys.Poll } fails { aws.Error } {
     let handle: Handle = open_handle(options)?
     defer close_handle(handle)
 
     fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
-        send_on(handle, req, options.request_timeout_ms)?
+        send_on(handle, req, options.request_timeout_ms, .OnDescriptor)?
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {

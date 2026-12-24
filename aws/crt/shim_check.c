@@ -17,7 +17,14 @@
  *   - the default credential chain: keys in the environment, nothing at all, the container
  *     endpoint reached through a proxy;
  *   - calls abandoned at their deadline, each with the runtime stopped right after: waiting for
- *     a connection, for a response, for credentials, for a signature.
+ *     a connection, for a response, for credentials, for a signature;
+ *   - the steps of a request taken apart: many exchanges waited for by one thread on their
+ *     descriptors, a call asked for its outcome early, one taken twice, calls dropped at every
+ *     moment of an exchange, and one dropped after its connection went on to the next call;
+ *   - that no descriptor is left open at the end.
+ *
+ * Every exchange goes through s_http_send, which waits for one on its descriptor, as Blood
+ * does, and for the next inside the shim.
  *
  * Not covered: TLS. Every server here speaks plain HTTP on the loopback address.
  */
@@ -28,9 +35,11 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -52,9 +61,13 @@
 void *blood_aws_runtime_new(const uint8_t *, size_t, uint32_t, uint32_t, uint32_t, uint8_t *, size_t, size_t *);
 void blood_aws_runtime_free(void *);
 size_t blood_aws_runtime_pool_count(void *);
-void *blood_aws_http_send(
+void *blood_aws_http_start(
     void *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
-    uint64_t, int32_t *, uint8_t *, size_t, size_t *);
+    uint64_t, uint32_t, int32_t *, int32_t *, uint8_t *, size_t, size_t *);
+uint64_t blood_aws_http_left_ns(const void *);
+void blood_aws_http_wait(void *);
+void *blood_aws_http_take(void *, int32_t *, uint8_t *, size_t, size_t *);
+void blood_aws_http_drop(void *);
 void *blood_aws_sign(
     void *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
     const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t,
@@ -233,6 +246,9 @@ static bool s_reply(int fd, const char *head, size_t head_len) {
     }
     if ((value = s_head_value(lower, "x-check-body:")) != NULL) {
         return s_reply_body_of(fd, s_starts(value, "over") ? BA_MAX_BODY + 1 : BA_MAX_BODY);
+    }
+    if ((value = s_head_value(lower, "x-check-delay:")) != NULL) {
+        s_pause_ms(strtol(value, NULL, 10)); /* then the usual answer, below */
     }
     if ((value = s_head_value(lower, "x-check-headers:")) != NULL) {
         return s_reply_headers_of(fd, s_starts(value, "over") ? BA_MAX_HEADERS + 1 : BA_MAX_HEADERS);
@@ -443,6 +459,36 @@ static int s_crt_threads_settled(void) {
     return count;
 }
 
+/*
+ * How many sockets, pipes, event descriptors and event queues this process holds open, or -1
+ * where that cannot be read. Files are left out: s2n-tls opens /dev/urandom when the CRT starts
+ * and keeps it for the life of the process.
+ */
+static int s_open_descriptors(void) {
+    DIR *dir = opendir("/proc/self/fd");
+    if (dir == NULL) {
+        return -1;
+    }
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] == '.') {
+            continue;
+        }
+        char path[300];
+        char target[300] = {0};
+        snprintf(path, sizeof(path), "/proc/self/fd/%s", entry->d_name);
+        if (readlink(path, target, sizeof(target) - 1) <= 0) {
+            continue;
+        }
+        if (s_starts(target, "socket:") || s_starts(target, "pipe:") || s_starts(target, "anon_inode:")) {
+            ++count;
+        }
+    }
+    closedir(dir);
+    return count;
+}
+
 /* ---- calls into the shim, with what came back in one piece ---- */
 
 static void *s_runtime_with(uint32_t proxy_from_env, uint32_t connect_timeout_ms, uint32_t max_connections) {
@@ -460,6 +506,62 @@ static void *s_runtime(void) {
     return s_runtime_with(0, 2000, 8);
 }
 
+/* Counts the exchanges of s_http_send, which waits for one on the descriptor and for the next
+ * inside the shim: every check here runs both ways, and the ones with many threads mix them. */
+static atomic_uint s_sends;
+
+/* Waits as Blood's poller does: until the descriptor is readable or the time of the call is up. */
+static void s_wait_on_descriptor(void *call, int fd) {
+    for (;;) {
+        uint64_t left_ms = blood_aws_http_left_ns(call) / 1000000;
+        if (left_ms == 0) {
+            return;
+        }
+        struct pollfd waiting = {.fd = fd, .events = POLLIN, .revents = 0};
+        int n = poll(&waiting, 1, left_ms >= INT_MAX ? INT_MAX : (int)left_ms + 1);
+        if (n > 0 || (n < 0 && errno != EINTR)) {
+            return;
+        }
+    }
+}
+
+/* One whole exchange: started, waited for, taken and dropped. */
+static void *s_http_send(
+    void *rt,
+    const uint8_t *method,
+    size_t method_len,
+    const uint8_t *url,
+    size_t url_len,
+    const uint8_t *headers,
+    size_t headers_len,
+    const uint8_t *body,
+    size_t body_len,
+    uint64_t timeout_ms,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    bool on_descriptor = atomic_fetch_add(&s_sends, 1) % 2 == 0;
+    int32_t fd = -2;
+    void *call = blood_aws_http_start(
+        rt, method, method_len, url, url_len, headers, headers_len, body, body_len, timeout_ms, on_descriptor ? 1 : 0,
+        &fd, out_code, err_buf, err_cap, err_len);
+    if (call == NULL) {
+        CHECK(fd == -1, "a call that did not start left a descriptor: %d", fd);
+        return NULL;
+    }
+    CHECK(on_descriptor ? fd >= 0 : fd == -1, "the descriptor of a call that %s one: %d", on_descriptor ? "asked for" : "did not ask for", fd);
+    if (fd >= 0) {
+        s_wait_on_descriptor(call, fd);
+    } else {
+        blood_aws_http_wait(call);
+    }
+    void *result = blood_aws_http_take(call, out_code, err_buf, err_cap, err_len);
+    blood_aws_http_drop(call);
+    return result;
+}
+
 struct exchange {
     bool ok;
     int32_t code;
@@ -475,7 +577,7 @@ static struct exchange s_request(void *rt, const char *method, const char *url, 
     memset(&x, 0, sizeof(x));
     x.code = 1;
     size_t err_len = 0;
-    void *r = blood_aws_http_send(
+    void *r = s_http_send(
         rt, (const uint8_t *)method, strlen(method), (const uint8_t *)url, strlen(url), (const uint8_t *)headers,
         headers == NULL ? 0 : strlen(headers), NULL, 0, timeout_ms, &x.code, (uint8_t *)x.err, sizeof(x.err) - 1,
         &err_len);
@@ -772,7 +874,7 @@ static void *s_worker(void *arg) {
         size_t headers_len = blood_aws_result_copy_headers(signed_req, headers, sizeof(headers));
         blood_aws_result_free(signed_req);
 
-        void *resp = blood_aws_http_send(
+        void *resp = s_http_send(
             w->rt, B("POST"), (const uint8_t *)url, strlen(url), headers, headers_len, B("{}"), 5000, &code, err,
             sizeof(err), &err_len);
         if (resp == NULL) {
@@ -814,20 +916,20 @@ static void s_check_failures(void *rt, uint16_t silent_port) {
 
     /* A server that accepts and never answers: the deadline ends the call. */
     snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)silent_port);
-    void *r = blood_aws_http_send(
+    void *r = s_http_send(
         rt, B("GET"), (const uint8_t *)url, strlen(url), NULL, 0, NULL, 0, 300, &code, err, sizeof(err), &err_len);
     CHECK(r == NULL && code == -2, "silent server: code %d: %.*s", code, (int)err_len, err);
 
     /* Nothing listens on port 1: refused, reported as an I/O failure. */
-    r = blood_aws_http_send(
+    r = s_http_send(
         rt, B("GET"), B("http://127.0.0.1:1/"), NULL, 0, NULL, 0, 3000, &code, err, sizeof(err), &err_len);
     CHECK(r == NULL && code == -3 && err_len > 0, "refused: code %d: %.*s", code, (int)err_len, err);
 
-    r = blood_aws_http_send(
+    r = s_http_send(
         rt, B("GET"), B("ftp://127.0.0.1/"), NULL, 0, NULL, 0, 3000, &code, err, sizeof(err), &err_len);
     CHECK(r == NULL && code == -1, "scheme: code %d", code);
 
-    r = blood_aws_http_send(
+    r = s_http_send(
         rt, B("GET"), B("http://127.0.0.1:1/"), B("x-bad\nline\rbreak\n"), NULL, 0, 3000, &code, err, sizeof(err),
         &err_len);
     CHECK(r == NULL && code == -1, "header injection: code %d", code);
@@ -836,6 +938,149 @@ static void s_check_failures(void *rt, uint16_t silent_port) {
     CHECK(blood_aws_result_status(NULL) == 0 && blood_aws_result_body_len(NULL) == 0, "null result");
     blood_aws_result_free(NULL);
     blood_aws_runtime_free(NULL);
+}
+
+static void *s_start(void *rt, const char *url, uint64_t timeout_ms, bool with_descriptor, int32_t *fd) {
+    uint8_t err[256];
+    size_t err_len = 0;
+    int32_t code = 1;
+    void *call = blood_aws_http_start(
+        rt, B("GET"), (const uint8_t *)url, strlen(url), NULL, 0, NULL, 0, timeout_ms, with_descriptor ? 1 : 0, fd,
+        &code, err, sizeof(err), &err_len);
+    CHECK(call != NULL && code == 0, "start %s: code %d: %.*s", url, code, (int)err_len, err);
+    return call;
+}
+
+/* The steps of a call taken apart: what a caller sees that waits on the descriptors of many
+ * calls at once, and what becomes of a call whose caller leaves early. */
+static void s_check_calls(void *rt, uint16_t port, uint16_t silent_port) {
+    uint8_t err[256];
+    size_t err_len = 0;
+    int32_t code = 1;
+    int32_t fd = -1;
+    char url[64];
+    char silent_url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)port);
+    snprintf(silent_url, sizeof(silent_url), "http://127.0.0.1:%u/", (unsigned)silent_port);
+
+    /* One thread, many exchanges under way: none of them holds it. */
+    enum { MANY = 24 };
+    void *calls[MANY];
+    int fds[MANY];
+    for (int i = 0; i < MANY; ++i) {
+        calls[i] = s_start(rt, url, 10000, true, &fd);
+        fds[i] = fd;
+        CHECK(fd >= 0, "call %d has no descriptor", i);
+    }
+    for (int i = 0; i < MANY; ++i) {
+        struct pollfd waiting = {.fd = fds[i], .events = POLLIN, .revents = 0};
+        CHECK(poll(&waiting, 1, 10000) == 1, "call %d: its descriptor never became readable", i);
+        void *r = blood_aws_http_take(calls[i], &code, err, sizeof(err), &err_len);
+        CHECK(r != NULL && code == 0 && blood_aws_result_status(r) == 200, "call %d: code %d: %.*s", i, code, (int)err_len, err);
+        blood_aws_result_free(r);
+        blood_aws_http_drop(calls[i]);
+    }
+
+    /* Nothing came back: the descriptor is not readable, and the call has its time left. Asked
+     * for its outcome all the same, as by a task that was cancelled, it is given up. */
+    void *call = s_start(rt, silent_url, 60000, true, &fd);
+    struct pollfd quiet = {.fd = fd, .events = POLLIN, .revents = 0};
+    CHECK(poll(&quiet, 1, 100) == 0, "the descriptor of an unanswered call is readable");
+    uint64_t left = blood_aws_http_left_ns(call);
+    CHECK(left > 50ull * 1000000000 && left <= 60ull * 1000000000, "time left of a call of 60 seconds: %llu ns", (unsigned long long)left);
+    void *r = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+    CHECK(
+        r == NULL && code == -8 && err_len == 34 && memcmp(err, "cancelled before the response came", 34) == 0,
+        "a call taken early: code %d: %.*s",
+        code,
+        (int)err_len,
+        err);
+    r = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+    CHECK(r == NULL && code == -8, "a call taken early, asked again: code %d", code);
+    blood_aws_http_drop(call);
+
+    /* Its time runs out while it waits inside the shim. */
+    call = s_start(rt, silent_url, 100, false, &fd);
+    CHECK(fd == -1, "a call that asked for no descriptor has one: %d", fd);
+    blood_aws_http_wait(call);
+    CHECK(blood_aws_http_left_ns(call) == 0, "time left after the wait of a call that timed out");
+    r = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+    CHECK(
+        r == NULL && code == -2 && err_len == 34 && memcmp(err, "timed out waiting for the response", 34) == 0,
+        "a call out of time: code %d: %.*s",
+        code,
+        (int)err_len,
+        err);
+    blood_aws_http_drop(call);
+
+    /* A response is handed over once. */
+    call = s_start(rt, url, 10000, true, &fd);
+    struct pollfd answered = {.fd = fd, .events = POLLIN, .revents = 0};
+    CHECK(poll(&answered, 1, 10000) == 1, "the descriptor of an answered call never became readable");
+    r = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+    CHECK(r != NULL && code == 0, "an answered call: code %d: %.*s", code, (int)err_len, err);
+    void *twice = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+    CHECK(twice == NULL && code == -1, "a response taken twice: code %d", code);
+    blood_aws_result_free(r);
+    blood_aws_http_drop(call);
+
+    /* A caller that leaves without asking: before there is a connection, while the response is
+     * awaited, and around the moment it arrives. */
+    for (int i = 0; i < 60; ++i) {
+        call = s_start(rt, i % 2 == 0 ? url : silent_url, 10000, i % 4 < 2, &fd);
+        if (i % 3 != 0) {
+            struct timespec pause = {.tv_sec = 0, .tv_nsec = (long)(i % 10) * 100 * 1000};
+            nanosleep(&pause, NULL);
+        }
+        blood_aws_http_drop(call);
+    }
+
+    /* No call at all. */
+    CHECK(blood_aws_http_left_ns(NULL) == 0, "time left of no call");
+    blood_aws_http_wait(NULL);
+    blood_aws_http_drop(NULL);
+    r = blood_aws_http_take(NULL, &code, err, sizeof(err), &err_len);
+    CHECK(r == NULL && code == -1, "the outcome of no call: code %d", code);
+}
+
+/*
+ * A call that is over no longer has a connection: its own went back to the pool, and from there
+ * to the next call. With one connection for the endpoint, the second exchange here runs on the
+ * very connection the first one used, and the first call is dropped while it does.
+ */
+static void s_check_connection_handed_on(uint16_t port) {
+    uint8_t err[256];
+    size_t err_len = 0;
+    int32_t code = 1;
+    int32_t fd = -1;
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)port);
+    void *rt = s_runtime_with(0, 3000, 1);
+
+    void *first = s_start(rt, url, 10000, true, &fd);
+    struct pollfd waiting = {.fd = fd, .events = POLLIN, .revents = 0};
+    CHECK(poll(&waiting, 1, 10000) == 1, "the first call was never answered");
+    void *r = blood_aws_http_take(first, &code, err, sizeof(err), &err_len);
+    CHECK(r != NULL && code == 0, "the first call: code %d: %.*s", code, (int)err_len, err);
+    blood_aws_result_free(r);
+
+    void *second = blood_aws_http_start(
+        rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-delay\n300\n"), NULL, 0, 10000, 1, &fd, &code, err,
+        sizeof(err), &err_len);
+    CHECK(second != NULL && fd >= 0, "the second call: code %d: %.*s", code, (int)err_len, err);
+    s_pause_ms(100); /* it has the connection now, and waits for its answer */
+    blood_aws_http_drop(first);
+    struct pollfd delayed = {.fd = fd, .events = POLLIN, .revents = 0};
+    CHECK(poll(&delayed, 1, 10000) == 1, "the second call was never answered");
+    r = blood_aws_http_take(second, &code, err, sizeof(err), &err_len);
+    CHECK(
+        r != NULL && code == 0 && blood_aws_result_status(r) == 200,
+        "the call that got the connection of a dropped one: code %d: %.*s", code, (int)err_len, err);
+    blood_aws_result_free(r);
+    blood_aws_http_drop(second);
+
+    blood_aws_runtime_free(rt);
+    CHECK(s_crt_threads_settled() == 0, "threads left after the handed-on connection: %d", s_crt_threads());
 }
 
 /* The longest timeout there is means "wait", not "already late": no arithmetic on it wraps. */
@@ -852,7 +1097,7 @@ static void s_check_longest_timeout(void *rt, uint16_t port) {
     CHECK(r != NULL && code == 0, "sign with the longest timeout: code %d: %.*s", code, (int)err_len, err);
     blood_aws_result_free(r);
 
-    r = blood_aws_http_send(
+    r = s_http_send(
         rt, B("GET"), (const uint8_t *)url, strlen(url), NULL, 0, NULL, 0, UINT64_MAX, &code, err, sizeof(err),
         &err_len);
     CHECK(
@@ -1324,6 +1569,8 @@ int main(void) {
     size_t n = blood_aws_error_text(0, text, sizeof(text));
     CHECK(n == 27 && memcmp(text, "AWS_ERROR_SUCCESS: Success.", 27) == 0, "error text: %.*s", (int)n, text);
 
+    int descriptors = s_open_descriptors();
+
     struct server answering;
     struct server silent;
     s_server_start(&answering, 0);
@@ -1336,6 +1583,7 @@ int main(void) {
     s_check_signed_parts(rt);
     s_check_concurrent_requests(rt, answering.port);
     s_check_failures(rt, silent.port);
+    s_check_calls(rt, answering.port, silent.port);
     s_check_longest_timeout(rt, answering.port);
     s_check_too_large(rt, answering.port);
     blood_aws_runtime_free(rt);
@@ -1352,6 +1600,7 @@ int main(void) {
     blood_aws_runtime_free(second);
     CHECK(s_crt_threads_settled() == 0, "threads left after two runtimes: %d", s_crt_threads());
 
+    s_check_connection_handed_on(answering.port);
     s_check_pools();
     s_check_proxies(&answering);
     s_check_credential_chain(&answering);
@@ -1365,7 +1614,7 @@ int main(void) {
         char url[64];
         snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)silent.port);
         void *again = s_runtime();
-        void *r = blood_aws_http_send(
+        void *r = s_http_send(
             again, B("GET"), (const uint8_t *)url, strlen(url), NULL, 0, NULL, 0, 20, &code, err, sizeof(err),
             &err_len);
         CHECK(r == NULL && code == -2, "abandon %d: code %d", i, code);
@@ -1373,8 +1622,26 @@ int main(void) {
     }
     CHECK(s_crt_threads_settled() == 0, "threads left after abandoned calls: %d", s_crt_threads());
 
+    /* And one stopped right after a call was dropped that had only just started. */
+    for (int i = 0; i < 6; ++i) {
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)(i % 2 == 0 ? silent.port : answering.port));
+        int32_t fd = -1;
+        void *again = s_runtime();
+        void *call = s_start(again, url, 10000, i % 3 != 0, &fd);
+        blood_aws_http_drop(call);
+        blood_aws_runtime_free(again);
+    }
+    CHECK(s_crt_threads_settled() == 0, "threads left after dropped calls: %d", s_crt_threads());
+
     s_server_stop(&answering);
     s_server_stop(&silent);
+
+    /* Every runtime is gone, and so is every call: with them their sockets and the descriptors
+     * the calls were waited for on. */
+    CHECK(
+        s_open_descriptors() == descriptors, "descriptors open at the end: %d, and at the start: %d",
+        s_open_descriptors(), descriptors);
 
     if (s_failures == 0) {
         printf("shim_check: ok\n");

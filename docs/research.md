@@ -69,7 +69,8 @@ on its operations and members, and emit functions, trait implementations and lay
 bind, its C sources and its link flags, and a program must grant the capability explicitly
 (`Dep { name: "aws.crt", allow_ffi: true }`). Slices cross as pointer and length, handles as
 `std.ffi.MutPtr<u8>`. A layer of an FFI package can only be provided from `main` or a test of
-a package that granted the capability. A blocking C call holds the worker thread it runs on.
+a package that granted the capability. A C call keeps the worker thread it runs on until it
+returns.
 
 **Packages.** Blood has no registry. A dependency is a Git repository at a tag, a branch or
 a commit (`blood pkg add github:owner/repo@v1.0.0`, with `--path` for a folder of it), and
@@ -437,10 +438,18 @@ reads a Smithy model and writes the package above. Its choices, briefly:
 
 ### The C boundary
 
-It is one file, `aws/crt/shim.c`. The CRT is callback driven; the shim turns each operation
-into one blocking call with a deadline: start a runtime, send a request, sign a request,
-resolve credentials, free. The points that needed care:
+It is one file, `aws/crt/shim.c`. The CRT is callback driven. The shim turns signing and
+resolving credentials into one call each, which waits for the CRT with a deadline, and a
+request into a start, a wait and a take. The points that needed care:
 
+- The wait for a response is not inside a C call, which would keep a worker of Blood's task
+  pool for as long as AWS takes. The shim gives each request a descriptor that it writes to
+  once, at the end of the exchange, and the task waits on it with `std.sys.Poll`, which
+  Blood's scheduler knows about. On Blood 0.0.22 and four processors, 48 requests to a local
+  server that answers none before it has read them all are answered after 0.1 seconds; with
+  the wait inside C the same takes 17 seconds, because the pool starts a thread for a task
+  that is stuck only about every 0.4 seconds. A `with_timeout` around a call ends it, which
+  no timeout does to a C call.
 - State shared with a CRT callback is reference counted, so a call that gives up at its
   deadline never frees memory a late callback will touch.
 - Signing with the default chain keeps the secret key inside C. The access key id and the
@@ -613,8 +622,9 @@ Hard:
   wrapper type in the runtime, `aws.Boxed<T>`.
 - **There is no XML and no CBOR in the standard library.** S3 needed a reader, a writer and a
   deriver for the first, the rpcv2Cbor services for the second.
-- **A blocking C call holds its worker thread.** The CRT is asynchronous underneath, but the
-  shim has to block until the CRT answers.
+- **A C call keeps its worker thread**, and Blood has no way for a C thread to complete a
+  task. The CRT is asynchronous underneath, so the shim hands each request a descriptor to
+  wait on, as above. Signing and resolving credentials still wait inside C.
 - **An FFI layer can only be provided from `main` or a test** of a package that was granted
   the capability. That is a sound rule, and it means a library cannot hide the CRT behind a
   convenience function: every program wires `aws.crt.Live` itself.
@@ -651,9 +661,10 @@ number of the generator.
 - **The JSON deriver takes wider structures**, as said above, so the generator's bound went
   from 90 members to 200.
 - **`BLOOD_THREADS` sets the width of the task pool.** On 0.0.19 it did not raise it past
-  the number of CPUs. A blocking C call holds its worker on both: with eight calls of a
-  second each made at once on four CPUs, four come back after one second on either
-  version, and the last after two.
+  the number of CPUs. A C call keeps its worker on both: with eight calls of a second each
+  made at once on four CPUs, four come back after one second on either version, and the
+  last after two. On 0.0.22 the pool starts a thread for a task that waits behind them, the
+  first after 0.2 seconds, so the fifth call is back after 1.2 seconds.
 - **Blood publishes a Windows toolchain**, since 0.0.21. This project does not build there.
 
 Three things were looked at again and are as they were: the fetcher reads no SHA-256
@@ -684,8 +695,10 @@ documentation website. What remains, in rough order of value:
    could carry them per operation instead of one `aws.Error` matched by code.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
    and 262 operations.
-6. **Non-blocking FFI.** A call currently holds a Blood worker thread until the CRT answers.
-   The CRT's callbacks should complete a Blood task instead.
+6. **The rest of the waiting.** A request waits for its response on a descriptor. Signing
+   and resolving credentials still wait inside a C call, a request on Windows does too, and
+   a task that waits is a parked thread: the CRT's callbacks should complete a Blood task
+   instead.
 7. **The rest of the CRT**: standard and adaptive retry strategies with retry quotas,
    presigned URLs, flexible checksums, and the SSO and login credential providers. The CRT
    has both providers, but its default chain does not reach them yet: the profile provider in

@@ -64,8 +64,8 @@ when it is called; `needs` and `fails` are checked by the compiler, and there is
 aspect is therefore not attached to one call with an operator: it is a layer, and it applies to every
 call made inside the `provide` block that holds it.
 
-**Calls block.** A call returns when AWS has answered. There is no fiber to suspend: calls made at once
-are spelled out with `std.tasks.par_map`. See
+**No fibers.** A call returns when AWS has answered, and the task that makes it is a thread that waits.
+Calls made at once are spelled out with `std.tasks.for_n_bounded` or `fork`. See
 [Pagination and parallel calls](/guide/pagination-concurrency).
 
 **No streams.** zio-aws gives pagination, byte streams and event streams as `ZStream`. Here a paginated

@@ -79,7 +79,9 @@ error document. Quote it when you ask AWS about a failed call.
   `SlowDown`;
 - failures of the service itself: status 500, 502, 503 and 504, and codes such as `InternalFailure`,
   `ServiceUnavailable` and `RequestTimeout`;
-- failures of the transport: `Timeout` and `ConnectionError`.
+- failures of the transport: `Timeout` and `ConnectionError`. A call that was ended from outside, by
+  a `with_timeout` around it or by the cancellation of its task, fails as `Cancelled`, which is not
+  retryable.
 
 Nothing is retried unless [`aws.Call.Retry`](/guide/retries-logging) is in the stack. It reads this
 field and nothing else.
