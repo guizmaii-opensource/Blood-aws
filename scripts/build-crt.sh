@@ -149,9 +149,28 @@ build() {
 mkdir -p "$PREFIX" "$BUILD_ROOT"
 
 # One build at a time: two would clone into the same checkouts. The lock names the process
-# that holds it, so the lock of a build that was killed is taken over.
+# that holds it, so the lock of a build that was killed is taken over. Taking over is itself
+# done by one process at a time: of two that both found the holder dead, the second would
+# otherwise remove the first one's new lock, and both would build.
 LOCK=$WORK/.lock
-if ! mkdir "$LOCK" 2>/dev/null; then
+lock_mine=no
+takeover_mine=no
+unlock() {
+  if [ "$takeover_mine" = yes ]; then rmdir "$LOCK.takeover" 2>/dev/null || :; fi
+  if [ "$lock_mine" = yes ]; then rm -rf "$LOCK"; fi
+}
+trap unlock EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+if mkdir "$LOCK" 2>/dev/null; then
+  lock_mine=yes
+else
+  if ! mkdir "$LOCK.takeover" 2>/dev/null; then
+    echo "build-crt.sh: another build is starting in $WORK: try again." >&2
+    echo "  If none runs, remove $LOCK.takeover" >&2
+    exit 1
+  fi
+  takeover_mine=yes
   holder=$(cat "$LOCK/pid" 2>/dev/null || :)
   if [ -z "$holder" ] || kill -0 "$holder" 2>/dev/null; then
     echo "build-crt.sh: another build${holder:+ (process $holder)} uses $WORK: wait for it." >&2
@@ -159,12 +178,17 @@ if ! mkdir "$LOCK" 2>/dev/null; then
     exit 1
   fi
   rm -rf "$LOCK"
-  mkdir "$LOCK"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    echo "build-crt.sh: another build has just started in $WORK: wait for it." >&2
+    exit 1
+  fi
+  lock_mine=yes
 fi
 printf '%s\n' "$$" >"$LOCK/pid"
-trap 'rm -rf "$LOCK"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
+if [ "$takeover_mine" = yes ]; then
+  rmdir "$LOCK.takeover"
+  takeover_mine=no
+fi
 
 # libcrypto only: the CRT uses s2n for TLS and AWS-LC purely as the crypto backend. On Windows
 # it uses neither: TLS is the system's Schannel there, and the hashes are BCrypt's.

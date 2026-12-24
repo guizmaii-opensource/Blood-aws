@@ -36,8 +36,9 @@ crt_copy() {
 }
 
 # run NAME PREFIX FLAGS...: builds shim.c + shim_check.c against the CRT in PREFIX and runs it.
-# Both files get three of the shim's limits made small (a response body, its headers, the pools a
-# runtime keeps), so that the program can go past each of them with kilobytes and six servers.
+# Both files get four of the shim's limits made small (a response body, its headers, the pools a
+# runtime keeps, how long a pool lets a call wait for a connection), so that the program can go
+# past each of them with kilobytes, six servers and a second.
 run() {
   name=$1
   prefix=$2
@@ -47,6 +48,7 @@ run() {
   # shellcheck disable=SC2086
   "$CC" -std=c11 -Wall -Wextra -Werror -g -O1 -fno-omit-frame-pointer "$@" \
     '-DBA_MAX_BODY=((size_t)65536)' '-DBA_MAX_HEADERS=((size_t)4096)' '-DBA_MAX_POOLS=((size_t)4)' \
+    '-DBA_ACQUIRE_WAIT_MS=((uint64_t)1000)' \
     -I"$prefix/include" "$CRT/shim.c" "$CRT/shim_check.c" \
     -L"$prefix/lib" $LIBS -o "$CACHE/shim_check_$name"
   printf '== %s: ' "$name"

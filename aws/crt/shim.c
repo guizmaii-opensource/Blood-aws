@@ -51,6 +51,7 @@
 #include <aws/http/http.h>
 #include <aws/http/proxy.h>
 #include <aws/http/request_response.h>
+#include <aws/io/channel.h>
 #include <aws/io/channel_bootstrap.h>
 #include <aws/io/event_loop.h>
 #include <aws/io/host_resolver.h>
@@ -83,8 +84,8 @@
 #define BA_ERR_CANCELLED (-8)
 
 /*
- * Three limits. scripts/check-shim.sh builds the shim and its check program with smaller ones, so
- * that going past them takes kilobytes and a handful of servers.
+ * Four limits. scripts/check-shim.sh builds the shim and its check program with smaller ones, so
+ * that going past them takes kilobytes, a handful of servers and a fraction of a second.
  */
 
 /* A response larger than this is refused instead of buffered: this client holds bodies in memory. */
@@ -101,6 +102,15 @@
  * was asked for longest ago is given up. */
 #ifndef BA_MAX_POOLS
 #define BA_MAX_POOLS ((size_t)256)
+#endif
+
+/* How long a pool lets a call wait for a connection before it ends that wait itself. A caller
+ * that is still there asks again, at the back of the queue; the wait of one that has left is
+ * over, and what it kept is freed. The CRT cannot be told that a caller has left, so without
+ * this the waits of callers that timed out would pile up for as long as an endpoint takes no
+ * connection. */
+#ifndef BA_ACQUIRE_WAIT_MS
+#define BA_ACQUIRE_WAIT_MS ((uint64_t)60 * 1000)
 #endif
 
 /* How long a stopping runtime waits for its threads before it leaves them to finish alone. */
@@ -477,8 +487,9 @@ void *blood_aws_runtime_new(
     /*
      * The CRT reads this variable each time it connects to an https:// proxy that the environment
      * names, and with it set (to anything: "0", "false" and the empty string count) it does not
-     * verify that proxy's certificate. Nothing here talks to a peer it has not verified, so the
-     * runtime does not start, and says why.
+     * verify that proxy's certificate. So that nothing here talks to a peer it has not verified,
+     * the runtime does not start, and says why. That holds for a variable that is set when the
+     * runtime starts: one that the program sets later, in its own process, the CRT still reads.
      */
     if (proxy_from_env != 0) {
         struct aws_string *no_verify = aws_get_env(alloc, "AWS_PROXY_NO_VERIFY_PEER");
@@ -698,6 +709,7 @@ static struct aws_http_connection_manager *s_pool_for(struct ba_runtime *rt, con
         options.max_connections = rt->max_connections;
         options.proxy_ev_settings = &proxy_env;
         options.max_connection_idle_in_milliseconds = 60000;
+        options.connection_acquisition_timeout_ms = BA_ACQUIRE_WAIT_MS;
 
         struct aws_http_connection_manager *created = aws_http_connection_manager_new(rt->alloc, &options);
         if (created != NULL) {
@@ -734,7 +746,8 @@ static struct aws_http_connection_manager *s_pool_for(struct ba_runtime *rt, con
     aws_mutex_unlock(&rt->lock);
 
     if (given_up != NULL) {
-        /* Outside the lock: letting go of a manager can run callbacks of calls that wait on it. */
+        /* Outside the lock, as every call into a manager is. The manager itself lives on until
+         * the calls that still hold it have let go. */
         aws_http_connection_manager_release(given_up->manager);
         aws_string_destroy(given_up->key);
         aws_mem_release(rt->alloc, given_up);
@@ -758,8 +771,12 @@ size_t blood_aws_runtime_pool_count(void *runtime) {
 /* Requests                                                                                     */
 /* ------------------------------------------------------------------------------------------ */
 
+/* How many copies of a request are held right now, in every runtime together. */
+static struct aws_atomic_var s_requests_held = AWS_ATOMIC_INIT_INT(0);
+
 struct ba_request {
     struct aws_allocator *alloc;
+    bool held; /* counted in s_requests_held */
     struct aws_uri uri;
     bool uri_ready;
     struct aws_byte_buf body; /* owned copy: the CRT reads it after the caller's slice is gone */
@@ -769,6 +786,9 @@ struct ba_request {
 };
 
 static void s_request_clean_up(struct ba_request *req) {
+    if (req->held) {
+        aws_atomic_fetch_sub(&s_requests_held, 1);
+    }
     if (req->message != NULL) {
         aws_http_message_release(req->message);
     }
@@ -793,6 +813,23 @@ static bool s_header_named(const struct aws_http_message *message, const char *n
         }
     }
     return false;
+}
+
+/* Whether every content-length header of `message` says `body_len`, in decimal digits. */
+static bool s_lengths_agree(const struct aws_http_message *message, size_t body_len) {
+    size_t count = aws_http_message_get_header_count(message);
+    for (size_t i = 0; i < count; ++i) {
+        struct aws_http_header header;
+        if (aws_http_message_get_header(message, &header, i) != AWS_OP_SUCCESS ||
+            !aws_byte_cursor_eq_c_str_ignore_case(&header.name, "content-length")) {
+            continue;
+        }
+        uint64_t said = 0;
+        if (aws_byte_cursor_utf8_parse_u64(header.value, &said) != AWS_OP_SUCCESS || said != (uint64_t)body_len) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* Returns 1 for https, 0 for http, -1 for anything else. */
@@ -987,6 +1024,8 @@ static int s_request_init(
 
     AWS_ZERO_STRUCT(*req);
     req->alloc = alloc;
+    req->held = true;
+    aws_atomic_fetch_add(&s_requests_held, 1);
 
     if (method.len == 0 || s_has_line_break(method) || s_has_line_break(url)) {
         s_set_err(err_buf, err_cap, err_len, "the method is empty, or the method or the URL holds a line break");
@@ -1050,6 +1089,15 @@ static int s_request_init(
     }
     aws_http_message_set_body_stream(req->message, req->body_stream);
     return BA_OK;
+}
+
+/*
+ * For the shim's own checks, like blood_aws_runtime_pool_count: the copies of a request (its
+ * headers and its body) that calls hold at this moment. A call that has returned holds none,
+ * however it ended, and whatever the CRT still owes it.
+ */
+size_t blood_aws_requests_held(void) {
+    return aws_atomic_load_int(&s_requests_held);
 }
 
 static uint32_t s_port_of(const struct aws_uri *uri, bool tls) {
@@ -1174,7 +1222,9 @@ struct ba_http_call {
     struct aws_allocator *alloc;
     struct aws_atomic_var refs;
     struct aws_http_connection_manager *manager; /* a reference of this call's own (s_pool_for) */
-    struct ba_request req;                       /* what the CRT sends: it reads it until the stream completes */
+    /* What the CRT sends: it reads it until the stream completes. A caller that leaves before
+     * there is a connection frees it then (s_call_give_up_locked). */
+    struct ba_request req;
     char host_text[BA_HOST_TEXT];
     bool proxy_from_env;
     uint64_t deadline; /* a reading of s_now_ns */
@@ -1193,6 +1243,10 @@ struct ba_http_call {
     size_t err_len;
     struct ba_result *result;
     struct ba_wake wake;
+
+    /* A connection that came for a caller that had left, on its way back to the pool. */
+    struct aws_channel_task hand_back;
+    struct aws_http_connection *unwanted;
 };
 
 #define BA_TOO_LARGE_BODY 1
@@ -1244,7 +1298,24 @@ static void s_call_give_up_locked(struct ba_http_call *call) {
     if (call->connection != NULL) {
         /* This ends the exchange: the stream completes at once, with an error. */
         aws_http_connection_close(call->connection);
+    } else {
+        /*
+         * Still waiting for a connection, and nothing has read the request yet. Nothing will:
+         * the callback of that wait finds that the caller has left. So the copy of the request,
+         * its body with it, goes now and not when the pool gets round to this wait.
+         */
+        s_request_clean_up(&call->req);
     }
+}
+
+/* Gives back a connection nobody waited for. On the connection's event loop thread, or at once
+ * and as cancelled where its channel has shut down: the connection goes back either way. */
+static void s_hand_back(struct aws_channel_task *task, void *arg, enum aws_task_status status) {
+    (void)task;
+    (void)status;
+    struct ba_http_call *call = arg;
+    aws_http_connection_manager_release_connection(call->manager, call->unwanted);
+    s_http_call_release(call);
 }
 
 static int s_on_response_headers(
@@ -1321,7 +1392,65 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
 static bool s_is_refused_request(int error_code) {
     return error_code == AWS_ERROR_HTTP_INVALID_HEADER_NAME || error_code == AWS_ERROR_HTTP_INVALID_HEADER_VALUE ||
            error_code == AWS_ERROR_HTTP_INVALID_HEADER_FIELD || error_code == AWS_ERROR_HTTP_INVALID_METHOD ||
-           error_code == AWS_ERROR_HTTP_INVALID_PATH;
+           error_code == AWS_ERROR_HTTP_INVALID_PATH ||
+           /* the URL the CRT writes for a forwarding proxy, which it reads back and cannot */
+           error_code == AWS_ERROR_MALFORMED_INPUT_STRING;
+}
+
+/*
+ * The CRT's own answer to whether a no_proxy list takes a host out of a proxy's hands. Its header
+ * is not among those the CRT installs; the function is in the library.
+ */
+bool aws_http_host_matches_no_proxy(
+    struct aws_allocator *allocator,
+    struct aws_byte_cursor host,
+    struct aws_string *no_proxy_str);
+
+/* The value of one of two variables: the lowercase name counts first, and an empty value is none. */
+static struct aws_string *s_env_either(struct aws_allocator *alloc, const char *lower, const char *upper) {
+    struct aws_string *value = aws_get_env_nonempty(alloc, lower);
+    return value != NULL ? value : aws_get_env_nonempty(alloc, upper);
+}
+
+/*
+ * What the environment says about a proxy for a connection to `host`, read the way the CRT reads
+ * it where a pool follows the environment: no_proxy or NO_PROXY first, which takes a host out of
+ * any proxy's hands, then https_proxy or HTTPS_PROXY for TLS and http_proxy or HTTP_PROXY
+ * otherwise. A proxy URL without a port makes the CRT connect to port 0, which no socket takes.
+ */
+enum ba_env_proxy { BA_ENV_PROXY_NONE, BA_ENV_PROXY_SET, BA_ENV_PROXY_NO_PORT };
+
+static enum ba_env_proxy s_env_proxy(struct aws_allocator *alloc, bool tls, struct aws_byte_cursor host) {
+    struct aws_string *direct = s_env_either(alloc, "no_proxy", "NO_PROXY");
+    if (direct != NULL) {
+        bool listed = aws_http_host_matches_no_proxy(alloc, host, direct);
+        aws_string_destroy(direct);
+        if (listed) {
+            return BA_ENV_PROXY_NONE;
+        }
+    }
+    struct aws_string *value =
+        tls ? s_env_either(alloc, "https_proxy", "HTTPS_PROXY") : s_env_either(alloc, "http_proxy", "HTTP_PROXY");
+    if (value == NULL) {
+        return BA_ENV_PROXY_NONE;
+    }
+    enum ba_env_proxy found = BA_ENV_PROXY_SET;
+    struct aws_uri proxy;
+    struct aws_byte_cursor text = aws_byte_cursor_from_string(value);
+    if (aws_uri_init_parse(&proxy, alloc, &text) == AWS_OP_SUCCESS) {
+        if (proxy.port == 0) {
+            found = BA_ENV_PROXY_NO_PORT;
+        }
+        aws_uri_clean_up(&proxy);
+    }
+    aws_string_destroy(value);
+    return found;
+}
+
+/* Whether the first colon of `text` is followed by a slash. */
+static bool s_colon_then_slash(struct aws_byte_cursor text) {
+    const uint8_t *colon = text.len == 0 ? NULL : memchr(text.ptr, ':', text.len);
+    return colon != NULL && (size_t)(colon - text.ptr) + 1 < text.len && colon[1] == '/';
 }
 
 /*
@@ -1334,30 +1463,50 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
 
     aws_mutex_lock(&call->lock);
     if (call->given_up) {
-        /* The caller left while this was waited for: nobody will use the connection. */
         aws_mutex_unlock(&call->lock);
         if (connection != NULL) {
-            aws_http_connection_manager_release_connection(call->manager, connection);
+            /*
+             * The caller left while this was waited for: nobody will use the connection. It does
+             * not go back from here. The manager hands a returned connection to the next waiter
+             * inside the call that returns it, and that waiter's callback is this function again:
+             * a row of callers that left would nest, one in the other, until the stack of this
+             * thread ends. From a task of the channel each hand-over starts on a stack of its own.
+             */
+            call->unwanted = connection;
+            aws_channel_task_init(&call->hand_back, s_hand_back, call, "blood_aws_hand_back");
+            aws_channel_schedule_task_now(aws_http_connection_get_channel(connection), &call->hand_back);
+            return; /* the task has this callback's reference */
         }
         s_http_call_release(call);
         return;
     }
+    if (connection == NULL && error_code == AWS_ERROR_HTTP_CONNECTION_MANAGER_ACQUISITION_TIMEOUT) {
+        /*
+         * The pool ended this wait itself (BA_ACQUIRE_WAIT_MS), which is how the waits of callers
+         * that left come to an end. This caller is still here, so it asks again. Its own deadline
+         * is what bounds it.
+         */
+        aws_mutex_unlock(&call->lock);
+        aws_http_connection_manager_acquire_connection(call->manager, s_on_connection, call);
+        return; /* the new wait has this callback's reference */
+    }
     if (connection == NULL || error_code != 0) {
-        if (error_code == AWS_IO_SOCKET_INVALID_ADDRESS) {
+        if (error_code == AWS_IO_SOCKET_INVALID_ADDRESS && call->proxy_from_env &&
+            s_env_proxy(call->alloc, s_scheme_is_tls(&call->req.uri) == 1, call->req.uri.host_name) ==
+                BA_ENV_PROXY_NO_PORT) {
             /*
-             * An address or a port that cannot be one: asking again changes nothing. A URL of a
-             * request never gets here with a bad port (s_parse_url), a proxy URL can: the CRT
-             * takes one without a port to mean port 0.
+             * A port that cannot be one: asking again changes nothing. A URL of a request never
+             * gets here with a bad port (s_parse_url), a proxy URL can: the CRT takes one without
+             * a port to mean port 0. Without such a variable the same CRT error is the system
+             * saying that it has no local address or port to give right now, which passes: that
+             * one is a connection error like any other.
              */
             s_call_fail_locked(
                 call,
                 BA_ERR_INVALID_ARG,
-                "connect: %s: %s%s",
+                "connect: %s: %s (the proxy URL in the environment names no port: write it as http://host:port)",
                 aws_error_name(error_code),
-                aws_error_str(error_code),
-                call->proxy_from_env
-                    ? " (a proxy URL in the environment that names no port gives this: write it as http://host:port)"
-                    : "");
+                aws_error_str(error_code));
         } else {
             int shown = error_code != 0 ? error_code : AWS_ERROR_UNKNOWN;
             s_call_fail_locked(call, BA_ERR_IO, "connect: %s: %s", aws_error_name(shown), aws_error_str(shown));
@@ -1397,9 +1546,9 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
     if (request_error != 0) {
         /*
          * A request the CRT will not write (a header name with a space, a control byte in the
-         * path) never reached the connection, which goes back as it is. Anything else is taken to
-         * be the connection's doing: it goes back closed. Either way no stream was started, so
-         * the completion callback never runs.
+         * path, a URL it cannot put together for a proxy) never reached the connection, which
+         * goes back as it is. Anything else is taken to be the connection's doing: it goes back
+         * closed. Either way no stream was started, so the completion callback never runs.
          */
         bool refused = s_is_refused_request(request_error);
         if (stream != NULL) {
@@ -1411,9 +1560,13 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
             s_call_fail_locked(
                 call,
                 refused ? BA_ERR_INVALID_ARG : BA_ERR_IO,
-                "request: %s: %s",
+                "request: %s: %s%s",
                 aws_error_name(request_error),
-                aws_error_str(request_error));
+                aws_error_str(request_error),
+                request_error == AWS_ERROR_MALFORMED_INPUT_STRING
+                    ? " (the CRT could not write this URL for a proxy: a host that is an address of IP version 6 is "
+                      "one it cannot)"
+                    : "");
             s_call_over_locked(call);
         }
         aws_mutex_unlock(&call->lock);
@@ -1503,9 +1656,40 @@ void *blood_aws_http_start(
         goto fail;
     }
 
+    /*
+     * A length the caller wrote has to be the body's. The CRT ends an exchange in which the two
+     * differ, with part of the request on the wire, and that would read as a connection that
+     * broke: one to try again, and to break again.
+     */
+    if (!s_lengths_agree(call->req.message, body_len)) {
+        s_set_err(err_buf, err_cap, err_len, "a content-length header does not say the %zu bytes of the body", body_len);
+        code = BA_ERR_INVALID_ARG;
+        goto fail;
+    }
+
     int tls = s_scheme_is_tls(&call->req.uri);
     uint32_t port = s_port_of(&call->req.uri, tls == 1);
     s_host_text(&call->req.uri, call->host_text, sizeof(call->host_text));
+
+    /*
+     * A request without TLS that goes through a proxy. Such a proxy is asked for a whole URL, and
+     * to write it the CRT reads the path and query once more, as if they were one: a first colon
+     * with a slash behind it is then the end of a scheme. "/a?next=http://b/c" would go out as a
+     * request for "/c" on the same host, and be answered, and "/a:/b" would not go out at all.
+     * Neither is sent. (The clients written by the generator never write such a colon: they
+     * encode it.)
+     */
+    if (tls == 0 && call->proxy_from_env && s_colon_then_slash(call->req.uri.path_and_query) &&
+        s_env_proxy(rt->alloc, false, call->req.uri.host_name) != BA_ENV_PROXY_NONE) {
+        s_set_err(
+            err_buf,
+            err_cap,
+            err_len,
+            "through a proxy, the first colon of a path or query cannot be followed by a slash: write that colon as "
+            "%%3A");
+        code = BA_ERR_INVALID_ARG;
+        goto fail;
+    }
 
     /* The transport's own headers: the caller (and the signer) own everything else. */
     if (!s_header_named(call->req.message, "host")) {
@@ -1731,29 +1915,24 @@ static int32_t s_copy_field(struct aws_byte_cursor value, uint8_t *out, size_t o
     return BA_OK;
 }
 
-/* Resolves credentials through the default chain and copies them out. `timeout_ms`: 0 means 30 seconds. */
-int32_t blood_aws_credentials_get(
-    void *runtime,
-    uint64_t timeout_ms,
-    uint8_t *access_key,
-    size_t access_key_cap,
-    size_t *access_key_len,
-    uint8_t *secret_key,
-    size_t secret_key_cap,
-    size_t *secret_key_len,
-    uint8_t *token,
-    size_t token_cap,
-    size_t *token_len,
+/*
+ * The credentials of the default chain, waited for until `deadline`. BA_OK puts a reference in
+ * *out, which the caller releases. Anything else comes with its message: BA_ERR_TIMEOUT with
+ * `timeout_text`, BA_ERR_CREDENTIALS with the CRT's reason, BA_ERR_INTERNAL when memory ran out.
+ *
+ * A wait that runs out leaves the small ba_creds_call behind and nothing else: the chain's late
+ * answer, if one ever comes, lets it go.
+ */
+static int32_t s_resolve(
+    struct ba_runtime *rt,
+    uint64_t deadline,
+    const char *timeout_text,
+    struct aws_credentials **out,
     uint8_t *err_buf,
     size_t err_cap,
     size_t *err_len) {
 
-    struct ba_runtime *rt = runtime;
-    s_set_err(err_buf, err_cap, err_len, "%s", "");
-    if (rt == NULL) {
-        return BA_ERR_INVALID_ARG;
-    }
-    uint64_t deadline = s_now_ns() + s_timeout_ns(timeout_ms, 30000);
+    *out = NULL;
     struct aws_credentials_provider *provider = s_provider(rt);
     if (provider == NULL) {
         s_set_crt_err(err_buf, err_cap, err_len, "credential chain", aws_last_error());
@@ -1780,23 +1959,57 @@ int32_t blood_aws_credentials_get(
     aws_mutex_lock(&call->lock);
     if (!s_wait_until(&call->cv, &call->lock, deadline, s_creds_done, call)) {
         /* The callback still holds its reference: it finds nobody waiting and lets go. */
-        s_set_err(err_buf, err_cap, err_len, "timed out resolving credentials");
+        s_set_err(err_buf, err_cap, err_len, "%s", timeout_text);
         code = BA_ERR_TIMEOUT;
     } else if (call->credentials == NULL) {
         s_set_crt_err(
             err_buf, err_cap, err_len, "no credentials", call->error_code != 0 ? call->error_code : AWS_AUTH_CREDENTIALS_PROVIDER_INVALID_ENVIRONMENT);
         code = BA_ERR_CREDENTIALS;
     } else {
-        const struct aws_credentials *c = call->credentials;
-        if (s_copy_field(aws_credentials_get_access_key_id(c), access_key, access_key_cap, access_key_len) ||
-            s_copy_field(aws_credentials_get_secret_access_key(c), secret_key, secret_key_cap, secret_key_len) ||
-            s_copy_field(aws_credentials_get_session_token(c), token, token_cap, token_len)) {
-            s_set_err(err_buf, err_cap, err_len, "a credential is longer than its buffer");
-            code = BA_ERR_INTERNAL;
-        }
+        *out = call->credentials;
+        aws_credentials_acquire(*out);
     }
     aws_mutex_unlock(&call->lock);
     s_creds_call_release(call);
+    return code;
+}
+
+/* Resolves credentials through the default chain and copies them out. `timeout_ms`: 0 means 30 seconds. */
+int32_t blood_aws_credentials_get(
+    void *runtime,
+    uint64_t timeout_ms,
+    uint8_t *access_key,
+    size_t access_key_cap,
+    size_t *access_key_len,
+    uint8_t *secret_key,
+    size_t secret_key_cap,
+    size_t *secret_key_len,
+    uint8_t *token,
+    size_t token_cap,
+    size_t *token_len,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    struct ba_runtime *rt = runtime;
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (rt == NULL) {
+        return BA_ERR_INVALID_ARG;
+    }
+    uint64_t deadline = s_now_ns() + s_timeout_ns(timeout_ms, 30000);
+    struct aws_credentials *credentials = NULL;
+    int32_t code =
+        s_resolve(rt, deadline, "timed out resolving credentials", &credentials, err_buf, err_cap, err_len);
+    if (code != BA_OK) {
+        return code;
+    }
+    if (s_copy_field(aws_credentials_get_access_key_id(credentials), access_key, access_key_cap, access_key_len) ||
+        s_copy_field(aws_credentials_get_secret_access_key(credentials), secret_key, secret_key_cap, secret_key_len) ||
+        s_copy_field(aws_credentials_get_session_token(credentials), token, token_cap, token_len)) {
+        s_set_err(err_buf, err_cap, err_len, "a credential is longer than its buffer");
+        code = BA_ERR_INTERNAL;
+    }
+    aws_credentials_release(credentials);
     return code;
 }
 
@@ -2023,14 +2236,19 @@ void *blood_aws_sign(
         }
         config.credentials = fixed;
     } else {
-        config.credentials_provider = s_provider(rt);
-        if (config.credentials_provider == NULL) {
-            s_set_crt_err(err_buf, err_cap, err_len, "credential chain", aws_last_error());
-            code = BA_ERR_CREDENTIALS;
+        /*
+         * The chain's credentials first, in a wait that holds nothing of this request: a chain
+         * that never answers then keeps a few bytes, and not this call with its copy of the
+         * body. The secret key still never leaves C.
+         */
+        code = s_resolve(rt, deadline, "timed out resolving credentials for signing", &fixed, err_buf, err_cap, err_len);
+        if (code != BA_OK) {
             goto done;
         }
+        config.credentials = fixed;
     }
 
+    /* With credentials in hand the CRT signs before it returns, on this thread. */
     aws_atomic_fetch_add(&call->refs, 1); /* the completion callback */
     if (aws_sign_request_aws(
             rt->alloc, call->signable, (const struct aws_signing_config_base *)&config, s_on_signed, call) !=
@@ -2041,11 +2259,13 @@ void *blood_aws_sign(
         goto done;
     }
 
+    /* So this wait is over before it starts. It stays for a CRT that would sign later: the call
+     * is counted, and a callback that came after its caller had left would find it. */
     aws_mutex_lock(&call->lock);
     if (!s_wait_until(&call->cv, &call->lock, deadline, s_sign_done, call)) {
         call->abandoned = true;
         aws_mutex_unlock(&call->lock);
-        s_set_err(err_buf, err_cap, err_len, "timed out resolving credentials for signing");
+        s_set_err(err_buf, err_cap, err_len, "timed out signing");
         code = BA_ERR_TIMEOUT;
         goto done;
     }

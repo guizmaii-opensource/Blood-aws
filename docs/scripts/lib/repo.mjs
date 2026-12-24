@@ -215,6 +215,7 @@ export function repoFacts() {
       max_body_bytes: shimConstant(shim, 'BA_MAX_BODY'),
       max_headers_bytes: shimConstant(shim, 'BA_MAX_HEADERS'),
       max_pools: shimConstant(shim, 'BA_MAX_POOLS'),
+      acquire_wait_seconds: shimConstant(shim, 'BA_ACQUIRE_WAIT_MS') / 1000,
       stop_wait_seconds: shimConstant(shim, 'BA_STOP_WAIT_NS') / 1e9,
       max_wait_hours: shimConstant(shim, 'BA_MAX_TIMEOUT_MS') / 3600000,
       error_codes: (shim.match(/^#define BA_ERR_\w+ /gm) || []).length,

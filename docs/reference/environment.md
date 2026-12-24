@@ -35,8 +35,8 @@ The layers of `aws.crt` use three parts of the CRT that read the environment the
 |---|---|
 | `https_proxy`, `HTTPS_PROXY` | The proxy for an `https` endpoint, as `http://host:port`. The name in small letters wins |
 | `http_proxy`, `HTTP_PROXY` | The proxy for an `http` endpoint |
-| `no_proxy`, `NO_PROXY` | Hosts that are reached without a proxy, separated by commas. A domain covers its subdomains, an address can be a network such as `169.254.0.0/16`, and `*` is every host |
-| `AWS_PROXY_NO_VERIFY_PEER` | Set to anything, it makes the CRT stop verifying an `https://` proxy. The layer refuses to start while it is set |
+| `no_proxy`, `NO_PROXY` | Hosts that are reached without a proxy, separated by commas. A domain covers its subdomains, an address can be a network such as `169.254.0.0/16`, an address of IP version 6 is written without brackets, and `*` is every host |
+| `AWS_PROXY_NO_VERIFY_PEER` | Set to anything, it makes the CRT stop verifying an `https://` proxy. The layer refuses to start while it is set; the CRT reads it again at each connection through such a proxy |
 
 **Trust.** When `ca_file` of `aws.crt.Options` is empty:
 

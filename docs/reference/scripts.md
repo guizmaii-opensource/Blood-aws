@@ -85,9 +85,10 @@ They are directories of their own because the headers of AWS-LC are named like O
 Work on this workspace does not need it. `aws/crt/vendor` is named first, so the workspace builds
 against its own copy even when another one is installed.
 
-The headers and the archives are copied next to their place and then moved there, so a run that is
-interrupted leaves the install that was there. They are made readable by everyone, whatever `umask`
-root has.
+The headers and the archives are copied next to their place. Then the install that is there is moved
+aside, the copies are moved in, and the old one is deleted last, so a run that is interrupted leaves
+the install that was there, both directories of it. They are made readable by everyone, whatever
+`umask` root has.
 
 `CRT_PREFIX` names another build to copy. Write it after `sudo`, which does not hand the variables of
 your shell to the command it runs:
@@ -221,9 +222,12 @@ The sanitizer runs link their own copies of the CRT, built with the same sanitiz
 reach into the CRT. Those copies are built on first use, a minute or two each, into `SHIM_CHECK_CACHE`,
 and `build-crt.sh` builds them again whenever it finds them out of date.
 
-The shim and the program are compiled with three of the shim's [limits](/reference/shim#limits) made
-small: a response body, its headers, and the pools a runtime keeps. The program can then go past each
-of them with kilobytes and six servers.
+The shim and the program are compiled with four of the shim's [limits](/reference/shim#limits) made
+small: a response body, its headers, the pools a runtime keeps, and how long a pool lets a call wait
+for a connection. The program can then go past each of them with kilobytes, six servers and a second.
+
+One check needs every local port of the machine to be in use, and uses them up itself. Where the
+limit on open files does not allow that many sockets, the program says that it left the check out.
 
 It needs clang with its sanitizer runtimes (on Debian and Ubuntu, `libclang-rt-dev`) and what
 `build-crt.sh` needs. See [The C shim](/reference/shim#checked).

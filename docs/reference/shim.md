@@ -39,8 +39,8 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
 | `error_text` | The text of an error code |
 
-One more function, `blood_aws_runtime_pool_count`, is there for the shim's own checks. Blood does not
-bind it.
+Two more functions, `blood_aws_runtime_pool_count` and `blood_aws_requests_held`, are there for the
+shim's own checks. Blood does not bind them.
 
 The package's manifest says which symbols may be bound, which C file is compiled, what is linked, and
 where the libraries are looked for:
@@ -98,8 +98,7 @@ time fail as `NoCredentials`, not as `Timeout`.
 
 ## What a request must look like {#requests}
 
-The shim checks a request before the CRT sees it. The signer written in Blood applies the same rules to
-a URL, so both signers and the transport agree on what a URL means:
+The shim checks a request before the CRT sees it:
 
 - The URL starts with `http://` or `https://`, in either case of the letters, and names a host of at
   most 255 bytes.
@@ -109,11 +108,20 @@ a URL, so both signers and the transport agree on what a URL means:
 - A query that follows the host directly, as in `https://host?x=1`, is sent and signed as
   `https://host/?x=1`.
 - The method is not empty, and neither the method nor the URL holds a line break.
+- A `Content-Length` that the caller writes is the length of the body. A caller need not write one:
+  the shim does.
+- On its way through a proxy for `http` endpoints, the first colon of the path or query is not
+  followed by a slash: see [Limits](/project/limits#proxies).
 
-A request that breaks a rule fails with a `Config` error, code `InvalidRequest`; from the signer
-written in Blood it is a `Signing` error with the same code. So does a request the CRT's HTTP encoder
-will not write, such as one with a space in a header name or in the path. Such a request costs no
-connection: one that was taken from the pool for it goes back.
+A request that breaks a rule fails with a `Config` error, code `InvalidRequest`. So does a request the
+CRT will not write: one with a space in a header name or in the path, or one for a proxy to a host
+that is an address of IP version 6. Such a request costs no connection: one that was taken from the
+pool for it goes back.
+
+The signer written in Blood refuses user information and a fragment too, with a `Signing` error of
+the same code, and signs a query that follows the host directly the same way. The other rules are
+the shim's alone: that signer signs any other URL it can read, and it is the transport that then
+refuses the request.
 
 An `endpoint_url` of [`aws.Config`](/guide/configuration#aws-config) is a URL like any other here: one
 with user information or a fragment fails the first call.
@@ -123,14 +131,16 @@ with user information or a fragment fails the first call.
 | Limit | Value |
 |---|---|
 | A response body | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one fails as `ResponseTooLarge` instead of being buffered |
-| The headers of a response | at most {{ $size($facts.shim.max_headers_bytes) }} all together; more fails as `ResponseTooLarge` |
+| The headers of a response | at most {{ $size($facts.shim.max_headers_bytes) }} all together; more fails as `ResponseTooLarge`. Whole lines are counted: one that a server never ends is bounded by the timeout of the request alone |
 | The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}, one for each scheme, host and port; past that, the pool that was asked for longest ago is given up, and its idle connections close |
+| One wait for a connection | a pool ends it after {{ $n($facts.shim.acquire_wait_seconds) }} seconds. A caller that is still there asks again, at the back of the queue; see [below](#leaving) for one that is not |
 | A timeout | at most {{ $n($facts.shim.max_wait_hours) }} hours, whatever it is given |
 | Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's event loops, and as long again for its other threads; then leaves them to finish alone |
-| TLS | version 1.2 or later |
+| TLS | version 1.2 or later with an endpoint; the connection to an `https://` proxy takes the CRT's defaults, which go down to 1.0 |
 
-The first three are constants at the top of the file. `scripts/check-shim.sh` builds the shim with
-much smaller ones, so that its checks go past each of them with kilobytes and a handful of servers.
+The first four are constants at the top of the file. `scripts/check-shim.sh` builds the shim with
+much smaller ones, so that its checks go past each of them with kilobytes, a handful of servers and
+a second.
 
 ### Deadlines
 
@@ -143,6 +153,22 @@ A task that waits for a response on a descriptor waits on the poller's clock, wh
 shim's. The binding goes by the shim's: when a wait ends with nothing to read, it asks the shim how
 much time is left and waits again for that long. Only Blood saying that the scope of the task is
 cancelled ends the wait before then.
+
+### A caller that leaves {#leaving}
+
+A call that is ended while it still waits for a connection, because its time is up or its task was
+cancelled, gives up its copy of the request at once. Its wait stays behind: the CRT has no way to take
+one back. Such a wait ends in one of three ways. The pool hands it a
+connection, which goes straight back to the pool, from a task of the connection's own thread. An
+attempt to connect fails, which ends one wait. Or the pool ends the wait itself,
+{{ $n($facts.shim.acquire_wait_seconds) }} seconds after it began.
+
+The task matters. A pool that gets a connection back gives it to the next wait in the same call, so a
+row of callers that left would otherwise be served one inside the other. Some 1,100 of them were
+enough to run a CRT thread with a stack of 1 MiB out of it, and some 9,000 with one of 8 MiB.
+
+What a wait keeps is small, and it keeps its pool. A runtime that is stopped while such waits are left,
+as after an endpoint that took no connection for a while, waits for them for as long as the table says.
 
 ### A failed TLS handshake is reported late {#tls-failure}
 
@@ -171,7 +197,7 @@ A runtime does not start in two cases, and says which in the message of a `Confi
 
 - no `ca_file` is given and the machine has no CA certificates where the CRT looks for them. That holds
   even for a program that only signs, or only talks plain HTTP;
-- `proxy_from_env` is on and the variable `AWS_PROXY_NO_VERIFY_PEER` is set: see
+- `proxy_from_env` is on and the variable `AWS_PROXY_NO_VERIFY_PEER` is set at that moment: see
   [Proxies](/guide/configuration#proxies).
 
 ## What stays in C {#credentials}
@@ -210,7 +236,7 @@ It covers:
 
 - starting and stopping, and what a runtime refuses to start with;
 - signing: AWS's published test vectors and signed examples of the Amazon S3 API reference, bad input,
-  signing again, and the headers a caller writes by hand;
+  signing again, the headers a caller writes by hand, and a host that is an address of IP version 6;
 - requests to a local server from many threads at once;
 - a server that never answers, which is the deadline path, and a connection that cannot be had in time;
 - a refused connection;
@@ -219,11 +245,21 @@ It covers:
   call asked for its outcome early, a response taken twice, and calls dropped at every moment of an
   exchange;
 - that no descriptor is left open at the end;
+- a pool whose only connection is busy: four thousand callers that leave, on CRT threads with a small
+  stack, one that waits longer than the pool lets a wait last, and what all of them cost, which is one
+  connection, and no request kept for a caller that left;
+- callers that leave while no connection can be had: the pool ends their waits itself, and the
+  runtime then stops in time and leaves no thread;
 - a body and headers at exactly their limit, and one byte past it;
 - URLs: what is sent for each shape, and what is refused;
+- a `Content-Length` that is not the body's, and an interim response before the real one;
 - more endpoints than a runtime keeps pools for, from several threads;
-- proxies named by the environment, for requests and for the credential chain;
-- the default credential chain: keys in the environment, none anywhere, and a container endpoint;
+- proxies named by the environment, for requests and for the credential chain, and what a proxy cannot
+  be asked for;
+- a machine with no local port left, which is not a mistake in a proxy URL. This one is left out, and
+  says so, where the program may not open as many sockets as there are local ports;
+- the default credential chain: keys in the environment, none anywhere, a container endpoint, and one
+  that never answers a signature, which then keeps nothing of the request;
 - that a freed runtime leaves no CRT thread behind.
 
 It does not cover TLS: every server in it speaks plain HTTP. `scripts/integration.sh` and
@@ -247,7 +283,10 @@ Both treat the headers a caller writes the same way:
   retry does.
 - `Connection` and `Expect` are sent but not signed, because a proxy may rewrite them. So are
   `User-Agent`, `X-Amzn-Trace-Id`, `Upgrade`, `Transfer-Encoding` and the WebSocket headers.
-- `Host` comes from the URL.
+- A `Host` that the caller writes is signed and sent as written. Without one, each signer writes its
+  own from the URL: the CRT as the URL spells the host, with the port if the URL names one; the signer
+  written in Blood in small letters, and without a port that is the scheme's own. `aws.Call.Live`
+  always writes the header, so the two agree on every call of a client.
 
 ## What is built underneath
 
