@@ -140,7 +140,7 @@ const mapping = [
             <span class="pulse" aria-hidden="true"></span>
             v{{ facts.library_version }} · Blood {{ facts.blood_version }} · Apache 2.0
           </p>
-          <h1><span class="line"><span class="aws">AWS</span>, native</span> in <span class="blood">Blood</span>.</h1>
+          <h1><span class="grad">AWS, native</span> in <span class="blood">Blood</span>.</h1>
           <p class="tagline">
             One client for each AWS service, generated from AWS's Smithy models and provided as a layer, on top of the AWS Common
             Runtime. In the spirit of <span class="nowrap">zio-aws</span>.
@@ -468,13 +468,14 @@ h1 {
   line-height: 1.04;
 }
 
-/* The two names in their own colours: AWS's orange, and the red of Blood's logo. */
-h1 .line {
+/* The gradient runs over the first line; "Blood" is in the red of Blood's own logo. */
+.grad {
   display: block;
-}
-
-h1 .aws {
-  color: var(--ba-title-aws);
+  background: var(--ba-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
 }
 
 h1 .blood {
