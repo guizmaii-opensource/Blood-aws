@@ -2,8 +2,9 @@ namespace aws
 
 /// Service header attribute carrying the Smithy service traits:
 /// `@aws.api(sdk_id: "SQS", endpoint_prefix: "sqs", signing_name: "sqs", protocol: "awsJson1_0",
-/// target_prefix: "AmazonSQS", version: "2012-11-05")`. Only an awsJson service has a
-/// `target_prefix`; a restXml service may add the `xml_namespace` of its request bodies.
+/// target_prefix: "AmazonSQS", version: "2012-11-05")`. An awsJson service has a
+/// `target_prefix`, and so has an rpcv2Cbor service, whose `target_prefix` is the name its
+/// paths call it by; a restXml service may add the `xml_namespace` of its request bodies.
 ///
 /// `endpoint_rules` names a function that returns the endpoint rule set of the service, a
 /// JSON document: `endpoint_rules: aws.sqs.endpoint_rules`. With it `aws.Call.Live` asks the
@@ -15,8 +16,8 @@ namespace aws
 pub trait api {}
 
 /// Operation attribute. `name` is the operation's name in the model, and all an operation
-/// of an awsJson, awsQuery or ec2Query service needs: `@aws.op(name: "SendMessage")`. A REST
-/// operation adds its `method` and `uri`:
+/// of an awsJson, awsQuery, ec2Query or rpcv2Cbor service needs:
+/// `@aws.op(name: "SendMessage")`. A REST operation adds its `method` and `uri`:
 /// `@aws.op(name: "GetFunction", method: "GET", uri: "/2015-03-31/functions/{FunctionName}")`.
 ///
 /// Optional: `host_prefix` goes in front of the endpoint's host name, `bucket` names the
@@ -31,7 +32,8 @@ pub trait api {}
 /// rule parameter.
 ///
 /// An operation with an idempotency token names the member's key, in the JSON body of an
-/// awsJson service or in the form of an awsQuery or ec2Query one:
+/// awsJson service, in the form of an awsQuery or ec2Query one, or in the CBOR map of an
+/// rpcv2Cbor one:
 /// `@aws.op(name: "CreateTable", token: "ClientToken")`. Left unset by the caller, the member
 /// is sent with a fresh token from `aws.Call.token`. In a REST service the member says so
 /// itself: `@aws.Http(body: "ClientToken", token: true)`.
@@ -47,8 +49,8 @@ pub trait op {}
 /// structure, and declares `fails { aws.Error }`. In an awsJson service the structures derive
 /// `std.Json`; in a REST service the input derives `aws.RestInput` and the output
 /// `aws.RestOutput`; in an awsQuery or ec2Query service the input derives `aws.Query` and
-/// the output `aws.Xml`. The derive refuses anything else, and any protocol it cannot speak,
-/// at compile time.
+/// the output `aws.Xml`; in an rpcv2Cbor service the structures derive `aws.Cbor`. The
+/// derive refuses anything else, and any protocol it cannot speak, at compile time.
 ///
 /// Declare the service `pub shareable service`: `Live` needs only `aws.Call`, which is
 /// shareable, and only a shareable service can be called from `std.tasks.par_map` and other
@@ -64,6 +66,8 @@ pub trait op {}
         aws.internal.call_rest_empty, aws.internal.call_rest_bare,
         aws.internal.call_query, aws.internal.call_query_unit,
         aws.internal.call_query_empty, aws.internal.call_query_bare,
+        aws.internal.call_cbor, aws.internal.call_cbor_unit,
+        aws.internal.call_cbor_empty, aws.internal.call_cbor_bare,
     ],
 )
 pub trait Client {}
@@ -91,8 +95,8 @@ priv fn attr_flag(owner: str, arg: std.meta.AttrArg) -> bool fails { std.meta.Re
 /// The `@aws.api(...)` keys a service must give. They are fields of `aws.Api`.
 priv const API_KEYS: [str; 5] = ["sdk_id", "endpoint_prefix", "signing_name", "protocol", "version"]
 
-/// The `@aws.api(...)` keys only some protocols use: an awsJson service must give
-/// `target_prefix`, a restXml service may give `xml_namespace`.
+/// The `@aws.api(...)` keys only some protocols use: an awsJson and an rpcv2Cbor service
+/// must give `target_prefix`, a restXml service may give `xml_namespace`.
 priv const API_OPTIONAL_KEYS: [str; 2] = ["target_prefix", "xml_namespace"]
 
 /// The `@aws.api(...)` key that names the function returning the endpoint rule set of the
@@ -156,6 +160,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let call_query_unit = std.meta.declared_use(s, "aws.internal.call_query_unit")?
     let call_query_empty = std.meta.declared_use(s, "aws.internal.call_query_empty")?
     let call_query_bare = std.meta.declared_use(s, "aws.internal.call_query_bare")?
+    let call_cbor = std.meta.declared_use(s, "aws.internal.call_cbor")?
+    let call_cbor_unit = std.meta.declared_use(s, "aws.internal.call_cbor_unit")?
+    let call_cbor_empty = std.meta.declared_use(s, "aws.internal.call_cbor_empty")?
+    let call_cbor_bare = std.meta.declared_use(s, "aws.internal.call_cbor_bare")?
 
     // The service description, from `@aws.api(...)`.
     let values: Map<str, str> = []
@@ -188,8 +196,9 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let protocol = values.get_cloned("protocol") ?? ""
     let rest = protocol == "restJson1" || protocol == "restXml"
     let query = protocol == "awsQuery" || protocol == "ec2Query"
-    if !rest && !query && protocol != "awsJson1_0" && protocol != "awsJson1_1" {
-        fail refused(name, "protocol `${protocol}` is not supported: `aws.Client` speaks awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query")
+    let cbor = protocol == "rpcv2Cbor"
+    if !rest && !query && !cbor && protocol != "awsJson1_0" && protocol != "awsJson1_1" {
+        fail refused(name, "protocol `${protocol}` is not supported: `aws.Client` speaks awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query and rpcv2Cbor")
     }
     if !rest && !query && !values.contains("target_prefix") { fail refused(name, "`@aws.api` is missing `target_prefix`") }
 
@@ -300,10 +309,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             let wire_lit = std.meta.str_lit(mut b, wire)
             let prefix_lit = std.meta.str_lit(mut b, texts.get_cloned("host_prefix") ?? "")
             // The same four shapes of call, in the form of the protocol.
-            let with_both = if query { call_query } else { call_json }
-            let with_input = if query { call_query_unit } else { call_json_unit }
-            let with_output = if query { call_query_empty } else { call_json_empty }
-            let with_neither = if query { call_query_bare } else { call_json_bare }
+            let with_both = if query { call_query } else if cbor { call_cbor } else { call_json }
+            let with_input = if query { call_query_unit } else if cbor { call_cbor_unit } else { call_json_unit }
+            let with_output = if query { call_query_empty } else if cbor { call_cbor_empty } else { call_json_empty }
+            let with_neither = if query { call_query_bare } else if cbor { call_cbor_bare } else { call_json_bare }
             if op.sig.params.len() == 1 {
                 let in_ty = op.sig.params[0].ty
                 let input = std.meta.param(mut b, 0)

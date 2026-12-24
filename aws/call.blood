@@ -8,12 +8,15 @@ pub struct Api {
     pub endpoint_prefix: str
     /// The SigV4 service name: `sqs`, `dynamodb`.
     pub signing_name: str
-    /// `awsJson1_0`, `awsJson1_1`, `restJson1`, `restXml`, `awsQuery` or `ec2Query`.
+    /// `awsJson1_0`, `awsJson1_1`, `restJson1`, `restXml`, `awsQuery`, `ec2Query` or
+    /// `rpcv2Cbor`.
     pub protocol: str
     /// The API version: `2012-11-05`. The awsQuery and ec2Query protocols send it with
     /// every call.
     pub version: str
-    /// The `X-Amz-Target` prefix of an awsJson service: `AmazonSQS`, `DynamoDB_20120810`.
+    /// The name of the service's shape in its model. An awsJson service is told its
+    /// operations with it, in `X-Amz-Target` (`AmazonSQS`, `DynamoDB_20120810`), and an
+    /// rpcv2Cbor service in the path (`/service/{target_prefix}/operation/{Operation}`).
     pub target_prefix: str = ""
     /// The XML namespace of a restXml service's request bodies.
     pub xml_namespace: str = ""

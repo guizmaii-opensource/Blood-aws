@@ -1,0 +1,701 @@
+/// CBOR and the values that travel in it. The byte strings are the bodies of the protocol
+/// tests of the Smithy repository (`smithy-protocol-tests/model/rpcv2Cbor`), named in the
+/// comments, and the examples of RFC 8949.
+namespace aws
+
+/// The bytes a vector stands for: hexadecimal digits, with spaces to tell the items apart.
+priv fn unhex(text: str) -> Vec<u8> {
+    let read = try std.enc.hex_decode_vec(std.text.replace(text, " ", ""))
+    match read {
+        .Ok(bytes) => bytes,
+        .Err(_) => [],
+    }
+}
+
+/// What `decode` makes of the bytes, in diagnostic notation, or why it refuses them.
+priv fn shown(text: str) -> str {
+    let read = try aws.cbor.decode(unhex(text))
+    match read {
+        .Ok(v) => aws.cbor.show(v),
+        .Err(e) => "refused at ${e.at}: ${e.reason}",
+    }
+}
+
+/// The bytes `x` is written as.
+priv fn cbor_of<T: Cbor>(x: T) -> str {
+    let out: Vec<u8> = []
+    T.to_cbor(x, mut out)
+    std.enc.hex_str(out)
+}
+
+/// What is written for `x`, read back and shown.
+priv fn written_shown<T: Cbor>(x: T) -> str {
+    shown(cbor_of<T>(x))
+}
+
+priv fn read_cbor<T: Cbor>(text: str) -> T fails { Error } {
+    let v = try { aws.cbor.decode(unhex(text))? } catch {
+        aws.cbor.Bad { at, reason } => fail Error { kind: .Serialization, code: "NotCbor", message: "${reason} at byte ${at}" },
+    }
+    T.from_cbor(v)?
+}
+
+/// Why reading the bytes as a `T` fails.
+priv fn misread_cbor<T: Cbor>(text: str) -> str {
+    let read = try read_cbor<T>(text)
+    match read {
+        .Ok(_) => "it was read",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "an integer is written in the fewest bytes, and read at any width" {
+    // RFC 8949, appendix A.
+    assert cbor_of<i64>(0) == "00"
+    assert cbor_of<i64>(1) == "01"
+    assert cbor_of<i64>(10) == "0a"
+    assert cbor_of<i64>(23) == "17"
+    assert cbor_of<i64>(24) == "1818"
+    assert cbor_of<i64>(25) == "1819"
+    assert cbor_of<i64>(100) == "1864"
+    assert cbor_of<i64>(1000) == "1903e8"
+    assert cbor_of<i64>(1000000) == "1a000f4240"
+    assert cbor_of<i64>(1000000000000) == "1b000000e8d4a51000"
+    assert cbor_of<i64>(-1) == "20"
+    assert cbor_of<i64>(-10) == "29"
+    assert cbor_of<i64>(-100) == "3863"
+    assert cbor_of<i64>(-1000) == "3903e7"
+    assert cbor_of<i64>(9223372036854775807) == "1b7fffffffffffffff"
+    assert cbor_of<i64>(-9223372036854775807 - 1) == "3b7fffffffffffffff"
+    assert cbor_of<i32>(256) == "190100"
+    assert cbor_of<i16>(-32768) == "397fff"
+    assert cbor_of<i8>(5) == "05"
+
+    assert read_cbor<i64>("1b7fffffffffffffff")? == 9223372036854775807
+    assert read_cbor<i64>("3b7fffffffffffffff")? == -9223372036854775807 - 1
+    assert read_cbor<i64>("3903e7")? == -1000
+    // A sender need not have used the fewest bytes.
+    assert read_cbor<i64>("1b0000000000000001")? == 1
+    assert read_cbor<i32>("1a00000100")? == 256
+    assert read_cbor<i16>("190005")? == 5
+    assert read_cbor<i8>("1805")? == 5
+    assert read_cbor<i8>("387f")? == -128
+
+    // What does not fit the member is refused, not cut.
+    assert misread_cbor<i8>("1880") == "expected an integer between -128 and 127, found an integer"
+    assert misread_cbor<i16>("198000") == "expected an integer between -32768 and 32767, found an integer"
+    assert misread_cbor<i32>("1a80000000") == "expected an integer between -2147483648 and 2147483647, found an integer"
+    assert misread_cbor<i64>("1b8000000000000000") == "an integer that does not fit 64 bits with a sign at byte 0"
+    assert misread_cbor<i64>("3b8000000000000000") == "an integer that does not fit 64 bits with a sign at byte 0"
+    assert misread_cbor<i64>("6131") == "expected an integer, found a text"
+    assert misread_cbor<i64>("fb3ff0000000000000") == "expected an integer, found a float"
+}
+
+test "a float is written at the precision of its type and read at all three" {
+    assert cbor_of<f64>(1.889) == "fb3ffe395810624dd3"
+    assert cbor_of<f64>(1.1) == "fb3ff199999999999a"
+    assert cbor_of<f64>(-4.1) == "fbc010666666666666"
+    assert cbor_of<f64>(1.0e300) == "fb7e37e43c8800759c"
+    let single: f32 = 7.625
+    assert cbor_of<f32>(single) == "fa40f40000"
+    let big: f32 = 100000.0
+    assert cbor_of<f32>(big) == "fa47c35000"
+
+    assert read_cbor<f64>("fb3ffe395810624dd3")? == 1.889
+    assert read_cbor<f32>("fa40f40000")? == single
+    assert read_cbor<f64>("fa47c35000")? == 100000.0
+    // RpcV2CborSupportsUpcastingDataOnDeserialize: halves, for a double and for a float.
+    assert read_cbor<f64>("f93e00")? == 1.5
+    assert read_cbor<f32>("f947a0")? == single
+    // RFC 8949, appendix A.
+    assert read_cbor<f64>("f90000")? == 0.0
+    assert std.f64.to_bits(read_cbor<f64>("f98000")?) == 0x8000_0000_0000_0000
+    assert read_cbor<f64>("f93c00")? == 1.0
+    assert read_cbor<f64>("f97bff")? == 65504.0
+    assert read_cbor<f64>("f90001")? == 5.960464477539063e-8
+    assert read_cbor<f64>("f90400")? == 0.00006103515625
+    assert read_cbor<f64>("f9c400")? == -4.0
+    // The largest subnormal half, and RpcV2CborFloat16Subnormal.
+    assert read_cbor<f64>("f903ff")? == 0.00006097555160522461
+    assert read_cbor<f64>("f90050")? == 0.00000476837158203125
+
+    // RpcV2CborFloat16Inf, NegInf, LSBNaN and MSBNaN.
+    assert read_cbor<f64>("f97c00")? == std.f64.INFINITY
+    assert read_cbor<f64>("f9fc00")? == std.f64.NEG_INFINITY
+    assert std.f64.is_nan(read_cbor<f64>("f97c01")?)
+    assert std.f64.is_nan(read_cbor<f64>("f97e00")?)
+    // RpcV2CborSupportsNaNFloatOutputs and the two of the infinities.
+    assert std.f64.is_nan(read_cbor<f64>("fb7ff8000000000000")?)
+    assert std.f32.is_nan(read_cbor<f32>("fa7fc00000")?)
+    assert read_cbor<f64>("fb7ff0000000000000")? == std.f64.INFINITY
+    assert read_cbor<f32>("fa7f800000")? == std.f32.INFINITY
+    assert read_cbor<f64>("fbfff0000000000000")? == std.f64.NEG_INFINITY
+    assert read_cbor<f32>("faff800000")? == std.f32.NEG_INFINITY
+    // RpcV2CborSupportsNaNFloatInputs and the two of the infinities.
+    assert cbor_of<f64>(std.f64.NAN) == "fb7ff8000000000000"
+    assert cbor_of<f32>(std.f32.NAN) == "fa7fc00000"
+    assert cbor_of<f64>(std.f64.INFINITY) == "fb7ff0000000000000"
+    assert cbor_of<f32>(std.f32.NEG_INFINITY) == "faff800000"
+
+    // A whole number may arrive as an integer.
+    assert read_cbor<f64>("190100")? == 256.0
+    assert read_cbor<f32>("20")? == -1.0
+    assert misread_cbor<f64>("f5") == "expected a number, found a boolean"
+}
+
+test "texts, byte strings and booleans are one item each" {
+    assert cbor_of<str>("") == "60"
+    assert cbor_of<str>("a") == "6161"
+    assert cbor_of<str>("IETF") == "6449455446"
+    assert cbor_of<str>("\"\\") == "62225c"
+    assert cbor_of<str>("ü") == "62c3bc"
+    assert cbor_of<str>("水") == "63e6b0b4"
+    assert cbor_of<bool>(true) == "f5"
+    assert cbor_of<bool>(false) == "f4"
+    assert cbor_of<Blob>(Blob.from_text("foo")) == "43666f6f"
+    assert cbor_of<Blob>(Blob { bytes: [] }) == "40"
+    assert cbor_of<Blob>(Blob { bytes: [1, 2, 3, 4] }) == "4401020304"
+    // A length that needs a byte of its own, and one that needs two.
+    let long = ""
+    for _ in 0..24 {
+        long.push("x")
+    }
+    assert cbor_of<str>(long).starts_with("78187878")
+    let longer = ""
+    for _ in 0..256 {
+        longer.push("y")
+    }
+    assert cbor_of<str>(longer).starts_with("7901007979")
+    assert read_cbor<str>(cbor_of<str>(longer))? == longer
+
+    assert read_cbor<str>("6449455446")? == "IETF"
+    assert read_cbor<str>("63e6b0b4")? == "水"
+    assert read_cbor<bool>("f5")?
+    assert !read_cbor<bool>("f4")?
+    assert read_cbor<Blob>("4401020304")?.bytes == [1, 2, 3, 4]
+    assert misread_cbor<str>("43666f6f") == "expected a text, found a byte string"
+    assert misread_cbor<Blob>("63666f6f") == "expected a byte string, found a text"
+    assert misread_cbor<bool>("01") == "expected a boolean, found an integer"
+}
+
+test "strings, arrays and maps of indefinite length are read like the ones with a length" {
+    // RFC 8949, appendix A.
+    assert shown("5f 42 0102 43 030405 ff") == "h'0102030405'"
+    assert shown("7f 65 7374726561 64 6d696e67 ff") == "\"streaming\""
+    assert shown("9f ff") == "[]"
+    assert shown("9f 01 82 02 03 9f 04 05 ff ff") == "[1, [2, 3], [4, 5]]"
+    assert shown("83 01 82 02 03 9f 04 05 ff") == "[1, [2, 3], [4, 5]]"
+    assert shown("bf 61 61 01 61 62 9f 02 03 ff ff") == "{\"a\": 1, \"b\": [2, 3]}"
+    assert shown("bf 63 46756e f5 63 416d74 21 ff") == "{\"Fun\": true, \"Amt\": -2}"
+    assert shown("a2 61 61 01 61 62 82 02 03") == "{\"a\": 1, \"b\": [2, 3]}"
+    // RpcV2CborIndefiniteLengthStringsCanBeDeserialized and its twin for byte strings.
+    assert shown("a1 6b 737472696e6756616c7565 7f 781d 416e206578616d706c6520696e646566696e69746520737472696e672c 71 206368756e6b6564206f6e20636f6d6d61 ff") == "{\"stringValue\": \"An example indefinite string, chunked on comma\"}"
+    assert shown("a1 69 626c6f6256616c7565 5f 5822 416e206578616d706c6520696e646566696e6974652d6279746520737472696e672c 51 206368756e6b6564206f6e20636f6d6d61 ff") == "{\"blobValue\": h'416e206578616d706c6520696e646566696e6974652d6279746520737472696e672c206368756e6b6564206f6e20636f6d6d61'}"
+    // A key may be in pieces too: RpcV2CborSimpleScalarPropertiesUsingIndefiniteLength.
+    assert shown("a1 7f 66 646f75626c65 65 56616c7565 ff fb 3ffe395810624dd3") == "{\"doubleValue\": 1.889}"
+    // An empty piece, and no piece at all.
+    assert shown("7f 60 61 61 60 ff") == "\"a\""
+    assert shown("7f ff") == "\"\""
+    assert shown("5f ff") == "h''"
+}
+
+test "an item shows in diagnostic notation" {
+    assert shown("f6") == "null"
+    // `undefined` is read as `null`: the protocol has no other meaning for it.
+    assert shown("f7") == "null"
+    assert shown("f4") == "false"
+    assert shown("1903e8") == "1000"
+    assert shown("3903e7") == "-1000"
+    assert shown("fb3ff199999999999a") == "1.1"
+    assert shown("fb4000000000000000") == "2.0"
+    assert shown("f97e00") == "NaN"
+    assert shown("f97c00") == "Infinity"
+    assert shown("f9fc00") == "-Infinity"
+    assert shown("62225c") == "\"\\\"\\\\\""
+    assert shown("4401020304") == "h'01020304'"
+    assert shown("80") == "[]"
+    assert shown("a0") == "{}"
+    assert shown("83010203") == "[1, 2, 3]"
+    assert shown("c1 1a 514b67b0") == "1(1363896240)"
+    assert shown("c1 fb 41d452d9ec200000") == "1(1363896240.5)"
+    assert shown("d8 20 76 687474703a2f2f7777772e6578616d706c652e636f6d") == "32(\"http://www.example.com\")"
+    assert shown("a2 61 61 01 61 62 a1 61 63 82 f5 f6") == "{\"a\": 1, \"b\": {\"c\": [true, null]}}"
+}
+
+test "bytes that are not one well-formed item are refused, and where" {
+    assert shown("") == "refused at 0: the end of the bytes where an item starts"
+    assert shown("18") == "refused at 1: the end of the bytes inside a head"
+    assert shown("1903") == "refused at 1: the end of the bytes inside a head"
+    assert shown("fb3ff1999999") == "refused at 1: the end of the bytes inside a head"
+    assert shown("1c") == "refused at 0: a head that is not well-formed"
+    assert shown("5e") == "refused at 0: a head that is not well-formed"
+    assert shown("1f") == "refused at 0: a head that is not well-formed"
+    assert shown("6449") == "refused at 1: a string longer than the bytes left"
+    assert shown("5b ffffffffffffffff 00") == "refused at 9: a string longer than the bytes left"
+    assert shown("62 c328") == "refused at 0: a text that is not UTF-8"
+    assert shown("7f 6161") == "refused at 3: the end of the bytes inside a string of indefinite length"
+    assert shown("7f 4161 ff") == "refused at 1: a piece of a string of indefinite length that is not a string with a length"
+    assert shown("5f 6161 ff") == "refused at 1: a piece of a string of indefinite length that is not a string with a length"
+    assert shown("7f 7f 6161 ff ff") == "refused at 1: a piece of a string of indefinite length that is not a string with a length"
+    assert shown("7f 01 ff") == "refused at 1: a piece of a string of indefinite length that is not a string with a length"
+    assert shown("82 01") == "refused at 0: an array longer than the bytes left"
+    assert shown("82 6161") == "refused at 3: the end of the bytes where an item starts"
+    assert shown("9b ffffffffffffffff 01") == "refused at 0: an array longer than the bytes left"
+    assert shown("9f 01") == "refused at 2: the end of the bytes inside an array or a map of indefinite length"
+    assert shown("a1 6161") == "refused at 3: the end of the bytes where an item starts"
+    assert shown("bb ffffffffffffffff 6161 01") == "refused at 0: a map longer than the bytes left"
+    assert shown("bf 6161 01") == "refused at 4: the end of the bytes inside an array or a map of indefinite length"
+    assert shown("bf 6161 ff") == "refused at 3: a break outside an item of indefinite length"
+    assert shown("a1 01 02") == "refused at 1: a map key that is not a text"
+    assert shown("a1 4161 02") == "refused at 1: a map key that is not a text"
+    assert shown("ff") == "refused at 0: a break outside an item of indefinite length"
+    assert shown("82 01 ff") == "refused at 2: a break outside an item of indefinite length"
+    assert shown("c1") == "refused at 1: the end of the bytes where an item starts"
+    assert shown("f0") == "refused at 0: a simple value the protocol has no meaning for"
+    assert shown("f8 ff") == "refused at 0: a simple value the protocol has no meaning for"
+    assert shown("01 02") == "refused at 1: bytes after the item"
+    assert shown("a0 a0") == "refused at 1: bytes after the item"
+
+    // Deep, and too deep: an answer cannot make the reader run out of stack.
+    let deep = ""
+    for _ in 0..128 {
+        deep.push("81")
+    }
+    assert shown("${deep}01").starts_with("[[[[")
+    assert shown("81${deep}01") == "refused at 129: items nested deeper than 128"
+    let tagged = ""
+    for _ in 0..200 {
+        tagged.push("c1")
+    }
+    assert shown("${tagged}01") == "refused at 129: items nested deeper than 128"
+    let open = ""
+    for _ in 0..5000 {
+        open.push("9f")
+    }
+    assert shown(open) == "refused at 129: items nested deeper than 128"
+}
+
+/// `SimpleScalarStructure` of the protocol tests.
+@derive(aws.Cbor, Default)
+priv struct Scalars {
+    @aws.Cbor(name: "byteValue")
+    byte_value: Option<i8> = .None
+    @aws.Cbor(name: "doubleValue")
+    double_value: Option<f64> = .None
+    @aws.Cbor(name: "falseBooleanValue")
+    false_boolean_value: Option<bool> = .None
+    @aws.Cbor(name: "floatValue")
+    float_value: Option<f32> = .None
+    @aws.Cbor(name: "integerValue")
+    integer_value: Option<i32> = .None
+    @aws.Cbor(name: "longValue")
+    long_value: Option<i64> = .None
+    @aws.Cbor(name: "shortValue")
+    short_value: Option<i16> = .None
+    @aws.Cbor(name: "stringValue")
+    string_value: Option<str> = .None
+    @aws.Cbor(name: "trueBooleanValue")
+    true_boolean_value: Option<bool> = .None
+    @aws.Cbor(name: "blobValue")
+    blob_value: Option<Blob> = .None
+}
+
+priv const SCALARS_SENT: str = "bf 69 6279746556616c7565 05 6b 646f75626c6556616c7565 fb 3ffe395810624dd3 71 66616c7365426f6f6c65616e56616c7565 f4 6a 666c6f617456616c7565 fa 40f40000 6c 696e746567657256616c7565 19 0100 69 6c6f6e6756616c7565 19 2691 6a 73686f727456616c7565 19 26aa 6b 737472696e6756616c7565 66 73696d706c65 70 74727565426f6f6c65616e56616c7565 f5 69 626c6f6256616c7565 43 666f6f ff"
+
+priv fn spaceless(text: str) -> str {
+    std.text.replace(text, " ", "")
+}
+
+test "a structure is a map of the members that are set" {
+    // RpcV2CborSimpleScalarProperties, the request: byte for byte.
+    let single: f32 = 7.625
+    let sent = Scalars {
+        byte_value: .Some(5),
+        double_value: .Some(1.889),
+        false_boolean_value: .Some(false),
+        float_value: .Some(single),
+        integer_value: .Some(256),
+        long_value: .Some(9873),
+        short_value: .Some(9898),
+        string_value: .Some("simple"),
+        true_boolean_value: .Some(true),
+        blob_value: .Some(Blob.from_text("foo")),
+    }
+    assert cbor_of<Scalars>(sent) == spaceless(SCALARS_SENT)
+
+    // RpcV2CborClientDoesntSerializeNullStructureValues: a map with no pair.
+    assert cbor_of<Scalars>(Scalars {}) == "bfff"
+    assert cbor_of<Scalars>(Scalars { string_value: .Some("") }) == "bf6b737472696e6756616c756560ff"
+    assert cbor_of<Scalars>(Scalars { integer_value: .Some(0), false_boolean_value: .Some(false) }) == "bf7166616c7365426f6f6c65616e56616c7565f46c696e746567657256616c756500ff"
+}
+
+priv fn scalars_read(got: Scalars) -> bool {
+    let single: f32 = 7.625
+    got.true_boolean_value == .Some(true) && got.false_boolean_value == .Some(false) && got.byte_value == .Some(5) && got.double_value == .Some(1.889) && got.float_value == .Some(single) && got.integer_value == .Some(256) && got.short_value == .Some(9898) && got.string_value == .Some("simple") && got.long_value is .None
+}
+
+test "a structure is read from a map of either length, whatever the order of its pairs" {
+    // RpcV2CborSimpleScalarProperties, the response.
+    let indefinite = read_cbor<Scalars>("bf 70 74727565426f6f6c65616e56616c7565 f5 71 66616c7365426f6f6c65616e56616c7565 f4 69 6279746556616c7565 05 6b 646f75626c6556616c7565 fb 3ffe395810624dd3 6a 666c6f617456616c7565 fa 40f40000 6c 696e746567657256616c7565 19 0100 6a 73686f727456616c7565 19 26aa 6b 737472696e6756616c7565 66 73696d706c65 69 626c6f6256616c7565 43 666f6f ff")?
+    assert scalars_read(indefinite)
+    assert (indefinite.blob_value ?? Blob { bytes: [] }).to_text()? == "foo"
+    // RpcV2CborSimpleScalarPropertiesUsingDefiniteLength.
+    let definite = read_cbor<Scalars>("a9 70 74727565426f6f6c65616e56616c7565 f5 71 66616c7365426f6f6c65616e56616c7565 f4 69 6279746556616c7565 05 6b 646f75626c6556616c7565 fb 3ffe395810624dd3 6a 666c6f617456616c7565 fa 40f40000 6c 696e746567657256616c7565 19 0100 6a 73686f727456616c7565 19 26aa 6b 737472696e6756616c7565 66 73696d706c65 69 626c6f6256616c7565 43 666f6f")?
+    assert scalars_read(definite)
+    // What was written is read back the same.
+    assert scalars_read(read_cbor<Scalars>(cbor_of<Scalars>(definite))?)
+
+    // RpcV2CborClientDoesntDeserializeNullStructureValues: `null` is a member that is unset.
+    let nulled = read_cbor<Scalars>("bf 6b 737472696e6756616c7565 f6 ff")?
+    assert nulled.string_value is .None
+    assert read_cbor<Scalars>("a0")?.string_value is .None
+    assert read_cbor<Scalars>("bfff")?.byte_value is .None
+
+    // RpcV2CborSupportsUpcastingDataOnDeserialize.
+    let single: f32 = 7.625
+    let small = read_cbor<Scalars>("bf 6b 646f75626c6556616c7565 f9 3e00 6a 666c6f617456616c7565 f9 47a0 6c 696e746567657256616c7565 18 38 69 6c6f6e6756616c7565 19 0100 6a 73686f727456616c7565 0a ff")?
+    assert small.double_value == .Some(1.5) && small.float_value == .Some(single)
+    assert small.integer_value == .Some(56) && small.long_value == .Some(256) && small.short_value == .Some(10)
+
+    // RpcV2CborExtraFieldsInTheBodyShouldBeSkippedByClients.
+    let extra = read_cbor<Scalars>("bf696279746556616c7565056b646f75626c6556616c7565fb3ffe395810624dd37166616c7365426f6f6c65616e56616c7565f46a666c6f617456616c7565fa40f400006b65787472614f626a656374bf73696e646566696e6974654c656e6774684d6170bf6b77697468416e41727261799f010203ffff71646566696e6974654c656e6774684d6170a3727769746841446566696e697465417272617983010203781d616e64536f6d65496e646566696e6974654c656e677468537472696e67781f74686174206861732c206265656e206368756e6b6564206f6e20636f6d6d616c6e6f726d616c537472696e6763666f6f6a73686f727456616c756519270f6e736f6d654f746865724669656c6476746869732073686f756c6420626520736b6970706564ff6c696e746567657256616c7565190100696c6f6e6756616c75651926916a73686f727456616c75651926aa6b737472696e6756616c75656673696d706c657074727565426f6f6c65616e56616c7565f569626c6f6256616c756543666f6fff")?
+    assert scalars_read(Scalars { long_value: .None, blob_value: .None, ..extra })
+    assert extra.long_value == .Some(9873) && extra.short_value == .Some(9898)
+
+    // Not a map, and a member that is not what its type is.
+    assert misread_cbor<Scalars>("80") == "expected a map, found an array"
+    assert misread_cbor<Scalars>("a1 6b 737472696e6756616c7565 01") == "member `stringValue`: expected a text, found an integer"
+    assert misread_cbor<Scalars>("a1 69 6279746556616c7565 19 0100") == "member `byteValue`: expected an integer between -128 and 127, found an integer"
+    assert misread_cbor<Scalars>("a1 69 626c6f6256616c7565 63 666f6f") == "member `blobValue`: expected a byte string, found a text"
+}
+
+/// A generated enum: a structure that is its one field.
+@derive(aws.Cbor, Eq, Default)
+@aws.Cbor(transparent: true)
+priv struct CborEnum {
+    value: str
+}
+
+@derive(aws.Cbor, Eq, Default)
+priv struct Pair {
+    a: Option<str> = .None
+    b: Option<str> = .None
+}
+
+/// `RpcV2CborListInputOutput` of the protocol tests, with its sparse list.
+@derive(aws.Cbor, Default)
+priv struct Lists {
+    @aws.Cbor(name: "stringList")
+    string_list: Option<Vec<str>> = .None
+    @aws.Cbor(name: "stringSet")
+    string_set: Option<Vec<str>> = .None
+    @aws.Cbor(name: "integerList")
+    integer_list: Option<Vec<i32>> = .None
+    @aws.Cbor(name: "booleanList")
+    boolean_list: Option<Vec<bool>> = .None
+    @aws.Cbor(name: "timestampList")
+    timestamp_list: Option<Vec<Timestamp>> = .None
+    @aws.Cbor(name: "enumList")
+    enum_list: Option<Vec<CborEnum>> = .None
+    @aws.Cbor(name: "intEnumList")
+    int_enum_list: Option<Vec<i32>> = .None
+    @aws.Cbor(name: "nestedStringList")
+    nested_string_list: Option<Vec<Vec<str>>> = .None
+    @aws.Cbor(name: "structureList")
+    structure_list: Option<Vec<Pair>> = .None
+    @aws.Cbor(name: "blobList")
+    blob_list: Option<Vec<Blob>> = .None
+    @aws.Cbor(name: "sparseStringList")
+    sparse_string_list: Option<Vec<Option<str>>> = .None
+}
+
+test "a list is an array of its items" {
+    let instant = Timestamp.from_epoch_seconds(1398796238)
+    let all = Lists {
+        string_list: .Some(["foo", "bar"]),
+        string_set: .Some(["foo", "bar"]),
+        integer_list: .Some([1, 2]),
+        boolean_list: .Some([true, false]),
+        timestamp_list: .Some([instant, instant]),
+        enum_list: .Some([CborEnum { value: "Foo" }, CborEnum { value: "0" }]),
+        int_enum_list: .Some([1, 2]),
+        nested_string_list: .Some([["foo", "bar"], ["baz", "qux"]]),
+        structure_list: .Some([Pair { a: .Some("1"), b: .Some("2") }, Pair { a: .Some("3"), b: .Some("4") }]),
+        blob_list: .Some([Blob.from_text("foo"), Blob.from_text("bar")]),
+    }
+    // RpcV2CborLists, the request. Its structures are maps with a length where these are
+    // maps of indefinite length, which is the same to a reader.
+    let expected = "{\"stringList\": [\"foo\", \"bar\"], \"stringSet\": [\"foo\", \"bar\"], \"integerList\": [1, 2], \"booleanList\": [true, false], \"timestampList\": [1(1398796238.0), 1(1398796238.0)], \"enumList\": [\"Foo\", \"0\"], \"intEnumList\": [1, 2], \"nestedStringList\": [[\"foo\", \"bar\"], [\"baz\", \"qux\"]], \"structureList\": [{\"a\": \"1\", \"b\": \"2\"}, {\"a\": \"3\", \"b\": \"4\"}], \"blobList\": [h'666f6f', h'626172']}"
+    assert written_shown<Lists>(all) == expected
+    assert shown("bf 6a 737472696e674c697374 82 63 666f6f 63 626172 69 737472696e67536574 82 63 666f6f 63 626172 6b 696e74656765724c697374 82 01 02 6b 626f6f6c65616e4c697374 82 f5 f4 6d 74696d657374616d704c697374 82 c1 fb 41d4d7fbf3800000 c1 fb 41d4d7fbf3800000 68 656e756d4c697374 82 63 466f6f 61 30 6b 696e74456e756d4c697374 82 01 02 70 6e6573746564537472696e674c697374 82 82 63 666f6f 63 626172 82 63 62617a 63 717578 6d 7374727563747572654c697374 82 a2 61 61 61 31 61 62 61 32 a2 61 61 61 33 61 62 61 34 68 626c6f624c697374 82 43 666f6f 43 626172 ff") == expected
+    // The first members, byte for byte.
+    assert cbor_of<Lists>(Lists { string_list: .Some(["foo", "bar"]), integer_list: .Some([1, 2]) }) == spaceless("bf 6a 737472696e674c697374 82 63 666f6f 63 626172 6b 696e74656765724c697374 82 01 02 ff")
+    // RpcV2CborListsEmptyUsingDefiniteLength: an empty list is sent, an unset one is not.
+    assert cbor_of<Lists>(Lists { string_list: .Some([]) }) == spaceless("bf 6a 737472696e674c697374 80 ff")
+    // RpcV2CborSparseListsSerializeNull.
+    assert written_shown<Lists>(Lists { sparse_string_list: .Some([.None, .Some("x")]) }) == "{\"sparseStringList\": [null, \"x\"]}"
+
+    // RpcV2CborLists, the response: every array and every map of indefinite length.
+    let read = read_cbor<Lists>("bf 6a 737472696e674c697374 9f 63 666f6f 63 626172 ff 69 737472696e67536574 9f 63 666f6f 63 626172 ff 6b 696e74656765724c697374 9f 01 02 ff 6b 626f6f6c65616e4c697374 9f f5 f4 ff 6d 74696d657374616d704c697374 9f c1 fb 41d4d7fbf3800000 c1 fb 41d4d7fbf3800000 ff 68 656e756d4c697374 9f 63 466f6f 61 30 ff 6b 696e74456e756d4c697374 9f 01 02 ff 70 6e6573746564537472696e674c697374 9f 9f 63 666f6f 63 626172 ff 9f 63 62617a 63 717578 ff ff 6d 7374727563747572654c697374 9f bf 61 61 61 31 61 62 61 32 ff bf 61 61 61 33 61 62 61 34 ff ff 68 626c6f624c697374 9f 43 666f6f 43 626172 ff ff")?
+    assert written_shown<Lists>(read) == expected
+    assert (read.timestamp_list ?? [])[0].ns == 1398796238000000000
+    assert (read.enum_list ?? [])[1] == CborEnum { value: "0" }
+    assert (read.structure_list ?? [])[1] == Pair { a: .Some("3"), b: .Some("4") }
+
+    // RpcV2CborListsEmpty.
+    let empty = read_cbor<Lists>("bf 6a 737472696e674c697374 9f ff ff")?
+    assert empty.string_list == .Some([]) && empty.string_set is .None
+    // RpcV2CborIndefiniteStringInsideIndefiniteListCanDeserialize, and inside a list with a length.
+    let pieces = read_cbor<Lists>("bf 6a 737472696e674c697374 9f 7f 781d 416e206578616d706c6520696e646566696e69746520737472696e672c 77 2077686963682077696c6c206265206368756e6b65642c 6e 206f6e206561636820636f6d6d61 ff 7f 7835 416e6f74686572206578616d706c6520696e646566696e69746520737472696e672077697468206f6e6c79206f6e65206368756e6b ff 76 54686973206973206120706c61696e20737472696e67 ff ff")?
+    let wanted: Vec<str> = ["An example indefinite string, which will be chunked, on each comma", "Another example indefinite string with only one chunk", "This is a plain string"]
+    assert pieces.string_list == .Some(wanted.clone())
+    let counted = read_cbor<Lists>("a1 6a 737472696e674c697374 83 7f 781d 416e206578616d706c6520696e646566696e69746520737472696e672c 77 2077686963682077696c6c206265206368756e6b65642c 6e 206f6e206561636820636f6d6d61 ff 7f 7835 416e6f74686572206578616d706c6520696e646566696e69746520737472696e672077697468206f6e6c79206f6e65206368756e6b ff 76 54686973206973206120706c61696e20737472696e67")?
+    assert counted.string_list == .Some(wanted)
+
+    // RpcV2CborSparseListsDeserializeNull: a sparse list keeps its nulls.
+    let sparse = read_cbor<Lists>("bf 70 737061727365537472696e674c697374 9f f6 ff ff")?
+    let one_null: Vec<Option<str>> = [.None]
+    assert sparse.sparse_string_list == .Some(one_null)
+    // A list that is not sparse has no place for one: it is skipped.
+    assert read_cbor<Lists>("a1 6a 737472696e674c697374 83 61 61 f6 61 62")?.string_list == .Some(["a", "b"])
+
+    assert misread_cbor<Lists>("a1 6b 696e74656765724c697374 82 01 61 78") == "member `integerList`: item 1: expected an integer, found a text"
+    assert misread_cbor<Lists>("a1 6a 737472696e674c697374 a0") == "member `stringList`: expected an array, found a map"
+    assert misread_cbor<Lists>("a1 6d 7374727563747572654c697374 81 a1 61 61 01") == "member `structureList`: item 0: member `a`: expected a text, found an integer"
+}
+
+@derive(aws.Cbor, Eq, Default)
+priv struct Greeting {
+    hi: Option<str> = .None
+}
+
+/// `RpcV2CborDenseMapsInputOutput` and `RpcV2CborSparseMapsInputOutput` of the protocol tests.
+@derive(aws.Cbor, Default)
+priv struct Maps {
+    @aws.Cbor(name: "denseStructMap")
+    dense_struct_map: Option<Map<str, Greeting>> = .None
+    @aws.Cbor(name: "denseNumberMap")
+    dense_number_map: Option<Map<str, i32>> = .None
+    @aws.Cbor(name: "denseBooleanMap")
+    dense_boolean_map: Option<Map<str, bool>> = .None
+    @aws.Cbor(name: "denseStringMap")
+    dense_string_map: Option<Map<str, str>> = .None
+    @aws.Cbor(name: "denseSetMap")
+    dense_set_map: Option<Map<str, Vec<str>>> = .None
+    @aws.Cbor(name: "sparseStructMap")
+    sparse_struct_map: Option<Map<str, Option<Greeting>>> = .None
+    @aws.Cbor(name: "sparseNumberMap")
+    sparse_number_map: Option<Map<str, Option<i32>>> = .None
+    @aws.Cbor(name: "sparseBooleanMap")
+    sparse_boolean_map: Option<Map<str, Option<bool>>> = .None
+    @aws.Cbor(name: "sparseStringMap")
+    sparse_string_map: Option<Map<str, Option<str>>> = .None
+    @aws.Cbor(name: "sparseSetMap")
+    sparse_set_map: Option<Map<str, Option<Vec<str>>>> = .None
+}
+
+test "a map is a map of its entries" {
+    // RpcV2CborMaps, the request: byte for byte but for the maps the structures are.
+    let greetings: Map<str, Greeting> = []
+    greetings.insert("foo", Greeting { hi: .Some("there") })
+    greetings.insert("baz", Greeting { hi: .Some("bye") })
+    assert written_shown<Maps>(Maps { dense_struct_map: .Some(greetings) }) == "{\"denseStructMap\": {\"foo\": {\"hi\": \"there\"}, \"baz\": {\"hi\": \"bye\"}}}"
+    assert shown("a1 6e 64656e73655374727563744d6170 a2 63 666f6f a1 62 6869 65 7468657265 63 62617a a1 62 6869 63 627965") == "{\"denseStructMap\": {\"foo\": {\"hi\": \"there\"}, \"baz\": {\"hi\": \"bye\"}}}"
+
+    // RpcV2CborSerializesZeroValuesInMaps.
+    let numbers: Map<str, i32> = []
+    numbers.insert("x", 0)
+    let flags: Map<str, bool> = []
+    flags.insert("x", false)
+    assert cbor_of<Maps>(Maps { dense_number_map: .Some(numbers), dense_boolean_map: .Some(flags) }) == spaceless("bf 6e 64656e73654e756d6265724d6170 a1 61 78 00 6f 64656e7365426f6f6c65616e4d6170 a1 61 78 f4 ff")
+    // RpcV2CborSerializesDenseSetMap.
+    let sets: Map<str, Vec<str>> = []
+    sets.insert("x", [])
+    sets.insert("y", ["a", "b"])
+    assert cbor_of<Maps>(Maps { dense_set_map: .Some(sets) }) == spaceless("bf 6b 64656e73655365744d6170 a2 61 78 80 61 79 82 61 61 61 62 ff")
+    // An empty map is sent, an unset one is not.
+    let none: Map<str, str> = []
+    assert cbor_of<Maps>(Maps { dense_string_map: .Some(none) }) == spaceless("bf 6e 64656e7365537472696e674d6170 a0 ff")
+
+    // RpcV2CborSerializesNullMapValues and RpcV2CborSerializesSparseSetMapAndRetainsNull.
+    let no_flag: Map<str, Option<bool>> = []
+    no_flag.insert("x", .None)
+    let no_greeting: Map<str, Option<Greeting>> = []
+    no_greeting.insert("x", .None)
+    assert written_shown<Maps>(Maps { sparse_boolean_map: .Some(no_flag), sparse_struct_map: .Some(no_greeting) }) == "{\"sparseStructMap\": {\"x\": null}, \"sparseBooleanMap\": {\"x\": null}}"
+    let sparse_sets: Map<str, Option<Vec<str>>> = []
+    sparse_sets.insert("x", .Some([]))
+    sparse_sets.insert("y", .Some(["a", "b"]))
+    sparse_sets.insert("z", .None)
+    assert written_shown<Maps>(Maps { sparse_set_map: .Some(sparse_sets) }) == "{\"sparseSetMap\": {\"x\": [], \"y\": [\"a\", \"b\"], \"z\": null}}"
+
+    // RpcV2CborMaps, the response.
+    let read = read_cbor<Maps>("a1 6e 64656e73655374727563744d6170 a2 63 666f6f a1 62 6869 65 7468657265 63 62617a a1 62 6869 63 627965")?
+    let read_greetings = read.dense_struct_map ?? []
+    assert read_greetings.len() == 2
+    assert read_greetings.get_cloned("foo") == .Some(Greeting { hi: .Some("there") })
+    assert read_greetings.get_cloned("baz") == .Some(Greeting { hi: .Some("bye") })
+    // RpcV2CborDeserializesZeroValuesInMaps.
+    let zeros = read_cbor<Maps>("a2 6e 64656e73654e756d6265724d6170 a1 61 78 00 6f 64656e7365426f6f6c65616e4d6170 a1 61 78 f4")?
+    assert (zeros.dense_number_map ?? []).get_cloned("x") == .Some(0)
+    assert (zeros.dense_boolean_map ?? []).get_cloned("x") == .Some(false)
+    // RpcV2CborDeserializesDenseSetMap.
+    let read_sets = read_cbor<Maps>("a1 6b 64656e73655365744d6170 a2 61 78 80 61 79 82 61 61 61 62")?.dense_set_map ?? []
+    assert read_sets.get_cloned("x") == .Some([]) && read_sets.get_cloned("y") == .Some(["a", "b"])
+
+    // RpcV2CborSparseJsonMaps and RpcV2CborDeserializesNullMapValues.
+    let sparse = read_cbor<Maps>("bf 6f 7370617273655374727563744d6170 bf 63 666f6f bf 62 6869 65 7468657265 ff 63 62617a bf 62 6869 63 627965 ff ff ff")?
+    assert (sparse.sparse_struct_map ?? []).get_cloned("foo") == .Some(.Some(Greeting { hi: .Some("there") }))
+    let nulls = read_cbor<Maps>("bf 70 737061727365426f6f6c65616e4d6170 bf 61 78 f6 ff 6f 7370617273654e756d6265724d6170 bf 61 78 f6 ff 6f 737061727365537472696e674d6170 bf 61 78 f6 ff 6f 7370617273655374727563744d6170 bf 61 78 f6 ff ff")?
+    let no_number: Option<i32> = .None
+    let no_text: Option<str> = .None
+    assert (nulls.sparse_number_map ?? []).get_cloned("x") == .Some(no_number)
+    assert (nulls.sparse_string_map ?? []).get_cloned("x") == .Some(no_text)
+    assert (nulls.sparse_boolean_map ?? []).len() == 1 && (nulls.sparse_struct_map ?? []).len() == 1
+    // RpcV2CborDeserializesSparseSetMapAndRetainsNull.
+    let kept = read_cbor<Maps>("bf 6c 7370617273655365744d6170 bf 61 78 9f ff 61 79 9f 61 61 61 62 ff 61 7a f6 ff ff")?.sparse_set_map ?? []
+    let no_set: Option<Vec<str>> = .None
+    assert kept.len() == 3 && kept.get_cloned("z") == .Some(no_set) && kept.get_cloned("y") == .Some(.Some(["a", "b"]))
+    // RpcV2CborDeserializesZeroValuesInSparseMaps.
+    let sparse_zeros = read_cbor<Maps>("bf 6f 7370617273654e756d6265724d6170 bf 61 78 00 ff 70 737061727365426f6f6c65616e4d6170 bf 61 78 f4 ff ff")?
+    assert (sparse_zeros.sparse_number_map ?? []).get_cloned("x") == .Some(.Some(0))
+    assert (sparse_zeros.sparse_boolean_map ?? []).get_cloned("x") == .Some(.Some(false))
+
+    // A map that is not sparse has no place for a `null`: the entry is skipped.
+    let dropped = read_cbor<Maps>("a1 6e 64656e7365537472696e674d6170 a2 61 78 f6 61 79 61 7a")?.dense_string_map ?? []
+    assert dropped.len() == 1 && dropped.get_cloned("y") == .Some("z")
+
+    assert misread_cbor<Maps>("a1 6e 64656e73654e756d6265724d6170 a1 61 78 61 79") == "member `denseNumberMap`: key `x`: expected an integer, found a text"
+    assert misread_cbor<Maps>("a1 6e 64656e73654e756d6265724d6170 80") == "member `denseNumberMap`: expected a map, found an array"
+}
+
+/// `RecursiveShapesInputOutput` of the protocol tests: two structures that hold each other.
+@derive(aws.Cbor, Default)
+priv struct Recursive {
+    nested: Option<RecursiveOne> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct RecursiveOne {
+    foo: Option<str> = .None
+    nested: Option<Boxed<RecursiveTwo>> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct RecursiveTwo {
+    bar: Option<str> = .None
+    @aws.Cbor(name: "recursiveMember")
+    recursive_member: Option<RecursiveOne> = .None
+}
+
+test "structures that hold each other are maps inside maps" {
+    let inner = RecursiveOne { foo: .Some("Foo2"), nested: .Some(Boxed.new<RecursiveTwo>(RecursiveTwo { bar: .Some("Bar2") })) }
+    let outer = RecursiveOne { foo: .Some("Foo1"), nested: .Some(Boxed.new<RecursiveTwo>(RecursiveTwo { bar: .Some("Bar1"), recursive_member: .Some(inner) })) }
+    // RpcV2CborRecursiveShapes, the request: byte for byte.
+    let bytes = "bf 66 6e6573746564 bf 63 666f6f 64 466f6f31 66 6e6573746564 bf 63 626172 64 42617231 6f 7265637572736976654d656d626572 bf 63 666f6f 64 466f6f32 66 6e6573746564 bf 63 626172 64 42617232 ff ff ff ff ff"
+    assert cbor_of<Recursive>(Recursive { nested: .Some(outer) }) == spaceless(bytes)
+
+    // The response, and RpcV2CborRecursiveShapesUsingDefiniteLength.
+    for sent in [bytes.clone(), "a1 66 6e6573746564 a2 63 666f6f 64 466f6f31 66 6e6573746564 a2 63 626172 64 42617231 6f 7265637572736976654d656d626572 a2 63 666f6f 64 466f6f32 66 6e6573746564 a1 63 626172 64 42617232"] {
+        let read = read_cbor<Recursive>(sent)?
+        assert cbor_of<Recursive>(read) == spaceless(bytes)
+        let .Some(first) = read.nested else {
+            assert false
+            return
+        }
+        assert first.foo == .Some("Foo1")
+        let .Some(second) = first.nested else {
+            assert false
+            return
+        }
+        assert second.view().bar == .Some("Bar1")
+    }
+}
+
+/// `FooUnion` of the protocol tests: a structure of which one member is set.
+@derive(aws.Cbor, Default)
+priv struct FooUnion {
+    @aws.Cbor(name: "stringValue")
+    string_value: Option<str> = .None
+    @aws.Cbor(name: "integerValue")
+    integer_value: Option<i32> = .None
+    @aws.Cbor(name: "unionValue")
+    union_value: Option<Boxed<FooUnion>> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct UnionOperation {
+    contents: Option<FooUnion> = .None
+    @aws.Cbor(name: "otherValue")
+    other_value: Option<str> = .None
+}
+
+test "a union is a map with the one member that is set" {
+    // RpcV2CborSerializesUnionValue.
+    let plain = UnionOperation { contents: .Some(FooUnion { string_value: .Some("foo") }), other_value: .Some("bar") }
+    assert written_shown<UnionOperation>(plain) == "{\"contents\": {\"stringValue\": \"foo\"}, \"otherValue\": \"bar\"}"
+    assert shown("a2 68 636f6e74656e7473 a1 6b 737472696e6756616c7565 63 666f6f 6a 6f7468657256616c7565 63 626172") == "{\"contents\": {\"stringValue\": \"foo\"}, \"otherValue\": \"bar\"}"
+    // RpcV2CborSerializesNestedUnionValue.
+    let nested = UnionOperation { contents: .Some(FooUnion { union_value: .Some(Boxed.new<FooUnion>(FooUnion { string_value: .Some("foo") })) }), other_value: .Some("bar") }
+    assert written_shown<UnionOperation>(nested) == "{\"contents\": {\"unionValue\": {\"stringValue\": \"foo\"}}, \"otherValue\": \"bar\"}"
+
+    // RpcV2CborDeserializesUnionValue and RpcV2CborDeserializesNestedUnionValue.
+    let read = read_cbor<UnionOperation>("a2 68 636f6e74656e7473 a1 6b 737472696e6756616c7565 63 666f6f 6a 6f7468657256616c7565 63 626172")?
+    assert (read.contents ?? FooUnion {}).string_value == .Some("foo") && read.other_value == .Some("bar")
+    let read_nested = read_cbor<UnionOperation>("a2 68 636f6e74656e7473 a1 6a 756e696f6e56616c7565 a1 6b 737472696e6756616c7565 63 666f6f 6a 6f7468657256616c7565 63 626172")?
+    let .Some(held) = (read_nested.contents ?? FooUnion {}).union_value else {
+        assert false
+        return
+    }
+    assert held.view().string_value == .Some("foo")
+    // A member this client does not know, and the `__type` a service may add, are skipped.
+    let unknown = read_cbor<FooUnion>("a2 66 5f5f74797065 63 466f6f 68 6e657756616c7565 01")?
+    assert unknown.string_value is .None && unknown.integer_value is .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct CborDated {
+    datetime: Option<Timestamp> = .None
+    required: Timestamp
+}
+
+test "a timestamp is the seconds since the epoch under tag 1" {
+    // Sent as a double, to the millisecond.
+    assert cbor_of<Timestamp>(Timestamp.from_epoch_seconds(1398796238)) == "c1fb41d4d7fbf3800000"
+    assert cbor_of<Timestamp>(Timestamp { ns: 946845296123000000 }) == "c1fb41cc37db380fbe77"
+    assert cbor_of<Timestamp>(Timestamp { ns: 946845296123456789 }) == "c1fb41cc37db380fbe77"
+    assert cbor_of<Timestamp>(Timestamp { ns: 0 }) == "c1fb0000000000000000"
+    assert cbor_of<Timestamp>(Timestamp { ns: -1500000000 }) == "c1fbbff8000000000000"
+
+    // RpcV2CborDateTimeWithFractionalSeconds.
+    let read = read_cbor<CborDated>("bf 68 6461746574696d65 c1 fb 41cc37db380fbe77 ff")?
+    assert (read.datetime ?? Timestamp { ns: 0 }).ns == 946845296123000000
+    // A member that is required and missing is the epoch, as every missing member is its default.
+    assert read.required.ns == 0
+    // An integer, a single and a half are read too, and so is an instant without its tag.
+    assert read_cbor<Timestamp>("c1 1a 514b67b0")?.ns == 1363896240000000000
+    assert read_cbor<Timestamp>("c1 00")?.ns == 0
+    assert read_cbor<Timestamp>("c1 20")?.ns == -1000000000
+    assert read_cbor<Timestamp>("c1 fa 4e989680")?.ns == 1280000000000000000
+    assert read_cbor<Timestamp>("c1 f9 3e00")?.ns == 1500000000
+    assert read_cbor<Timestamp>("c1 fb bff8000000000000")?.ns == -1500000000
+    assert read_cbor<Timestamp>("1a 514b67b0")?.ns == 1363896240000000000
+    assert read_cbor<Timestamp>("fb 41d452d9ec200000")?.ns == 1363896240500000000
+
+    assert misread_cbor<Timestamp>("c1 63 666f6f") == "expected a timestamp, found a text"
+    assert misread_cbor<Timestamp>("c0 74 323031332d30332d32315432303a30343a30305a") == "expected a timestamp, found a tagged item"
+    assert misread_cbor<Timestamp>("63 666f6f") == "expected a timestamp, found a text"
+    assert misread_cbor<CborDated>("a1 68 6461746574696d65 f5") == "member `datetime`: expected a timestamp, found a boolean"
+}
+
+test "an enum is its value, and a member that is not optional is always sent" {
+    assert cbor_of<CborEnum>(CborEnum { value: "Foo" }) == "63466f6f"
+    assert read_cbor<CborEnum>("63466f6f")? == CborEnum { value: "Foo" }
+    // A value this client has no name for is kept as it came.
+    assert read_cbor<CborEnum>("65 4f74686572")?.value == "Other"
+    assert misread_cbor<CborEnum>("01") == "expected a text, found an integer"
+
+    // The default of its type is what is sent for a member the caller did not set.
+    assert written_shown<CborDated>(CborDated { required: Timestamp { ns: 0 } }) == "{\"required\": 1(0.0)}"
+    assert written_shown<Pair>(Pair { b: .Some("x") }) == "{\"b\": \"x\"}"
+}

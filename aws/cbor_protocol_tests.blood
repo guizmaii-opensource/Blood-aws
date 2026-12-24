@@ -1,0 +1,350 @@
+/// The Smithy RPC v2 CBOR protocol through a derived client. The requests and the answers
+/// are those of the protocol tests of the Smithy repository
+/// (`smithy-protocol-tests/model/rpcv2Cbor`), named in the comments; the structures are the
+/// ones of `cbor_tests.blood`.
+namespace aws
+
+@derive(aws.Cbor, Default)
+priv struct CborEmpty {}
+
+@derive(aws.Cbor, Default)
+priv struct CborOptional {
+    value: Option<str> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct CborGreeting {
+    greeting: Option<str> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct CborFloat16 {
+    value: Option<f64> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct CborTokenInner {
+    token: Option<str> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct CborTokenInput {
+    name: Option<str> = .None
+    inner: Option<CborTokenInner> = .None
+    token: Option<str> = .None
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "RpcV2 Protocol", endpoint_prefix: "rpcv2", signing_name: "rpcv2", protocol: "rpcv2Cbor", target_prefix: "RpcV2Protocol", version: "2020-07-14")
+priv service RpcV2Protocol {
+    @aws.op(name: "NoInputOutput")
+    fn no_input_output() fails { Error }
+
+    @aws.op(name: "EmptyInputOutput")
+    fn empty_input_output(input: CborEmpty) -> CborEmpty fails { Error }
+
+    @aws.op(name: "OptionalInputOutput")
+    fn optional_input_output(input: CborOptional) -> CborOptional fails { Error }
+
+    @aws.op(name: "SimpleScalarProperties")
+    fn simple_scalar_properties(input: Scalars) -> Scalars fails { Error }
+
+    @aws.op(name: "RecursiveShapes")
+    fn recursive_shapes(input: Recursive) -> Recursive fails { Error }
+
+    @aws.op(name: "GreetingWithErrors")
+    fn greeting_with_errors() -> CborGreeting fails { Error }
+
+    @aws.op(name: "Float16")
+    fn float16() -> CborFloat16 fails { Error }
+
+    @aws.op(name: "FractionalSeconds")
+    fn fractional_seconds() -> CborDated fails { Error }
+
+    @aws.op(name: "PutThing", token: "token", host_prefix: "data-")
+    fn put_thing(input: CborTokenInput) fails { Error }
+
+    @aws.op(name: "Forget")
+    fn forget(input: CborOptional) fails { Error }
+}
+
+/// An answer of the protocol with the bytes `hex` stands for.
+priv fn cbor_answer(status: u16, hex: str) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: [Header { name: "smithy-protocol", value: "rpc-v2-cbor" }, Header { name: "Content-Type", value: "application/cbor" }],
+        body: unhex(hex),
+    }
+}
+
+/// The body of the last request, in hexadecimal.
+priv fn sent_cbor() -> str needs { RestSeen } {
+    std.enc.hex_str(RestSeen.last().body)
+}
+
+test "rpcv2Cbor posts to a path that names the service and the operation" {
+    provide { Answering(cbor_answer(200, "")), RpcV2Protocol.Live } {
+        // no_input: no body, and so nothing that says what the body is.
+        RpcV2Protocol.no_input_output()?
+        let bare = RestSeen.last()
+        assert bare.method == "POST"
+        assert bare.path == "/service/RpcV2Protocol/operation/NoInputOutput"
+        assert pairs(bare.headers) == "smithy-protocol: rpc-v2-cbor | accept: application/cbor"
+        assert bare.body.is_empty()
+        assert bare.operation == "NoInputOutput"
+        assert bare.host_prefix == ""
+        let _ = RpcV2Protocol.greeting_with_errors()?
+        assert RestSeen.last().body.is_empty()
+        assert pairs(RestSeen.last().headers) == "smithy-protocol: rpc-v2-cbor | accept: application/cbor"
+
+        // empty_input and optional_input: a map with no pair.
+        let _ = RpcV2Protocol.empty_input_output(CborEmpty {})?
+        let empty = RestSeen.last()
+        assert empty.path == "/service/RpcV2Protocol/operation/EmptyInputOutput"
+        assert pairs(empty.headers) == "smithy-protocol: rpc-v2-cbor | accept: application/cbor | content-type: application/cbor"
+        assert sent_cbor() == "bfff"
+        let _ = RpcV2Protocol.optional_input_output(CborOptional {})?
+        assert sent_cbor() == "bfff"
+        RpcV2Protocol.forget(CborOptional { value: .Some("x") })?
+        assert sent_cbor() == "bf6576616c75656178ff"
+        assert RestSeen.last().path == "/service/RpcV2Protocol/operation/Forget"
+
+        // RpcV2CborSimpleScalarProperties, the request.
+        let single: f32 = 7.625
+        let _ = RpcV2Protocol.simple_scalar_properties(Scalars {
+            byte_value: .Some(5),
+            double_value: .Some(1.889),
+            false_boolean_value: .Some(false),
+            float_value: .Some(single),
+            integer_value: .Some(256),
+            long_value: .Some(9873),
+            short_value: .Some(9898),
+            string_value: .Some("simple"),
+            true_boolean_value: .Some(true),
+            blob_value: .Some(Blob.from_text("foo")),
+        })?
+        assert sent_cbor() == spaceless(SCALARS_SENT)
+        assert RestSeen.last().path == "/service/RpcV2Protocol/operation/SimpleScalarProperties"
+        // No operation of this protocol is named in a header.
+        for h in RestSeen.last().headers {
+            assert !std.text.eq_ignore_ascii_case(h.name, "x-amz-target")
+        }
+    }
+}
+
+test "rpcv2Cbor reads an answer without a body, or with an empty map, as no member at all" {
+    // no_output, NoOutputClientAllowsEmptyBody and empty_output_no_body; then
+    // NoOutputClientAllowsEmptyCbor, empty_output and optional_output, at either length.
+    for body in ["", "bfff", "a0"] {
+        provide { Answering(cbor_answer(200, body)), RpcV2Protocol.Live } {
+            RpcV2Protocol.no_input_output()?
+            RpcV2Protocol.forget(CborOptional {})?
+            let _ = RpcV2Protocol.empty_input_output(CborEmpty {})?
+            assert RpcV2Protocol.optional_input_output(CborOptional {})?.value is .None
+            assert RpcV2Protocol.greeting_with_errors()?.greeting is .None
+        }
+    }
+    // An answer need not say what its body is, as one without a body does not.
+    let quiet = HttpResponse { status: 200, headers: [Header { name: "Smithy-Protocol", value: "rpc-v2-cbor" }] }
+    provide { Answering(quiet), RpcV2Protocol.Live } {
+        RpcV2Protocol.no_input_output()?
+        assert RpcV2Protocol.optional_input_output(CborOptional {})?.value is .None
+    }
+}
+
+test "rpcv2Cbor reads the output from the map the answer is" {
+    // RpcV2CborSimpleScalarProperties, the response.
+    let scalars = "bf7074727565426f6f6c65616e56616c7565f57166616c7365426f6f6c65616e56616c7565f4696279746556616c7565056b646f75626c6556616c7565fb3ffe395810624dd36a666c6f617456616c7565fa40f400006c696e746567657256616c75651901006a73686f727456616c75651926aa6b737472696e6756616c75656673696d706c6569626c6f6256616c756543666f6fff"
+    provide { Answering(cbor_answer(200, scalars)), RpcV2Protocol.Live } {
+        let out = RpcV2Protocol.simple_scalar_properties(Scalars {})?
+        assert scalars_read(out)
+        assert (out.blob_value ?? Blob { bytes: [] }).to_text()? == "foo"
+    }
+    // RpcV2CborRecursiveShapesUsingDefiniteLength.
+    provide { Answering(cbor_answer(200, "a1666e6573746564a263666f6f64466f6f31666e6573746564a26362617264426172316f7265637572736976654d656d626572a263666f6f64466f6f32666e6573746564a1636261726442617232")), RpcV2Protocol.Live } {
+        let out = RpcV2Protocol.recursive_shapes(Recursive {})?
+        assert cbor_of<Recursive>(out) == "bf666e6573746564bf63666f6f64466f6f31666e6573746564bf6362617264426172316f7265637572736976654d656d626572bf63666f6f64466f6f32666e6573746564bf636261726442617232ffffffffff"
+    }
+    // RpcV2CborFloat16Inf, NegInf, LSBNaN, MSBNaN and Subnormal.
+    provide { Answering(cbor_answer(200, "a16576616c7565f97c00")), RpcV2Protocol.Live } {
+        assert RpcV2Protocol.float16()?.value == .Some(std.f64.INFINITY)
+    }
+    provide { Answering(cbor_answer(200, "a16576616c7565f9fc00")), RpcV2Protocol.Live } {
+        assert RpcV2Protocol.float16()?.value == .Some(std.f64.NEG_INFINITY)
+    }
+    for nan in ["a16576616c7565f97c01", "a16576616c7565f97e00"] {
+        provide { Answering(cbor_answer(200, nan)), RpcV2Protocol.Live } {
+            assert std.f64.is_nan(RpcV2Protocol.float16()?.value ?? 0.0)
+        }
+    }
+    provide { Answering(cbor_answer(200, "a16576616c7565f90050")), RpcV2Protocol.Live } {
+        assert RpcV2Protocol.float16()?.value == .Some(0.00000476837158203125)
+    }
+    // RpcV2CborDateTimeWithFractionalSeconds.
+    provide { Answering(cbor_answer(200, "bf686461746574696d65c1fb41cc37db380fbe77ff")), RpcV2Protocol.Live } {
+        let out = RpcV2Protocol.fractional_seconds()?
+        assert (out.datetime ?? Timestamp { ns: 0 }).ns == 946845296123000000
+        assert (out.datetime ?? Timestamp { ns: 0 }).epoch_seconds() == 946845296
+    }
+}
+
+test "an answer that does not name the protocol is not read" {
+    let why = "the response is not one of the rpcv2Cbor protocol: it has no `smithy-protocol: rpc-v2-cbor` header"
+    let unnamed = HttpResponse {
+        status: 200,
+        headers: [Header { name: "Content-Type", value: "application/cbor" }, Header { name: "x-amzn-requestid", value: "req-7" }],
+        body: unhex("bf6576616c75656178ff"),
+    }
+    provide { Answering(unnamed), RpcV2Protocol.Live } {
+        let read = try RpcV2Protocol.optional_input_output(CborOptional {})
+        assert read is .Err(e) && e.kind == .Serialization && e.code == "MalformedResponse" && e.message == why && e.status == 200 && e.request_id == "req-7"
+        // An operation that expects nothing in the answer still wants the answer to be one.
+        let nothing = try RpcV2Protocol.no_input_output()
+        assert nothing is .Err(e) && e.code == "MalformedResponse" && e.message == why
+        let forgotten = try RpcV2Protocol.forget(CborOptional {})
+        assert forgotten is .Err(e) && e.code == "MalformedResponse"
+        let empty = try RpcV2Protocol.greeting_with_errors()
+        assert empty is .Err(e) && e.code == "MalformedResponse"
+    }
+    // Another protocol of the same family is another protocol.
+    let other = HttpResponse { status: 200, headers: [Header { name: "smithy-protocol", value: "rpc-v2-json" }], body: std.bytes.of_str("{}") }
+    provide { Answering(other), RpcV2Protocol.Live } {
+        let read = try RpcV2Protocol.optional_input_output(CborOptional {})
+        assert read is .Err(e) && e.code == "MalformedResponse" && e.message == why
+    }
+}
+
+test "an answer that is not the CBOR of the model fails the call" {
+    provide { Answering(cbor_answer(200, "bf6576616c7565")), RpcV2Protocol.Live } {
+        let cut = try RpcV2Protocol.optional_input_output(CborOptional {})
+        assert cut is .Err(e) && e.kind == .Serialization && e.code == "MalformedResponse" && e.message == "the response body is not CBOR: the end of the bytes where an item starts at byte 7"
+    }
+    provide { Answering(cbor_answer(200, "a16576616c756501")), RpcV2Protocol.Live } {
+        let wrong = try RpcV2Protocol.optional_input_output(CborOptional {})
+        assert wrong is .Err(e) && e.kind == .Serialization && e.message == "the response body is not the CBOR the model describes: member `value`: expected a text, found an integer"
+    }
+    provide { Answering(cbor_answer(200, "80")), RpcV2Protocol.Live } {
+        let list = try RpcV2Protocol.optional_input_output(CborOptional {})
+        assert list is .Err(e) && e.message == "the response body is not the CBOR the model describes: expected a map, found an array"
+    }
+    // JSON, as a proxy in the way might answer.
+    let json = HttpResponse { status: 200, headers: [Header { name: "smithy-protocol", value: "rpc-v2-cbor" }], body: std.bytes.of_str("{\"value\":\"x\"}") }
+    provide { Answering(json), RpcV2Protocol.Live } {
+        let read = try RpcV2Protocol.optional_input_output(CborOptional {})
+        assert read is .Err(e) && e.code == "MalformedResponse"
+    }
+}
+
+test "rpcv2Cbor sends the idempotency token its caller left unset" {
+    provide { Answering(cbor_answer(200, "")), RpcV2Protocol.Live } {
+        RpcV2Protocol.put_thing(CborTokenInput { name: .Some("a") })?
+        assert sent_cbor() == spaceless("bf 64 6e616d65 61 61 65 746f6b656e 67 746f6b656e2d31 ff")
+        assert shown(sent_cbor()) == "{\"name\": \"a\", \"token\": \"token-1\"}"
+        assert RestSeen.last().host_prefix == "data-"
+        RpcV2Protocol.put_thing(CborTokenInput { token: .Some("00000000-0000-4000-8000-000000000123") })?
+        assert shown(sent_cbor()) == "{\"token\": \"00000000-0000-4000-8000-000000000123\"}"
+        assert RestSeen.tokens() == 1
+        // Only the input's own member counts, not one of the same name further in.
+        RpcV2Protocol.put_thing(CborTokenInput { inner: .Some(CborTokenInner { token: .Some("theirs") }) })?
+        assert shown(sent_cbor()) == "{\"inner\": {\"token\": \"theirs\"}, \"token\": \"token-2\"}"
+        // An operation without a token asks for none.
+        RpcV2Protocol.forget(CborOptional {})?
+        assert RestSeen.tokens() == 2
+    }
+}
+
+/// The bytes of a map of texts: the body of an error.
+priv fn cbor_texts(pairs: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    aws.cbor.put_map(mut out, pairs.len() / 2)
+    for text in pairs {
+        aws.cbor.put_text(mut out, text)
+    }
+    out
+}
+
+priv fn cbor_failure(status: u16, pairs: [str]) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: [Header { name: "smithy-protocol", value: "rpc-v2-cbor" }, Header { name: "Content-Type", value: "application/cbor" }],
+        body: cbor_texts(pairs),
+    }
+}
+
+test "an rpcv2Cbor error names its shape, and may carry a message" {
+    // RpcV2CborInvalidGreetingError.
+    let e = aws.internal.error_of("rpcv2Cbor", cbor_answer(400, "bf665f5f74797065782e736d697468792e70726f746f636f6c74657374732e727063763243626f7223496e76616c69644772656574696e67674d657373616765624869ff"))
+    assert e.kind == .Service
+    assert e.is("InvalidGreeting")
+    assert e.message == "Hi"
+    assert e.status == 400
+    assert !e.retryable
+
+    // RpcV2CborComplexError: members of its own, and none called `Message`.
+    let complex = aws.internal.error_of("rpcv2Cbor", cbor_answer(400, "bf665f5f74797065782b736d697468792e70726f746f636f6c74657374732e727063763243626f7223436f6d706c65784572726f7268546f704c6576656c69546f70206c6576656c664e6573746564bf63466f6f63626172ffff"))
+    assert complex.is("ComplexError") && complex.message == ""
+    // RpcV2CborEmptyComplexError.
+    let empty = aws.internal.error_of("rpcv2Cbor", cbor_answer(400, "bf665f5f74797065782b736d697468792e70726f746f636f6c74657374732e727063763243626f7223436f6d706c65784572726f72ff"))
+    assert empty.is("ComplexError") && empty.message == "" && empty.status == 400
+
+    // The message in lower case, the request, and an error that can be tried again.
+    let slow = HttpResponse {
+        status: 400,
+        headers: [Header { name: "smithy-protocol", value: "rpc-v2-cbor" }, Header { name: "x-amzn-RequestId", value: "req-9" }],
+        body: cbor_texts(["__type", "com.amazonaws.things#ThrottlingException", "message", "Rate exceeded"]),
+    }
+    let throttled = aws.internal.error_of("rpcv2Cbor", slow)
+    assert throttled.is("ThrottlingException") && throttled.message == "Rate exceeded" && throttled.retryable && throttled.request_id == "req-9"
+    let down = aws.internal.error_of("rpcv2Cbor", cbor_failure(503, ["__type", "com.amazonaws.things#ServiceUnavailableException", "message", "later"]))
+    assert down.is("ServiceUnavailableException") && down.retryable
+
+    // Neither a `code` member nor the header of the JSON protocols names the error.
+    let coded = aws.internal.error_of("rpcv2Cbor", cbor_failure(400, ["code", "Wrong", "Code", "Wrong", "message", "m"]))
+    assert coded.is("BadRequest") && coded.message == "m"
+    let headed = HttpResponse {
+        status: 400,
+        headers: [Header { name: "smithy-protocol", value: "rpc-v2-cbor" }, Header { name: "X-Amzn-ErrorType", value: "Wrong" }],
+        body: cbor_texts(["__type", "ns#Right"]),
+    }
+    assert aws.internal.error_of("rpcv2Cbor", headed).is("Right")
+}
+
+test "an rpcv2Cbor failure that is not one of the protocol is known by its status" {
+    // No header: a load balancer or a proxy answered, whatever the body looks like.
+    let proxied = HttpResponse { status: 400, body: cbor_texts(["__type", "ns#NotTrusted", "message", "not read"]) }
+    let e = aws.internal.error_of("rpcv2Cbor", proxied)
+    assert e.kind == .Service && e.is("BadRequest") && e.message == "" && e.status == 400 && !e.retryable
+    let html = HttpResponse { status: 503, headers: [Header { name: "Content-Type", value: "text/html" }], body: std.bytes.of_str("<html>Service Unavailable</html>") }
+    let down = aws.internal.error_of("rpcv2Cbor", html)
+    assert down.is("ServiceUnavailable") && down.retryable
+    assert aws.internal.error_of("rpcv2Cbor", HttpResponse { status: 429 }).retryable
+    assert aws.internal.error_of("rpcv2Cbor", HttpResponse { status: 418 }).is("UnknownError")
+
+    // The header, and a body that is no CBOR map: the status again.
+    let cut = aws.internal.error_of("rpcv2Cbor", cbor_answer(500, "bf665f5f74"))
+    assert cut.is("InternalServerError") && cut.retryable
+    let list = aws.internal.error_of("rpcv2Cbor", cbor_answer(404, "80"))
+    assert list.is("NotFound") && !list.retryable
+    assert aws.internal.error_of("rpcv2Cbor", cbor_answer(403, "")).is("Forbidden")
+}
+
+test "Call.Live signs an rpcv2Cbor request and reads the failure of its answer" {
+    let refusal = cbor_failure(400, ["__type", "smithy.protocoltests.rpcv2Cbor#InvalidGreeting", "Message", "Hi"])
+    provide { std.sys.Random.Fixed, Taped([.Ok(cbor_answer(200, "bf6576616c7565626869ff")), .Ok(refusal)]), Call.Live(eu()), RpcV2Protocol.Live } {
+        let out = RpcV2Protocol.optional_input_output(CborOptional { value: .Some("ho") })?
+        assert out.value == .Some("hi")
+        let sent = TapeCtl.sent()
+        assert sent.len() == 1 && TapeCtl.signed() == 1
+        assert sent[0].method == "POST"
+        assert sent[0].url == "https://rpcv2.eu-west-1.amazonaws.com/service/RpcV2Protocol/operation/OptionalInputOutput"
+        assert (sent[0].header("smithy-protocol") ?? "") == "rpc-v2-cbor"
+        assert (sent[0].header("accept") ?? "") == "application/cbor"
+        assert (sent[0].header("content-type") ?? "") == "application/cbor"
+        assert (sent[0].header("x-amz-target") ?? "none") == "none"
+        assert (sent[0].header("x-signed-for") ?? "") == "eu-west-1/rpcv2"
+        assert std.enc.hex_str(sent[0].body) == "bf6576616c756562686fff"
+
+        let failed = try RpcV2Protocol.optional_input_output(CborOptional {})
+        assert failed is .Err(e) && e.kind == .Service && e.is("InvalidGreeting") && e.message == "Hi" && e.status == 400
+    }
+}

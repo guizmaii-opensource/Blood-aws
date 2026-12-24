@@ -1,0 +1,105 @@
+/// The deriver behind `aws.Cbor`.
+namespace aws.internal
+
+/// The key of the member `f` in the map of its structure: what `@aws.Cbor(name: ...)` says,
+/// or the field's own name.
+priv fn cbor_key(f: std.meta.Field) -> str fails { std.meta.Refused } {
+    if std.meta.attr_bool(f.attrs, "transparent")? {
+        fail refused(f.name, "`transparent` goes on the structure: `@aws.Cbor(transparent: true)` above a structure with one field")
+    }
+    let given = std.meta.attr_str(f.attrs, "name", "")?
+    if given.is_empty() { f.name.clone() } else { given }
+}
+
+/// A structure with one field that travels as that field does.
+priv fn build_cbor_transparent(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let put_inner = std.meta.declared_use(s, "aws.internal.put_cbor_inner")?
+    let get_inner = std.meta.declared_use(s, "aws.internal.get_cbor_inner")?
+    let fields = s.fields()
+    if fields.len() != 1 {
+        fail refused("", "`@aws.Cbor(transparent: true)` is for a structure with one field, which it travels as")
+    }
+    let f = fields[0]
+    let ty = f.ty
+    let b = std.meta.builder(s)
+
+    let x = std.meta.param(mut b, 0)
+    let out = std.meta.param(mut b, 1)
+    let inner = std.meta.field_expr(mut b, x, f.name)
+    let to_body: std.meta.Expr = quote { $put_inner::<$(ty)>($inner, mut $out) }
+
+    let v = std.meta.param(mut b, 0)
+    let read: std.meta.Expr = quote { $get_inner::<$(ty)>($v)? }
+    let inits: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: f.name.clone(), value: read }]
+    let target = s.target
+    let from_body: std.meta.Expr = quote { $target { ..$inits } }
+
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "to_cbor", overflow: .Default, body: to_body },
+        std.meta.ImplFn { name: "from_cbor", overflow: .Default, body: from_body },
+    ])
+}
+
+priv fn build_cbor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let header = std.meta.def_attrs(s, s.target)
+    if std.meta.attr_bool(header, "transparent")? { return build_cbor_transparent(s)? }
+
+    let put = std.meta.declared_use(s, "aws.internal.put_cbor")?
+    let put_opt = std.meta.declared_use(s, "aws.internal.put_cbor_opt")?
+    let get = std.meta.declared_use(s, "aws.internal.get_cbor")?
+    let get_opt = std.meta.declared_use(s, "aws.internal.get_cbor_opt")?
+    let open = std.meta.declared_use(s, "aws.cbor.put_map_open")?
+    let close = std.meta.declared_use(s, "aws.cbor.put_break")?
+
+    let fields = s.fields()
+    let keys: Vec<str> = []
+    for f in fields {
+        keys.push(cbor_key(f)?)
+    }
+    let b = std.meta.builder(s)
+
+    // A map of as many pairs as there are members set: how many is not known before they
+    // are written, so the map is one of indefinite length.
+    let x = std.meta.param(mut b, 0)
+    let out = std.meta.param(mut b, 1)
+    let stmts: Vec<std.meta.Expr> = [quote { $open(mut $out) }]
+    for i in 0..fields.len() {
+        let name = std.meta.str_lit(mut b, keys[i])
+        let value = std.meta.field_expr(mut b, x, fields[i].name)
+        if std.meta.instance_item(s, fields[i].ty, "std.Option") is .Some(inside) {
+            stmts.push(quote { $put_opt::<$(inside)>(mut $out, $name, $value) })
+        } else {
+            let ty = fields[i].ty
+            stmts.push(quote { $put::<$(ty)>(mut $out, $name, $value) })
+        }
+    }
+    stmts.push(quote { $close(mut $out) })
+    let to_body = std.meta.block_stmts(mut b, stmts)
+
+    let v = std.meta.param(mut b, 0)
+    let inits: Vec<std.meta.FieldInit> = []
+    for i in 0..fields.len() {
+        let name = std.meta.str_lit(mut b, keys[i])
+        let read: std.meta.Expr = if std.meta.instance_item(s, fields[i].ty, "std.Option") is .Some(inside) {
+            quote { $get_opt::<$(inside)>($v, $name)? }
+        } else {
+            let ty = fields[i].ty
+            quote { $get::<$(ty)>($v, $name)? }
+        }
+        inits.push(std.meta.FieldInit { name: fields[i].name.clone(), value: read })
+    }
+    let target = s.target
+    let from_body: std.meta.Expr = quote { $target { ..$inits } }
+
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "to_cbor", overflow: .Default, body: to_body },
+        std.meta.ImplFn { name: "from_cbor", overflow: .Default, body: from_body },
+    ])
+}
+
+@budget(max_steps: 20000000)
+pub fn derive_cbor(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_cbor(s)? } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason },
+    }
+}

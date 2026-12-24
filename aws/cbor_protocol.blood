@@ -1,0 +1,168 @@
+/// The Smithy RPC v2 CBOR protocol: `POST /service/{Service}/operation/{Operation}` with one
+/// CBOR map each way, and a header that names the protocol on the request and on the
+/// answer. Generated code calls the `call_cbor*` functions; nothing here is meant to be
+/// called by hand.
+namespace aws.internal
+
+priv const RPC_V2_CBOR: str = "rpc-v2-cbor"
+
+/// The request of one operation. The service is called by the name of its shape in the
+/// model, which `Api.target_prefix` holds. An operation without an input sends no body, and
+/// so does not say what its body is: `with_body` is false for it.
+priv fn cbor_request(api: aws.Api, operation: str, host_prefix: str, with_body: bool, move body: Vec<u8>) -> aws.Request {
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: "smithy-protocol", value: RPC_V2_CBOR },
+        aws.Header { name: "accept", value: "application/cbor" },
+    ]
+    if with_body { headers.push(aws.Header { name: "content-type", value: "application/cbor" }) }
+    aws.Request {
+        api: api.clone(),
+        operation: operation.clone(),
+        method: "POST",
+        path: "/service/${api.target_prefix}/operation/${operation}",
+        headers,
+        body,
+        host_prefix: host_prefix.clone(),
+    }
+}
+
+/// Whether the map `v` has a pair called `key` whose value is not `null`.
+priv fn cbor_has(v: aws.cbor.Value, key: str) -> bool {
+    match v {
+        aws.cbor.Value.Map { entries } => {
+            for entry in entries {
+                if entry.key == key && !cbor_is_null(entry.value) { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// The map `input` is sent as. `token` is the key of its idempotency token, empty for an
+/// operation that has none: when the caller left that member unset, it is added with a
+/// fresh token from `aws.Call.token`.
+priv fn cbor_body<I: aws.Cbor>(input: I, token: str) -> Vec<u8> needs { aws.Call } fails { aws.Error } {
+    let body: Vec<u8> = []
+    I.to_cbor(input, mut body)
+    if token.is_empty() { return body }
+    // What `@derive(aws.Cbor)` wrote is a map of indefinite length: `0xbf`, the pairs and a
+    // break. Anything else is not a structure, and has no member to add.
+    let size = body.len()
+    if size < 2 || body[0] != 0xbf || body[size - 1] != 0xff { return body }
+    let written = try aws.cbor.decode(body)
+    let given = match written {
+        .Ok(map) => cbor_has(map, token),
+        .Err(_) => true,
+    }
+    if given { return body }
+    body.truncate(size - 1)
+    put_cbor<str>(mut body, token, aws.Call.token()?)
+    aws.cbor.put_break(mut body)
+    body
+}
+
+/// Whether the answer is one of the protocol: it says so in the header the request said it in.
+priv fn speaks_cbor(resp: aws.HttpResponse) -> bool {
+    (resp.header("smithy-protocol") ?? "").trim() == RPC_V2_CBOR
+}
+
+priv fn cbor_malformed(resp: aws.HttpResponse, message: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: "MalformedResponse", message: message.clone(), status: resp.status, request_id: request_id(resp) }
+}
+
+/// An answer that is not one of the protocol is not read: a proxy or a wrong endpoint wrote it.
+priv fn cbor_checked(resp: aws.HttpResponse) fails { aws.Error } {
+    if !speaks_cbor(resp) {
+        fail cbor_malformed(resp, "the response is not one of the rpcv2Cbor protocol: it has no `smithy-protocol: rpc-v2-cbor` header")
+    }
+}
+
+/// The output an answer carries. One without a body says no member at all.
+priv fn cbor_output<O: aws.Cbor>(resp: aws.HttpResponse) -> O fails { aws.Error } {
+    cbor_checked(resp)?
+    let value = aws.cbor.Value.Map { entries: [] }
+    if !resp.body.is_empty() {
+        value = try { aws.cbor.decode(resp.body)? } catch {
+            aws.cbor.Bad { at, reason } => fail cbor_malformed(resp, "the response body is not CBOR: ${reason} at byte ${at}"),
+        }
+    }
+    try { O.from_cbor(value)? } catch {
+        aws.Error { message, .. } => fail cbor_malformed(resp, "the response body is not the CBOR the model describes: ${message}"),
+    }
+}
+
+/// An operation with an input and an output structure. `host_prefix` goes in front of the
+/// endpoint's host name; most operations have none. `token` is the key of the input's
+/// idempotency token; most operations have none either.
+pub fn call_cbor<I: aws.Cbor, O: aws.Cbor>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> O needs { aws.Call } fails { aws.Error } {
+    let body = cbor_body<I>(input, token)?
+    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, true, move body))?
+    cbor_output<O>(resp)?
+}
+
+/// An operation with no output.
+pub fn call_cbor_unit<I: aws.Cbor>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) needs { aws.Call } fails { aws.Error } {
+    let body = cbor_body<I>(input, token)?
+    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, true, move body))?
+    cbor_checked(resp)?
+}
+
+/// An operation with no input.
+pub fn call_cbor_empty<O: aws.Cbor>(api: aws.Api, operation: str, host_prefix: str) -> O needs { aws.Call } fails { aws.Error } {
+    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, false, []))?
+    cbor_output<O>(resp)?
+}
+
+/// An operation with neither input nor output.
+pub fn call_cbor_bare(api: aws.Api, operation: str, host_prefix: str) needs { aws.Call } fails { aws.Error } {
+    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, false, []))?
+    cbor_checked(resp)?
+}
+
+/// The text of the pair `key` of the map `v`; empty when it has none.
+priv fn cbor_text(v: aws.cbor.Value, key: str) -> str {
+    match v {
+        aws.cbor.Value.Map { entries } => {
+            for entry in entries {
+                if entry.key != key { continue }
+                match entry.value {
+                    aws.cbor.Value.Text { value } => return value.clone(),
+                    _ => {},
+                }
+            }
+            ""
+        },
+        _ => "",
+    }
+}
+
+/// The error an rpcv2Cbor response carries: the code is the name of the shape its `__type`
+/// names, the message its `message`. A response that is not one of the protocol, or whose
+/// body is not a CBOR map that names a shape, is known by its status alone: `ServiceUnavailable`
+/// for 503. Neither a `code` member nor the `X-Amzn-ErrorType` header names the error in
+/// this protocol.
+priv fn cbor_error(resp: aws.HttpResponse) -> aws.Error {
+    let code = ""
+    let message = ""
+    if speaks_cbor(resp) {
+        let read = try aws.cbor.decode(resp.body)
+        match read {
+            .Ok(body) => {
+                code = bare_code(cbor_text(body, "__type"))
+                message = cbor_text(body, "message")
+                if message.is_empty() { message = cbor_text(body, "Message") }
+            },
+            .Err(_) => {},
+        }
+    }
+    if code.is_empty() { code = status_code_name(resp.status) }
+    aws.Error {
+        kind: .Service,
+        code: code.clone(),
+        message,
+        status: resp.status,
+        request_id: request_id(resp),
+        retryable: throttled(resp.status, code) || transient(resp.status, code),
+    }
+}

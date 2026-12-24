@@ -1,0 +1,730 @@
+/// CBOR (RFC 8949) as the Smithy RPC v2 CBOR protocol uses it. `decode` reads one data item
+/// into a `Value`, the `put_*` functions write items, and `aws.Cbor` is what a value
+/// implements to travel in the body of an rpcv2Cbor request or answer.
+namespace aws.cbor
+
+/// Why some bytes were refused: byte offset and a short reason.
+@derive(Eq)
+pub struct Bad {
+    pub at: u64
+    pub reason: str
+}
+
+/// One data item, read.
+pub enum Value {
+    /// `null`, and `undefined`, which the protocol reads as `null`.
+    Null,
+    Bool { value: bool },
+    /// An unsigned or a negative integer that fits 64 bits with a sign.
+    Int { value: i64 },
+    /// A float of half, single or double precision.
+    Float { value: f64 },
+    Text { value: str },
+    Bytes { value: Vec<u8> },
+    Array { items: Vec<Value> },
+    /// The pairs in the order they were read. The protocol has no map whose keys are not
+    /// texts, and none is read.
+    Map { entries: Vec<Entry> },
+    /// A tagged item: `items` holds the one item the tag is on.
+    Tag { number: u64, items: Vec<Value> },
+}
+
+/// One pair of a map.
+pub struct Entry {
+    pub key: str
+    pub value: Value
+}
+
+/// How deep arrays, maps and tags may nest: enough for any answer of a service, and little
+/// enough that a hostile one cannot exhaust the stack.
+pub const MAX_DEPTH: u64 = 128
+
+priv const BREAK: u8 = 0xff
+priv const MAX_INT: u64 = 0x7fff_ffff_ffff_ffff
+
+priv fn bad(at: u64, reason: str) -> Bad {
+    Bad { at, reason: reason.clone() }
+}
+
+/// The argument of a head whose first byte was just read: `info` below 24 is the argument
+/// itself, and 24 to 27 say that the next 1, 2, 4 or 8 bytes hold it.
+priv fn argument(bytes: [u8], mut at: u64, info: u8) -> u64 fails { Bad } {
+    if info < 24 { return info.to_u64() }
+    if info > 27 { fail bad(at - 1, "a head that is not well-formed") }
+    let width: u64 = 1 << (info - 24).to_u64()
+    if bytes.len() - at < width { fail bad(at, "the end of the bytes inside a head") }
+    let n: u64 = 0
+    for i in 0..width {
+        n = (n << 8) | bytes[at + i].to_u64()
+    }
+    at += width
+    n
+}
+
+/// Appends the next `n` bytes to `out`.
+priv fn take(bytes: [u8], mut at: u64, n: u64, mut out: Vec<u8>) fails { Bad } {
+    if n > bytes.len() - at { fail bad(at, "a string longer than the bytes left") }
+    out.append_copy(std.slice.to_vec(bytes[at..at + n]))
+    at += n
+}
+
+/// The content of a byte or text string whose first byte was just read: one piece, or with
+/// an indefinite length the pieces up to the break, each a string of the same kind with a
+/// length of its own.
+priv fn string_bytes(bytes: [u8], mut at: u64, major: u8, info: u8) -> Vec<u8> fails { Bad } {
+    let out: Vec<u8> = []
+    if info != 31 {
+        let n = argument(bytes, mut at, info)?
+        take(bytes, mut at, n, mut out)?
+        return out
+    }
+    loop {
+        if at >= bytes.len() { fail bad(at, "the end of the bytes inside a string of indefinite length") }
+        let first = bytes[at]
+        at += 1
+        if first == BREAK { break }
+        if (first >> 5) != major || (first & 0x1f) == 31 {
+            fail bad(at - 1, "a piece of a string of indefinite length that is not a string with a length")
+        }
+        let n = argument(bytes, mut at, first & 0x1f)?
+        take(bytes, mut at, n, mut out)?
+    }
+    out
+}
+
+/// Whether the items of an array or a map of indefinite length end here; the break is read.
+priv fn at_break(bytes: [u8], mut at: u64) -> bool fails { Bad } {
+    if at >= bytes.len() { fail bad(at, "the end of the bytes inside an array or a map of indefinite length") }
+    if bytes[at] != BREAK { return false }
+    at += 1
+    true
+}
+
+/// A half precision float as the double of the same value.
+priv fn half(bits: u64) -> f64 {
+    let sign = (bits >> 15) << 63
+    let exponent = (bits >> 10) & 0x1f
+    let fraction = bits & 0x3ff
+    if exponent == 0x1f { return std.f64.from_bits(sign | (0x7ff << 52) | (fraction << 42)) }
+    if exponent != 0 { return std.f64.from_bits(sign | ((exponent + 1008) << 52) | (fraction << 42)) }
+    if fraction == 0 { return std.f64.from_bits(sign) }
+    // Subnormal: `fraction` times 2^-24. Its highest bit becomes the hidden one of the double.
+    let top: u64 = 9
+    while (fraction >> top) == 0 {
+        top -= 1
+    }
+    let rest = fraction - (1 << top)
+    std.f64.from_bits(sign | ((top + 999) << 52) | (rest << (52 - top)))
+}
+
+priv fn text_of(move content: Vec<u8>, start: u64) -> str fails { Bad } {
+    try { std.bytes.to_str(content)? } catch {
+        std.Malformed { .. } => fail bad(start, "a text that is not UTF-8"),
+    }
+}
+
+priv fn item(bytes: [u8], mut at: u64, depth: u64) -> Value fails { Bad } {
+    if depth > MAX_DEPTH { fail bad(at, "items nested deeper than ${MAX_DEPTH}") }
+    if at >= bytes.len() { fail bad(at, "the end of the bytes where an item starts") }
+    let start = at
+    let first = bytes[at]
+    at += 1
+    let major = first >> 5
+    let info = first & 0x1f
+
+    if major == 0 || major == 1 {
+        let n = argument(bytes, mut at, info)?
+        if n > MAX_INT { fail bad(start, "an integer that does not fit 64 bits with a sign") }
+        return Value.Int { value: if major == 0 { n.to_i64() } else { -1 - n.to_i64() } }
+    }
+    if major == 2 {
+        return Value.Bytes { value: string_bytes(bytes, mut at, major, info)? }
+    }
+    if major == 3 {
+        return Value.Text { value: text_of(string_bytes(bytes, mut at, major, info)?, start)? }
+    }
+    if major == 4 {
+        let items: Vec<Value> = []
+        if info == 31 {
+            while !at_break(bytes, mut at)? {
+                items.push(item(bytes, mut at, depth + 1)?)
+            }
+        } else {
+            let n = argument(bytes, mut at, info)?
+            // Every item is a byte at least: a longer array cannot be in these bytes.
+            if n > bytes.len() - at { fail bad(start, "an array longer than the bytes left") }
+            for _ in 0..n {
+                items.push(item(bytes, mut at, depth + 1)?)
+            }
+        }
+        return Value.Array { items }
+    }
+    if major == 5 {
+        let entries: Vec<Entry> = []
+        let n: u64 = 0
+        if info != 31 {
+            n = argument(bytes, mut at, info)?
+            if n > (bytes.len() - at) / 2 { fail bad(start, "a map longer than the bytes left") }
+        }
+        loop {
+            if info == 31 {
+                if at_break(bytes, mut at)? { break }
+            } else if entries.len() == n {
+                break
+            }
+            let key_at = at
+            let key = match item(bytes, mut at, depth + 1)? {
+                Value.Text { value } => value,
+                _ => fail bad(key_at, "a map key that is not a text"),
+            }
+            entries.push(Entry { key, value: item(bytes, mut at, depth + 1)? })
+        }
+        return Value.Map { entries }
+    }
+    if major == 6 {
+        let number = argument(bytes, mut at, info)?
+        return Value.Tag { number, items: [item(bytes, mut at, depth + 1)?] }
+    }
+
+    if info == 20 { return Value.Bool { value: false } }
+    if info == 21 { return Value.Bool { value: true } }
+    if info == 22 || info == 23 { return Value.Null }
+    if info == 25 { return Value.Float { value: half(argument(bytes, mut at, info)?) } }
+    if info == 26 { return Value.Float { value: std.f32.from_bits(argument(bytes, mut at, info)?.to_u32()).to_f64() } }
+    if info == 27 { return Value.Float { value: std.f64.from_bits(argument(bytes, mut at, info)?) } }
+    if info == 31 { fail bad(start, "a break outside an item of indefinite length") }
+    fail bad(start, "a simple value the protocol has no meaning for")
+}
+
+/// Reads the one data item `bytes` are.
+pub fn decode(bytes: [u8]) -> Value fails { Bad } {
+    let at: u64 = 0
+    let value = item(bytes, mut at, 0)?
+    if at != bytes.len() { fail bad(at, "bytes after the item") }
+    value
+}
+
+priv fn show_float(x: f64) -> str {
+    if std.f64.is_nan(x) { return "NaN" }
+    if x == std.f64.INFINITY { return "Infinity" }
+    if x == std.f64.NEG_INFINITY { return "-Infinity" }
+    let text = "${x}"
+    // A float stays one to the eye, whatever its value.
+    if std.text.contains(text, ".") || std.text.contains(text, "e") || std.text.contains(text, "E") { return text }
+    "${text}.0"
+}
+
+priv fn show_into(v: Value, mut out: str) {
+    match v {
+        Value.Null => out.push("null"),
+        Value.Bool { value } => out.push(if value { "true" } else { "false" }),
+        Value.Int { value } => std.text.push_i64(mut out, value),
+        Value.Float { value } => out.push(show_float(value)),
+        Value.Text { value } => out.push(std.json.encode(value)),
+        Value.Bytes { value } => out.push("h'${std.enc.hex_str(value)}'"),
+        Value.Array { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                show_into(items[i], mut out)
+            }
+            out.push("]")
+        },
+        Value.Map { entries } => {
+            out.push("{")
+            for i in 0..entries.len() {
+                if i > 0 { out.push(", ") }
+                out.push(std.json.encode(entries[i].key))
+                out.push(": ")
+                show_into(entries[i].value, mut out)
+            }
+            out.push("}")
+        },
+        Value.Tag { number, items } => {
+            std.text.push_u64(mut out, number)
+            out.push("(")
+            for inner in items {
+                show_into(inner, mut out)
+            }
+            out.push(")")
+        },
+    }
+}
+
+/// The item in the diagnostic notation of RFC 8949: `{"name": "a", "sizes": [1, 2.5],
+/// "blob": h'666f6f', "at": 1(1700000000.0)}`. For tests and for messages.
+pub fn show(v: Value) -> str {
+    let out = ""
+    show_into(v, mut out)
+    out
+}
+
+/// What an item is, in a word, for the message of a failure.
+pub fn kind(v: Value) -> str {
+    match v {
+        Value.Null => "null",
+        Value.Bool { .. } => "a boolean",
+        Value.Int { .. } => "an integer",
+        Value.Float { .. } => "a float",
+        Value.Text { .. } => "a text",
+        Value.Bytes { .. } => "a byte string",
+        Value.Array { .. } => "an array",
+        Value.Map { .. } => "a map",
+        Value.Tag { .. } => "a tagged item",
+    }
+}
+
+priv fn put_be(mut out: Vec<u8>, n: u64, width: u64) {
+    for i in 0..width {
+        out.push(((n >> ((width - 1 - i) * 8)) & 0xff).to_u8())
+    }
+}
+
+/// The head of an item of the major type `major` with the argument `n`, in the fewest bytes.
+pub fn put_head(mut out: Vec<u8>, major: u8, n: u64) {
+    let top = major << 5
+    if n < 24 {
+        out.push(top | n.to_u8())
+    } else if n <= 0xff {
+        out.push(top | 24)
+        put_be(mut out, n, 1)
+    } else if n <= 0xffff {
+        out.push(top | 25)
+        put_be(mut out, n, 2)
+    } else if n <= 0xffff_ffff {
+        out.push(top | 26)
+        put_be(mut out, n, 4)
+    } else {
+        out.push(top | 27)
+        put_be(mut out, n, 8)
+    }
+}
+
+pub fn put_int(mut out: Vec<u8>, n: i64) {
+    if n >= 0 {
+        put_head(mut out, 0, n.to_u64())
+    } else {
+        put_head(mut out, 1, (-(n + 1)).to_u64())
+    }
+}
+
+pub fn put_bool(mut out: Vec<u8>, x: bool) {
+    out.push(if x { 0xf5 } else { 0xf4 })
+}
+
+pub fn put_null(mut out: Vec<u8>) {
+    out.push(0xf6)
+}
+
+/// A single precision float.
+pub fn put_f32(mut out: Vec<u8>, x: f32) {
+    out.push(0xfa)
+    put_be(mut out, std.f32.to_bits(x).to_u64(), 4)
+}
+
+/// A double precision float.
+pub fn put_f64(mut out: Vec<u8>, x: f64) {
+    out.push(0xfb)
+    put_be(mut out, std.f64.to_bits(x), 8)
+}
+
+pub fn put_text(mut out: Vec<u8>, text: str) {
+    put_head(mut out, 3, text.len())
+    out.append_copy(std.bytes.of_str(text))
+}
+
+pub fn put_bytes(mut out: Vec<u8>, bytes: [u8]) {
+    put_head(mut out, 2, bytes.len())
+    out.append_copy(std.slice.to_vec(bytes))
+}
+
+/// The head of an array of `n` items, which follow.
+pub fn put_array(mut out: Vec<u8>, n: u64) {
+    put_head(mut out, 4, n)
+}
+
+/// The head of a map of `n` pairs, which follow: key, value, key, value.
+pub fn put_map(mut out: Vec<u8>, n: u64) {
+    put_head(mut out, 5, n)
+}
+
+/// Opens a map of as many pairs as follow before `put_break`.
+pub fn put_map_open(mut out: Vec<u8>) {
+    out.push(0xbf)
+}
+
+pub fn put_break(mut out: Vec<u8>) {
+    out.push(BREAK)
+}
+
+/// The tag `number`, on the item that follows.
+pub fn put_tag(mut out: Vec<u8>, number: u64) {
+    put_head(mut out, 6, number)
+}
+
+namespace aws
+
+/// What `@aws.Cbor(...)` may say.
+pub struct CborAttrs {
+    /// On a member: its key in the map its structure is. One that says nothing is called as
+    /// its field is.
+    pub name: str = ""
+    /// On a structure with one field: it travels as that field does, with no map of its own.
+    /// This is how a generated enum is its value.
+    pub transparent: bool = false
+}
+
+/// A value that travels in CBOR, in the body of an rpcv2Cbor request or answer.
+///
+/// A text, a boolean, an integer, a float, a `Blob` (a byte string) and a `Timestamp` (the
+/// seconds since the Unix epoch under tag 1) are one item, a `Vec` is an array and a
+/// `Map<str, V>` a map. `@derive(aws.Cbor)` makes a structure a map with one pair for each
+/// member:
+///
+///     @derive(aws.Cbor, Default)
+///     pub struct PutThingInput {
+///         @aws.Cbor(name: "Name")
+///         pub name: str
+///         @aws.Cbor(name: "Labels")
+///         pub labels: Option<Map<str, str>> = .None
+///     }
+///
+/// An `Option` that is `None` is left out, and reading leaves a member that is missing, or
+/// `null`, at its default. Pairs that no member names are skipped, and pairs may arrive in
+/// any order. A union is a structure of which one member is set.
+@deriver(
+    aws.internal.derive_cbor,
+    attrs: aws.CborAttrs,
+    uses: [
+        aws.internal.put_cbor, aws.internal.put_cbor_opt, aws.internal.get_cbor,
+        aws.internal.get_cbor_opt, aws.internal.put_cbor_inner, aws.internal.get_cbor_inner,
+        aws.cbor.put_map_open, aws.cbor.put_break,
+    ],
+)
+pub trait Cbor {
+    /// Appends `x` as one data item.
+    fn to_cbor(x: Self, mut out: Vec<u8>)
+    /// Reads a value from the item that carries it.
+    fn from_cbor(v: aws.cbor.Value) -> Self fails { Error }
+}
+
+impl Cbor for str {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_text(mut out, x)
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> str fails { Error } {
+        match v {
+            aws.cbor.Value.Text { value } => value.clone(),
+            _ => fail aws.internal.not_cbor(v, "a text"),
+        }
+    }
+}
+
+impl Cbor for bool {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_bool(mut out, x)
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> bool fails { Error } {
+        match v {
+            aws.cbor.Value.Bool { value } => value,
+            _ => fail aws.internal.not_cbor(v, "a boolean"),
+        }
+    }
+}
+
+impl Cbor for i8 {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_int(mut out, x.to_i64())
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> i8 fails { Error } {
+        aws.internal.cbor_integer(v, -128, 127)?.to_i8()
+    }
+}
+
+impl Cbor for i16 {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_int(mut out, x.to_i64())
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> i16 fails { Error } {
+        aws.internal.cbor_integer(v, -32768, 32767)?.to_i16()
+    }
+}
+
+impl Cbor for i32 {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_int(mut out, x.to_i64())
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> i32 fails { Error } {
+        aws.internal.cbor_integer(v, -2147483648, 2147483647)?.to_i32()
+    }
+}
+
+impl Cbor for i64 {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_int(mut out, x)
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> i64 fails { Error } {
+        match v {
+            aws.cbor.Value.Int { value } => value,
+            _ => fail aws.internal.not_cbor(v, "an integer"),
+        }
+    }
+}
+
+impl Cbor for f32 {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_f32(mut out, x)
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> f32 fails { Error } {
+        aws.internal.cbor_number(v)?.to_f32()
+    }
+}
+
+impl Cbor for f64 {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_f64(mut out, x)
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> f64 fails { Error } {
+        aws.internal.cbor_number(v)?
+    }
+}
+
+/// A byte string.
+impl Cbor for Blob {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_bytes(mut out, x.bytes)
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> Blob fails { Error } {
+        match v {
+            aws.cbor.Value.Bytes { value } => Blob { bytes: value.clone() },
+            _ => fail aws.internal.not_cbor(v, "a byte string"),
+        }
+    }
+}
+
+/// The seconds since the Unix epoch under tag 1, as a double: the protocol has no other
+/// form for an instant, whatever format its model asks for. It is sent to the millisecond.
+/// An integer or a float of any size is read, with the tag or without.
+impl Cbor for Timestamp {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_tag(mut out, 1)
+        aws.cbor.put_f64(mut out, (x.ns / 1_000_000).to_f64() / 1000.0)
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> Timestamp fails { Error } {
+        match v {
+            aws.cbor.Value.Tag { number, items } => {
+                if number != 1 || items.len() != 1 { fail aws.internal.not_cbor(v, "a timestamp") }
+                Timestamp { ns: aws.internal.cbor_instant(items[0])? }
+            },
+            _ => Timestamp { ns: aws.internal.cbor_instant(v)? },
+        }
+    }
+}
+
+/// `null` for `None`: this is an item of a sparse list or a value of a sparse map. A member
+/// that is `None` is not written at all.
+impl<T: Cbor> Cbor for Option<T> {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        match x {
+            .Some(present) => T.to_cbor(present, mut out),
+            .None => aws.cbor.put_null(mut out),
+        }
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> Option<T> fails { Error } {
+        match v {
+            aws.cbor.Value.Null => .None,
+            _ => .Some(T.from_cbor(v)?),
+        }
+    }
+}
+
+/// An array. A `null` among the items of a list that is not sparse is skipped.
+impl<T: Cbor> Cbor for Vec<T> {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        aws.cbor.put_array(mut out, x.len())
+        for one in x {
+            T.to_cbor(one, mut out)
+        }
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> Vec<T> fails { Error } {
+        let out: Vec<T> = []
+        match v {
+            aws.cbor.Value.Array { items } => {
+                for i in 0..items.len() {
+                    let read = try T.from_cbor(items[i])
+                    match read {
+                        .Ok(one) => out.push(one),
+                        .Err(e) => {
+                            if !aws.internal.cbor_is_null(items[i]) { fail aws.internal.cbor_at("item ${i}", e) }
+                        },
+                    }
+                }
+            },
+            _ => fail aws.internal.not_cbor(v, "an array"),
+        }
+        out
+    }
+}
+
+/// A map. A `null` among the values of a map that is not sparse is skipped.
+impl<T: Cbor> Cbor for Map<str, T> {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        let keys = x.keys_view()
+        let values = x.values_view()
+        aws.cbor.put_map(mut out, keys.len())
+        for i in 0..keys.len() {
+            aws.cbor.put_text(mut out, keys[i])
+            T.to_cbor(values[i], mut out)
+        }
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> Map<str, T> fails { Error } {
+        let out: Map<str, T> = []
+        match v {
+            aws.cbor.Value.Map { entries } => {
+                for entry in entries {
+                    let read = try T.from_cbor(entry.value)
+                    match read {
+                        .Ok(one) => { out.insert(entry.key.clone(), one) },
+                        .Err(e) => {
+                            if !aws.internal.cbor_is_null(entry.value) { fail aws.internal.cbor_at("key `${entry.key}`", e) }
+                        },
+                    }
+                }
+            },
+            _ => fail aws.internal.not_cbor(v, "a map"),
+        }
+        out
+    }
+}
+
+impl<T: Cbor> Cbor for Boxed<T> {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        if x.inner.is_empty() {
+            aws.cbor.put_null(mut out)
+        } else {
+            T.to_cbor(x.inner.slot[0], mut out)
+        }
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> Boxed<T> fails { Error } {
+        Boxed.new<T>(T.from_cbor(v)?)
+    }
+}
+
+namespace aws.internal
+
+/// The failure of reading the item `v` as `what` ("a text").
+pub fn not_cbor(v: aws.cbor.Value, what: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: "MalformedResponse", message: "expected ${what}, found ${aws.cbor.kind(v)}" }
+}
+
+/// The failure `e`, with where in the answer it happened in front.
+pub fn cbor_at(place: str, e: aws.Error) -> aws.Error {
+    aws.Error { kind: .Serialization, code: "MalformedResponse", message: "${place}: ${e.message}" }
+}
+
+pub fn cbor_is_null(v: aws.cbor.Value) -> bool {
+    match v {
+        aws.cbor.Value.Null => true,
+        _ => false,
+    }
+}
+
+/// An integer between `low` and `high`.
+pub fn cbor_integer(v: aws.cbor.Value, low: i64, high: i64) -> i64 fails { aws.Error } {
+    match v {
+        aws.cbor.Value.Int { value } => {
+            if value < low || value > high { fail not_cbor(v, "an integer between ${low} and ${high}") }
+            value
+        },
+        _ => fail not_cbor(v, "an integer"),
+    }
+}
+
+/// A float; a service may send one that is a whole number as an integer.
+pub fn cbor_number(v: aws.cbor.Value) -> f64 fails { aws.Error } {
+    match v {
+        aws.cbor.Value.Float { value } => value,
+        aws.cbor.Value.Int { value } => value.to_f64(),
+        _ => fail not_cbor(v, "a number"),
+    }
+}
+
+/// The nanoseconds since the Unix epoch of an instant given in seconds, to the millisecond.
+pub fn cbor_instant(v: aws.cbor.Value) -> i64 fails { aws.Error } {
+    match v {
+        aws.cbor.Value.Int { value } => value * 1_000_000_000,
+        aws.cbor.Value.Float { value } => {
+            let ms: f64 = value * 1000.0
+            let rounded: f64 = if ms < 0.0 { ms - 0.5 } else { ms + 0.5 }
+            rounded.to_i64() * 1_000_000
+        },
+        _ => fail not_cbor(v, "a timestamp"),
+    }
+}
+
+/// `T.to_cbor`, for the deriver to call with the type written out.
+pub fn put_cbor_inner<T: aws.Cbor>(value: T, mut out: Vec<u8>) {
+    T.to_cbor(value, mut out)
+}
+
+/// `T.from_cbor`, for the deriver to call with the type written out.
+pub fn get_cbor_inner<T: aws.Cbor>(v: aws.cbor.Value) -> T fails { aws.Error } {
+    T.from_cbor(v)?
+}
+
+/// One pair of the map a structure is: the member's name, and its value.
+pub fn put_cbor<T: aws.Cbor>(mut out: Vec<u8>, name: str, value: T) {
+    aws.cbor.put_text(mut out, name)
+    T.to_cbor(value, mut out)
+}
+
+/// A member that may be absent: `None` writes nothing.
+pub fn put_cbor_opt<T: aws.Cbor>(mut out: Vec<u8>, name: str, value: Option<T>) {
+    if value is .Some(present) { put_cbor<T>(mut out, name, present) }
+}
+
+/// The value of the pair called `name` in the map `v`, read as a `T`; nothing when the map
+/// has no such pair or its value is `null`.
+priv fn cbor_member<T: aws.Cbor>(v: aws.cbor.Value, name: str) -> Option<T> fails { aws.Error } {
+    match v {
+        aws.cbor.Value.Map { entries } => {
+            for entry in entries {
+                if entry.key != name { continue }
+                if cbor_is_null(entry.value) { return .None }
+                let read = try T.from_cbor(entry.value)
+                match read {
+                    .Ok(one) => return .Some(one),
+                    .Err(e) => fail cbor_at("member `${name}`", e),
+                }
+            }
+            .None
+        },
+        _ => fail not_cbor(v, "a map"),
+    }
+}
+
+/// The member the pair `name` carries; one that is missing is the default value.
+pub fn get_cbor<T: aws.Cbor + std.Default>(v: aws.cbor.Value, name: str) -> T fails { aws.Error } {
+    match cbor_member<T>(v, name)? {
+        .Some(one) => one,
+        .None => std.Default.default(),
+    }
+}
+
+pub fn get_cbor_opt<T: aws.Cbor>(v: aws.cbor.Value, name: str) -> Option<T> fails { aws.Error } {
+    cbor_member<T>(v, name)?
+}

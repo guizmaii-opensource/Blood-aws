@@ -129,5 +129,6 @@ priv fn json_error(resp: aws.HttpResponse) -> aws.Error {
 /// Turns an error response into the failure of its call.
 pub fn error_of(protocol: str, resp: aws.HttpResponse) -> aws.Error {
     if protocol == "restXml" || protocol == "awsQuery" || protocol == "ec2Query" { return xml_error(resp) }
+    if protocol == "rpcv2Cbor" { return cbor_error(resp) }
     json_error(resp)
 }
