@@ -284,8 +284,8 @@ in most cases and not in all:
 A connection is used again only if its response ended after the CRT had noted the request as written.
 Otherwise nobody knows what the CRT has read behind the response, and such a connection can end the
 process when it goes down: [the C shim](/reference/shim#answered-early) has why. Over a network that
-costs next to nothing. Against a server on the same machine, with many callers at once, most requests
-open a connection of their own.
+costs next to nothing. Against a server on the same machine that answers at once, with several callers
+at once, about half of the requests or more open a connection of their own.
 
 One way to end the process is left to a peer: a status line behind its response while the request is
 still being written, and the end of the connection in the very moment the CRT notes the request as

@@ -199,17 +199,19 @@ read nothing behind the response, and it takes whatever comes while no request w
 connection. In the other order the shim closes the connection the moment the exchange is over, on the
 connection's own thread. The caller gets its response either way.
 
-How many connections that costs depends on how soon the peer answers. Measured with a C program on
-Linux x86-64 with four processors, against a server on the same machine, for requests with a body of
-200 bytes, the connections that were not used again:
+How many connections that costs depends on how soon the peer answers. Measured three times with a C
+program on Linux x86-64 with four processors, against a server on the same machine, for requests with
+a body of 200 bytes, the connections that were opened beyond one for each caller:
 
-- one caller: 3 of 400 where the server answers at once, none where it takes 0.2 ms;
-- 8 callers at once: 928 of 1,600 where it answers at once, none where it takes 0.2 ms;
-- 64 callers at once: 3,715 of 3,840 where it answers at once, 2,387 where it takes 0.2 ms, 31 where it
-  takes 1 ms, none where it takes 5 ms.
+- one caller, 400 requests: up to 2 where the server answers at once, none where it takes 0.2 ms;
+- 8 callers at once, 1,600 requests: 699 to 1,019 where it answers at once, at most one where it takes
+  0.2 ms, none where it takes 1 ms;
+- 64 callers at once, 3,840 requests: 2,211 to 2,740 where it answers at once, 1,108 to 1,746 where it
+  takes 0.2 ms, 13 to 222 where it takes 1 ms, none where it takes 5 ms.
 
-Over a network, where an answer takes a millisecond or more, that is next to nothing. Against a server
-on the same machine, with many callers at once, most requests open a connection of their own.
+Over a network, where an answer takes several milliseconds or more, that is next to nothing. Against a
+server on the same machine that answers at once, with several callers at once, about half of the
+requests or more open a connection of their own.
 
 One way to that null pointer is left, and it is the peer's. It sends a status line behind its response
 while the request is still being written, and it ends the connection in the very turn of the event loop
