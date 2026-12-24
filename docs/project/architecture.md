@@ -1,18 +1,18 @@
 ---
 title: Architecture
-description: The five layers of blood-aws, the packages they live in, and the path of one call from your code to AWS and back.
+description: The layers of blood-aws, the packages they live in, and the path of one call from your code to AWS and back.
 ---
 
 # Architecture
 
-Five layers, one of them in C. Each is a Blood service that the one above it needs, so each can be
-replaced without the others noticing.
+Layers of Blood over one file of C. Each level provides the services that the one above it needs, so
+each can be replaced without the others noticing.
 
 <ArchitectureDiagram />
 
 ## The layers
 
-| Layer | Package | What it is |
+| Level | Package | What it is |
 |---|---|---|
 | Your code | yours | Functions that `needs { aws.s3.S3 }` and `fails { aws.Error }` |
 | The client | `aws.s3`, `aws.sqs`, ... | Generated declarations. `@derive(aws.Client)` writes the layer `Live` from them when the package is compiled |

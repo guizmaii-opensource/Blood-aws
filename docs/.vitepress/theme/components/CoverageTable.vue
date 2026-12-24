@@ -162,11 +162,9 @@ onMounted(() => {
     <table>
       <thead>
         <tr>
-          <th scope="col" :aria-sort="ariaSort('title')">
+          <th scope="col" :aria-sort="sort === 'operations' ? 'none' : ariaSort(sort)">
             <button type="button" @click="sortBy('title')">Service <span class="arrow" aria-hidden="true">{{ sort === 'title' ? (descending ? '↓' : '↑') : '' }}</span></button>
-          </th>
-          <th scope="col" :aria-sort="ariaSort('model')">
-            <button type="button" @click="sortBy('model')">Model <span class="arrow" aria-hidden="true">{{ sort === 'model' ? (descending ? '↓' : '↑') : '' }}</span></button>
+            <button type="button" class="second" @click="sortBy('model')">Model directory <span class="arrow" aria-hidden="true">{{ sort === 'model' ? (descending ? '↓' : '↑') : '' }}</span></button>
           </th>
           <th scope="col">Protocol</th>
           <th scope="col" class="num" :aria-sort="ariaSort('operations')">
@@ -181,10 +179,8 @@ onMounted(() => {
           <th scope="row" class="title">
             <a v-if="s.page" :href="withBase(`/services/${s.page}`)">{{ s.title }}</a>
             <template v-else>{{ s.title }}</template>
+            <code class="model">{{ s.model }}</code>
           </th>
-          <td data-label="Model">
-            <code>{{ s.model }}</code>
-          </td>
           <td data-label="Protocol">
             <code>{{ s.protocol }}</code>
           </td>
@@ -213,7 +209,7 @@ onMounted(() => {
           </td>
         </tr>
         <tr v-if="rows.length === 0">
-          <td colspan="6" class="empty">No service matches. <button type="button" class="reset" @click="reset">Clear the filters</button></td>
+          <td colspan="5" class="empty">No service matches. <button type="button" class="reset" @click="reset">Clear the filters</button></td>
         </tr>
       </tbody>
     </table>
@@ -223,6 +219,7 @@ onMounted(() => {
 <style scoped>
 .coverage {
   margin: 24px 0;
+  container-type: inline-size;
 }
 
 .controls {
@@ -389,10 +386,28 @@ tbody td {
 }
 
 tbody th.title {
-  min-width: 13rem;
+  min-width: 12rem;
   color: var(--vp-c-text-1);
   font-weight: 600;
   white-space: normal;
+}
+
+tbody th.title .model {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 0 5px;
+  font-size: 0.76rem;
+  color: var(--vp-c-text-2);
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+thead th button.second {
+  margin-left: 14px;
+  color: var(--vp-c-text-3);
 }
 
 .num {
@@ -408,13 +423,12 @@ td code {
 }
 
 .details {
-  min-width: 16rem;
+  min-width: 12rem;
   color: var(--vp-c-text-2);
   line-height: 1.6;
 }
 
-.details .reason code,
-.details .skipped code {
+.details code {
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -468,11 +482,15 @@ td code {
   text-align: center;
 }
 
-/* On a narrow screen a row is a card: the title, then each cell under its name. */
-@media (max-width: 860px) {
+@media (max-width: 640px) {
   .controls {
     grid-template-columns: 1fr;
   }
+}
+
+/* Where the page is too narrow for the table, a row is a card: the title, then each cell
+   under its name. */
+@container (max-width: 820px) {
 
   table,
   tbody,
@@ -502,20 +520,29 @@ td code {
     font-size: 0.98rem;
   }
 
+  /* The cell's name stands in a margin of its own, so what the cell holds flows as it
+     does in the table. */
   tbody td[data-label] {
-    display: grid;
-    grid-template-columns: 6.5rem 1fr;
-    gap: 8px;
-    align-items: baseline;
+    position: relative;
+    padding-left: 7rem;
   }
 
   tbody td[data-label]::before {
     content: attr(data-label);
+    position: absolute;
+    top: 0.45em;
+    left: 0;
     color: var(--vp-c-text-3);
     font-size: 0.72rem;
     font-weight: 600;
     letter-spacing: 0.04em;
+    line-height: 1.4;
     text-transform: uppercase;
+  }
+
+  .coverage tbody tr,
+  .coverage tbody tr:hover {
+    background: none;
   }
 
   .num {

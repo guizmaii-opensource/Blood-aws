@@ -68,6 +68,10 @@ No count on this site was typed in either.
 - **What no file settles**, such as how long a build takes, is in
   <SourceLink path="docs/data/facts.json" />, each with where it was measured.
 
+A page quotes them as expressions: this sentence's source says <code v-pre>{{ $n($t.generated_services) }}</code> where
+you read {{ $n($t.generated_services) }}. The names a page may use are in
+<SourceLink path="docs/.vitepress/theme/quotes.ts" />.
+
 The coverage data on this site is that of AWS's models of {{ $facts.measured.models.date }}, at commit
 <code>{{ $facts.models_commit.slice(0, 12) }}</code>.
 
@@ -93,7 +97,7 @@ Those pages are not checked in.
 | `docs/research.md` | The research write-up, as it is in the repository |
 | `docs/data/` | `coverage.json` and `facts.json` |
 | `docs/scripts/` | `pages.mjs`, `excerpts.mjs`, `coverage.mjs`, and what they share |
-| `docs/.vitepress/config.mts` | Navigation, search, highlighting |
+| `docs/.vitepress/config.mts` | Navigation, search, highlighting, and the imports every page gets |
 | `docs/.vitepress/theme/` | The theme: colours, the landing page, the components the pages use |
 | `docs/.vitepress/languages/` | Blood's grammar for the highlighter |
 | `docs/public/` | The logo and the icon |

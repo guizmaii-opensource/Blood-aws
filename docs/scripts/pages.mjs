@@ -16,6 +16,8 @@ import { DOCS, clients, examples, exists, read, runtimeSources } from './lib/rep
 import { docToMarkdown, escapeHtml, firstSentence, scanSource } from './lib/blood.mjs'
 import { excerpts } from './excerpts.mjs'
 
+/** A client with more operations than this lists them in the page, not in the outline beside it. */
+const OUTLINED_OPERATIONS = 40
 const MARK = 'generated: true'
 
 function write(rel, text) {
@@ -217,7 +219,8 @@ function clientPage(client) {
     '---',
     `title: ${yaml(client.title)}`,
     `description: ${yaml(`The generated client ${pkg}: ${service.operations.length} operations of ${client.title}.`)}`,
-    'outline: [2, 3]',
+    // The outline names each operation of a small client. A large one has the filter instead.
+    service.operations.length > OUTLINED_OPERATIONS ? 'outline: 2' : 'outline: [2, 3]',
     MARK,
     '---',
     '',
@@ -254,9 +257,11 @@ function clientPage(client) {
   const others = users.filter((e) => e !== own)
   if (own) {
     out.push(
-      `A whole program with this client is in the repository, <SourceLink path="${own.path}" />. \`scripts/integration.sh ${own.name}\` runs it against AWS Emulator:`,
+      `A whole program with this client is in the repository, <SourceLink path="${own.path}" />. \`scripts/integration.sh ${own.name}\` runs it against AWS Emulator.`,
       '',
+      `::: details The program, ${number(own.lines)} lines`,
       `<<< @/../${own.path}{blood}`,
+      ':::',
       '',
     )
   }

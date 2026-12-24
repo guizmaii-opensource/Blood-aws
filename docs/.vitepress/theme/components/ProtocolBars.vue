@@ -39,7 +39,7 @@ const rows = computed(() => [
 <template>
   <ul class="meters" aria-label="Generated operations by protocol">
     <li v-for="row in rows" :key="row.name" :class="{ all: row.all, none: row.generated === 0 }">
-      <a :href="row.href" :title="`${row.name}: ${n(row.generated)} of ${n(row.operations)} operations generated, in ${n(row.generatedServices)} of ${n(row.services)} services`">
+      <a :href="row.href" :title="`${row.name}: ${n(row.generated)} of ${n(row.operations)} operations generated, in ${n(row.generatedServices)} of ${n(row.services)} ${row.services === 1 ? 'service' : 'services'}`">
         <span class="name">{{ row.name }}</span>
         <span
           class="track"
@@ -54,7 +54,7 @@ const rows = computed(() => [
         </span>
         <b class="figure">{{ row.generated === 0 ? 'not yet' : label(row.value) }}</b>
         <span class="detail">
-          {{ n(row.generated) }} of {{ n(row.operations) }} operations · {{ n(row.generatedServices) }} of {{ n(row.services) }} services
+          {{ n(row.generated) }} of {{ n(row.operations) }} operations · {{ n(row.generatedServices) }} of {{ n(row.services) }} {{ row.services === 1 ? 'service' : 'services' }}
         </span>
       </a>
     </li>

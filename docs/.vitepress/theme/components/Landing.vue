@@ -12,6 +12,8 @@ const n = (value: number) => number.format(value)
 const totals = facts.coverage.totals
 const spoken = computed(() => facts.coverage.protocols.filter((p: any) => p.generated_services > 0))
 const missing = computed(() => facts.coverage.protocols.filter((p: any) => p.generated_services === 0))
+// The services whose model names a protocol the runtime implements.
+const speaking = computed(() => spoken.value.reduce((sum: number, p: any) => sum + p.services, 0))
 const share = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`
 // The operations left out for want of streaming: the ones with an event stream.
 const streams = facts.coverage.skips.filter((s: any) => s.kind.startsWith('event-stream')).reduce((sum: number, s: any) => sum + s.operations, 0)
@@ -264,7 +266,7 @@ const mapping = [
     <section class="band">
       <div class="wrap">
         <p class="kicker">How it fits together</p>
-        <h2>Five layers, one of them in C.</h2>
+        <h2>Layers of Blood over one file of C.</h2>
         <p class="lead">
           Your code needs a service. Its client is derived at compile time and sends every operation through one hand-written
           service, <code>aws.Call</code>, which signs and sends with the AWS Common Runtime.
@@ -281,8 +283,9 @@ const mapping = [
         <p class="kicker">Coverage</p>
         <h2>{{ n(totals.generated_services) }} of {{ n(totals.services) }} services, checked by the compiler.</h2>
         <p class="lead">
-          The generator writes a client for every service that speaks {{ spoken.map((p: any) => p.name).join(', ') }}. Every one
-          of them type-checks, together with the runtime, in CI.
+          {{ n(speaking) }} services speak {{ spoken.map((p: any) => p.name).join(', ') }}. The generator writes a client for
+          {{ n(totals.generated_services) }} of them and says why it refuses the others. Every client it writes type-checks,
+          together with the runtime, in CI.
           <template v-if="missing.length > 0">
             {{ missing.map((p: any) => p.name).join(', ') }}
             {{ missing.length === 1 ? 'is' : 'are' }} not implemented yet.

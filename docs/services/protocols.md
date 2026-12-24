@@ -6,13 +6,16 @@ description: The six AWS protocols the runtime speaks - what each puts on the wi
 <script setup>
 import { data as facts } from '../.vitepress/theme/data/facts.data'
 const p = Object.fromEntries(facts.coverage.protocols.map((x) => [x.name, x]))
+// The services whose model names one of the protocols the runtime implements.
+const speaking = facts.coverage.protocols.filter((x) => x.generated_services > 0).reduce((sum, x) => sum + x.services, 0)
 </script>
 
 # Protocols
 
 An AWS service speaks one or more wire protocols, and its Smithy model says which. The runtime
-implements {{ $spoken.length }}: {{ $list($spoken) }}. That is {{ $n($t.generated_services) }} of
-AWS's {{ $n($t.services) }} services.
+implements {{ $spoken.length }}: {{ $list($spoken) }}. {{ $n(speaking) }} of AWS's
+{{ $n($t.services) }} services speak one of them, and {{ $n($t.generated_services) }} have a
+generated client: [the coverage page](./#services-that-are-refused) says why the others do not.
 
 <CoverageNumbers show="protocols" />
 

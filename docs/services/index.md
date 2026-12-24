@@ -1,7 +1,7 @@
 ---
 title: Coverage
 description: Every AWS service model, the protocol it speaks, and what the generator makes of it.
-outline: [2, 2]
+aside: false
 ---
 
 <script setup>
