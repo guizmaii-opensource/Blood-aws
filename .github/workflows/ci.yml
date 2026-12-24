@@ -44,6 +44,10 @@ jobs:
           for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2; do
             blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
           done
+      # The one check that leaves the machine and reads its trust store: AWS itself answers,
+      # and refuses credentials it does not know.
+      - name: One request to the real Amazon SQS, without an account
+        run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list"
       - name: Install the CRT where a fetched package finds it
         run: sudo scripts/install-crt.sh
       - name: A program outside the workspace depends on the packages from Git
@@ -59,19 +63,22 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
-  macos:
-    name: macOS (arm64)
+  # The other platforms Blood publishes a toolchain for. The jobs above run on Linux x86-64.
+  platforms:
+    name: ${{ matrix.name }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (arm64)
+            runner: macos-15
+          - name: Linux (arm64)
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: What this machine is
-        run: |
-          uname -a
-          sysctl -n hw.ncpu hw.memsize
-          cc --version
-          cmake --version | head -1
       - uses: ./.github/actions/setup
       - name: Type-check the workspace
         run: blood check
@@ -82,10 +89,20 @@ jobs:
           for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2; do
             blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
           done
+      # AWS Emulator is installed from a Debian package for the jobs above, so here this is the
+      # one exchange over TLS: with AWS itself, verified against this system's trust store.
+      - name: One request to the real Amazon SQS, without an account
+        run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list"
       - name: Install the CRT where a fetched package finds it
         run: sudo scripts/install-crt.sh
       - name: A program outside the workspace depends on the packages from Git
         run: scripts/check-consumer.sh
+      - name: The same program depends on this commit as GitHub serves it
+        if: github.event_name == 'push'
+        run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
+      - name: The same program depends on this release by its tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
   shim:
     name: C shim under sanitizers
@@ -205,7 +222,7 @@ jobs:
   ci:
     name: CI
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork)
-    needs: [core, shim, integration, generate, clients]
+    needs: [core, platforms, shim, integration, generate, clients]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
