@@ -33,7 +33,7 @@ Builds the C libraries that the package `aws.crt` binds, as static libraries, in
 headers in `include/`, archives in `lib/`. Blood lets a package name directories inside itself and
 under a few system trees, and nothing else: this is the one inside. The directory is not checked in.
 
-It needs `git`, `cmake` 3.10 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
+It needs `git`, `cmake` 3.15 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
 Perl. It takes {{ $facts.measured.timings.build_crt }}, once.
 
 The libraries it builds. Each is pinned by its tag and by the commit that tag named when it was pinned

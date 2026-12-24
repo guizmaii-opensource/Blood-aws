@@ -30,5 +30,13 @@ Package {
             libs: ["aws-c-auth", "aws-c-http", "aws-c-sdkutils", "aws-c-io", "s2n", "aws-c-compression", "aws-c-cal", "crypto", "aws-c-common"]
             frameworks: ["Security", "CoreFoundation", "Network"]
         }
+        // On Windows the CRT rests on the system: Schannel for TLS, BCrypt for hashes. There is
+        // no s2n-tls and no AWS-LC to link, and the system's libraries take their place.
+        windows: Link {
+            c_sources: ["shim.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ivendor/include"]
+            ld_flags: ["-Lvendor/lib"]
+            libs: ["aws-c-auth", "aws-c-http", "aws-c-sdkutils", "aws-c-io", "aws-c-compression", "aws-c-cal", "aws-c-common", "bcrypt", "ncrypt", "crypt32", "secur32", "ws2_32", "shlwapi", "psapi", "userenv", "advapi32"]
+        }
     }
 }

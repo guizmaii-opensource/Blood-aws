@@ -9,7 +9,7 @@
 #   scripts/build-crt.sh            # fetch the pinned sources, build, install
 #   CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
 #
-# Needs: git, cmake >= 3.10, ninja (or make), a C compiler. No Go or Perl.
+# Needs: git, cmake >= 3.15, ninja (or make), a C compiler. No Go or Perl.
 # Sources and build trees go to $CRT_WORK_DIR (default ~/.cache/blood-aws/crt), and one
 # build at a time uses it. CRT_BUILD_TYPE is the CMake build type (default Release).
 #
@@ -30,6 +30,17 @@ set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PREFIX=${CRT_PREFIX:-$ROOT/aws/crt/vendor}
 WORK=${CRT_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood-aws/crt}
+
+# On Windows this runs in Git Bash, and CMake is a Windows program: it gets paths it can read.
+case $(uname -s) in
+  MINGW* | MSYS* | CYGWIN*)
+    WINDOWS=yes
+    mkdir -p "$PREFIX" "$WORK"
+    PREFIX=$(cygpath -m "$PREFIX")
+    WORK=$(cygpath -m "$WORK")
+    ;;
+  *) WINDOWS=no ;;
+esac
 JOBS=${CRT_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 BUILD_TYPE=${CRT_BUILD_TYPE:-Release}
 EXTRA_CFLAGS=${CRT_CFLAGS:-}
@@ -55,7 +66,15 @@ aws-c-sdkutils|https://github.com/awslabs/aws-c-sdkutils|v1.0.1|66a79c011dbe057f
 aws-c-auth|https://github.com/awslabs/aws-c-auth|v1.2.1|24bae874ee6964b56f1ccc9aac6cae220f699907
 '
 
-if command -v ninja >/dev/null 2>&1; then GEN=Ninja; else GEN='Unix Makefiles'; fi
+# On Windows CMake picks the generator: Visual Studio's, which finds the compiler itself.
+# Ninja would need the compiler's environment set up around this script.
+if [ "$WINDOWS" = yes ]; then
+  GEN=''
+elif command -v ninja >/dev/null 2>&1; then
+  GEN=Ninja
+else
+  GEN='Unix Makefiles'
+fi
 
 say() { printf '== %s\n' "$*"; }
 
@@ -108,7 +127,7 @@ build() {
   say "build $name $tag"
   # From nothing: a build tree keeps the compiler and the flags it was first configured with.
   rm -rf "$bld" "$stamp"
-  cmake -S "$src" -B "$bld" -G "$GEN" \
+  cmake -S "$src" -B "$bld" ${GEN:+-G "$GEN"} \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_PREFIX_PATH="$PREFIX" \
@@ -119,9 +138,10 @@ build() {
     ${EXTRA_CFLAGS:+"-DCMAKE_C_FLAGS=$EXTRA_CFLAGS"} \
     "$@" >"$BUILD_ROOT/$name.configure.log" 2>&1 ||
     { tail -40 "$BUILD_ROOT/$name.configure.log" >&2; exit 1; }
-  cmake --build "$bld" --parallel "$JOBS" >"$BUILD_ROOT/$name.build.log" 2>&1 ||
+  # --config is for a generator that builds every type from one tree, as Visual Studio's does.
+  cmake --build "$bld" --config "$BUILD_TYPE" --parallel "$JOBS" >"$BUILD_ROOT/$name.build.log" 2>&1 ||
     { tail -60 "$BUILD_ROOT/$name.build.log" >&2; exit 1; }
-  cmake --install "$bld" >"$BUILD_ROOT/$name.install.log" 2>&1 ||
+  cmake --install "$bld" --config "$BUILD_TYPE" >"$BUILD_ROOT/$name.install.log" 2>&1 ||
     { tail -40 "$BUILD_ROOT/$name.install.log" >&2; exit 1; }
   printf '%s\n' "$want" >"$stamp"
 }
@@ -146,9 +166,12 @@ trap 'rm -rf "$LOCK"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-# libcrypto only: the CRT uses s2n for TLS and AWS-LC purely as the crypto backend.
-build aws-lc -DBUILD_LIBSSL=OFF -DBUILD_TOOL=OFF -DDISABLE_GO=ON -DDISABLE_PERL=ON
-build s2n-tls -DUNSAFE_TREAT_WARNINGS_AS_ERRORS=OFF -DS2N_INSTALL_S2NC_S2ND=OFF
+# libcrypto only: the CRT uses s2n for TLS and AWS-LC purely as the crypto backend. On Windows
+# it uses neither: TLS is the system's Schannel there, and the hashes are BCrypt's.
+if [ "$WINDOWS" = no ]; then
+  build aws-lc -DBUILD_LIBSSL=OFF -DBUILD_TOOL=OFF -DDISABLE_GO=ON -DDISABLE_PERL=ON
+  build s2n-tls -DUNSAFE_TREAT_WARNINGS_AS_ERRORS=OFF -DS2N_INSTALL_S2NC_S2ND=OFF
+fi
 build aws-c-common
 build aws-c-cal -DUSE_OPENSSL=OFF
 build aws-c-io
@@ -158,4 +181,8 @@ build aws-c-sdkutils
 build aws-c-auth
 
 say "installed into $PREFIX"
-ls "$PREFIX/lib"/*.a | sed 's#.*/#   #'
+if [ "$WINDOWS" = yes ]; then
+  ls "$PREFIX/lib"/*.lib | sed 's#.*/#   #'
+else
+  ls "$PREFIX/lib"/*.a | sed 's#.*/#   #'
+fi
