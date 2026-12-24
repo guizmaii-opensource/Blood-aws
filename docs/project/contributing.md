@@ -107,9 +107,16 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    `scripts/generate.sh`, so that the generated packages carry it, and change the two commands of the
    README that name the tag. `git grep -F` on the old version finds all of these. The pages of this
    site follow `aws.VERSION`.
-2. Push, and wait for CI to pass on that commit.
-3. Tag that commit and publish a release on GitHub with what changed.
-4. CI runs once more for the tag, and this time `scripts/check-consumer.sh` also fetches the packages
+2. Write what the release holds, and what changed since the one before, in `releases/` and under the
+   tag's name: `releases/v0.1.0.md` is the first.
+3. Push, and wait for CI to pass on that commit.
+4. Publish the release on GitHub with those notes, at that commit. This creates the tag:
+
+   ```sh
+   gh release create vX.Y.Z --target COMMIT --title "blood-aws X.Y.Z" --notes-file releases/vX.Y.Z.md
+   ```
+
+5. CI runs once more for the tag, and this time `scripts/check-consumer.sh` also fetches the packages
    by the tag's name, which is the command [In a project of your own](/guide/your-project#from-git)
    gives.
 

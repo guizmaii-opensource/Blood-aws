@@ -282,6 +282,7 @@ pub shareable service Scheduler {
 | `examples/` | `examples` | Nine runnable programs, and the snippets the website shows |
 | `scripts/` | | Building the CRT, generating, and the checks below |
 | `docs/` | | The [website][site], and the [research write-up](docs/research.md) that started this |
+| `releases/` | | What each release holds, one file for each tag |
 
 ### Where a call goes
 
