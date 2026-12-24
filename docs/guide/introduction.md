@@ -67,7 +67,7 @@ It is young, and the language under it is early pre-alpha:
 - Nothing streams: a request or a response body is whole in memory.
 - No request accepted by AWS itself has been verified with real credentials. The signatures rest on
   AWS's published test vectors and on AWS Emulator, which verifies every request it is sent.
-- It runs on Linux, and the CRT is built from source by a script.
+- It runs on Linux and macOS, not on Windows, and the CRT is built from source by a script.
 
 [Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) what it would take to
 turn this into an SDK.

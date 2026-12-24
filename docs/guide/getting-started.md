@@ -10,7 +10,8 @@ of it for one build.
 
 ## What you need
 
-- Linux. It is developed and tested on x86-64.
+- Linux on x86-64 or arm64, or macOS on arm64: the platforms Blood {{ $facts.blood_version }} is
+  published for. CI runs on all three.
 - `git`, `cmake`, `ninja` or `make`, and Clang 16 or newer.
 - For the examples against AWS Emulator: Debian or Ubuntu for the install script, `curl`, and the AWS
   CLI.

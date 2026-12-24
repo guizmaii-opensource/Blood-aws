@@ -21,5 +21,14 @@ Package {
             ld_flags: ["-Lvendor/lib", "-L/usr/local/lib/blood-aws-crt"]
             libs: ["aws-c-auth", "aws-c-http", "aws-c-sdkutils", "aws-c-io", "s2n", "aws-c-compression", "aws-c-cal", "crypto", "aws-c-common", "dl", "m", "pthread"]
         }
+        // The same libraries: on macOS too the CRT's TLS is s2n-tls over AWS-LC. Its hashes and
+        // its event loop come from the system there, hence the frameworks.
+        macos: Link {
+            c_sources: ["shim.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ivendor/include", "-I/usr/local/include/blood-aws-crt"]
+            ld_flags: ["-Lvendor/lib", "-L/usr/local/lib/blood-aws-crt"]
+            libs: ["aws-c-auth", "aws-c-http", "aws-c-sdkutils", "aws-c-io", "s2n", "aws-c-compression", "aws-c-cal", "crypto", "aws-c-common"]
+            frameworks: ["Security", "CoreFoundation", "Network"]
+        }
     }
 }

@@ -124,7 +124,10 @@ with the tag.
 - **Only the checked-in clients can be named.** The other services are
   [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
   like these.
-- **Linux only**, and the CRT is built from source: see [Limits](/project/limits).
+- **`v{{ $facts.library_version }}` links on Linux only.** macOS came after it: there, clone `main`
+  for the CRT and depend on the branch, with `--branch main` in place of the `@` and its tag, until
+  the next release.
+- **No Windows**, and the CRT is built from source: see [Limits](/project/limits#platform).
 
 Inside this repository none of this applies: a package next to `examples` is a member of the
 workspace, and [Getting started](/guide/getting-started#in-a-package-of-your-own) shows that way.

@@ -650,7 +650,8 @@ documentation website. What remains, in rough order of value:
    aws-c-auth 1.2.1 marks SSO and login profiles "not yet supported".
 8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Reading
    one from an IAM Identity Center session, and refreshing it, is not there.
-9. **macOS and Windows.** Only the Linux link settings exist. The CRT supports all three.
+9. **Windows.** `aws.crt` has link settings for Linux and macOS. The CRT supports Windows
+   too, with Schannel and BCrypt, and Blood publishes a toolchain for it from 0.0.21 on.
 10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` is
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
     rest of the clients. Only ten of the 459 are checked in: a repository or a branch

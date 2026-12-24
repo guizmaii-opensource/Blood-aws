@@ -71,9 +71,12 @@ Emulator has none that speaks it, and the project has no AWS credentials. One re
 EventBridgeV2 with real credentials would say whether the two agree. See
 [Limits](/project/limits#protocols).
 
-### macOS and Windows
+### Windows
 
-Only the Linux link settings exist. The CRT supports all three.
+Linux and macOS are covered: see [Limits](/project/limits#platform). Blood publishes a Windows
+toolchain from 0.0.21 on, and this is written against {{ $facts.blood_version }}. The CRT supports
+Windows, with Schannel and BCrypt in place of s2n-tls and AWS-LC. What it takes is the move to a
+newer Blood, a build of the CRT there, link settings for `aws.crt`, and a job in CI.
 
 ### Distribution
 

@@ -14,6 +14,7 @@ repository.
 | [`build-crt.sh`](#build-crt) | Builds the AWS Common Runtime into `aws/crt/vendor` |
 | [`install-crt.sh`](#install-crt) | Copies that build to where a program outside the workspace finds it |
 | [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
+| [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
 | [`generate.sh`](#generate) | Generates the checked-in clients, or every client |
 | [`check-clients.sh`](#check-clients) | Type-checks a workspace of generated clients, whole or in shards |
@@ -107,6 +108,25 @@ Anything that is not forty hexadecimal digits is taken for a tag. CI runs the sc
 tag is pushed, so the command the documentation gives for a release is run against that release.
 
 Either way it needs the CRT that `install-crt.sh` installs.
+
+## `check-real-aws.sh` {#check-real-aws}
+
+```sh
+scripts/check-real-aws.sh           # builds examples.list.main, then runs it
+scripts/check-real-aws.sh BINARY    # runs one that is already built
+```
+
+Sends one `ListQueues` to the real Amazon SQS in `us-east-1`, signed with the example credentials of
+AWS's documentation, and expects AWS's own refusal: `UnrecognizedClientException`, with status 403.
+That is as far as a machine without an AWS account gets, and it is a real exchange all the same: the
+name is resolved, TLS is negotiated and the certificate verified against the trust store of the
+machine, the request is in a form the service reads, and its error is decoded. No other check leaves
+the machine or reads the system's trust store: the examples talk to AWS Emulator, which brings a
+certificate authority of its own.
+
+It depends on the network, so it tries three times before it fails. A proxy and a CA bundle are taken
+from the environment, `HTTPS_PROXY` and `AWS_CA_BUNDLE`, as by any program of this library. CI runs it
+on every platform.
 
 ## `fetch-models.sh` {#fetch-models}
 

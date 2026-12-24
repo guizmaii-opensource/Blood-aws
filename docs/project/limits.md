@@ -146,7 +146,15 @@ adaptive retry strategies of the official SDKs, with their retry quotas, are not
 
 ## Platform {#platform}
 
-Linux only. The CRT is built from source by a script, into the repository's own directory.
+Linux on x86-64 and arm64, and macOS on arm64: the platforms Blood {{ $facts.blood_version }}
+publishes a toolchain for. CI runs the tests on each of them. macOS came after
+`v{{ $facts.library_version }}`, which links on Linux only.
+
+There is no Windows. Blood {{ $facts.blood_version }} has no toolchain for it, where 0.0.21 and later
+have one, and there the CRT rests on Windows's own TLS and cryptography, Schannel and BCrypt, which
+`aws.crt` has no link settings for.
+
+The CRT is built from source by a script, into the repository's own directory.
 
 ## Distribution {#distribution}
 

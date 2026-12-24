@@ -26,6 +26,7 @@ With the other checks:
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All {{ $n($t.generated_services) }} generated services type-check together with the runtime |
 | Endpoint rules | `aws.conformance.main` | The {{ $n($facts.conformance.model_tests) }} endpoint tests the AWS models carry pass on the rule set of each of the {{ $n($facts.conformance.models) }} models, and the {{ $n($facts.conformance.package_tests) }} of the generated services pass again on the rule set each generated package carries. Every generated operation is then asked where it goes: [see below](#endpoints) |
 | End to end | `scripts/integration.sh` | The {{ $facts.examples.length }} examples against AWS Emulator |
+| AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers `UnrecognizedClientException`: the name was resolved, TLS verified against the system's trust store, the request read and the error decoded |
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add`, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request. CI runs it twice: from a tag of a repository made out of the checkout, and from the pushed commit as GitHub serves it |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
 
@@ -102,10 +103,11 @@ client: [Contributing and CI](/project/contributing#ci).
 
 One thing is still **not** verified: a signed request accepted by AWS itself.
 
-The environment this was built in has no AWS credentials. Requests to the real SQS and KMS endpoints
-were answered by AWS with `UnrecognizedClientException`, which exercises TLS, proxying, the request
-format and error decoding against the real services. That the signatures are right rests on the
-published test vectors, and on AWS Emulator verifying the requests that are actually sent.
+The project has no AWS credentials. What CI does on every push, on each platform, is send one request
+to the real Amazon SQS with credentials AWS does not know: [`check-real-aws.sh`](/reference/scripts#check-real-aws).
+AWS answers `UnrecognizedClientException`, which exercises TLS, the request format and error decoding
+against the real service. That the signatures are right rests on the published test vectors, and on
+AWS Emulator verifying the requests that are actually sent.
 
 Running `examples.list.main` with real credentials would close that gap. It only reads:
 

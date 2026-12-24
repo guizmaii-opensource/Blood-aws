@@ -35,7 +35,7 @@
 > **Early days, on a pre-alpha language.** Blood makes no compatibility promise, and this is
 > written against 0.0.19. No request has been accepted by AWS itself yet: the project has no
 > AWS credentials, so the signatures rest on AWS's published test vectors and on AWS Emulator
-> checking every request. Linux only. [Limits](#limits) has the rest.
+> checking every request. Linux and macOS only. [Limits](#limits) has the rest.
 
 ## What it looks like
 
@@ -110,8 +110,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
 ## Quick start
 
-You need Linux (developed and tested on x86-64), `git`, `cmake`, `ninja` or `make`, and Clang 16
-or newer.
+You need Linux (x86-64 or arm64) or macOS (arm64), `git`, `cmake`, `ninja` or `make`, and
+Clang 16 or newer.
 
 ```sh
 # Blood 0.0.19
@@ -195,6 +195,9 @@ blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 checks, builds and runs. Only the ten checked-in clients can be named this way: another
 service is [generated](#every-service) into a fork of yours first.
 [In a project of your own][site-your-project] explains each step.
+
+On macOS, follow the branch until the next release, because `v0.1.0` links on Linux only:
+clone `main`, leave `@v0.1.0` out of `REPO`, and give each `blood pkg add` a `--branch main`.
 
 ## Every service
 
@@ -322,17 +325,20 @@ the region and `AWS_ENDPOINT_URL`.
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 459 generated services type-check together with the runtime |
 | Endpoints | `blood run aws.conformance.main` | The 14,917 endpoint tests AWS's models carry pass on the models, and again on the rule sets the generated packages carry |
 | End to end | `scripts/integration.sh` | The nine examples against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. It verifies every signature itself, and has to refuse a request signed with another secret |
+| AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers over TLS, verified against the system's trust store, and refuses them |
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace fetches the packages with `blood pkg add`, is refused until it grants their capabilities, then builds and sends a signed request |
 | The website | `blood test examples` | Every snippet of the guide compiles and does what its page says |
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, in three
-and a half to four minutes once its caches are warm. [What is tested][site-testing] and
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, on Linux
+x86-64, in about five minutes once its caches are warm. The type check, the tests, the build of
+the examples, the request to AWS itself and the program outside the workspace run again on
+Linux arm64 and on macOS arm64. [What is tested][site-testing] and
 [Contributing and CI][site-contributing] have the details.
 
 One thing is **not** verified: a signed request accepted by AWS itself. The project has no AWS
-credentials. Requests to the real SQS and KMS endpoints were answered by AWS with
+credentials. The request CI sends to the real Amazon SQS is answered by AWS with
 `UnrecognizedClientException`, which exercises TLS, the request format and error decoding
-against the real services. That the signatures are right rests on the published test vectors
+against the real service. That the signatures are right rests on the published test vectors
 and on AWS Emulator verifying the requests actually sent. Running `examples.list.main`, which
 only reads, with real credentials would close that gap.
 
@@ -350,7 +356,7 @@ only reads, with real credentials would close that gap.
   operation fails with one `aws.Error`, matched by code.
 - **Calls block** a Blood worker thread until the CRT answers.
 - **rpcv2Cbor has met no service**: neither AWS nor AWS Emulator has answered a request of it.
-- **Linux only**, and the CRT is built from source by a script.
+- **No Windows**: it runs on Linux and macOS, and the CRT is built from source by a script.
 
 [Limits][site-limits] has every one of them in detail, and the [roadmap][site-roadmap] says
 what comes next.

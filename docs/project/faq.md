@@ -12,9 +12,9 @@ Amazon Web Services or Anomaly. It uses AWS's public API models and AWS's open-s
 
 ## Can I use it in production?
 
-No. Blood is early pre-alpha and makes no compatibility promise, and this library is a proof of
-concept: nothing streams, a signed request has not been verified against AWS itself, and it runs on
-Linux only. [Limits](/project/limits) has the whole list.
+No. Blood is early pre-alpha and makes no compatibility promise, and this library is young: nothing
+streams, and a signed request has not been verified against AWS itself. [Limits](/project/limits)
+has the whole list.
 
 ## What is it good for, then?
 
@@ -66,8 +66,13 @@ error. A signed request accepted by AWS itself is the one thing not verified. If
 
 ## Does it work on macOS or Windows?
 
-No. Only the Linux link settings exist. The CRT supports all three, so it is a matter of work, not of
-design.
+On macOS, yes, on arm64: CI runs the tests there on every push. It came after
+`v{{ $facts.library_version }}`, which links on Linux only, so depend on the branch until the next
+release.
+
+On Windows, not yet. Blood publishes a toolchain for it from 0.0.21 on, this is written against
+{{ $facts.blood_version }}, and `aws.crt` has no link settings for it. The CRT supports all three, so
+it is a matter of work, not of design. [Limits](/project/limits#platform) has the detail.
 
 ## Do I need Go, Perl or Rust to build it?
 
