@@ -75,14 +75,11 @@ OpenSSL's and would otherwise be found by every other build on the machine.
 
 ### 2. Add the packages
 
-In your project, with `REPO` for the URL of the repository and `TAG` for the version (read
-[what is missing](#missing) first: today neither is what you would expect):
+In your project:
 
-```sh
-blood pkg add REPO --tag TAG --path aws     --caps Clock,Env,Random
-blood pkg add REPO --tag TAG --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
-blood pkg add REPO --tag TAG --path aws/sqs --name aws.sqs --caps Clock,Env,Random
-```
+<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }} --branch main --path aws     --caps Clock,Env,Random
+blood pkg add {{ $facts.package_source }} --branch main --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
+blood pkg add {{ $facts.package_source }} --branch main --path aws/sqs --name aws.sqs --caps Clock,Env,Random</code></pre></div>
 
 One line for the runtime, one for the binding to the CRT, one for each service. `--name` is the name
 the package gives itself, which differs from its folder. Without `--caps`, Blood answers with what the
@@ -98,11 +95,11 @@ Afterwards `package.blood` has three lines like this one, and `package.lock` the
 of each package:
 
 ```blood
-Dep { name: "aws.sqs", source: .Git { url: "REPO", tag: "TAG", path: "aws/sqs" }, caps: [.Clock, .Env, .Random] }
+Dep { name: "aws.sqs", source: .Git { url: "https://github.com/guizmaii-opensource/blood-aws.git", branch: "main", path: "aws/sqs" }, caps: [.Clock, .Env, .Random] }
 ```
 
-Take every package at the same tag. The packages name each other without a version, and Blood takes
-such a neighbour from the same commit.
+Take every package at the same revision. The packages name each other without a version, and Blood
+takes such a neighbour from the same commit.
 
 ### 3. Write the program
 
@@ -114,23 +111,15 @@ blood check
 blood build app.main -o app
 ```
 
-`scripts/check-consumer.sh` does all of this on every push: it makes a repository out of the checkout,
-makes a program next to it, adds the three packages, and checks, builds and runs the program.
+`scripts/check-consumer.sh` does all of this on every push, twice: with a repository made out of the
+checkout, and with the pushed commit as GitHub serves it. Each time it makes a program, adds the three
+packages, and checks, builds and runs the program.
 
 ## What is missing {#missing}
 
-- **Blood {{ $facts.blood_version }} cannot fetch this repository from GitHub.** Its commits are named
-  by SHA-256 ids, Blood reads ids of forty hexadecimal digits, and `blood pkg add` answers
-  `Git revision ... not found`. The same files in a repository with SHA-1 ids are fetched without
-  complaint, which is how the check above works. Until the repository or Blood changes, `REPO` has to
-  be such a copy. The history converts as it is:
-
-  <div class="language-sh"><pre><code>git clone {{ $facts.repository }}.git
-  git init --object-format=sha1 blood-aws-sha1
-  git -C {{ $facts.repository.split('/').pop() }} fast-export --all | git -C blood-aws-sha1 fast-import</code></pre></div>
-
-- **There is no release.** No tag exists yet, and every package says `0.1.0`. Name a commit with
-  `--rev` in place of `--tag`.
+- **There is no release yet.** No tag exists, and every package says `0.1.0`. `--branch main` follows
+  the branch. `--rev` names one commit, by its full id: Blood does not take an abbreviated one.
+  Either way `package.lock` pins the commit that was fetched.
 - **Only the checked-in clients can be named.** The other services are
   [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
   like these.

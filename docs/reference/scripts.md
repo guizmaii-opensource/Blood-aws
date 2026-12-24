@@ -87,9 +87,19 @@ program with `blood new`, and adds the runtime, the binding to the CRT and the S
 The program is checked, built and run with made-up credentials against a local port nothing listens
 on, so it gets as far as a signed request and a refused connection.
 
-The scratch repository has SHA-1 ids whatever the checkout has:
-[Blood does not fetch a SHA-256 repository](/guide/your-project#missing). It needs the CRT that
-`install-crt.sh` installs.
+The scratch repository is made with SHA-1 object ids whatever Git's default is on the machine: Blood
+{{ $facts.blood_version }} reads commit ids of forty hexadecimal digits and finds no revision in a
+repository with SHA-256 ids.
+
+```sh
+scripts/check-consumer.sh github:OWNER/NAME COMMIT
+```
+
+With a repository and the full id of one of its commits, the packages are fetched from there instead
+of from a scratch copy, which is what a user's `blood pkg add` does. CI runs the script both ways on
+every push, the second time with the pushed commit as GitHub serves it.
+
+Either way it needs the CRT that `install-crt.sh` installs.
 
 ## `fetch-models.sh` {#fetch-models}
 

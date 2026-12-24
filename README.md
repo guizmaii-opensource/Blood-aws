@@ -207,18 +207,18 @@ every package here declares `.Clock`, `.Env` and `.Random`, and `aws.crt` needs 
 ```sh
 scripts/build-crt.sh && sudo scripts/install-crt.sh   # the CRT, where a fetched package finds it
 
-blood pkg add REPO --tag TAG --path aws     --caps Clock,Env,Random
-blood pkg add REPO --tag TAG --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
-blood pkg add REPO --tag TAG --path aws/sqs --name aws.sqs --caps Clock,Env,Random
+REPO=github:guizmaii-opensource/blood-aws
+blood pkg add $REPO --branch main --path aws     --caps Clock,Env,Random
+blood pkg add $REPO --branch main --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
+blood pkg add $REPO --branch main --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 ```
 
-`scripts/check-consumer.sh` does this on every push, with a program of its own. Three things
-are missing for `REPO` to be this repository on GitHub:
+`scripts/check-consumer.sh` does this on every push, with a program of its own: once with a
+repository made out of the checkout, once with the pushed commit as GitHub serves it. Two
+things are missing:
 
-- Blood 0.0.19 does not fetch it: its commits have SHA-256 ids, and Blood reads SHA-1 ids only
-  (`Git revision ... not found`). A copy with SHA-1 ids works, and the history converts with
-  `git fast-export --all | git fast-import`.
-- There is no release tag yet.
+- There is no release tag yet. `--branch main` follows the branch, and `--rev` with a full
+  commit id names one commit.
 - Only the ten checked-in clients can be named; another service is generated into the
   repository first.
 
@@ -236,7 +236,7 @@ are missing for `REPO` to be this repository on GitHub:
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 459 generated services type-check together with the runtime |
 | Endpoint rules | `blood run aws.conformance.main -- MODELS GENERATED` | The 14,917 endpoint tests the AWS models carry pass on the rule set of each of the 459 models, and pass again on the rule set each of the 459 generated packages carries. Every generated operation is then asked where it goes, the way `aws.Call.Live` asks: 458 of the 459 services reach an endpoint for every operation (see [Limits](#limits) for the one that does not) |
 | End to end | `scripts/integration.sh` | The nine examples against AWS Emulator: see below |
-| From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add` from a Git tag, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request |
+| From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add`, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request. CI runs it twice: from a tag of a repository made out of the checkout, and from the pushed commit as GitHub serves it |
 | The website's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions it shows do what the pages say |
 
 ### End to end
@@ -384,8 +384,7 @@ token to a service that takes either, as Amazon Bedrock does with its API keys.
 - Credentials come from the CRT's default chain or from static keys. SSO profiles need the
   workaround above.
 - Linux only. The CRT is built from source by a script.
-- Blood cannot fetch this repository from GitHub yet, and there is no release: see
-  [In a project of your own](#in-a-project-of-your-own).
+- There is no release yet: see [In a project of your own](#in-a-project-of-your-own).
 - Blood itself is early pre-alpha and makes no compatibility promise. This was written against
   0.0.19.
 
@@ -406,8 +405,7 @@ npm run dev      # or: npm run build && npm run preview
 
 [`.github/workflows/website.yml`](.github/workflows/website.yml) builds it on every push,
 which checks its links, and publishes it from the default branch to GitHub Pages, at
-<https://guizmaii-opensource.github.io/Blood-aws/>, once Pages is switched on for the
-repository (Settings, Pages, Source: GitHub Actions).
+<https://guizmaii-opensource.github.io/blood-aws/>.
 
 ## License
 

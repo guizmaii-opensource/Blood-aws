@@ -78,11 +78,9 @@ Only the Linux link settings exist. The CRT supports all three.
 ### Distribution
 
 Blood has no registry: a package is published by pushing a Git repository and tagging it, and it is
-fetched as source. Three things stand between this repository and `blood pkg add`:
+fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub. Two things
+are still missing:
 
-- **A repository Blood can fetch.** This one has SHA-256 commit ids, which Blood
-  {{ $facts.blood_version }} does not read. Either the repository is made anew with SHA-1 ids, which
-  changes every commit id once, or Blood learns SHA-256.
 - **A release.** A tag, and with it a decision on what a version covers: the runtime, the generator
   and the models the clients were generated from.
 - **All the clients.** Ten are checked in. A repository, or a branch, that holds every generated

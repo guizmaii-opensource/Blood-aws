@@ -472,7 +472,8 @@ The README lists the commands. In summary:
 - A program outside the workspace (`scripts/check-consumer.sh`): it adds the runtime, the
   binding and the SQS client with `blood pkg add` from a tag of a scratch repository made of
   the checkout, is refused until it grants their capabilities, type-checks, builds against a
-  CRT installed under `/usr/local`, and sends a signed request to a closed port.
+  CRT installed under `/usr/local`, and sends a signed request to a closed port. CI then
+  does the same with the pushed commit, fetched from GitHub.
 - Nine examples end to end against AWS's own local emulator, below.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
 - GitHub Actions runs all but the last on every push, in three and a half to four minutes
@@ -498,7 +499,7 @@ against the key AWS publishes, and `scripts/integration.sh` runs the emulator wi
 telemetry off. The runs were made in GitHub Actions: the sandbox this was written in cannot
 reach AWS's download host.
 
-Up to commit `56f4439` the examples also ran against [moto](https://github.com/getmoto/moto).
+Up to commit `214521d` the examples also ran against [moto](https://github.com/getmoto/moto).
 moto accepts any signature and both of the things above, so it ran behind a proxy that
 recomputed the signature of every request with botocore, the signer of boto3 and the AWS CLI.
 botocore agreed with all 53 requests of the last run. moto and the proxy were then removed:
@@ -611,10 +612,12 @@ Hard:
   carry libraries built on the spot, so `aws.crt` names two places for the CRT: `vendor/`
   inside itself for this workspace, and `/usr/local/{include,lib}/blood-aws-crt` for everyone
   else, which `scripts/install-crt.sh` fills.
-- **Blood's fetcher reads SHA-1 commit ids only.** This repository has SHA-256 ids, so
-  `blood pkg add` cannot fetch it from GitHub: it lists the remote, finds no id of forty
-  hexadecimal digits and answers `Git revision ... not found`. The same files in a SHA-1
-  repository are fetched without complaint.
+- **Blood's fetcher reads SHA-1 commit ids only.** This repository was first made with
+  SHA-256 object ids, and `blood pkg add` could not fetch it from GitHub: it lists the
+  remote, finds no id of forty hexadecimal digits and answers `Git revision ... not found`.
+  The history was converted into a SHA-1 repository with `git fast-export` and
+  `git fast-import`, which changed every commit id and nothing else, and Blood fetches
+  that one.
 
 ## What is left
 
@@ -648,13 +651,12 @@ documentation website. What remains, in rough order of value:
 8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Reading
    one from an IAM Identity Center session, and refreshing it, is not there.
 9. **macOS and Windows.** Only the Linux link settings exist. The CRT supports all three.
-10. **Distribution.** There is no registry to publish to: a release is a tag. Three things
-    are in the way of `blood pkg add` on this repository. Blood cannot fetch it while its
-    commit ids are SHA-256, so either the repository is made anew with SHA-1 ids or Blood
-    learns the other format. Nothing is tagged. And only ten of the 459 clients are checked
-    in: a repository or a branch holding every generated package of a release would put each
-    service one command away, for 1.54 million lines in Git. The CRT stays a build from
-    source on the user's machine until Blood can ship native libraries with a package.
+10. **Distribution.** There is no registry to publish to: a release is a tag. Blood fetches
+    this repository from GitHub, at a branch or a commit, and two things are missing. Nothing
+    is tagged. And only ten of the 459 clients are checked in: a repository or a branch
+    holding every generated package of a release would put each service one command away,
+    for 1.54 million lines in Git. The CRT stays a build from source on the user's machine
+    until Blood can ship native libraries with a package.
 
 Smaller things known to be missing are listed under Limits in the README.
 
@@ -698,6 +700,6 @@ them.
   EventBridge Scheduler requires), and its user guide,
   <https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html>
 - moto and botocore, which checked the signatures of the end-to-end runs up to commit
-  `56f4439`: <https://github.com/getmoto/moto>, <https://github.com/boto/botocore>
+  `214521d`: <https://github.com/getmoto/moto>, <https://github.com/boto/botocore>
 - The Amazon S3 API reference, for S3's signature examples and the requests and responses in
   the tests: <https://docs.aws.amazon.com/AmazonS3/latest/API/>

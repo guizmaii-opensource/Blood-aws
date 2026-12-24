@@ -26,7 +26,7 @@ With the other checks:
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All {{ $n($t.generated_services) }} generated services type-check together with the runtime |
 | Endpoint rules | `aws.conformance.main` | The {{ $n($facts.conformance.model_tests) }} endpoint tests the AWS models carry pass on the rule set of each of the {{ $n($facts.conformance.models) }} models, and the {{ $n($facts.conformance.package_tests) }} of the generated services pass again on the rule set each generated package carries. Every generated operation is then asked where it goes: [see below](#endpoints) |
 | End to end | `scripts/integration.sh` | The {{ $facts.examples.length }} examples against AWS Emulator |
-| From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add` from a Git tag, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request |
+| From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add`, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request. CI runs it twice: from a tag of a repository made out of the checkout, and from the pushed commit as GitHub serves it |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
 
 CI runs all of it on every push: see [Contributing and CI](/project/contributing#ci).

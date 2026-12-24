@@ -9,8 +9,8 @@ import { QUOTES, QUOTE_NAMES, quotes } from './theme/quotes'
 
 // Where the site is served from. GitHub Pages serves a project's site under its repository's
 // name, so the workflow passes `/<repository>/`; a site at the root of a domain passes `/`.
-const base = normalizeBase(process.env.DOCS_BASE ?? '/Blood-aws/')
-const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/Blood-aws').replace(/\/+$/, '')
+const base = normalizeBase(process.env.DOCS_BASE ?? '/blood-aws/')
+const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/blood-aws').replace(/\/+$/, '')
 
 function normalizeBase(value: string): string {
   const trimmed = value.trim().replace(/^\/+|\/+$/g, '')

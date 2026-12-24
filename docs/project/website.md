@@ -22,7 +22,7 @@ npm run build      # the site, in docs/.vitepress/dist
 npm run preview    # serves what was built
 ```
 
-The site is served under a path, `/Blood-aws/` by default, which is where GitHub Pages puts a project's
+The site is served under a path, `/blood-aws/` by default, which is where GitHub Pages puts a project's
 site. `DOCS_BASE` changes it:
 
 ```sh

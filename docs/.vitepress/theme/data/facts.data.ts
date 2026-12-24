@@ -15,10 +15,12 @@ export default {
     const coverage = JSON.parse(readFileSync(join(DOCS, 'data/coverage.json'), 'utf8'))
     const conformance = JSON.parse(readFileSync(join(DOCS, 'data/conformance.json'), 'utf8'))
     const measured = JSON.parse(readFileSync(join(DOCS, 'data/facts.json'), 'utf8'))
-    const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/Blood-aws').replace(/\/+$/, '')
+    const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/blood-aws').replace(/\/+$/, '')
     return {
       ...repoFacts(),
       repository,
+      // How `blood pkg add` names the repository: `github:owner/name` for one on GitHub.
+      package_source: repository.replace(/^https:\/\/github\.com\//, 'github:'),
       measured,
       conformance,
       coverage: {

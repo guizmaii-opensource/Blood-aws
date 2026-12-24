@@ -128,9 +128,9 @@ writes the same code out for them. See
 
 Blood has no registry. A package is a folder of a Git repository, `blood pkg add` fetches it as
 source at a tag or a commit, and `package.lock` pins what was fetched. So "published" means pushed and
-tagged, and nothing is distributed compiled. This repository has no release tag yet, and Blood
-{{ $facts.blood_version }} cannot fetch it from GitHub as it is:
-[In a project of your own](/guide/your-project) says why, and what works today.
+tagged, and nothing is distributed compiled. Blood {{ $facts.blood_version }} fetches this repository
+from GitHub at a branch or at a commit. It has no release tag yet:
+[In a project of your own](/guide/your-project) has the commands.
 
 ## Which version of Blood?
 

@@ -1,20 +1,33 @@
 #!/bin/sh
 # Checks that a program outside this workspace can depend on the packages the way a user
-# would: `blood pkg add` of a Git tag, then check, build and run.
+# would: `blood pkg add` from a Git repository, then check, build and run.
 #
 #   scripts/build-crt.sh && sudo scripts/install-crt.sh   # once
-#   scripts/check-consumer.sh
+#   scripts/check-consumer.sh                             # this checkout
+#   scripts/check-consumer.sh github:OWNER/NAME COMMIT    # a commit, as a server has it
 #
-# The repository the program depends on is a copy of this checkout's tracked files,
-# committed and tagged in a scratch directory and named by a file:// URL. From there on
-# everything goes the way it goes for a repository on a server: the fetch, the lock file,
-# the capabilities each package asks for, the C code of aws.crt. The copy is a SHA-1
-# repository whatever this checkout is: Blood 0.0.19 reads commit ids of 40 hexadecimal
-# digits and finds no revision in a SHA-256 repository.
+# Without arguments, the repository the program depends on is a copy of this checkout's
+# tracked files, committed and tagged in a scratch directory and named by a file:// URL.
+# From there on everything goes the way it goes for a repository on a server: the fetch,
+# the lock file, the capabilities each package asks for, the C code of aws.crt. The copy is
+# made with SHA-1 object ids whatever Git's default is here: Blood 0.0.19 reads commit ids
+# of 40 hexadecimal digits and finds no revision in a SHA-256 repository.
+#
+# With a repository and the full id of one of its commits, the packages are fetched from
+# there instead, which is what a user's `blood pkg add` does. CI runs it both ways.
 #
 # The program lists SQS queues. It runs with made-up credentials against a local port
 # nothing listens on, so it gets as far as a signed request and a refused connection.
 set -eu
+
+case $# in
+  0) source='' ;;
+  2) source=$1 commit=$2 ;;
+  *)
+    echo "usage: check-consumer.sh [REPOSITORY COMMIT]" >&2
+    exit 2
+    ;;
+esac
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PATH="$HOME/.blood/bin:$PATH"
@@ -33,27 +46,34 @@ trap 'exit 1' HUP INT TERM
 
 say() { printf '== %s\n' "$*"; }
 
-say "a repository with one tag, from the tracked files of $ROOT"
-mkdir "$work/repo"
-(cd "$ROOT" && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$work/repo"
-git -C "$work/repo" init -q --object-format=sha1 -b main
-git -C "$work/repo" add -A
-git -C "$work/repo" -c user.name=check -c user.email=check@example.invalid \
-  commit -q -m "The checkout"
-git -C "$work/repo" tag v0.0.0
-url="file://$work/repo"
+# From here on "$@" is how the revision is named to `blood pkg add`.
+if [ -z "$source" ]; then
+  say "a repository with one tag, from the tracked files of $ROOT"
+  mkdir "$work/repo"
+  (cd "$ROOT" && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$work/repo"
+  git -C "$work/repo" init -q --object-format=sha1 -b main
+  git -C "$work/repo" add -A
+  git -C "$work/repo" -c user.name=check -c user.email=check@example.invalid \
+    commit -q -m "The checkout"
+  git -C "$work/repo" tag v0.0.0
+  source="file://$work/repo"
+  set -- --tag v0.0.0
+
+  # The packages of one repository depend on each other, and only a direct dependency may
+  # be a local URL unless Blood is told otherwise. An https:// URL needs no such thing.
+  BLOOD_PKG_ALLOW_LOCAL=1
+  export BLOOD_PKG_ALLOW_LOCAL
+else
+  say "the repository $source at commit $commit"
+  set -- --rev "$commit"
+fi
 
 say "a program of its own"
 (cd "$work" && blood new app >/dev/null)
 cd "$work/app"
 
-# The packages of one repository depend on each other, and only a direct dependency may
-# be a local URL unless Blood is told otherwise. An https:// URL needs no such thing.
-BLOOD_PKG_ALLOW_LOCAL=1
-export BLOOD_PKG_ALLOW_LOCAL
-
 # Asked for plainly, a package is not added: Blood names the capabilities it wants first.
-if blood pkg add "$url" --tag v0.0.0 --path aws >"$work/asked.out" 2>&1; then
+if blood pkg add "$source" "$@" --path aws >"$work/asked.out" 2>&1; then
   echo "check-consumer.sh: aws was added without its capabilities being asked for" >&2
   exit 1
 fi
@@ -64,9 +84,9 @@ if ! grep -q -e "--caps $CAPS" "$work/asked.out"; then
 fi
 
 say "blood pkg add: the runtime, the binding to the CRT, one generated client"
-blood pkg add "$url" --tag v0.0.0 --path aws --caps "$CAPS"
-blood pkg add "$url" --tag v0.0.0 --path aws/crt --name aws.crt --caps "$CAPS" --allow-ffi
-blood pkg add "$url" --tag v0.0.0 --path aws/sqs --name aws.sqs --caps "$CAPS"
+blood pkg add "$source" "$@" --path aws --caps "$CAPS"
+blood pkg add "$source" "$@" --path aws/crt --name aws.crt --caps "$CAPS" --allow-ffi
+blood pkg add "$source" "$@" --path aws/sqs --name aws.sqs --caps "$CAPS"
 
 cat >main.blood <<'BLOOD'
 namespace app

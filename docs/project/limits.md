@@ -148,13 +148,13 @@ adaptive retry strategies of the official SDKs, with their retry quotas, are not
 
 Linux only. The CRT is built from source by a script, into the repository's own directory.
 
-## Not fetchable from GitHub yet {#distribution}
+## No release yet {#distribution}
 
-Blood has no registry: a library is a Git repository, fetched as source. This one cannot be fetched
-from GitHub by Blood {{ $facts.blood_version }}, because its commits are named by SHA-256 ids and
-Blood's fetcher reads SHA-1 ids only. A copy with SHA-1 ids is fetched, checked, built and run on
-every push. There is no release tag either, and of the generated clients only the checked-in ones can
-be named. [In a project of your own](/guide/your-project#missing) has the details and the way around.
+Blood has no registry: a library is a Git repository, fetched as source. Blood
+{{ $facts.blood_version }} fetches this one from GitHub, and on every push a program outside the
+workspace does so, and is checked, built and run. But there is no release tag, so a dependency names
+a branch or a commit, and of the generated clients only the checked-in ones can be named.
+[In a project of your own](/guide/your-project#missing) has the details.
 
 ## Very large services {#large}
 

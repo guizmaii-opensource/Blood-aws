@@ -74,7 +74,7 @@ sources of the chain (a named profile, a web identity token, a container or inst
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `DOCS_BASE` | The path the site is served under | `/Blood-aws/` |
+| `DOCS_BASE` | The path the site is served under | `/blood-aws/` |
 | `DOCS_REPOSITORY_URL` | The repository that source links point to | the project's repository |
 
 See [This website](/project/website).

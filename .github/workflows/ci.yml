@@ -48,6 +48,11 @@ jobs:
         run: sudo scripts/install-crt.sh
       - name: A program outside the workspace depends on the packages from Git
         run: scripts/check-consumer.sh
+      # Once more, with the commit under test fetched from GitHub, as a user's
+      # `blood pkg add` fetches it. A pull request's merge commit is on no branch.
+      - name: The same program depends on this commit as GitHub serves it
+        if: github.event_name == 'push'
+        run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
   shim:
     name: C shim under sanitizers
