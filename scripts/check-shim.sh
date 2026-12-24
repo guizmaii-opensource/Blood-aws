@@ -7,8 +7,9 @@
 # sanitizer, so that the checks reach into the CRT: AddressSanitizer then sees a
 # CRT object used after the shim released it, and ThreadSanitizer sees the
 # reference counts that order the CRT's teardown (without them it reports that
-# teardown as races). The copies are built on first use, about a minute each, into
-# $SHIM_CHECK_CACHE (default ~/.cache/blood-aws/sanitized).
+# teardown as races). The copies are built on first use, a minute or two each, into
+# $SHIM_CHECK_CACHE (default ~/.cache/blood-aws/sanitized), and again whenever
+# scripts/build-crt.sh finds them out of date.
 #
 # Needs clang with its sanitizer runtimes (Debian/Ubuntu: libclang-rt-dev) and
 # what scripts/build-crt.sh needs.
@@ -22,19 +23,21 @@ LIBS='-laws-c-auth -laws-c-http -laws-c-sdkutils -laws-c-io -ls2n -laws-c-compre
 
 mkdir -p "$CACHE"
 
-# crt_copy NAME FLAGS: prints the prefix of a CRT built with FLAGS, building it if missing.
+# crt_copy NAME FLAGS: prints the prefix of a CRT built with FLAGS. build-crt.sh is asked
+# every time and decides what is out of date, so a pin changed there reaches these copies
+# too; with nothing to do it fetches nothing and returns at once.
 crt_copy() {
   prefix=$CACHE/crt-$1
-  if [ ! -f "$prefix/lib/libaws-c-auth.a" ]; then
-    echo "== building the CRT with $2 into $prefix" >&2
-    CRT_PREFIX=$prefix CRT_CFLAGS="$2 -g -fno-omit-frame-pointer" CC=$CC \
-      sh "$ROOT/scripts/build-crt.sh" >"$CACHE/crt-$1.log" 2>&1 ||
-      { tail -40 "$CACHE/crt-$1.log" >&2; exit 1; }
-  fi
+  [ -f "$prefix/lib/libaws-c-auth.a" ] || echo "== building the CRT with $2 into $prefix" >&2
+  CRT_PREFIX=$prefix CRT_CFLAGS="$2 -g -fno-omit-frame-pointer" CC=$CC \
+    sh "$ROOT/scripts/build-crt.sh" >"$CACHE/crt-$1.log" 2>&1 ||
+    { tail -40 "$CACHE/crt-$1.log" >&2; exit 1; }
   printf '%s\n' "$prefix"
 }
 
 # run NAME PREFIX FLAGS...: builds shim.c + shim_check.c against the CRT in PREFIX and runs it.
+# Both files get three of the shim's limits made small (a response body, its headers, the pools a
+# runtime keeps), so that the program can go past each of them with kilobytes and six servers.
 run() {
   name=$1
   prefix=$2
@@ -43,6 +46,7 @@ run() {
   # $LIBS is a list of flags, split on purpose.
   # shellcheck disable=SC2086
   "$CC" -std=c11 -Wall -Wextra -Werror -g -O1 -fno-omit-frame-pointer "$@" \
+    '-DBA_MAX_BODY=((size_t)65536)' '-DBA_MAX_HEADERS=((size_t)4096)' '-DBA_MAX_POOLS=((size_t)4)' \
     -I"$prefix/include" "$CRT/shim.c" "$CRT/shim_check.c" \
     -L"$prefix/lib" $LIBS -o "$CACHE/shim_check_$name"
   printf '== %s: ' "$name"

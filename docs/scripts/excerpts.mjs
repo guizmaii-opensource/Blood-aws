@@ -263,11 +263,7 @@ export const TABLES = {
       body: 'The encoded body.',
     },
   },
-  'crt-options.md': {
-    file: 'aws/crt/crt.blood',
-    struct: 'Options',
-    notes: { connect_timeout_ms: 'Bounds opening a connection.' },
-  },
+  'crt-options.md': { file: 'aws/crt/crt.blood', struct: 'Options' },
   'keys-api.md': {
     file: 'aws/call.blood',
     struct: 'Api',

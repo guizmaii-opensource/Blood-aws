@@ -70,6 +70,19 @@ priv fn canonical_value(v: str) -> str {
     std.text.join(std.text.split_whitespace(v), " ")
 }
 
+/// What stands between `://` and the path, the query or the fragment of `url`.
+priv fn written_authority(url: str) -> str {
+    let start: u64 = 0
+    if (try url.find("://")).ok() is .Some(scheme) { start = scheme + 3 }
+    let end = url.len()
+    for mark in ["/", "?", "#"] {
+        if (try std.text.find_from(url, mark, start)).ok() is .Some(at) {
+            if at < end { end = at }
+        }
+    }
+    url[start..end].clone()
+}
+
 /// The path of `url` exactly as it is written. `std.url.parse` tidies a path, and an S3 key may
 /// hold `.` and `..` segments and empty ones, which are signed as they are sent.
 priv fn written_path(url: str) -> str {
@@ -151,9 +164,19 @@ priv fn hmac(key: [u8], data: str) -> [u8; 32] {
 }
 
 /// Signs `req` and also returns what the signature was computed from.
+///
+/// A URL with user information (`user@host`) or a fragment is refused, as the CRT layer refuses
+/// it: neither is ever sent, and a password in a URL ends up in logs. No message here repeats
+/// the URL, for the same reason.
 pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp) -> (aws.HttpRequest, Trace) fails { aws.Error } {
+    if std.text.contains(written_authority(req.url), "@") {
+        fail bad("the URL holds user information (user@host): a name or a password does not go into the URL of a request")
+    }
+    if std.text.contains(req.url, "#") {
+        fail bad("the URL holds a fragment (#...), which is never sent: leave it out")
+    }
     let url = try { std.url.parse(req.url)? } catch {
-        std.Malformed { .. } => fail bad("`${req.url}` is not an absolute URL"),
+        std.Malformed { .. } => fail bad("the URL of the request is not an absolute URL"),
     }
     let amz_date = std.time.format_civil(std.time.utc(now), "%Y%m%dT%H%M%SZ")
     let date = amz_date[0..8].clone()

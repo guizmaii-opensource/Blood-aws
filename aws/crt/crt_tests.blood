@@ -30,6 +30,7 @@ test "a runtime starts and stops" {
 test "the CRT signs the get-vanilla vector of the AWS suite" {
     provide { Native } {
         let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
         let req = aws.HttpRequest {
             method: "GET",
             url: "https://example.amazonaws.com/",
@@ -38,7 +39,6 @@ test "the CRT signs the get-vanilla vector of the AWS suite" {
         let signed = rt.sign(req, "us-east-1", "service", suite_time(), example_creds())?
         assert authorization(signed) == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
         assert (signed.header("x-amz-date") ?? "") == "20150830T123600Z"
-        Runtime.close(move rt)
     }
 }
 
@@ -79,13 +79,19 @@ priv fn serve_once(listener: std.os.Fd) -> bool needs { std.sys.Net } {
     }
 }
 
+/// Opens a runtime, sends `req` and closes it. A runtime stays with the task that opens it, so a
+/// test whose main task plays the server lets the client task have its own.
+priv fn send_once(req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native } fails { aws.Error } {
+    let rt = Runtime.open(Options { proxy_from_env: false })?
+    defer Runtime.close(move rt)
+    rt.send(req, timeout_ms)?
+}
+
 test "the CRT transport exchanges a request with a local server" {
     provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks, Native } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let port: u16 = std.sys.Net.local_port(listener)?
-        let rt = Runtime.open(Options { proxy_from_env: false })?
-        defer Runtime.close(move rt)
         let req = aws.HttpRequest {
             method: "POST",
             url: "http://127.0.0.1:${port}/echo?x=1",
@@ -93,7 +99,7 @@ test "the CRT transport exchanges a request with a local server" {
             body: std.bytes.of_str("{\"a\":1}"),
         }
         let outcome = scope {
-            let client: std.tasks.Task<aws.HttpResponse, aws.Error> = fork { rt.send(req, 10_000)? }
+            let client: std.tasks.Task<aws.HttpResponse, aws.Error> = fork { send_once(req, 10_000)? }
             let served = serve_once(listener)
             assert served
             std.tasks.Task.join(move client)
@@ -192,6 +198,35 @@ test "the CRT signer and the Blood signer agree on what a caller writes by hand"
         let expecting: Vec<aws.Header> = [aws.Header { name: "Expect", value: "100-continue" }]
         let expected = both_sign(rt, "PUT", "https://example.amazonaws.com/", expecting, "", "")?
         assert std.text.contains(expected, "SignedHeaders=host;x-amz-date,")
+        // `Connection` is a hop's to rewrite too. aws-c-auth 1.2.1 means to leave it out and
+        // signs it; the shim puts that right, so get-vanilla keeps its signature.
+        let kept_alive: Vec<aws.Header> = [aws.Header { name: "Connection", value: "keep-alive" }, aws.Header { name: "Expect", value: "100-continue" }]
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/", kept_alive, "", "")?) == "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+        // A hash of the body that the caller wrote is the signer's to write: both drop it.
+        let hashed: Vec<aws.Header> = [aws.Header { name: "x-amz-content-sha256", value: "UNSIGNED-PAYLOAD" }]
+        assert signature_of(both_sign(rt, "GET", "https://example.amazonaws.com/", hashed, "", "")?) == "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+
+        // A query right after the host is the query of "/", also when it holds an "@" and a
+        // slash: the host ends at the question mark.
+        let with_path = both_sign(rt, "GET", "https://example.amazonaws.com/?Param1=value1", none, "", "")?
+        assert both_sign(rt, "GET", "https://example.amazonaws.com?Param1=value1", none, "", "")? == with_path
+        let _ = both_sign(rt, "GET", "https://example.amazonaws.com?next=@other.example/x", none, "", "")?
+    }
+}
+
+test "both signers refuse a URL with user information or a fragment" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
+        for url in ["https://user:hunter2@example.amazonaws.com/", "https://@example.amazonaws.com/", "https://example.amazonaws.com/path#part", "https://example.amazonaws.com/#"] {
+            let req = aws.HttpRequest { method: "GET", url: url.clone() }
+            let by_crt = try rt.sign(req, "us-east-1", "service", suite_time(), example_creds())
+            assert by_crt is .Err(e) && e.code == "InvalidRequest" && !e.retryable && !std.text.contains(e.message, "hunter2")
+            let by_blood = try aws.sigv4.sign(req, example_creds(), "us-east-1", "service", suite_time())
+            assert by_blood is .Err(e) && e.code == "InvalidRequest" && !e.retryable && !std.text.contains(e.message, "hunter2")
+            let sent = try rt.send(req, 2_000)
+            assert sent is .Err(e) && e.code == "InvalidRequest" && !e.retryable && !std.text.contains(e.message, "hunter2")
+        }
     }
 }
 
@@ -204,7 +239,7 @@ test "the CRT signer and the Blood signer agree on requests an SDK sends" {
         let json: Vec<aws.Header> = [
             aws.Header { name: "Content-Type", value: "application/x-amz-json-1.0" },
             aws.Header { name: "X-Amz-Target", value: "DynamoDB_20120810.GetItem" },
-            aws.Header { name: "User-Agent", value: "blood-aws/0.1.0" },
+            aws.Header { name: "User-Agent", value: "an-sdk/1.0 lang/blood" },
             aws.Header { name: "host", value: "dynamodb.us-east-1.amazonaws.com" },
         ]
         let body = "{\"TableName\":\"T\",\"Key\":{\"pk\":{\"S\":\"caf\u{e9} \u{1F600}\"}}}"
@@ -292,6 +327,52 @@ test "the CRT signs a request again without keeping the old signature" {
     }
 }
 
+test "the CRT signs an Amazon S3 request again without keeping the old signature" {
+    provide { Native } {
+        let rt = Runtime.open(Options {})?
+        defer Runtime.close(move rt)
+        // The GET Object example of the Amazon S3 API reference.
+        let creds = aws.Credentials { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+        let now = std.time.parse_rfc3339("2013-05-24T00:00:00Z") ?? std.time.Timestamp { ns: 0 }
+        let req = aws.HttpRequest {
+            method: "GET",
+            url: "https://examplebucket.s3.amazonaws.com/test.txt",
+            headers: [aws.Header { name: "Range", value: "bytes=0-9" }],
+        }
+        let once = rt.sign(req, "us-east-1", "s3", now, creds)?
+        let twice = rt.sign(once, "us-east-1", "s3", now, creds)?
+        // The range, the host, the hash of the body, the date and the signature: one of each.
+        assert once.headers.len() == 5
+        assert twice.headers.len() == 5
+        assert authorization(twice) == authorization(once)
+        assert signature_of(authorization(twice)) == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+        // The Blood signer takes a request the CRT signed, and the other way round.
+        let by_blood = aws.sigv4.sign(once, creds, "us-east-1", "s3", now)?
+        assert authorization(by_blood) == authorization(once)
+        let back = rt.sign(by_blood, "us-east-1", "s3", now, creds)?
+        assert back.headers.len() == 5
+        assert authorization(back) == authorization(once)
+    }
+}
+
+test "what a failed call of the shim becomes" {
+    let too_large = failure(ERR_TOO_LARGE, "big", false)
+    assert too_large.kind == .Transport && too_large.code == "ResponseTooLarge" && !too_large.retryable
+    let late = failure(ERR_TIMEOUT, "late", false)
+    assert late.kind == .Transport && late.code == "Timeout" && late.retryable
+    // Out of time while resolving credentials: no credentials, and not one to send again.
+    let no_keys = failure(ERR_TIMEOUT, "late", true)
+    assert no_keys.kind == .Credentials && no_keys.code == "NoCredentials" && !no_keys.retryable
+    let refused = failure(ERR_INVALID_ARG, "bad", false)
+    assert refused.kind == .Config && refused.code == "InvalidRequest" && !refused.retryable
+    let broken = failure(ERR_IO, "reset", false)
+    assert broken.kind == .Transport && broken.code == "ConnectionError" && broken.retryable
+    let unsigned = failure(ERR_SIGNING, "no", true)
+    assert unsigned.kind == .Signing && !unsigned.retryable
+    let odd = failure(-6, "odd", false)
+    assert odd.kind == .Transport && odd.code == "CrtFailure" && !odd.retryable
+}
+
 test "the CRT refuses what it cannot sign or send" {
     provide { Native } {
         let rt = Runtime.open(Options { proxy_from_env: false })?
@@ -303,6 +384,14 @@ test "the CRT refuses what it cannot sign or send" {
         let split: Vec<aws.Header> = [aws.Header { name: "x-evil", value: "a\nx-injected: b" }]
         let injected = try rt.send(aws.HttpRequest { method: "GET", url: "http://127.0.0.1:1/", headers: split }, 2_000)
         assert injected is .Err(e) && e.kind == .Config && e.code == "InvalidHeader"
+        // A carriage return and a NUL end a line or a C string just as well.
+        for value in ["a\rx-injected: b", "a\u{0}b"] {
+            let broken: Vec<aws.Header> = [aws.Header { name: "x-evil", value: value.clone() }]
+            let stopped = try rt.send(aws.HttpRequest { method: "GET", url: "http://127.0.0.1:1/", headers: broken.clone() }, 2_000)
+            assert stopped is .Err(e) && e.kind == .Config && e.code == "InvalidHeader"
+            let unsigned = try rt.sign(aws.HttpRequest { method: "GET", url: "https://example.amazonaws.com/", headers: broken }, "us-east-1", "service", suite_time(), example_creds())
+            assert unsigned is .Err(e) && e.kind == .Config && e.code == "InvalidHeader"
+        }
 
         let scheme = try rt.send(aws.HttpRequest { method: "GET", url: "ftp://127.0.0.1/" }, 2_000)
         assert scheme is .Err(e) && e.kind == .Config
@@ -310,6 +399,74 @@ test "the CRT refuses what it cannot sign or send" {
         // Port 1 on loopback: nothing listens there, so the connection is refused.
         let refused = try rt.send(aws.HttpRequest { method: "GET", url: "http://127.0.0.1:1/" }, 5_000)
         assert refused is .Err(e) && e.kind == .Transport && e.retryable
+    }
+}
+
+/// Accepts one connection, reads its request and answers with headers of `fill` bytes and more.
+/// The client may hang up half way, so nothing here is an error.
+priv fn serve_long_headers(listener: std.os.Fd, fill: u64) needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    let .Ok(conn) = accepted else { return }
+    let seen = std.bytes.Bytes.new()
+    loop {
+        if (try std.text.find(std.text.from_utf8_lossy(seen.view_of()), "\r\n\r\n")) is .Ok(_) { break }
+        if (std.sys.Net.recv_upto(conn, mut seen, 4096) ?? 0) == 0 { break }
+    }
+    let reply = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\nx-fill: "
+    reply.push(std.text.repeat("h", fill))
+    reply.push("\r\n\r\n")
+    std.sys.Net.send(conn, reply) ?? ()
+    std.sys.Net.close(move conn) ?? ()
+}
+
+test "a response whose headers pass the limit fails as too large, and is not one to send again" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks, Native } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/" }
+        let outcome = scope {
+            let client: std.tasks.Task<aws.HttpResponse, aws.Error> = fork { send_once(req, 10_000)? }
+            // The limit of the shim is a mebibyte for all the headers of a response.
+            serve_long_headers(listener, 1_048_576)
+            std.tasks.Task.join(move client)
+        }
+        assert outcome is .Err(e) && e.kind == .Transport && e.code == "ResponseTooLarge" && !e.retryable && std.text.contains(e.message, "the response headers are larger than 1048576 bytes")
+    }
+}
+
+test "a request the CRT will not write is the caller's mistake, and costs no connection" {
+    provide {
+        std.sys.Net.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 5_000, max_connections: 1 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+
+        // A key of S3 metadata with a space in it, a raw space in the path: refused before a
+        // byte is written. Nobody accepts yet: the connection waits in the listener's queue.
+        let spaced: Vec<aws.Header> = [aws.Header { name: "x-amz-meta-my key", value: "v" }]
+        let named = try aws.Transport.send(aws.HttpRequest { method: "PUT", url: "http://127.0.0.1:${port}/", headers: spaced })
+        assert named is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && !e.retryable && std.text.contains(e.message, "AWS_ERROR_HTTP_INVALID_HEADER_NAME")
+        let pathed = try aws.Transport.send(aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/a b" })
+        assert pathed is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && !e.retryable
+
+        // The server accepts one connection and no more. The next request is answered, so it
+        // went over the connection the two refused ones had taken and given back.
+        let good = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/after" }
+        let outcome = scope {
+            let client: std.tasks.Task<aws.HttpResponse, aws.Error> = fork { aws.Transport.send(good)? }
+            assert serve_once(listener)
+            std.tasks.Task.join(move client)
+        }
+        let resp = outcome?
+        assert resp.status == 201
+        assert std.text.starts_with(resp.text(), "GET /after HTTP/1.1\r\n")
     }
 }
 

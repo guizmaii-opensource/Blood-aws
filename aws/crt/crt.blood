@@ -2,9 +2,9 @@
 ///
 /// `aws` is pure Blood and knows nothing about sockets or keys: it asks `aws.Transport` to move
 /// bytes, `aws.Signer` to authenticate a request and `aws.CredentialsProvider` for credentials.
-/// This package answers all three with the C libraries every official AWS SDK outside Go and Rust
-/// is built on: aws-c-http over s2n-tls and AWS-LC, aws-c-auth for Signature Version 4 and for the
-/// default credential provider chain.
+/// This package answers all three with the C libraries AWS writes for its own SDKs, the ones
+/// aws-crt-python, aws-crt-java and aws-crt-swift wrap: aws-c-http over s2n-tls and AWS-LC,
+/// aws-c-auth for Signature Version 4 and for the default credential provider chain.
 ///
 /// ```blood
 /// provide {
@@ -26,9 +26,12 @@ priv const ERR_TIMEOUT: i32 = -2
 priv const ERR_IO: i32 = -3
 priv const ERR_CREDENTIALS: i32 = -4
 priv const ERR_SIGNING: i32 = -5
+priv const ERR_TOO_LARGE: i32 = -7
 
 priv const ERR_CAP: u64 = 512
-/// Longer than any access key, secret key or session token AWS issues.
+/// Room for an access key, a secret key or a session token. AWS states no limit for a session
+/// token; the ones it issues today are a few hundred bytes to a few thousand. A longer one fails
+/// the call as `CrtFailure` instead of coming back cut.
 priv const KEY_CAP: u64 = 8192
 
 /// The C symbols of `shim.c`. Provide it next to a layer of this package:
@@ -103,16 +106,25 @@ pub shareable extern service Native {
     priv fn error_text(code: i32, mut out: [u8]) -> std.ffi.CSize = "blood_aws_error_text"
 }
 
-/// How the CRT is set up.
+/// How the CRT is set up. A 0 for one of the three timeouts or for `max_connections` means the
+/// default written here.
 pub struct Options {
-    /// A PEM bundle that replaces the system trust store. Empty keeps the system store.
+    /// A PEM bundle that replaces the system trust store. Empty keeps the system store; a machine
+    /// that has no CA certificates and names no bundle cannot start a runtime, not even one that
+    /// only signs or only talks plain http.
     pub ca_file: str = ""
-    /// Honour `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
+    /// Follow the proxy variables of the environment: `https_proxy` or `HTTPS_PROXY` for an https
+    /// endpoint, `http_proxy` or `HTTP_PROXY` for an http one, unless `no_proxy` or `NO_PROXY`
+    /// names the host. The name in small letters wins. What the credential chain fetches itself
+    /// follows them too. A runtime that follows them does not start while
+    /// `AWS_PROXY_NO_VERIFY_PEER` is set, because the CRT then stops verifying an https proxy.
     pub proxy_from_env: bool = true
+    /// Bounds connecting, and then the TLS handshake once more.
     pub connect_timeout_ms: u32 = 10_000
     /// Bounds one HTTP exchange, from taking a connection to the last byte of the body.
     pub request_timeout_ms: u64 = 60_000
-    /// Bounds credential resolution, which may call IMDS, STS or SSO.
+    /// Bounds credential resolution, which may call the instance metadata service, the
+    /// container endpoint or STS.
     pub credentials_timeout_ms: u64 = 30_000
     /// Connections kept per endpoint.
     pub max_connections: u32 = 16
@@ -123,10 +135,23 @@ pub fn Options.from_env() -> Options needs { std.sys.Env } {
     Options { ca_file: std.sys.Env.var_non_empty("AWS_CA_BUNDLE") ?? "" }
 }
 
+/// The address of a C runtime. It can be copied like any address, so only this package holds
+/// one bare: outside it a runtime is the linear `Runtime`, and each layer below frees its own in
+/// a `defer`.
+priv struct Handle {
+    ptr: std.ffi.MutPtr<u8>
+}
+
 /// A running CRT: event loops, a DNS cache, a TLS context, one connection pool per endpoint and
-/// the default credential provider chain. Safe to use from several workers at once.
-pub struct Runtime {
-    priv ptr: std.ffi.MutPtr<u8>
+/// the default credential provider chain.
+///
+/// It is linear, because the C side frees it: a runtime is closed exactly once, with
+/// `Runtime.close`, and can be neither copied nor left behind. Like every linear value it stays
+/// with the task that opened it. To send from several tasks at once, provide `Live` or
+/// `Live.WithProvider`: the operations of a layer may be called from any task, and the C side
+/// is made for that.
+pub linear struct Runtime {
+    priv handle: Handle
 }
 
 priv fn err_text(buf: [u8], len: u64, fallback: str) -> str {
@@ -151,14 +176,26 @@ priv fn failure(code: i32, message: str, resolving: bool) -> aws.Error {
     if code == ERR_INVALID_ARG {
         return aws.Error { kind: .Config, code: "InvalidRequest", message: message.clone() }
     }
+    if code == ERR_TOO_LARGE {
+        // The same request gets the same answer: not one to send again.
+        return aws.Error { kind: .Transport, code: "ResponseTooLarge", message: message.clone() }
+    }
     aws.Error { kind: .Transport, code: "CrtFailure", message: message.clone() }
+}
+
+/// Whether `bytes` holds one that ends a line or a C string: `shim.c` refuses the same three.
+priv fn breaks_a_line(bytes: [u8]) -> bool {
+    for b in bytes {
+        if b == 10 || b == 13 || b == 0 { return true }
+    }
+    false
 }
 
 /// `name\nvalue\n` per header: the shape `shim.c` reads and writes.
 priv fn pack_headers(headers: Vec<aws.Header>) -> Vec<u8> fails { aws.Error } {
     let out = ""
     for h in headers {
-        if h.name.is_empty() || std.text.contains(h.name, "\n") || std.text.contains(h.value, "\n") {
+        if h.name.is_empty() || breaks_a_line(h.name) || breaks_a_line(h.value) {
             fail aws.Error { kind: .Config, code: "InvalidHeader", message: "a header has an empty name or holds a line break" }
         }
         out.push(h.name)
@@ -197,8 +234,7 @@ priv fn result_body(result: std.ffi.MutPtr<u8>) -> Vec<u8> needs { Native } {
     out
 }
 
-/// Starts a CRT. Close it with `Runtime.close`; the layers of this package do both.
-pub fn Runtime.open(options: Options) -> Runtime needs { Native } fails { aws.Error } {
+priv fn open_handle(options: Options) -> Handle needs { Native } fails { aws.Error } {
     let err_buf = std.Vec.zeroed_u8(ERR_CAP)
     let err_len = std.ffi.CSize.from_u64(0)
     let .Some(ptr) = Native.runtime_new(
@@ -211,23 +247,34 @@ pub fn Runtime.open(options: Options) -> Runtime needs { Native } fails { aws.Er
     ) else {
         fail aws.Error { kind: .Config, code: "CrtStartFailed", message: err_text(err_buf, err_len.to_u64(), "the CRT did not start") }
     }
-    Runtime { ptr }
+    Handle { ptr }
 }
 
-/// Closes every pooled connection and stops the CRT's threads, returning once they are gone
-/// (or after ten seconds, if a call abandoned at its deadline still holds them).
+priv fn close_handle(h: Handle) needs { Native } {
+    Native.runtime_free(h.ptr)
+}
+
+/// Starts a CRT. Close it with `Runtime.close`; the layers of this package do both.
+pub fn Runtime.open(options: Options) -> Runtime needs { Native } fails { aws.Error } {
+    Runtime { handle: open_handle(options)? }
+}
+
+/// Closes every pooled connection and stops the CRT's threads, returning once they are gone.
+/// That takes milliseconds. It gives up after ten seconds when something still holds them: a
+/// call abandoned at its deadline, or a TLS handshake that failed in the last half minute. When
+/// the last runtime of the process stops, joining its threads is bounded by ten more seconds.
 pub fn Runtime.close(move rt: Runtime) needs { Native } {
-    Native.runtime_free(rt.ptr)
+    let Runtime { handle } = rt
+    close_handle(handle)
 }
 
-/// Sends `req` over a pooled connection and returns the whole response.
-pub fn Runtime.send(rt: Runtime, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native } fails { aws.Error } {
+priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native } fails { aws.Error } {
     let headers = pack_headers(req.headers)?
     let err_buf = std.Vec.zeroed_u8(ERR_CAP)
     let err_len = std.ffi.CSize.from_u64(0)
     let code: i32 = 0
     let .Some(result) = Native.http_send(
-        rt.ptr,
+        h.ptr,
         req.method,
         req.url,
         headers,
@@ -247,8 +294,17 @@ pub fn Runtime.send(rt: Runtime, req: aws.HttpRequest, timeout_ms: u64) -> aws.H
     }
 }
 
+/// Sends `req` over a pooled connection and returns the whole response.
+///
+/// A failure says what kind it is: `Timeout` and `ConnectionError` may pass on another try;
+/// `InvalidRequest` (a URL, a method or a header the CRT will not write) and `ResponseTooLarge`
+/// will not.
+pub fn Runtime.send(rt: Runtime, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native } fails { aws.Error } {
+    send_on(rt.handle, req, timeout_ms)?
+}
+
 priv fn sign_request(
-    rt: Runtime,
+    h: Handle,
     req: aws.HttpRequest,
     signing_region: str,
     signing_name: str,
@@ -264,7 +320,7 @@ priv fn sign_request(
     let err_len = std.ffi.CSize.from_u64(0)
     let code: i32 = 0
     let .Some(result) = Native.sign(
-        rt.ptr,
+        h.ptr,
         req.method,
         req.url,
         headers,
@@ -294,10 +350,23 @@ priv fn sign_request(
 /// Signs `req` with Signature Version 4 as of `now`, using `creds`.
 ///
 /// Returns the request with `Authorization`, `X-Amz-Date` and, for temporary credentials,
-/// `X-Amz-Security-Token` set; a `host` header is added when the request has none. A request that
-/// was signed before is signed afresh.
+/// `X-Amz-Security-Token` set, and for Amazon S3 `x-amz-content-sha256`; a `host` header is added
+/// when the request has none. A request that was signed before is signed afresh: what an earlier
+/// signature wrote is dropped first. `Connection` and the headers a proxy may rewrite stay out of
+/// the signature. A URL with user information or a fragment is refused.
 pub fn Runtime.sign(
     rt: Runtime,
+    req: aws.HttpRequest,
+    signing_region: str,
+    signing_name: str,
+    now: std.time.Timestamp,
+    creds: aws.Credentials,
+) -> aws.HttpRequest needs { Native } fails { aws.Error } {
+    sign_with(rt.handle, req, signing_region, signing_name, now, creds)?
+}
+
+priv fn sign_with(
+    h: Handle,
     req: aws.HttpRequest,
     signing_region: str,
     signing_name: str,
@@ -307,11 +376,25 @@ pub fn Runtime.sign(
     if creds.access_key_id.is_empty() {
         fail aws.Error { kind: .Credentials, code: "NoCredentials", message: "the access key id is empty" }
     }
-    sign_request(rt, req, signing_region, signing_name, now, creds, 0)?
+    sign_request(h, req, signing_region, signing_name, now, creds, 0)?
 }
 
-/// As `Runtime.sign`, with the credentials the default provider chain resolves. They are used
-/// inside the CRT and never copied into Blood memory.
+priv fn sign_with_chain_on(
+    h: Handle,
+    req: aws.HttpRequest,
+    signing_region: str,
+    signing_name: str,
+    now: std.time.Timestamp,
+    timeout_ms: u64,
+) -> aws.HttpRequest needs { Native } fails { aws.Error } {
+    // An empty access key tells the shim to take the chain's credentials.
+    let from_chain = aws.Credentials { access_key_id: "", secret_access_key: "" }
+    sign_request(h, req, signing_region, signing_name, now, from_chain, timeout_ms)?
+}
+
+/// As `Runtime.sign`, with the credentials the default provider chain resolves. The secret key
+/// is used inside the CRT and never copied into Blood memory; the access key id and the session
+/// token come back in the headers of the signed request, where a signature puts them.
 pub fn Runtime.sign_with_chain(
     rt: Runtime,
     req: aws.HttpRequest,
@@ -320,23 +403,34 @@ pub fn Runtime.sign_with_chain(
     now: std.time.Timestamp,
     timeout_ms: u64,
 ) -> aws.HttpRequest needs { Native } fails { aws.Error } {
-    let from_chain = aws.Credentials { access_key_id: "", secret_access_key: "" }
-    sign_request(rt, req, signing_region, signing_name, now, from_chain, timeout_ms)?
+    sign_with_chain_on(rt.handle, req, signing_region, signing_name, now, timeout_ms)?
 }
 
 /// The credentials the default provider chain resolves: environment, shared config and
 /// credentials files, web identity, ECS and EC2 instance metadata, in that order.
+///
+/// The buffers the keys cross the boundary in are wiped before this returns. The value it
+/// returns is the caller's to look after.
 pub fn Runtime.credentials(rt: Runtime, timeout_ms: u64) -> aws.Credentials needs { Native } fails { aws.Error } {
+    credentials_on(rt.handle, timeout_ms)?
+}
+
+priv fn credentials_on(h: Handle, timeout_ms: u64) -> aws.Credentials needs { Native } fails { aws.Error } {
     let access_key = std.Vec.zeroed_u8(KEY_CAP)
     let secret_key = std.Vec.zeroed_u8(KEY_CAP)
     let token = std.Vec.zeroed_u8(KEY_CAP)
+    defer {
+        std.Vec.zeroize(mut access_key)
+        std.Vec.zeroize(mut secret_key)
+        std.Vec.zeroize(mut token)
+    }
     let access_key_len = std.ffi.CSize.from_u64(0)
     let secret_key_len = std.ffi.CSize.from_u64(0)
     let token_len = std.ffi.CSize.from_u64(0)
     let err_buf = std.Vec.zeroed_u8(ERR_CAP)
     let err_len = std.ffi.CSize.from_u64(0)
     let code = Native.credentials_get(
-        rt.ptr,
+        h.ptr,
         timeout_ms,
         mut access_key.slice_mut(0, KEY_CAP),
         mut access_key_len,
@@ -369,34 +463,34 @@ pub fn error_text(code: i32) -> str needs { Native } {
 /// Requests go over HTTP/1.1 on pooled TLS connections, are signed with Signature Version 4 by
 /// aws-c-auth, and the default credential provider chain supplies the keys.
 pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider needs { Native, std.sys.Clock } fails { aws.Error } {
-    let rt: Runtime = Runtime.open(options)?
-    defer Runtime.close(move rt)
+    let handle: Handle = open_handle(options)?
+    defer close_handle(handle)
 
     fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
-        rt.send(req, options.request_timeout_ms)?
+        send_on(handle, req, options.request_timeout_ms)?
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
-        rt.sign_with_chain(req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
+        sign_with_chain_on(handle, req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
     }
 
     fn credentials() -> aws.Credentials fails { aws.Error } {
-        rt.credentials(options.credentials_timeout_ms)?
+        credentials_on(handle, options.credentials_timeout_ms)?
     }
 }
 
 /// The CRT as transport and signer, signing with whatever `aws.CredentialsProvider` is provided:
 /// `aws.CredentialsProvider.Static(creds)` for an emulator, or a provider of your own.
 pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock } fails { aws.Error } {
-    let rt: Runtime = Runtime.open(options)?
-    defer Runtime.close(move rt)
+    let handle: Handle = open_handle(options)?
+    defer close_handle(handle)
 
     fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
-        rt.send(req, options.request_timeout_ms)?
+        send_on(handle, req, options.request_timeout_ms)?
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?
-        rt.sign(req, signing_region, signing_name, std.sys.Clock.wall(), creds)?
+        sign_with(handle, req, signing_region, signing_name, std.sys.Clock.wall(), creds)?
     }
 }
