@@ -74,7 +74,7 @@ const githubIcon = {
 }
 
 const description =
-  'A native AWS SDK for the Blood language, in the spirit of zio-aws: one client per AWS service, generated from the Smithy models, provided as a layer, on top of the AWS Common Runtime.'
+  'A native AWS SDK for the Blood language: one client per AWS service, generated from the Smithy models, provided as a layer, on top of the AWS Common Runtime.'
 
 // The pages that docs/scripts/pages.mjs writes: one for each checked-in client, one for
 // each source file of the runtime.

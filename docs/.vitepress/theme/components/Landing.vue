@@ -71,7 +71,7 @@ const features = computed(() => [
   },
   {
     icon: 'layers',
-    title: 'Services and layers, like ZIO',
+    title: 'Services and layers',
     text: 'A function says what it needs and how it fails. Which transport, signer and retry policy stand behind a client is decided once, in main.',
     href: withBase('/guide/wiring'),
     more: 'Wiring a program',
@@ -136,6 +136,7 @@ const mapping = [
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="wrap hero-grid">
         <div class="hero-copy">
+          <img class="mark" :src="withBase('/logo.svg')" alt="" width="64" height="64" />
           <p class="eyebrow">
             <span class="pulse" aria-hidden="true"></span>
             v{{ facts.library_version }} · Blood {{ facts.blood_version }} · Apache 2.0
@@ -143,7 +144,7 @@ const mapping = [
           <h1><span class="grad">AWS, native</span> in <span class="blood">Blood</span>.</h1>
           <p class="tagline">
             One client for each AWS service, generated from AWS's Smithy models and provided as a layer, on top of the AWS Common
-            Runtime. In the spirit of <span class="nowrap">zio-aws</span>.
+            Runtime.
           </p>
           <div class="actions">
             <a class="btn primary" :href="withBase('/guide/getting-started')">Get started</a>
@@ -185,8 +186,8 @@ const mapping = [
         <p class="kicker">What it is</p>
         <h2>An SDK made of declarations.</h2>
         <p class="lead">
-          Blood has services, layers and compile-time derivers. That is enough to write an AWS SDK the way zio-aws is written,
-          with one difference: the generated code holds no logic at all.
+          Blood has services, layers and compile-time derivers. That is enough for an AWS SDK whose generated code holds no
+          logic at all: a client is a declaration, and a deriver writes the rest at compile time.
         </p>
         <div class="features">
           <a v-for="feature in features" :key="feature.title" class="feature" :href="feature.href">
@@ -433,6 +434,22 @@ const mapping = [
   .hero-grid {
     grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
     gap: 56px;
+  }
+}
+
+/* The mark of the navigation bar, larger and above the title: as on the README's banner. */
+.mark {
+  display: block;
+  width: 56px;
+  height: 56px;
+  margin: 0 0 18px;
+}
+
+@media (min-width: 1000px) {
+  .mark {
+    width: 68px;
+    height: 68px;
+    margin-bottom: 22px;
   }
 }
 
@@ -855,10 +872,6 @@ h2 {
 
 .wide-window {
   margin-top: 32px;
-}
-
-.nowrap {
-  white-space: nowrap;
 }
 
 /* zio-aws */
