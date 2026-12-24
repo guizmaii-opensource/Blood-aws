@@ -81,9 +81,18 @@ input::placeholder {
   white-space: nowrap;
 }
 
+/* Under what sticks above it: the bar that names the page between 960 and 1280 px, and
+   that bar alone on a phone, where the navigation scrolls away. An operation the page jumps
+   to then lands below the filter, not under it. */
+@media (max-width: 1279px) {
+  .op-filter {
+    top: calc(var(--vp-nav-height) + 48px + 8px);
+  }
+}
+
 @media (max-width: 959px) {
   .op-filter {
-    top: calc(var(--vp-nav-height) + 56px);
+    top: calc(48px + 8px);
   }
 }
 </style>

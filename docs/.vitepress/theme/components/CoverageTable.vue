@@ -488,6 +488,20 @@ td code {
   }
 }
 
+/* The header sticks under what sticks above it: below 1280 px a bar names the page, and
+   below 960 px the navigation scrolls away and leaves that bar alone. */
+@media (max-width: 1279px) {
+  thead th {
+    top: calc(var(--vp-nav-height) + 48px);
+  }
+}
+
+@media (max-width: 959px) {
+  thead th {
+    top: 48px;
+  }
+}
+
 /* Where the page is too narrow for the table, a row is a card: the title, then each cell
    under its name. */
 @container (max-width: 820px) {
