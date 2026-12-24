@@ -277,8 +277,9 @@ pub fn Runtime.open(options: Options) -> Runtime needs { Native } fails { aws.Er
 
 /// Closes every pooled connection and stops the CRT's threads, returning once they are gone.
 /// That takes milliseconds. It gives up after ten seconds when something still holds them: a
-/// call abandoned at its deadline, or a TLS handshake that failed in the last half minute. When
-/// the last runtime of the process stops, joining its threads is bounded by ten more seconds.
+/// request that is under way, a call abandoned at its deadline, or a TLS handshake that failed in
+/// the last half minute. When the last runtime of the process stops, joining its threads is
+/// bounded by ten more seconds.
 ///
 /// The layers of this package close their runtime the same way when their block ends. A task
 /// that is still signing or resolving credentials on that runtime at that moment is waited for

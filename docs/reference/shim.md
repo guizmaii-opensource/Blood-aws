@@ -160,9 +160,9 @@ as after an endpoint that took no connection for a while, waits for them for as 
 ### A peer that answers twice {#two-responses}
 
 HTTP/1.1 has one response for each request. When a peer sends two, and the second is there before the
-CRT has noted that the request was written, which is likely behind a request with a large body, the
-CRT reads the second into the same exchange: the status of the second, the headers of both, the bodies
-one after the other.
+CRT has noted that the request was written, the CRT reads the second into the same exchange: the
+status of the second, the headers of both, the bodies one after the other. Behind a request with a
+large body that is likely, and behind any request it can happen.
 
 The shim hands no such answer over. The call fails as `ConnectionError`, with the message
 `the peer answered one request with two responses`, and the connection is closed, because what
@@ -174,9 +174,49 @@ The CRT does not say where a response begins, so the shim goes by what a second 
   trailers, which the CRT hands over like any header, and which are kept among the headers of the
   response;
 - among such trailers, a `Content-Length` or a `Transfer-Encoding`, which no trailer may be;
-- another status than the one the headers came with.
+- another status than the one the headers came with;
+- more body than `Content-Length` announced, or a body after the trailers of a chunked one.
 
-A second response to a chunked first, with the same status and without such a header, is not seen.
+Three second responses are not seen, each with the status of the first:
+
+- after a chunked response, one that brings a body and no header. It reads as more chunks, and the
+  caller gets both bodies as one;
+- after a chunked response, one that brings headers that say nothing of a body, and no body. Its
+  headers read as trailers;
+- a status line and nothing else. The caller gets the first response, which is the right one.
+
+### A response that is there before its request is written {#answered-early}
+
+What the CRT reads behind a response can stay with the connection. After a status line that no header
+follows, it waits for a body that ends when the connection does, and it would take the answer to the
+next request on that connection for that body. aws-c-http
+{{ $facts.crt.find((l) => l.name === 'aws-c-http').tag }} also reads through a null pointer when such
+a connection goes down while no request waits on it, which ends the process.
+
+So a connection is used again only if the CRT had noted the request as written before the response
+ended. The CRT keeps both times for every exchange, and the shim reads them. In that order the CRT has
+read nothing behind the response, and it takes whatever comes while no request waits as the end of the
+connection. In the other order the shim closes the connection the moment the exchange is over, on the
+connection's own thread. The caller gets its response either way.
+
+How many connections that costs depends on how soon the peer answers. Measured with a C program on
+Linux x86-64 with four processors, against a server on the same machine, for requests with a body of
+200 bytes, the connections that were not used again:
+
+- one caller: 3 of 400 where the server answers at once, none where it takes 0.2 ms;
+- 8 callers at once: 928 of 1,600 where it answers at once, none where it takes 0.2 ms;
+- 64 callers at once: 3,715 of 3,840 where it answers at once, 2,387 where it takes 0.2 ms, 31 where it
+  takes 1 ms, none where it takes 5 ms.
+
+Over a network, where an answer takes a millisecond or more, that is next to nothing. Against a server
+on the same machine, with many callers at once, most requests open a connection of their own.
+
+One way to that null pointer is left, and it is the peer's. It sends a status line behind its response
+while the request is still being written, and it ends the connection in the very turn of the event loop
+in which the CRT notes the request as written. The CRT then takes the connection down before it gets to
+the shim's closing. The check that is missing there is aws-c-http's: that a request waits before the
+body it is reading is ended.
+
 [Limits](/project/limits#http) has what else HTTP/1.1 leaves open.
 
 ### A failed TLS handshake is reported late {#tls-failure}
@@ -267,8 +307,10 @@ It covers:
 - a body and headers at exactly their limit, and one byte past it;
 - URLs: what is sent for each shape, and what is refused;
 - a `Content-Length` that is not the body's, and an interim response before the real one;
-- a peer that answers a request with a body of megabytes twice, at its head, in four shapes, and a
-  response in chunks that ends in a trailer, which is one response;
+- a peer that answers a request with a body of megabytes at its head: twice, in ten shapes that are
+  refused; with a status line behind its response, or with one response, where the caller gets that
+  response and the connection is not used again; and, for a response that comes late, that it is;
+- a response in chunks that ends in a trailer, which is one response, however the chunks are announced;
 - more endpoints than a runtime keeps pools for, from several threads;
 - proxies named by the environment, for requests and for the credential chain, and what a proxy cannot
   be asked for;

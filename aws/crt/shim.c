@@ -1261,10 +1261,20 @@ struct ba_http_call {
 
     /* Written by the response callbacks, which all run on one event loop thread, and read by the
      * caller once the stream has completed. */
-    bool chunked;    /* the response says its body comes in chunks, which may end in trailers */
-    bool head_done;  /* the headers of the response are all here */
-    int head_status; /* the status they came with */
-    bool second;     /* and then another response began (s_second_response) */
+    bool chunked;       /* the response says its body comes in chunks, which may end in trailers */
+    bool head_done;     /* the headers of the response are all here */
+    int head_status;    /* the status they came with */
+    bool length_known;  /* they gave the length of the body */
+    uint64_t length;    /* that length */
+    uint64_t body_seen; /* what came of the body so far */
+    bool trailers;      /* the chunks are over: a trailer came */
+    bool second;        /* and then another response began (s_second_response) */
+    bool early;         /* the response was whole before the request was noted as written (s_on_stream_metrics) */
+
+    /* For a call that ran out of time: a task behind the closing of its connection, and whether
+     * it has run (under `lock`). */
+    struct aws_channel_task after_close;
+    bool close_reached;
 
     /* A connection that came for a caller that had left, on its way back to the pool. */
     struct aws_channel_task hand_back;
@@ -1342,14 +1352,47 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
  * caller. The exchange fails, and the connection is closed, whose next bytes belong to nobody.
  *
  * The CRT does not say where a response begins. What shows here is what a second one brings:
- * headers after the end of the headers where the body is not chunked (a chunked body may end in
- * trailers, which arrive the same way), a header that says how a body is framed, which no
- * trailer may, or another status. A second response to a chunked first, with the same status
- * and without such a header, is not seen.
+ *   - headers after the end of the headers where the body is not chunked (a chunked body may end
+ *     in trailers, which arrive the same way);
+ *   - a header that says how a body is framed, which no trailer may;
+ *   - another status;
+ *   - more body than content-length announced, or body after the trailers of a chunked one.
+ * Not seen: a second response to a chunked first, with the same status and no such header, that
+ * brings a body and no header (it reads as more chunks) or headers and no body (as trailers).
+ * And a second response that is a status line and nothing else, with the status of the first,
+ * which changes nothing in this exchange.
+ *
+ * What the CRT read behind a response can stay with the connection: after a status line without
+ * headers it waits for a body that ends with the connection, takes the answer to the next request
+ * for that body, and reads through a null pointer when such a connection goes down while no
+ * request waits on it. So a connection is used again only if the CRT had noted the request as
+ * written before the response ended (s_on_stream_metrics): then it read nothing behind the
+ * response, and takes bytes that come with no request waiting as the end of the connection. Any
+ * other is closed the moment its exchange is over (s_on_stream_complete).
+ *
+ * One way to that null pointer is left, and it is the peer's: a status line behind the response
+ * while the request is still being written, and the connection ended by the peer in the very
+ * turn of the event loop in which the CRT notes the request as written. Nothing here can get in
+ * front of that; it is aws-c-http's to check that a request waits before it ends such a body.
  */
 static int s_second_response(struct ba_http_call *call) {
     call->second = true; /* read by the caller once the stream completes */
     return aws_raise_error(AWS_ERROR_HTTP_PROTOCOL_ERROR);
+}
+
+/*
+ * The CRT's own times for the exchange, handed over right before s_on_stream_complete on the
+ * same thread. A time that was never taken is -1. Where the response is whole and its request was
+ * never noted as written at all, the connection is going down already.
+ */
+static void s_on_stream_metrics(
+    struct aws_http_stream *stream,
+    const struct aws_http_stream_metrics *metrics,
+    void *user_data) {
+    (void)stream;
+    struct ba_http_call *call = user_data;
+    call->early = metrics->receive_end_timestamp_ns != -1 && metrics->send_end_timestamp_ns != -1 &&
+                  metrics->receive_end_timestamp_ns <= metrics->send_end_timestamp_ns;
 }
 
 static bool s_frames_a_body(struct aws_byte_cursor name) {
@@ -1392,11 +1435,16 @@ static int s_on_response_headers(
         if (second) {
             return s_second_response(call);
         }
+        call->trailers = true;
     }
     for (size_t i = 0; i < count; ++i) {
         if (!call->head_done && aws_byte_cursor_eq_c_str_ignore_case(&headers[i].name, "transfer-encoding") &&
             s_names_chunked(headers[i].value)) {
             call->chunked = true;
+        }
+        if (!call->head_done && aws_byte_cursor_eq_c_str_ignore_case(&headers[i].name, "content-length")) {
+            struct aws_byte_cursor digits = aws_byte_cursor_trim_pred(&headers[i].value, aws_isspace);
+            call->length_known = aws_byte_cursor_utf8_parse_u64(digits, &call->length) == AWS_OP_SUCCESS;
         }
         size_t pair = headers[i].name.len + headers[i].value.len + 2;
         if (pair > BA_MAX_HEADERS || call->result->headers.len > BA_MAX_HEADERS - pair) {
@@ -1423,6 +1471,11 @@ static int s_on_response_head_done(struct aws_http_stream *stream, enum aws_http
 static int s_on_response_body(struct aws_http_stream *stream, const struct aws_byte_cursor *data, void *user_data) {
     (void)stream;
     struct ba_http_call *call = user_data;
+    /* More than the headers announced, or anything after the trailers: that is another response's. */
+    if (call->trailers || (call->length_known && !call->chunked && data->len > call->length - call->body_seen)) {
+        return s_second_response(call);
+    }
+    call->body_seen += data->len;
     if (data->len > BA_MAX_BODY || call->result->body.len > BA_MAX_BODY - data->len) {
         call->too_large = BA_TOO_LARGE_BODY; /* read by the caller once the stream completes */
         return aws_raise_error(AWS_ERROR_INVALID_BUFFER_SIZE);
@@ -1439,6 +1492,20 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
         if (call->head_done && status != call->head_status) {
             call->second = true;
         }
+        /*
+         * The CRT saw nothing wrong and would keep the connection. After two responses its next
+         * bytes are nobody's; after a response that was whole before its request was noted as
+         * written nobody knows what the CRT read behind it; and a response without a status is
+         * what it makes of bytes that it takes for an earlier body (s_second_response).
+         *
+         * Closed here, on the connection's own thread, before the caller knows that the exchange
+         * is over: the CRT stops reading from a connection when it gets to the closing on this
+         * thread, not when the closing is asked for, and a connection that loses its last holder
+         * first goes down while it still reads.
+         */
+        if (call->second || call->early || status == 0) {
+            aws_http_connection_close(aws_http_stream_get_connection(stream));
+        }
     }
     aws_mutex_lock(&call->lock);
     call->result->status = (uint32_t)status;
@@ -1454,6 +1521,23 @@ static bool s_acquire_done(void *user_data) {
 
 static bool s_stream_complete(void *user_data) {
     return ((struct ba_http_call *)user_data)->complete;
+}
+
+/* Runs on the connection's thread behind the closing that a call out of time asked for. As every
+ * task of a channel, it runs whatever becomes of the channel. */
+static void s_after_close(struct aws_channel_task *task, void *arg, enum aws_task_status status) {
+    (void)task;
+    (void)status;
+    struct ba_http_call *call = arg;
+    aws_mutex_lock(&call->lock);
+    call->close_reached = true;
+    aws_condition_variable_notify_all(&call->cv);
+    aws_mutex_unlock(&call->lock);
+}
+
+static bool s_stream_complete_and_closed(void *user_data) {
+    struct ba_http_call *call = user_data;
+    return call->complete && call->close_reached;
 }
 
 /* A request the CRT will not write: asking again changes nothing, and the connection is untouched. */
@@ -1634,8 +1718,9 @@ static void *s_http_send(
 
     /*
      * The pool is this call's own from here, and so is everything else it uses: it lets go of its
-     * runtime. A layer that ends now does not wait for this exchange, which goes on to its own
-     * end.
+     * runtime. A layer that ends now waits for this exchange no longer than a stop waits for the
+     * CRT's threads (BA_STOP_WAIT_NS), where it would wait for all of it, up to its deadline. The
+     * exchange goes on to its own end.
      */
     s_leave(*held);
     *held = NULL;
@@ -1712,6 +1797,7 @@ static void *s_http_send(
     options.on_response_headers = s_on_response_headers;
     options.on_response_header_block_done = s_on_response_head_done;
     options.on_response_body = s_on_response_body;
+    options.on_metrics = s_on_stream_metrics;
     options.on_complete = s_on_stream_complete;
 
     struct aws_http_stream *stream = aws_http_connection_make_request(connection, &options);
@@ -1764,18 +1850,26 @@ static void *s_http_send(
         timed_out = true;
         aws_mutex_unlock(&call->lock);
         aws_http_connection_close(connection);
+        /*
+         * Asked for from this thread, the closing is done on the connection's. This call lets go
+         * of nothing before that: should the exchange end well in this very moment, the last
+         * holder of the connection must not go while it still reads (s_on_stream_complete).
+         */
+        aws_channel_task_init(&call->after_close, s_after_close, call, "blood_aws_after_close");
+        aws_channel_schedule_task_now(aws_http_connection_get_channel(connection), &call->after_close);
         aws_mutex_lock(&call->lock);
-        aws_condition_variable_wait_pred(&call->cv, &call->lock, s_stream_complete, call);
+        aws_condition_variable_wait_pred(&call->cv, &call->lock, s_stream_complete_and_closed, call);
     }
     int stream_error = call->error_code;
     int too_large = call->too_large;
     bool second = call->second;
+    /* A response has a status. One without is what the CRT makes of bytes that it takes for the
+     * body of an earlier response: no connection goes back to the pool in that state
+     * (s_on_stream_complete), so nothing in the shim's checks gets here. */
+    bool no_status = stream_error == 0 && call->result->status == 0;
     aws_mutex_unlock(&call->lock);
 
-    if (second && stream_error == 0) {
-        /* The CRT saw nothing wrong and would keep the connection: its next bytes are nobody's. */
-        aws_http_connection_close(connection);
-    }
+    /* Closed already where it had to be (s_on_stream_complete). */
     aws_http_stream_release(stream);
     aws_http_connection_manager_release_connection(manager, connection);
 
@@ -1787,6 +1881,9 @@ static void *s_http_send(
         code = BA_ERR_TOO_LARGE;
     } else if (second) {
         s_set_err(err_buf, err_cap, err_len, "exchange: the peer answered one request with two responses");
+        code = BA_ERR_IO;
+    } else if (no_status) {
+        s_set_err(err_buf, err_cap, err_len, "exchange: the peer sent a response without a status line");
         code = BA_ERR_IO;
     } else if (stream_error == 0) {
         /* A whole response, even when the deadline passed while its last bytes came in. */

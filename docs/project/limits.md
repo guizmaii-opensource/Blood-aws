@@ -281,6 +281,16 @@ in most cases and not in all:
 - It comes after the next request has gone out on that connection. It is then read as the answer to
   that request, and nothing tells the two apart.
 
+A connection is used again only if its response ended after the CRT had noted the request as written.
+Otherwise nobody knows what the CRT has read behind the response, and such a connection can end the
+process when it goes down: [the C shim](/reference/shim#answered-early) has why. Over a network that
+costs next to nothing. Against a server on the same machine, with many callers at once, most requests
+open a connection of their own.
+
+One way to end the process is left to a peer: a status line behind its response while the request is
+still being written, and the end of the connection in the very moment the CRT notes the request as
+written. The check that is missing is in aws-c-http.
+
 ## TLS {#tls}
 
 TLS 1.2 is the oldest version spoken with an endpoint. The connection to an `https://` proxy takes the
