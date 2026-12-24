@@ -449,7 +449,10 @@ resolve credentials, free. The points that needed care:
   Without that, a program that exits right after its last call races the CRT's own exit-time
   cleanup.
 - A runtime is a linear value in Blood: the compiler sees to it that it is closed exactly
-  once, which is what keeps a freed C pointer from being used or freed again.
+  once.
+- It crosses the boundary as a number, not as an address. The shim keeps the list of the
+  runtimes that are open, so a task that outlives its layer, which Blood allows because a
+  task is a value, gets an error where an address would have pointed into freed memory.
 
 **Two signers.** `aws.crt.Live` signs with the CRT. `aws.Signer.SigV4` signs in pure Blood
 with `std`'s SHA-256 and HMAC. The tests sign the same requests with both and require
@@ -460,7 +463,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 477 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 478 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the ten generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written

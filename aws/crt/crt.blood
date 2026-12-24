@@ -19,6 +19,9 @@
 ///
 /// The CRT is callback driven; `shim.c` turns each operation into one blocking call with a
 /// deadline, so a call holds the worker it runs on until the CRT answers.
+///
+/// The tasks that use a layer of this package end inside its `provide` block. One that is still
+/// running afterwards finds the runtime closed: its calls fail as `RuntimeClosed`.
 namespace aws.crt
 
 priv const ERR_INVALID_ARG: i32 = -1
@@ -27,6 +30,7 @@ priv const ERR_IO: i32 = -3
 priv const ERR_CREDENTIALS: i32 = -4
 priv const ERR_SIGNING: i32 = -5
 priv const ERR_TOO_LARGE: i32 = -7
+priv const ERR_CLOSED: i32 = -9
 
 priv const ERR_CAP: u64 = 512
 /// Room for an access key, a secret key or a session token. AWS states no limit for a session
@@ -44,12 +48,12 @@ pub shareable extern service Native {
         max_connections: u32,
         mut err_buf: [u8],
         mut err_len: std.ffi.CSize,
-    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_runtime_new"
+    ) -> u64 = "blood_aws_runtime_new"
 
-    priv fn runtime_free(runtime: std.ffi.MutPtr<u8>) = "blood_aws_runtime_free"
+    priv fn runtime_free(runtime: u64) = "blood_aws_runtime_free"
 
     priv fn http_send(
-        runtime: std.ffi.MutPtr<u8>,
+        runtime: u64,
         method: [u8],
         url: [u8],
         headers: [u8],
@@ -61,7 +65,7 @@ pub shareable extern service Native {
     ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_http_send"
 
     priv fn sign(
-        runtime: std.ffi.MutPtr<u8>,
+        runtime: u64,
         method: [u8],
         url: [u8],
         headers: [u8],
@@ -79,7 +83,7 @@ pub shareable extern service Native {
     ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_sign"
 
     priv fn credentials_get(
-        runtime: std.ffi.MutPtr<u8>,
+        runtime: u64,
         timeout_ms: u64,
         mut access_key: [u8],
         mut access_key_len: std.ffi.CSize,
@@ -137,11 +141,16 @@ pub fn Options.from_env() -> Options needs { std.sys.Env } {
     Options { ca_file: std.sys.Env.var_non_empty("AWS_CA_BUNDLE") ?? "" }
 }
 
-/// The address of a C runtime. It can be copied like any address, so only this package holds
-/// one bare: outside it a runtime is the linear `Runtime`, and each layer below frees its own in
-/// a `defer`.
+/// The number that names a C runtime. It can be copied like any number, so only this package
+/// holds one bare: outside it a runtime is the linear `Runtime`, and each layer below closes its
+/// own in a `defer`.
+///
+/// It is a number and not an address because the operations of a layer can outlive its runtime,
+/// in a task that is still running when the block of the layer has ended. `shim.c` looks the
+/// number up on every call, and gives no number out twice: such a call is told that the runtime
+/// is closed, where an address would have led into freed memory or into another runtime.
 priv struct Handle {
-    ptr: std.ffi.MutPtr<u8>
+    id: u64
 }
 
 /// A running CRT: event loops, a DNS cache, a TLS context, one connection pool per endpoint and
@@ -181,6 +190,10 @@ priv fn failure(code: i32, message: str, resolving: bool) -> aws.Error {
     if code == ERR_TOO_LARGE {
         // The same request gets the same answer: not one to send again.
         return aws.Error { kind: .Transport, code: "ResponseTooLarge", message: message.clone() }
+    }
+    if code == ERR_CLOSED {
+        // The program's mistake, and the same on every try: a task outlived the layer it uses.
+        return aws.Error { kind: .Config, code: "RuntimeClosed", message: message.clone() }
     }
     aws.Error { kind: .Transport, code: "CrtFailure", message: message.clone() }
 }
@@ -239,21 +252,22 @@ priv fn result_body(result: std.ffi.MutPtr<u8>) -> Vec<u8> needs { Native } {
 priv fn open_handle(options: Options) -> Handle needs { Native } fails { aws.Error } {
     let err_buf = std.Vec.zeroed_u8(ERR_CAP)
     let err_len = std.ffi.CSize.from_u64(0)
-    let .Some(ptr) = Native.runtime_new(
+    let id = Native.runtime_new(
         options.ca_file,
         if options.proxy_from_env { 1u32 } else { 0u32 },
         options.connect_timeout_ms,
         options.max_connections,
         mut err_buf.slice_mut(0, ERR_CAP),
         mut err_len,
-    ) else {
+    )
+    if id == 0 {
         fail aws.Error { kind: .Config, code: "CrtStartFailed", message: err_text(err_buf, err_len.to_u64(), "the CRT did not start") }
     }
-    Handle { ptr }
+    Handle { id }
 }
 
 priv fn close_handle(h: Handle) needs { Native } {
-    Native.runtime_free(h.ptr)
+    Native.runtime_free(h.id)
 }
 
 /// Starts a CRT. Close it with `Runtime.close`; the layers of this package do both.
@@ -265,6 +279,11 @@ pub fn Runtime.open(options: Options) -> Runtime needs { Native } fails { aws.Er
 /// That takes milliseconds. It gives up after ten seconds when something still holds them: a
 /// call abandoned at its deadline, or a TLS handshake that failed in the last half minute. When
 /// the last runtime of the process stops, joining its threads is bounded by ten more seconds.
+///
+/// The layers of this package close their runtime the same way when their block ends. A task
+/// that is still signing or resolving credentials on that runtime at that moment is waited for
+/// first, and a request that is under way goes on to its own end. What such a task calls
+/// afterwards fails as `RuntimeClosed`.
 pub fn Runtime.close(move rt: Runtime) needs { Native } {
     let Runtime { handle } = rt
     close_handle(handle)
@@ -276,7 +295,7 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpRes
     let err_len = std.ffi.CSize.from_u64(0)
     let code: i32 = 0
     let .Some(result) = Native.http_send(
-        h.ptr,
+        h.id,
         req.method,
         req.url,
         headers,
@@ -322,7 +341,7 @@ priv fn sign_request(
     let err_len = std.ffi.CSize.from_u64(0)
     let code: i32 = 0
     let .Some(result) = Native.sign(
-        h.ptr,
+        h.id,
         req.method,
         req.url,
         headers,
@@ -432,7 +451,7 @@ priv fn credentials_on(h: Handle, timeout_ms: u64) -> aws.Credentials needs { Na
     let err_buf = std.Vec.zeroed_u8(ERR_CAP)
     let err_len = std.ffi.CSize.from_u64(0)
     let code = Native.credentials_get(
-        h.ptr,
+        h.id,
         timeout_ms,
         mut access_key.slice_mut(0, KEY_CAP),
         mut access_key_len,

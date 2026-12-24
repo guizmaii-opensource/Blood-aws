@@ -371,6 +371,11 @@ test "what a failed call of the shim becomes" {
     assert unsigned.kind == .Signing && !unsigned.retryable
     let odd = failure(-6, "odd", false)
     assert odd.kind == .Transport && odd.code == "CrtFailure" && !odd.retryable
+    // A call on a runtime that is closed: the program's mistake, whatever the call was after.
+    let closed = failure(ERR_CLOSED, "closed", false)
+    assert closed.kind == .Config && closed.code == "RuntimeClosed" && !closed.retryable
+    let closed_lookup = failure(ERR_CLOSED, "closed", true)
+    assert closed_lookup.kind == .Config && closed_lookup.code == "RuntimeClosed" && !closed_lookup.retryable
 }
 
 test "the CRT refuses what it cannot sign or send" {
@@ -514,5 +519,51 @@ test "Live.WithProvider signs with the provided credentials and sends over the C
         let resp = outcome?
         assert resp.status == 201
         assert std.text.contains(std.text.ascii_lower_str(resp.text()), "\r\nauthorization: aws4-hmac-sha256 credential=akidexample/")
+    }
+}
+
+priv fn code_of<T>(outcome: std.Result<T, aws.Error>) -> str {
+    match outcome {
+        .Ok(_) => "ok",
+        .Err(e) => e.code.clone(),
+    }
+}
+
+test "a task that outlives its layer is told that the runtime is closed" {
+    provide {
+        std.sys.Net.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+    } {
+        // Nobody accepts: a request that did go out would wait for its own timeout.
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/" }
+
+        let block_over = std.sync.WaitFlag.new()
+        let started = std.sys.Clock.now()
+        let outcome = scope {
+            // A task is linear: it can be handed out of the block of the layer it was forked in,
+            // and the operations it calls still name the runtime of that layer.
+            let late: std.tasks.Task<Vec<str>, std.tasks.NoError> = provide { Live(Options { proxy_from_env: false, request_timeout_ms: 5_000, credentials_timeout_ms: 5_000 }) } {
+                let t: std.tasks.Task<Vec<str>, std.tasks.NoError> = fork {
+                    let _ = block_over.wait_timeout(30_000_000_000)
+                    let codes: Vec<str> = []
+                    codes.push(code_of(try aws.Transport.send(req)))
+                    codes.push(code_of(try aws.Signer.sign(req, "eu-west-1", "sqs")))
+                    codes.push(code_of(try aws.CredentialsProvider.credentials()))
+                    codes
+                }
+                t
+            }
+            block_over.notify_all()
+            std.tasks.Task.join_ok(move late)
+        }
+        let took_ms = (std.sys.Clock.now() - started) / 1_000_000
+        assert outcome == ["RuntimeClosed", "RuntimeClosed", "RuntimeClosed"]
+        // Nothing was sent and nothing was waited for.
+        assert took_ms < 2_000
     }
 }

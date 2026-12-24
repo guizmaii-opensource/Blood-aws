@@ -63,6 +63,17 @@ Each outcome is a `Result`, because the function given to `par_map` cannot fail 
 
 <SourceLink path="examples/sqs.blood" /> sends three messages this way.
 
+### Tasks end inside the block of their layer {#tasks-and-layers}
+
+The tasks that make calls end inside the `provide` block of the layer they call through. A `scope`
+inside that block sees to it: it waits for its tasks. A task is a value, though, and one that is
+handed out of the block is still running when the block ends and its layer closes the CRT.
+
+Such a task is not left with a runtime that is gone. What it then asks of `aws.crt.Live`, a request, a
+signature or credentials, fails with a `Config` error, code `RuntimeClosed`. A request it had under way
+when the block ended goes on to its own end, and a signature or a lookup of credentials it was in
+the middle of is waited for before the CRT stops.
+
 ### What blocks, and for how long
 
 A call holds one worker from the moment it is made until the answer is whole in memory. Under it, the

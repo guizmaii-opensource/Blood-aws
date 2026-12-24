@@ -219,6 +219,10 @@ Blood's own timeout does not end such a wait early: a `with_timeout` block aroun
 when the call returns, not before. The timeouts that bound a call are those of
 [`aws.crt.Options`](/guide/configuration#timeouts).
 
+The tasks that call through a layer end inside its `provide` block. One that is still running after
+it gets a `Config` error, code `RuntimeClosed`, for what it asks then: see
+[tasks and their layer](/guide/pagination-concurrency#tasks-and-layers).
+
 ## Credentials {#credentials}
 
 Credentials come from the CRT's default chain or from static keys. SSO profiles need
@@ -263,6 +267,19 @@ Through a proxy for `https` endpoints, such an address does not work either, and
 the CRT asks the proxy for a tunnel to the address without its brackets, `CONNECT fd00::1:8443`.
 
 A host that `NO_PROXY` lists is reached directly, and none of this applies to it.
+
+## One response for each request {#http}
+
+Every connection speaks HTTP/1.1, where nothing but its place in the stream says which request a
+response answers. A peer that answers one request twice, as a proxy that is broken can, is found out
+in most cases and not in all:
+
+- The second response comes while the first exchange is not over, which is likely behind a request
+  with a large body. The call fails as `ConnectionError` and the connection is closed: see
+  [The C shim](/reference/shim#two-responses) for what is seen and what is not.
+- It comes while the connection waits in the pool. The CRT closes the connection.
+- It comes after the next request has gone out on that connection. It is then read as the answer to
+  that request, and nothing tells the two apart.
 
 ## TLS {#tls}
 

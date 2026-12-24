@@ -16,7 +16,15 @@
  *     out_code, and writes a message of at most err_cap bytes into err_buf / *err_len.
  *   - A context shared with a CRT callback is reference counted, so a caller that gives up at
  *     its deadline never frees memory a late callback still writes to.
+ *   - A runtime is named by a number, never by its address: a call that comes after
+ *     blood_aws_runtime_free is refused with BA_ERR_CLOSED and touches nothing.
  */
+
+/* open and close: glibc hides them under -std=c11 unless it is asked. Before the first header,
+ * or it comes too late. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 
 #include <aws/auth/auth.h>
 #include <aws/auth/credentials.h>
@@ -29,6 +37,7 @@
 #include <aws/common/clock.h>
 #include <aws/common/condition_variable.h>
 #include <aws/common/date_time.h>
+#include <aws/common/device_random.h>
 #include <aws/common/environment.h>
 #include <aws/common/error.h>
 #include <aws/common/mutex.h>
@@ -54,6 +63,12 @@
 #include <stdio.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #define BA_OK 0
 #define BA_ERR_INVALID_ARG (-1)
 #define BA_ERR_TIMEOUT (-2)
@@ -62,6 +77,8 @@
 #define BA_ERR_SIGNING (-5)
 #define BA_ERR_INTERNAL (-6)
 #define BA_ERR_TOO_LARGE (-7)
+/* -8 is kept free for a call that was cancelled, which a blocking call cannot be. */
+#define BA_ERR_CLOSED (-9)
 
 /*
  * Four limits. scripts/check-shim.sh builds the shim and its check program with smaller ones, so
@@ -359,9 +376,10 @@ struct ba_runtime {
     uint32_t proxy_from_env;
 };
 
-/* Guards the two variables below, and keeps a starting runtime apart from the final join. */
+/* Guards the three variables below, and keeps a starting runtime apart from the final join. */
 static struct aws_mutex s_init_lock = AWS_MUTEX_INIT;
 static bool s_initialized = false;
+static bool s_random_open = false;
 static size_t s_live_runtimes = 0;
 
 /* The CRT libraries are initialized once and stay up for the life of the process. */
@@ -374,11 +392,102 @@ static void s_init_locked(struct aws_allocator *alloc) {
     }
 }
 
-void blood_aws_runtime_free(void *runtime) {
-    struct ba_runtime *rt = runtime;
-    if (rt == NULL) {
-        return;
+/*
+ * The CRT opens its source of random numbers the first time it needs one, keeps it for the life
+ * of the process, and calls abort() when it cannot open it. Its first need here is a pool: the
+ * first request of the process. A program that had run out of descriptors at that moment would
+ * be killed for it.
+ *
+ * So the source is opened while the first runtime starts, where a failure is an error like any
+ * other, after a look at whether the system gives a descriptor at all. Between that look and the
+ * CRT's own open another thread can still take the last one. False with errno set when the look
+ * fails. s_init_lock is held.
+ */
+static bool s_open_random_locked(void) {
+    if (s_random_open) {
+        return true;
     }
+#if !defined(_WIN32)
+    int probe = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (probe < 0) {
+        return false;
+    }
+    close(probe);
+#endif
+    uint64_t unused = 0;
+    aws_device_random_u64(&unused);
+    s_random_open = true;
+    return true;
+}
+
+/*
+ * A caller names a runtime by a number, and each number is given out once in the life of the
+ * process. Every function that takes one finds its runtime here and holds it while it needs it
+ * (s_enter, s_leave), and blood_aws_runtime_free waits for those before it frees anything.
+ *
+ * What that is for: the operations of a layer in Blood can be called by a task that is still
+ * running when the block of that layer has ended and its runtime is freed. Such a call is told
+ * BA_ERR_CLOSED. An address could promise nothing of the kind: by then it is freed memory, or
+ * another runtime, with another trust store and other proxy settings.
+ */
+struct ba_open {
+    uint64_t id;
+    struct ba_runtime *rt;
+    size_t users; /* calls inside a function of this file that hold `rt` */
+    bool closing; /* blood_aws_runtime_free has it: nobody else gets in */
+    struct ba_open *next;
+};
+
+static struct aws_mutex s_open_lock = AWS_MUTEX_INIT;
+static struct aws_condition_variable s_open_cv = AWS_CONDITION_VARIABLE_INIT;
+static struct ba_open *s_open = NULL;
+static uint64_t s_last_id = 0;
+
+#define BA_CLOSED_TEXT "this runtime is closed: a call came after the end of the layer, or of the Runtime, it belongs to"
+
+/* The number under which `rt` is open from now on, or 0 when memory ran out. */
+static uint64_t s_open_add(struct ba_runtime *rt) {
+    struct ba_open *entry = aws_mem_calloc(rt->alloc, 1, sizeof(struct ba_open));
+    if (entry == NULL) {
+        return 0;
+    }
+    entry->rt = rt;
+    aws_mutex_lock(&s_open_lock);
+    entry->id = ++s_last_id;
+    entry->next = s_open;
+    s_open = entry;
+    aws_mutex_unlock(&s_open_lock);
+    return entry->id;
+}
+
+/* The open runtime `id` names, held until s_leave: NULL when it is closed, or never was one. */
+static struct ba_open *s_enter(uint64_t id) {
+    struct ba_open *found = NULL;
+    aws_mutex_lock(&s_open_lock);
+    for (struct ba_open *entry = s_open; entry != NULL; entry = entry->next) {
+        if (entry->id == id) {
+            if (!entry->closing) {
+                ++entry->users;
+                found = entry;
+            }
+            break;
+        }
+    }
+    aws_mutex_unlock(&s_open_lock);
+    return found;
+}
+
+static void s_leave(struct ba_open *entry) {
+    aws_mutex_lock(&s_open_lock);
+    --entry->users;
+    if (entry->users == 0 && entry->closing) {
+        aws_condition_variable_notify_all(&s_open_cv);
+    }
+    aws_mutex_unlock(&s_open_lock);
+}
+
+/* Frees a runtime nobody can name any more, or one that never got a number. */
+static void s_runtime_destroy(struct ba_runtime *rt) {
     struct ba_pool *pool = rt->pools;
     while (pool != NULL) {
         struct ba_pool *next = pool->next;
@@ -438,13 +547,51 @@ void blood_aws_runtime_free(void *runtime) {
 }
 
 /*
+ * Closes a runtime: every pooled connection goes, and the CRT's threads are waited for
+ * (BA_STOP_WAIT_NS). A number that names no open runtime, one that was closed before included,
+ * does nothing.
+ *
+ * A call that holds the runtime at this moment (one that is signing, resolving credentials or
+ * about to take a connection on another thread) is waited for first, for as long as its own
+ * deadline lets it run. A request that has its pool needs the runtime no more: it goes on to its
+ * own end.
+ */
+void blood_aws_runtime_free(uint64_t runtime) {
+    aws_mutex_lock(&s_open_lock);
+    struct ba_open *entry = s_open;
+    while (entry != NULL && entry->id != runtime) {
+        entry = entry->next;
+    }
+    if (entry == NULL || entry->closing) {
+        aws_mutex_unlock(&s_open_lock);
+        return;
+    }
+    entry->closing = true;
+    while (entry->users > 0) {
+        aws_condition_variable_wait(&s_open_cv, &s_open_lock);
+    }
+    struct ba_open **link = &s_open;
+    while (*link != entry) {
+        link = &(*link)->next;
+    }
+    *link = entry->next;
+    aws_mutex_unlock(&s_open_lock);
+
+    struct ba_runtime *rt = entry->rt;
+    aws_mem_release(rt->alloc, entry);
+    s_runtime_destroy(rt);
+}
+
+/*
  * ca_file: a PEM bundle that replaces the system trust store; empty keeps the system store.
  * proxy_from_env: non-zero honours HTTPS_PROXY / HTTP_PROXY / NO_PROXY (and their lowercase
  *   names, which win), for requests and for what the credential chain fetches.
  * connect_timeout_ms: bounds the TCP connect, and then the TLS handshake; 0 means 10 seconds.
  * max_connections: connections kept for one scheme, host and port; 0 means 16.
+ *
+ * Returns the number that names the runtime, or 0 with a message.
  */
-void *blood_aws_runtime_new(
+uint64_t blood_aws_runtime_new(
     const uint8_t *ca_file,
     size_t ca_file_len,
     uint32_t proxy_from_env,
@@ -475,13 +622,20 @@ void *blood_aws_runtime_new(
                 "%s",
                 "AWS_PROXY_NO_VERIFY_PEER is set, which turns off the verification of an https proxy's "
                 "certificate: unset it, or start the runtime with proxy_from_env off");
-            return NULL;
+            return 0;
         }
     }
 
     /* Counted before any thread starts: blood_aws_runtime_free joins only when no runtime is left. */
     aws_mutex_lock(&s_init_lock);
     s_init_locked(alloc);
+    if (!s_open_random_locked()) {
+#if !defined(_WIN32)
+        s_set_err(err_buf, err_cap, err_len, "the system's random numbers (/dev/urandom): %s", strerror(errno));
+#endif
+        aws_mutex_unlock(&s_init_lock);
+        return 0;
+    }
     ++s_live_runtimes;
     aws_mutex_unlock(&s_init_lock);
 
@@ -498,7 +652,7 @@ void *blood_aws_runtime_new(
         --s_live_runtimes;
         aws_mutex_unlock(&s_init_lock);
         s_set_err(err_buf, err_cap, err_len, "out of memory");
-        return NULL;
+        return 0;
     }
     rt->alloc = alloc;
     aws_mutex_init(&rt->lock);
@@ -582,11 +736,16 @@ void *blood_aws_runtime_new(
         }
         goto fail;
     }
-    return rt;
+    uint64_t id = s_open_add(rt);
+    if (id == 0) {
+        s_set_err(err_buf, err_cap, err_len, "out of memory");
+        goto fail;
+    }
+    return id;
 
 fail:
-    blood_aws_runtime_free(rt);
-    return NULL;
+    s_runtime_destroy(rt);
+    return 0;
 }
 
 /* Takes the pool that was asked for longest ago out of the list. The runtime's lock is held. */
@@ -729,14 +888,16 @@ static struct aws_http_connection_manager *s_pool_for(struct ba_runtime *rt, con
 }
 
 /* How many pools a runtime holds right now: for the check program, not bound in Blood. */
-size_t blood_aws_runtime_pool_count(void *runtime) {
-    struct ba_runtime *rt = runtime;
-    if (rt == NULL) {
+size_t blood_aws_runtime_pool_count(uint64_t runtime) {
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
         return 0;
     }
+    struct ba_runtime *rt = open->rt;
     aws_mutex_lock(&rt->lock);
     size_t count = rt->pool_count;
     aws_mutex_unlock(&rt->lock);
+    s_leave(open);
     return count;
 }
 
@@ -1098,6 +1259,13 @@ struct ba_http_call {
     int error_code;
     struct ba_result *result;
 
+    /* Written by the response callbacks, which all run on one event loop thread, and read by the
+     * caller once the stream has completed. */
+    bool chunked;    /* the response says its body comes in chunks, which may end in trailers */
+    bool head_done;  /* the headers of the response are all here */
+    int head_status; /* the status they came with */
+    bool second;     /* and then another response began (s_second_response) */
+
     /* A connection that came for a caller that had left, on its way back to the pool. */
     struct aws_channel_task hand_back;
     struct aws_http_connection *unwanted;
@@ -1167,6 +1335,41 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
     s_http_call_release(call);
 }
 
+/*
+ * A peer that answers one request with two responses. The CRT reads the second into the same
+ * exchange when it is there before the CRT has noted that the request was written: its status
+ * replaces the first, and headers and bodies run together. Nothing of that is handed to a
+ * caller. The exchange fails, and the connection is closed, whose next bytes belong to nobody.
+ *
+ * The CRT does not say where a response begins. What shows here is what a second one brings:
+ * headers after the end of the headers where the body is not chunked (a chunked body may end in
+ * trailers, which arrive the same way), a header that says how a body is framed, which no
+ * trailer may, or another status. A second response to a chunked first, with the same status
+ * and without such a header, is not seen.
+ */
+static int s_second_response(struct ba_http_call *call) {
+    call->second = true; /* read by the caller once the stream completes */
+    return aws_raise_error(AWS_ERROR_HTTP_PROTOCOL_ERROR);
+}
+
+static bool s_frames_a_body(struct aws_byte_cursor name) {
+    return aws_byte_cursor_eq_c_str_ignore_case(&name, "content-length") ||
+           aws_byte_cursor_eq_c_str_ignore_case(&name, "transfer-encoding");
+}
+
+/* Whether the value of a transfer-encoding header names the chunked coding. */
+static bool s_names_chunked(struct aws_byte_cursor value) {
+    static const char chunked[] = "chunked";
+    const size_t len = sizeof(chunked) - 1;
+    for (size_t i = 0; i + len <= value.len; ++i) {
+        struct aws_byte_cursor part = {.len = len, .ptr = value.ptr + i};
+        if (aws_byte_cursor_eq_c_str_ignore_case(&part, chunked)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int s_on_response_headers(
     struct aws_http_stream *stream,
     enum aws_http_header_block block,
@@ -1174,12 +1377,27 @@ static int s_on_response_headers(
     size_t count,
     void *user_data) {
 
-    (void)stream;
     struct ba_http_call *call = user_data;
     if (block != AWS_HTTP_HEADER_BLOCK_MAIN) {
         return AWS_OP_SUCCESS;
     }
+    if (call->head_done) {
+        /* Trailers, which the CRT hands over like any header, or a second response. */
+        int status = 0;
+        aws_http_stream_get_incoming_response_status(stream, &status);
+        bool second = !call->chunked || status != call->head_status;
+        for (size_t i = 0; i < count && !second; ++i) {
+            second = s_frames_a_body(headers[i].name);
+        }
+        if (second) {
+            return s_second_response(call);
+        }
+    }
     for (size_t i = 0; i < count; ++i) {
+        if (!call->head_done && aws_byte_cursor_eq_c_str_ignore_case(&headers[i].name, "transfer-encoding") &&
+            s_names_chunked(headers[i].value)) {
+            call->chunked = true;
+        }
         size_t pair = headers[i].name.len + headers[i].value.len + 2;
         if (pair > BA_MAX_HEADERS || call->result->headers.len > BA_MAX_HEADERS - pair) {
             call->too_large = BA_TOO_LARGE_HEADERS; /* read by the caller once the stream completes */
@@ -1188,6 +1406,16 @@ static int s_on_response_headers(
         if (s_result_add_header(call->result, headers[i].name, headers[i].value)) {
             return AWS_OP_ERR;
         }
+    }
+    return AWS_OP_SUCCESS;
+}
+
+/* The end of the headers of the response: the CRT says it once for an exchange. */
+static int s_on_response_head_done(struct aws_http_stream *stream, enum aws_http_header_block block, void *user_data) {
+    struct ba_http_call *call = user_data;
+    if (block == AWS_HTTP_HEADER_BLOCK_MAIN && !call->head_done) {
+        call->head_done = true;
+        aws_http_stream_get_incoming_response_status(stream, &call->head_status);
     }
     return AWS_OP_SUCCESS;
 }
@@ -1207,6 +1435,10 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
     int status = 0;
     if (error_code == 0) {
         aws_http_stream_get_incoming_response_status(stream, &status);
+        /* A second response that brought no header shows in its status alone. */
+        if (call->head_done && status != call->head_status) {
+            call->second = true;
+        }
     }
     aws_mutex_lock(&call->lock);
     call->result->status = (uint32_t)status;
@@ -1294,8 +1526,9 @@ static bool s_colon_then_slash(struct aws_byte_cursor text) {
  * `timeout_ms` bounds the call from taking a connection to the last byte of the body; 0 means 60
  * seconds.
  */
-void *blood_aws_http_send(
-    void *runtime,
+static void *s_http_send(
+    struct ba_runtime *rt,
+    struct ba_open **held,
     const uint8_t *method,
     size_t method_len,
     const uint8_t *url,
@@ -1310,22 +1543,17 @@ void *blood_aws_http_send(
     size_t err_cap,
     size_t *err_len) {
 
-    struct ba_runtime *rt = runtime;
     int32_t code = BA_OK;
     struct ba_result *out = NULL;
-    s_set_err(err_buf, err_cap, err_len, "%s", "");
-    if (rt == NULL || out_code == NULL) {
-        if (out_code != NULL) {
-            *out_code = BA_ERR_INVALID_ARG;
-        }
-        return NULL;
-    }
+    /* What this call still wants of its runtime once it has let go of it (below). */
+    struct aws_allocator *alloc = rt->alloc;
+    bool proxy_from_env = rt->proxy_from_env != 0;
     uint64_t deadline = s_now_ns() + s_timeout_ns(timeout_ms, 60000);
 
     struct ba_request req;
     code = s_request_init(
         &req,
-        rt->alloc,
+        alloc,
         s_cur(method, method_len),
         s_cur(url, url_len),
         s_cur(headers, headers_len),
@@ -1365,8 +1593,8 @@ void *blood_aws_http_send(
      * Neither is sent. (The clients written by the generator never write such a colon: they
      * encode it.)
      */
-    if (tls == 0 && rt->proxy_from_env && s_colon_then_slash(req.uri.path_and_query) &&
-        s_env_proxy(rt->alloc, false, req.uri.host_name) != BA_ENV_PROXY_NONE) {
+    if (tls == 0 && proxy_from_env && s_colon_then_slash(req.uri.path_and_query) &&
+        s_env_proxy(alloc, false, req.uri.host_name) != BA_ENV_PROXY_NONE) {
         s_set_err(
             err_buf,
             err_cap,
@@ -1404,11 +1632,19 @@ void *blood_aws_http_send(
         return NULL;
     }
 
-    struct ba_http_call *call = aws_mem_calloc(rt->alloc, 1, sizeof(struct ba_http_call));
-    struct ba_result *result = s_result_new(rt->alloc);
+    /*
+     * The pool is this call's own from here, and so is everything else it uses: it lets go of its
+     * runtime. A layer that ends now does not wait for this exchange, which goes on to its own
+     * end.
+     */
+    s_leave(*held);
+    *held = NULL;
+
+    struct ba_http_call *call = aws_mem_calloc(alloc, 1, sizeof(struct ba_http_call));
+    struct ba_result *result = s_result_new(alloc);
     if (call == NULL || result == NULL) {
         if (call != NULL) {
-            aws_mem_release(rt->alloc, call);
+            aws_mem_release(alloc, call);
         }
         s_result_destroy(result);
         aws_http_connection_manager_release(manager);
@@ -1417,7 +1653,7 @@ void *blood_aws_http_send(
         *out_code = BA_ERR_INTERNAL;
         return NULL;
     }
-    call->alloc = rt->alloc;
+    call->alloc = alloc;
     call->manager = manager;
     call->result = result;
     aws_mutex_init(&call->lock);
@@ -1443,8 +1679,8 @@ void *blood_aws_http_send(
     int acquire_error = call->acquire_error;
     aws_mutex_unlock(&call->lock);
     if (connection == NULL || acquire_error != 0) {
-        if (acquire_error == AWS_IO_SOCKET_INVALID_ADDRESS && rt->proxy_from_env &&
-            s_env_proxy(rt->alloc, tls == 1, req.uri.host_name) == BA_ENV_PROXY_NO_PORT) {
+        if (acquire_error == AWS_IO_SOCKET_INVALID_ADDRESS && proxy_from_env &&
+            s_env_proxy(alloc, tls == 1, req.uri.host_name) == BA_ENV_PROXY_NO_PORT) {
             /*
              * A port that cannot be one: asking again changes nothing. A URL of a request never
              * gets here with a bad port (s_parse_url), a proxy URL can: the CRT takes one without
@@ -1474,6 +1710,7 @@ void *blood_aws_http_send(
     options.request = req.message;
     options.user_data = call;
     options.on_response_headers = s_on_response_headers;
+    options.on_response_header_block_done = s_on_response_head_done;
     options.on_response_body = s_on_response_body;
     options.on_complete = s_on_stream_complete;
 
@@ -1532,8 +1769,13 @@ void *blood_aws_http_send(
     }
     int stream_error = call->error_code;
     int too_large = call->too_large;
+    bool second = call->second;
     aws_mutex_unlock(&call->lock);
 
+    if (second && stream_error == 0) {
+        /* The CRT saw nothing wrong and would keep the connection: its next bytes are nobody's. */
+        aws_http_connection_close(connection);
+    }
     aws_http_stream_release(stream);
     aws_http_connection_manager_release_connection(manager, connection);
 
@@ -1543,6 +1785,9 @@ void *blood_aws_http_send(
     } else if (too_large == BA_TOO_LARGE_HEADERS) {
         s_set_err(err_buf, err_cap, err_len, "the response headers are larger than %zu bytes", BA_MAX_HEADERS);
         code = BA_ERR_TOO_LARGE;
+    } else if (second) {
+        s_set_err(err_buf, err_cap, err_len, "exchange: the peer answered one request with two responses");
+        code = BA_ERR_IO;
     } else if (stream_error == 0) {
         /* A whole response, even when the deadline passed while its last bytes came in. */
         out = call->result;
@@ -1560,6 +1805,54 @@ done:
     s_request_clean_up(&req);
     *out_code = code;
     return out;
+}
+
+void *blood_aws_http_send(
+    uint64_t runtime,
+    const uint8_t *method,
+    size_t method_len,
+    const uint8_t *url,
+    size_t url_len,
+    const uint8_t *headers,
+    size_t headers_len,
+    const uint8_t *body,
+    size_t body_len,
+    uint64_t timeout_ms,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (out_code == NULL) {
+        return NULL;
+    }
+    struct ba_open *held = s_enter(runtime);
+    if (held == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_CLOSED_TEXT);
+        *out_code = BA_ERR_CLOSED;
+        return NULL;
+    }
+    void *result = s_http_send(
+        held->rt,
+        &held,
+        method,
+        method_len,
+        url,
+        url_len,
+        headers,
+        headers_len,
+        body,
+        body_len,
+        timeout_ms,
+        out_code,
+        err_buf,
+        err_cap,
+        err_len);
+    if (held != NULL) {
+        s_leave(held); /* it failed before it had a pool */
+    }
+    return result;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1705,7 +1998,7 @@ static int32_t s_resolve(
 
 /* Resolves credentials through the default chain and copies them out. `timeout_ms`: 0 means 30 seconds. */
 int32_t blood_aws_credentials_get(
-    void *runtime,
+    uint64_t runtime,
     uint64_t timeout_ms,
     uint8_t *access_key,
     size_t access_key_cap,
@@ -1720,15 +2013,17 @@ int32_t blood_aws_credentials_get(
     size_t err_cap,
     size_t *err_len) {
 
-    struct ba_runtime *rt = runtime;
     s_set_err(err_buf, err_cap, err_len, "%s", "");
-    if (rt == NULL) {
-        return BA_ERR_INVALID_ARG;
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_CLOSED_TEXT);
+        return BA_ERR_CLOSED;
     }
     uint64_t deadline = s_now_ns() + s_timeout_ns(timeout_ms, 30000);
     struct aws_credentials *credentials = NULL;
     int32_t code =
-        s_resolve(rt, deadline, "timed out resolving credentials", &credentials, err_buf, err_cap, err_len);
+        s_resolve(open->rt, deadline, "timed out resolving credentials", &credentials, err_buf, err_cap, err_len);
+    s_leave(open);
     if (code != BA_OK) {
         return code;
     }
@@ -1848,8 +2143,8 @@ static bool s_should_sign(const struct aws_byte_cursor *name, void *user_data) {
  *
  * A request to Amazon S3 (s_signs_like_s3) also gets the header x-amz-content-sha256.
  */
-void *blood_aws_sign(
-    void *runtime,
+static void *s_sign(
+    struct ba_runtime *rt,
     const uint8_t *method,
     size_t method_len,
     const uint8_t *url,
@@ -1875,14 +2170,6 @@ void *blood_aws_sign(
     size_t err_cap,
     size_t *err_len) {
 
-    struct ba_runtime *rt = runtime;
-    s_set_err(err_buf, err_cap, err_len, "%s", "");
-    if (rt == NULL || out_code == NULL) {
-        if (out_code != NULL) {
-            *out_code = BA_ERR_INVALID_ARG;
-        }
-        return NULL;
-    }
     if (signing_region_len == 0 || signing_name_len == 0) {
         s_set_err(err_buf, err_cap, err_len, "the signing region and name must not be empty");
         *out_code = BA_ERR_INVALID_ARG;
@@ -2032,6 +2319,73 @@ done:
     s_sign_call_release(call);
     *out_code = code;
     return out;
+}
+
+void *blood_aws_sign(
+    uint64_t runtime,
+    const uint8_t *method,
+    size_t method_len,
+    const uint8_t *url,
+    size_t url_len,
+    const uint8_t *headers,
+    size_t headers_len,
+    const uint8_t *body,
+    size_t body_len,
+    const uint8_t *signing_region,
+    size_t signing_region_len,
+    const uint8_t *signing_name,
+    size_t signing_name_len,
+    uint64_t epoch_ms,
+    const uint8_t *access_key,
+    size_t access_key_len,
+    const uint8_t *secret_key,
+    size_t secret_key_len,
+    const uint8_t *token,
+    size_t token_len,
+    uint64_t timeout_ms,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (out_code == NULL) {
+        return NULL;
+    }
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_CLOSED_TEXT);
+        *out_code = BA_ERR_CLOSED;
+        return NULL;
+    }
+    void *result = s_sign(
+        open->rt,
+        method,
+        method_len,
+        url,
+        url_len,
+        headers,
+        headers_len,
+        body,
+        body_len,
+        signing_region,
+        signing_region_len,
+        signing_name,
+        signing_name_len,
+        epoch_ms,
+        access_key,
+        access_key_len,
+        secret_key,
+        secret_key_len,
+        token,
+        token_len,
+        timeout_ms,
+        out_code,
+        err_buf,
+        err_cap,
+        err_len);
+    s_leave(open);
+    return result;
 }
 
 /* ------------------------------------------------------------------------------------------ */

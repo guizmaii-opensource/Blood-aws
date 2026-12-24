@@ -44,7 +44,7 @@ The kind says which stage failed, and so who has to act:
 | `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
-| `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors) |
+| `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors), a task that calls after [its layer has ended](/guide/pagination-concurrency#tasks-and-layers) |
 
 ### Codes made on this side
 
