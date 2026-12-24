@@ -1,0 +1,110 @@
+---
+title: Contributing and CI
+description: How to work on blood-aws - the checks to run, where each kind of change goes, and what CI does on every push.
+---
+
+# Contributing and CI
+
+## Set up
+
+[Getting started](/guide/getting-started) covers it: Blood {{ $facts.blood_version }}, a clone, and
+`scripts/build-crt.sh` once. After that, everything is a command from the root of the repository.
+
+## The checks
+
+Run these before you push. CI runs the same ones.
+
+```sh
+blood check     # type-checks the whole workspace: this is the gate
+blood test      # every test of every package
+blood lint      # must print: ok: 0 lint findings
+```
+
+`blood test` type-checks only what its tests reach, so `blood check` is not optional.
+
+Depending on what you touched:
+
+| You changed | Also run |
+|---|---|
+| The C shim, `aws/crt/shim.c` | `scripts/check-shim.sh` |
+| The generator, `codegen/` | `scripts/generate.sh MODELS_DIR`, and commit what it writes |
+| The runtime's protocols | `scripts/generate.sh --all MODELS_DIR OUT_DIR`, which type-checks every client |
+| An example, or anything they exercise | `scripts/integration.sh` |
+| This website, `docs/` | `cd docs && npm ci && npm run build` |
+
+[Scripts](/reference/scripts) describes each of them.
+
+## Where a change goes
+
+**A new service.** Add a `generate` line to `scripts/generate.sh`, run it, and commit the new package:
+[Generating a service](/guide/generating). Do not edit a generated file. To change what is generated,
+change the generator and regenerate.
+
+**The runtime** (`aws/`). Protocol logic lives here, in one place, and is tested here against a scripted
+transport. A change to how something travels needs a test that asserts the bytes.
+
+**The generator** (`codegen/`). The same model must always give the same bytes. CI regenerates the
+checked-in packages and fails when the result differs from what is committed.
+
+**The C shim.** Keep it small: one blocking call for each thing Blood needs, no CRT type across the
+boundary. `aws/crt/shim_check.c` drives it from C under sanitizers; a new path through the shim needs
+a case there. See [The C shim](/reference/shim).
+
+**The guide's snippets.** Every Blood snippet on this site is a region of
+<SourceLink path="examples/guide.blood" /> or <SourceLink path="examples/guide_tests.blood" />, or an
+excerpt of the sources. To change a snippet, change the code. See
+[This website](/project/website#snippets).
+
+## Conventions
+
+- Blood's version is pinned in `workspace.blood`. CI installs the version it names, and so should you.
+- AWS's models are pinned by commit in `scripts/fetch-models.sh`, and the CRT's libraries by tag in
+  `scripts/build-crt.sh`.
+- `blood lint` stays at zero findings.
+- Generated packages are checked in, so that a program builds without the models or the generator.
+- The numbers in the documentation are computed from the sources or from
+  `docs/data/coverage.json`. Nothing is typed in by hand.
+
+## CI {#ci}
+
+<SourceLink path=".github/workflows/ci.yml" /> runs on every push, and on pull requests from forks. It
+is modelled on zio-aws's workflow: the core first, the examples against a local AWS emulator, then
+every generated client in parallel shards, and one final job to require.
+
+| Job | What it does |
+|---|---|
+| Check, test, lint | `blood check`, `blood test`, `blood lint`, and the {{ $facts.examples.length }} examples built against the CRT |
+| C shim under sanitizers | `scripts/check-shim.sh` |
+| Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
+| Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages |
+| Type-check all clients (1 to {{ $facts.ci.shards }}) | <span class="capitalize">{{ $word($facts.ci.shards) }}</span> shards that type-check them |
+| CI | Succeeds when every job above did: the one check to require on a branch |
+
+A run takes {{ $facts.measured.timings.ci }}.
+
+How it is put together:
+
+- One composite action, <SourceLink path=".github/actions/setup/action.yml" />, installs the Blood
+  version that `workspace.blood` pins and puts the CRT into `aws/crt/vendor`. Both are cached: the
+  toolchain by version, the CRT by the hash of `scripts/build-crt.sh`.
+- The sanitized copies of the CRT are cached too, by the hash of the two scripts that build them.
+- The generated workspace is built once, packed, and handed to the {{ $word($facts.ci.shards) }} type-checking jobs as an
+  artifact. The same job builds `aws.conformance.main` and runs it on the models and on that
+  workspace; what it prints is in the job's summary.
+- The workflow's token can only read the repository.
+- Actions are pinned by commit, which Dependabot keeps current.
+- A newer push to the same branch cancels the run of the older one.
+
+### The website's workflow
+
+<SourceLink path=".github/workflows/website.yml" /> builds this site on every push. The build fails on
+a dead link, and on an excerpt whose declaration was renamed or removed, so documentation that quotes
+code cannot fall behind it silently. On the default branch it also publishes the site to GitHub Pages.
+See [This website](/project/website#publishing).
+
+## License
+
+Apache License 2.0. By contributing you agree that your contribution is licensed under it.
+
+The project is not affiliated with Amazon Web Services or Anomaly. Please do not add their logos, or
+anything that suggests an endorsement.

@@ -1,0 +1,70 @@
+---
+title: Coverage
+description: Every AWS service model, the protocol it speaks, and what the generator makes of it.
+aside: false
+---
+
+<script setup>
+import CoverageTable from '../.vitepress/theme/components/CoverageTable.vue'
+</script>
+
+# Coverage
+
+AWS publishes {{ $n($t.services) }} service models with {{ $n($t.operations) }} operations. The
+generator writes a client for **{{ $n($t.generated_services) }} services** and
+**{{ $n($t.generated_operations) }} operations**, {{ $pct($t.generated_operations, $t.operations) }}
+of them, and [every one of those clients type-checks](/project/testing).
+
+<ProtocolBars />
+
+Worth knowing before reading the table:
+
+- **Generated** means the client is written by the generator and compiles together with the runtime.
+  CI does that for all of them on every push. It does not mean each operation was called:
+  {{ $facts.clients.length }} clients are exercised by tests and examples.
+- **Checked in** clients are in the repository, ready to depend on. Any other generated service
+  [takes a moment to generate](/guide/generating).
+- The numbers are those of AWS's models of {{ $facts.measured.models.date }}, the snapshot
+  `scripts/fetch-models.sh` pins.
+
+## Every service
+
+Search by name, narrow by protocol or by status, sort by a column. The directory is the service's
+name in [aws/api-models-aws](https://github.com/aws/api-models-aws), which is what
+`scripts/fetch-models.sh` and `scripts/generate.sh` take.
+
+<CoverageTable />
+
+## Checked-in clients
+
+<ClientList />
+
+## By protocol
+
+A service's model says which protocols it speaks. The generator takes the first of its own list that
+the service speaks: awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query.
+[Protocols](/services/protocols) describes each.
+
+<CoverageNumbers show="protocols" />
+
+## Services that are refused
+
+The generator refuses a model it cannot serve whole, and says why.
+
+<CoverageNumbers show="refusals" />
+
+## Operations that are skipped
+
+An operation that needs a stream is left out, and the rest of its service is generated. The table
+above lists them service by service: choose *Generated, with skipped operations*.
+
+<CoverageNumbers show="skips" />
+
+[Limits](/project/limits) says what each gap would take to close.
+
+## Where these numbers come from
+
+`scripts/generate.sh --all` generates every service and writes a report with one line for each model.
+`docs/scripts/coverage.mjs` joins that report with the models themselves and writes
+`docs/data/coverage.json`, which is checked in and which every number on this site is read from. See
+[This website](/project/website#numbers).

@@ -1,0 +1,127 @@
+---
+title: Architecture
+description: The layers of blood-aws, the packages they live in, and the path of one call from your code to AWS and back.
+---
+
+# Architecture
+
+Layers of Blood over one file of C. Each level provides the services that the one above it needs, so
+each can be replaced without the others noticing.
+
+<ArchitectureDiagram />
+
+## The layers
+
+| Level | Package | What it is |
+|---|---|---|
+| Your code | yours | Functions that `needs { aws.s3.S3 }` and `fails { aws.Error }` |
+| The client | `aws.s3`, `aws.sqs`, ... | Generated declarations. `@derive(aws.Client)` writes the layer `Live` from them when the package is compiled |
+| `aws.Call` | `aws` | The one service every client calls through. `Call.Live(config)` sends a call; `Call.Retry` and `Call.Logged` wrap it |
+| `aws.Signer`, `aws.Transport`, `aws.CredentialsProvider` | `aws` | Interfaces, in pure Blood |
+| `aws.crt.Live` | `aws.crt` | Those three interfaces over the AWS Common Runtime, through one C file |
+
+## The repository
+
+| Path | Package | What it is | Lines |
+|---|---|---|---:|
+| `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the protocols, an XML reader and writer, an interpreter of the endpoint rules, retries, idempotency tokens, a SigV4 signer, and the derivers | {{ $n($facts.lines.runtime) }} |
+| `aws/crt/` | `aws.crt` | The binding to the CRT: `crt.blood` and `shim.c` | {{ $n($facts.lines.crt_binding) }} of Blood, {{ $n($facts.lines.shim) }} of C |
+| `aws/s3/`, `aws/ec2/`, ... | `aws.s3`, ... | {{ $facts.clients.length }} generated clients. Do not edit | {{ $n($facts.lines.clients) }} |
+| `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out | {{ $n($facts.lines.generator) }} |
+| `conformance/` | `aws.conformance` | A program that runs the endpoint tests the models carry, on the models and on the generated packages | {{ $n($facts.lines.conformance) }} |
+| `examples/` | `examples` | {{ $facts.examples.length }} runnable programs, and the snippets of this site | {{ $n($facts.lines.examples) }} |
+| `scripts/` | | Building the CRT, generating, and the checks | |
+| `docs/` | | This website | |
+
+The tests are not in those counts: {{ $n($facts.tests.total) }} tests, in files named `*_tests.blood`
+next to what they test.
+
+## One call, step by step
+
+`aws.sqs.Sqs.send_message(request)`, with the stack of [Wiring a program](/guide/wiring):
+
+1. **The client layer** (`aws.sqs.Sqs.Live`, written by the deriver in
+   <SourceLink path="aws/client.blood" />) encodes the request for the service's protocol. For SQS
+   that is awsJson: a JSON body and an `x-amz-target` header
+   (<SourceLink path="aws/json_protocol.blood" />). If the operation has an idempotency token that the
+   caller left unset, it asks `aws.Call.token()` for one first.
+2. It hands an `aws.Request` to **`aws.Call.send`**. The request says which service and operation it
+   is, and carries the method, the path, the headers and the body. It has no host yet, and no
+   signature.
+3. **Wrapping layers** see it, outermost first: `Call.Retry` will send it again if it fails with a
+   retryable error, `Call.Logged` times it (<SourceLink path="aws/call.blood" />).
+4. **`aws.Call.Live`** asks the endpoint rule set of the service where the call goes and what it is
+   signed for, with its `aws.Config` as the parameters (<SourceLink path="aws/rules.blood" />; see
+   [Where a call goes](/guide/endpoints)). It adds `host` and `user-agent`, and asks **`aws.Signer`**
+   to sign the request with Signature Version 4. A request of a service that takes a bearer token, or
+   of an operation the model leaves unsigned, is not signed: see
+   [Credentials](/guide/credentials#unsigned).
+5. **`aws.Transport`** sends the request and returns the whole response.
+6. With `aws.crt.Live`, steps 4 and 5 are each one blocking call into
+   <SourceLink path="aws/crt/shim.c" />, which starts the CRT's asynchronous operation and waits for
+   it. See [The C shim](/reference/shim).
+7. Back in `aws.Call.Live`: a status that is not 2xx becomes an `aws.Error`, read from the response
+   the way the protocol writes errors.
+8. Back in the client layer: the body is decoded into the response structure.
+
+## The decisions behind it
+
+### Generated code is declarations only
+
+A service package holds structures, enums, error code constants and one annotated `service`. All
+protocol logic is hand-written Blood in the `aws` package, in one place, tested once. Adding a protocol
+changes what the generator writes by a few attributes.
+
+<<< @/.vitepress/excerpts/generated-service-json.blood
+
+What the deriver writes from that is one call into the runtime for each operation. The generator
+writes the same thing out for the services that are too large to derive, which is the easiest place to
+read it:
+
+<<< @/.vitepress/excerpts/written-out.blood
+
+### One service under every client
+
+A layer written by a deriver cannot hold state or fail while it starts. So the derived client holds
+nothing: it delegates to `aws.Call`, a hand-written service that owns the configuration, and that in
+turn needs a signer and a transport.
+
+That one seam is also what makes the rest cheap. Retries, logging and your own layers wrap `aws.Call`
+once for every service. A test replaces `aws.Call` once and every client talks to the fake.
+
+<<< @/.vitepress/excerpts/call.blood
+
+### The interfaces are pure Blood, the C is behind them
+
+`aws.Transport`, `aws.Signer` and `aws.CredentialsProvider` are ordinary Blood services. `aws.crt.Live`
+provides all three from the CRT, and nothing above it knows that.
+
+<<< @/.vitepress/excerpts/transport.blood
+
+There is a second signer, `aws.Signer.SigV4`, in pure Blood. The tests sign the same requests with both
+and require identical output. It also makes a stack with no C in it, which is how the runtime's own
+tests and the tests of this site's snippets run.
+
+### C for the runtime, models for the clients
+
+There is no AWS SDK for C. What exists in C is the AWS Common Runtime, the libraries under most
+official AWS SDKs: HTTP, TLS, signing, the credential chain. It has a plain C ABI, which the Rust and
+C++ SDKs do not.
+
+The clients are the cheap part: they are generated from AWS's models in every SDK. Wrapping another
+SDK would mean generating a C wrapper and a Blood binding for every operation, to reuse code that is
+itself generated from the same models. Generating Blood from the models is less work.
+[Research](/research#which-native-library) compares the candidates.
+
+### The generator is a separate program
+
+A deriver is pure: it cannot read a file, so it cannot read a model. The generator is a Blood program
+that reads one model and writes one package, and its output is checked in. A program that uses a
+client needs neither the models nor the generator to build.
+
+## What each part is tested by
+
+[What is tested](/project/testing) goes through it. In short: the runtime against a scripted transport,
+the signers against AWS's test vectors and against each other, the binding against a local server, the
+shim under sanitizers, every generated client by the type checker, and the examples against AWS
+Emulator.

@@ -1,0 +1,148 @@
+---
+title: The example programs
+description: The programs that run end to end against AWS Emulator in CI - what each one shows and what it creates.
+---
+
+# The example programs
+
+The `examples` package holds {{ $facts.examples.length }} programs, each a whole `main` with its
+wiring. CI builds all of them and runs them against AWS Emulator on every push.
+
+| Program | What it shows | Does it write? |
+|---|---|---|
+| [`examples.list.main`](#list) | Two services behind one runtime, pagination by hand | No |
+| [`examples.handwritten.main`](#handwritten) | A service declared by hand: KMS | No |
+| [`examples.sqs.main`](#sqs) | A queue's life, parallel sends, a typed error | Creates and deletes the queue `blood-aws-example` |
+| [`examples.dynamodb.main`](#dynamodb) | A table's life, a conditional put that is refused | Creates and deletes the table `blood-aws-example` |
+| [`examples.scheduler.main`](#scheduler) | A restJson1 service: path, query and body | Creates and deletes the schedule group `blood-aws-example` |
+| [`examples.s3.main`](#s3) | A restXml service: objects, tags, multipart, listing | Creates and deletes a bucket |
+| [`examples.iam.main`](#iam) | Two awsQuery services: STS and IAM | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
+| [`examples.sns.main`](#sns) | An awsQuery service next to an awsJson one | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
+| [`examples.ec2.main`](#ec2) | The ec2Query service | Creates and deletes a VPC, a subnet and a security group. Starts no instance |
+
+## Running them
+
+Against AWS Emulator, all of them or some:
+
+```sh
+scripts/integration.sh
+scripts/integration.sh sqs s3
+```
+
+Against a real account, one at a time, with credentials where
+[the default chain](/guide/credentials) looks:
+
+```sh
+AWS_REGION=eu-west-1 blood run examples.list.main
+```
+
+::: warning They create and delete resources
+Only `list` and `handwritten` are read-only. Run the others against an emulator, or in an account
+where the names above are free and creating them is fine.
+:::
+
+Every program ends the same way: `main` provides the stack, runs, and prints `e.describe()` and
+returns 1 when anything failed. All of them use one helper to print a line:
+
+<<< @/.vitepress/excerpts/say.blood
+
+## list
+
+Lists the SQS queues and the DynamoDB tables of a region, following pagination by hand. It only reads,
+so it is the one to try first against a real account. <SourceLink path="examples/list.blood" />
+
+::: details Source
+<<< @/../examples/list.blood{blood}
+:::
+
+## handwritten
+
+KMS `GenerateRandom` and `ListKeys`, from a service declared in the example itself, with no generated
+package. [A service by hand](/guide/handwritten-service) walks through it.
+<SourceLink path="examples/handwritten.blood" />
+
+::: details Source
+<<< @/../examples/handwritten.blood{blood}
+:::
+
+## sqs
+
+Creates a queue, sends a message, sends three more in parallel with `std.tasks.par_map`, receives,
+deletes, and matches the error of a queue that does not exist. <SourceLink path="examples/sqs.blood" />
+
+::: details Source
+<<< @/../examples/sqs.blood{blood}
+:::
+
+## dynamodb
+
+Creates a table, puts and reads an item, and has a conditional put refused, which shows a service
+error matched by its generated constant. <SourceLink path="examples/dynamodb.blood" />
+
+::: details Source
+<<< @/../examples/dynamodb.blood{blood}
+:::
+
+## scheduler
+
+Creates, reads, updates, lists, tags and deletes a schedule with EventBridge Scheduler: a restJson1
+service, where the members of a request go to the path, the query string and a JSON body.
+
+It needs an IAM role named `blood-aws-example` that EventBridge Scheduler may assume. AWS refuses a
+schedule whose role does not exist, and so does AWS Emulator: `scripts/integration.sh` makes the role
+there with the AWS CLI. <SourceLink path="examples/scheduler.blood" />
+
+::: details Source
+<<< @/../examples/scheduler.blood{blood}
+:::
+
+## s3
+
+Puts, heads and reads an object and a range of it, tags it, copies it, uploads another in two parts,
+lists with pagination and deletes in a batch.
+
+Bucket names are shared by all of AWS. Against the real service, name one of your own with
+`BLOOD_AWS_EXAMPLE_BUCKET`. Against the emulator the default will do. [Amazon S3](/guide/s3) explains
+the calls. <SourceLink path="examples/s3.blood" />
+
+::: details Source
+<<< @/../examples/s3.blood{blood}
+:::
+
+## iam
+
+Asks STS who is calling. Then creates, reads, tags, lists and assumes a role, gives it an inline
+policy, and has a second role of that name refused. STS and IAM are awsQuery services: a request is a
+form and an answer is XML. <SourceLink path="examples/iam.blood" />
+
+::: details Source
+<<< @/../examples/iam.blood{blood}
+:::
+
+## sns
+
+Subscribes a queue to a topic, publishes with message attributes, receives the message from the
+queue and lists the subscription: an awsQuery client and an awsJson client behind the same `aws.Call`.
+<SourceLink path="examples/sns.blood" />
+
+::: details Source
+<<< @/../examples/sns.blood{blood}
+:::
+
+## ec2
+
+Lists regions and zones, then creates a VPC, a subnet and a security group with two ingress rules, and
+finds them again by tag and filter. EC2 is the one ec2Query service: a form whose lists are numbered,
+and XML whose lists are sets of `<item>`. Nothing in it costs money: it starts no instance.
+<SourceLink path="examples/ec2.blood" />
+
+::: details Source
+<<< @/../examples/ec2.blood{blood}
+:::
+
+## The snippets of this guide
+
+The code on the other pages of this guide lives in the same package, in
+<SourceLink path="examples/guide.blood" /> and <SourceLink path="examples/guide_tests.blood" />, so
+`blood check` compiles it and `blood test` runs it. [This website](/project/website#snippets) says how
+the pages include it.

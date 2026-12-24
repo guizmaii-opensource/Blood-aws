@@ -1,0 +1,135 @@
+---
+title: Wiring a program
+description: What each layer of a provide block does, what it needs, and the order to write them in.
+---
+
+# Wiring a program
+
+A program that calls AWS provides a stack of layers once, in `main`. Everything else in the program
+says which services it needs and never how they are made.
+
+<<< @/../examples/guide.blood#wiring-main{blood}
+
+## The stack
+
+Written innermost first. Each layer may use what the layers before it provide.
+
+| Layer | Provides | Needs | What it does |
+|---|---|---|---|
+| `aws.crt.Native` | `aws.crt.Native` | | The C functions of the shim. It must stand next to a layer of `aws.crt` |
+| `aws.crt.Live(options)` | `aws.Transport`, `aws.Signer`, `aws.CredentialsProvider` | `Native`, `std.sys.Clock` | HTTP over TLS, Signature Version 4 and the default credential chain, all from the AWS Common Runtime |
+| `aws.Call.Live(config)` | `aws.Call` | `aws.Signer`, `aws.Transport`, `std.sys.Random` | Sends one call: works out the URL, adds `host` and `user-agent`, signs, sends, and turns an error response into an `aws.Error` |
+| `aws.Call.Retry(policy)` | `aws.Call` | `aws.Call`, `std.sys.Clock` | Sends a failed call again when its error says a retry can succeed |
+| `aws.Call.Logged` | `aws.Call` | `aws.Call`, `std.Log`, `std.sys.Clock` | Logs every call: service, operation, status, duration |
+| `aws.Call.Bearer(signing_name, token)` | `aws.Call` | `aws.Call` | Gives the calls of one service their [bearer token](/guide/credentials#bearer) |
+| `aws.s3.S3.Live`, `aws.sqs.Sqs.Live`, ... | the client | `aws.Call` | Encodes each operation for the service's protocol and decodes the answer. Written by `@derive(aws.Client)` |
+
+`std.sys.Host`, which `main` needs, brings the clock, the random numbers, the environment and standard
+output that these layers use.
+
+### `aws.crt.Native` and `aws.crt.Live`
+
+<<< @/.vitepress/excerpts/crt-layers.blood
+
+`aws.crt.Live` starts one CRT for the block: its event loops, a DNS cache, a TLS context, a pool of
+connections for each endpoint and the default credential provider chain. It closes it when the block
+ends. Its `Options` are these:
+
+<!--@include: @/.vitepress/excerpts/crt-options.md-->
+
+`aws.crt.Options.from_env()` is the defaults, with the bundle that `AWS_CA_BUNDLE` names as the trust
+store when that variable is set.
+
+These two layers can only be provided from the `main`, or a test, of a package that depends on
+`aws.crt` with `allow_ffi: true`. Blood does not let a library hide C code from the program that links
+it.
+
+### `aws.Call.Live`
+
+<<< @/.vitepress/excerpts/call-live.blood
+
+Every client of every service calls through this one service, which is why there is one connection
+pool, one set of credentials and one retry policy however many clients a program provides.
+
+`config` says which region to call. From there the endpoint rule set of each service decides where a
+call goes and what it is signed for: [Where a call goes](/guide/endpoints).
+[Configuration](/guide/configuration) covers the structure itself.
+
+### Wrapping layers
+
+`aws.Call.Retry` and `aws.Call.Logged` provide `aws.Call` and need `aws.Call`: each wraps whatever was
+provided before it. They are optional, and [you can write your own](/guide/retries-logging).
+
+### The clients
+
+A client layer needs `aws.Call` and nothing else, so it goes after it. Provide one for each service the
+program calls. They are independent of each other: a program with twenty clients still has one
+`aws.Call`.
+
+## Order
+
+Two rules cover it.
+
+**A layer goes after what it needs.** `aws.Call.Live` after `aws.crt.Live`, a client after
+`aws.Call.Live`.
+
+**Among wrapping layers, the one written last is outermost**: it sees a call first. Here each try is
+logged, because `Retry` is outside `Logged` and calls it once for every try:
+
+<<< @/../examples/guide.blood#wiring-logged{blood}
+
+Written the other way round, `aws.Call.Retry(...)` before `aws.Call.Logged`, the log has one line for
+the whole call, however many tries it took. Both orders are tested:
+
+<<< @/../examples/guide_tests.blood#test-order{blood}
+
+::: warning Two wrapping layers without arguments
+Blood stacks wrapping layers in the order they are written when they are called with arguments. Two
+layers written as bare names, such as `aws.Call.Logged` and a `Metered` of your own, stack in an order
+Blood fixes, whichever you write first. When the order between two of your layers matters, give them a
+parameter.
+:::
+
+## Variations
+
+### Your own keys, another endpoint
+
+`aws.crt.Live` reads credentials from the default chain. To give the program its keys yourself, provide
+`aws.CredentialsProvider` and use `aws.crt.Live.WithProvider`, which takes credentials from the layer
+before it:
+
+<<< @/../examples/guide.blood#wiring-static{blood}
+
+See [Credentials](/guide/credentials).
+
+### Calls in parallel
+
+`std.tasks.par_map` runs on `std.tasks.Tasks`, which `std.sys.Host` does not bring. A program that
+makes calls in parallel provides a pool of threads:
+
+<<< @/../examples/guide.blood#wiring-parallel{blood}
+
+See [Pagination and parallel calls](/guide/pagination-concurrency).
+
+### No C at all
+
+`aws.Signer.SigV4` signs in pure Blood, from whatever provides `aws.CredentialsProvider`. With a
+transport of your own it makes a stack with no `aws.crt` in it, which is how the runtime's own tests
+run. [Testing your code](/guide/testing) shows the layers to swap.
+
+<<< @/.vitepress/excerpts/transport.blood
+
+## What happens in one call
+
+1. Your code calls `aws.sqs.Sqs.send_message(request)`.
+2. `aws.sqs.Sqs.Live` encodes the request for the service's protocol and hands an `aws.Request` to
+   `aws.Call.send`.
+3. The wrapping layers see it, outermost first.
+4. `aws.Call.Live` works out the URL, adds `host` and `user-agent`, and asks `aws.Signer` to sign,
+   unless the service takes a [bearer token](/guide/credentials#bearer) or the model leaves the
+   operation [unsigned](/guide/credentials#unsigned).
+5. `aws.Transport` sends it. With `aws.crt.Live`, both are one blocking call each into the CRT.
+6. A 2xx answer goes back up and the client decodes it into the response structure. Anything else
+   becomes an [`aws.Error`](/guide/errors).
+
+[Architecture](/project/architecture) has the same path with the code behind each step.

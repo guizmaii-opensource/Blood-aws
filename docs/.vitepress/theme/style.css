@@ -1,0 +1,458 @@
+/*
+ * The look of the site: AWS's squid ink and orange, Blood's crimson.
+ *
+ * Everything is a custom property, set once for the light scheme and once for the dark
+ * one; components read the properties and never a colour of their own.
+ */
+
+:root {
+  /* Brand */
+  --ba-ink: #232f3e;
+  --ba-ink-deep: #161e2d;
+  --ba-orange: #ff9900;
+  --ba-crimson: #c8102e;
+  --ba-gradient: linear-gradient(118deg, #e11d48 0%, #f9562f 52%, #ff9900 100%);
+  --ba-gradient-soft: linear-gradient(118deg, rgba(225, 29, 72, 0.14), rgba(255, 153, 0, 0.14));
+
+  /* Meters: one hue, a lighter step of it for the track. */
+  --ba-meter: #c2410c;
+  --ba-meter-track: rgba(194, 65, 12, 0.16);
+
+  /* Method colours of an HTTP operation. Labels carry the meaning; the colour only helps. */
+  --ba-get: #1a7f4b;
+  --ba-post: #9a5b00;
+  --ba-put: #1d5fb8;
+  --ba-delete: #b4122c;
+  --ba-other: #5b6472;
+
+  --vp-c-brand-1: #b4122c;
+  --vp-c-brand-2: #d11f3c;
+  --vp-c-brand-3: #c8102e;
+  --vp-c-brand-soft: rgba(200, 16, 46, 0.1);
+
+  --vp-c-tip-1: #b4122c;
+  --vp-c-tip-2: #d11f3c;
+  --vp-c-tip-3: #c8102e;
+  --vp-c-tip-soft: rgba(200, 16, 46, 0.08);
+
+  --vp-c-warning-1: #8a5200;
+  --vp-c-warning-2: #a86400;
+  --vp-c-warning-3: #c27400;
+  --vp-c-warning-soft: rgba(255, 153, 0, 0.16);
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-bg: #c8102e;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-hover-bg: #a50d26;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: #ffffff;
+  --vp-button-brand-active-bg: #8f0b20;
+
+  --vp-c-bg-alt: #f5f6f8;
+  --vp-c-bg-soft: #f3f4f7;
+
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: var(--ba-gradient);
+
+  --vp-font-family-mono: ui-monospace, 'SF Mono', SFMono-Regular, 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas,
+    'Liberation Mono', monospace;
+}
+
+.dark {
+  --ba-meter: #ff9900;
+  --ba-meter-track: rgba(255, 153, 0, 0.18);
+
+  --ba-get: #5fd39a;
+  --ba-post: #ffb84d;
+  --ba-put: #7fb4ff;
+  --ba-delete: #ff7d8f;
+  --ba-other: #a9b4c2;
+
+  --vp-c-bg: #131a24;
+  --vp-c-bg-alt: #0e141c;
+  --vp-c-bg-elv: #1b2532;
+  --vp-c-bg-soft: #1b2532;
+
+  --vp-c-border: #3a475a;
+  --vp-c-divider: #2a3545;
+  --vp-c-gutter: #0a0f16;
+
+  --vp-c-text-1: #e9eef4;
+  --vp-c-text-2: #aeb9c7;
+  --vp-c-text-3: #8793a3;
+
+  --vp-c-default-soft: rgba(110, 128, 152, 0.18);
+
+  --vp-c-brand-1: #ffa726;
+  --vp-c-brand-2: #ffbd5c;
+  --vp-c-brand-3: #e0203f;
+  --vp-c-brand-soft: rgba(255, 153, 0, 0.14);
+
+  --vp-c-tip-1: #ffa726;
+  --vp-c-tip-2: #ffbd5c;
+  --vp-c-tip-3: #e0203f;
+  --vp-c-tip-soft: rgba(255, 153, 0, 0.1);
+
+  --vp-c-warning-1: #ffc46b;
+  --vp-c-warning-2: #ffb347;
+  --vp-c-warning-3: #c27400;
+  --vp-c-warning-soft: rgba(255, 153, 0, 0.14);
+
+  --vp-button-brand-bg: #d91a3c;
+  --vp-button-brand-hover-bg: #f02d50;
+  --vp-button-brand-active-bg: #b81432;
+
+  --vp-code-block-bg: #0e141c;
+  --vp-sidebar-bg-color: #0f151e;
+  --vp-local-search-bg: #131a24;
+}
+
+/* The name in the navigation bar wears the gradient. */
+.VPNavBarTitle .title {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.VPNavBarTitle .title span {
+  background: var(--ba-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Tables are wide here: let them use the page and scroll on a phone. */
+.vp-doc table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.vp-doc th {
+  white-space: nowrap;
+}
+
+.vp-doc td code,
+.vp-doc th code {
+  white-space: nowrap;
+}
+
+/* A table of addresses: a host name may break anywhere, so that the table needs no scrolling. */
+.vp-doc .addresses table {
+  display: table;
+  width: 100%;
+}
+
+.vp-doc .addresses td code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.vp-doc .addresses td:last-child code,
+.vp-doc .addresses td:first-child code {
+  white-space: nowrap;
+}
+
+/* The address is the widest cell: the call beside it may wrap instead. */
+.vp-doc .addresses th:first-child {
+  width: 28%;
+}
+
+.vp-doc .addresses th:last-child {
+  width: 17%;
+}
+
+/* On a phone the columns are too narrow for that: the table scrolls, as every wide table does. */
+@media (max-width: 640px) {
+  .vp-doc .addresses table {
+    display: block;
+    overflow-x: auto;
+  }
+
+  .vp-doc .addresses td code {
+    white-space: nowrap;
+  }
+
+  .vp-doc .addresses th:first-child,
+  .vp-doc .addresses th:last-child {
+    width: auto;
+  }
+
+  .vp-doc .addresses td:first-child {
+    min-width: 11rem;
+  }
+}
+
+.vp-doc td.wrap code {
+  white-space: normal;
+}
+
+.vp-doc h1 {
+  letter-spacing: -0.02em;
+}
+
+/* A page that is read from the sources says so under its title. */
+.vp-doc .api-source,
+.vp-doc .lead {
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc .lead {
+  font-size: 1.12rem;
+  line-height: 1.7;
+}
+
+/* What an item of the runtime is, next to its name. */
+.api-kind {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 999px;
+  color: var(--vp-c-text-2);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+  vertical-align: middle;
+}
+
+.api-kind-layer,
+.api-kind-service {
+  border-color: transparent;
+  background: var(--vp-c-brand-soft);
+  color: var(--vp-c-brand-1);
+}
+
+.api-kind-deriver,
+.api-kind-attribute {
+  border-color: transparent;
+  background: var(--vp-c-warning-soft);
+  color: var(--vp-c-warning-1);
+}
+
+.vp-doc h3 {
+  overflow-wrap: anywhere;
+}
+
+/* The facts at the top of a client's page. */
+.svc-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 1px;
+  margin: 24px 0;
+  overflow: hidden;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-divider);
+}
+
+.svc-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--vp-c-bg-soft);
+}
+
+.svc-facts span {
+  color: var(--vp-c-text-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.svc-facts code,
+.svc-facts b {
+  padding: 0;
+  background: none;
+  color: var(--vp-c-text-1);
+  font-size: 0.95rem;
+  overflow-wrap: anywhere;
+}
+
+/* One operation of a client. */
+.op {
+  margin: 0 0 14px;
+  padding: 2px 18px 6px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+}
+
+.vp-doc .op h3 {
+  margin: 14px 0 6px;
+  font-family: var(--vp-font-family-mono);
+  font-size: 1.05rem;
+}
+
+.op-body p {
+  margin: 6px 0;
+}
+
+.vp-doc .op-sig code {
+  padding: 0;
+  background: none;
+  color: var(--vp-c-text-2);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.op-sig b {
+  color: var(--vp-c-brand-1);
+}
+
+.op-sig i {
+  color: var(--vp-c-text-1);
+  font-style: normal;
+}
+
+.op-doc {
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc .op dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 10px 0;
+  font-size: 0.875rem;
+}
+
+.vp-doc .op dt {
+  margin: 0;
+  color: var(--vp-c-text-2);
+  font-weight: 500;
+}
+
+.vp-doc .op dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.vp-doc .op dd code {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.op-errors code {
+  display: inline-block;
+  margin: 0 4px 4px 0;
+}
+
+.op-method {
+  display: inline-block;
+  min-width: 3.4em;
+  margin-right: 4px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: var(--ba-other);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.op-get,
+.op-head {
+  color: var(--ba-get);
+}
+
+.op-post {
+  color: var(--ba-post);
+}
+
+.op-put,
+.op-patch {
+  color: var(--ba-put);
+}
+
+.op-delete {
+  color: var(--ba-delete);
+}
+
+.error-codes td:last-child {
+  min-width: 16rem;
+}
+
+@media (max-width: 640px) {
+  .vp-doc .op dl {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .vp-doc .op dt {
+    margin-top: 8px;
+  }
+}
+
+/* A row of definition cards, for the pages that list options. */
+.vp-doc .cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 14px;
+  margin: 20px 0;
+}
+
+.vp-doc .cards > a,
+.vp-doc .cards > div {
+  display: block;
+  padding: 16px 18px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+  background: var(--vp-c-bg-soft);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.2s, transform 0.2s;
+}
+
+.vp-doc .cards > a:hover {
+  border-color: var(--vp-c-brand-1);
+  transform: translateY(-1px);
+}
+
+.vp-doc .cards b {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc .cards span {
+  color: var(--vp-c-text-2);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+/* Keyboard keys in the search hint and elsewhere stay readable in both schemes. */
+.vp-doc kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 6px;
+  background: var(--vp-c-bg-soft);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.85em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* A quoted word at the start of a sentence. */
+.vp-doc .capitalize {
+  display: inline-block;
+}
+
+.vp-doc .capitalize::first-letter {
+  text-transform: uppercase;
+}

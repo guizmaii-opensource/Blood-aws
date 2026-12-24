@@ -1,0 +1,80 @@
+---
+title: Environment variables
+description: Every environment variable the library, the AWS Common Runtime, the examples, the scripts and this website read.
+---
+
+# Environment variables
+
+## Read by the library
+
+| Variable | Read by | Meaning |
+|---|---|---|
+| `AWS_REGION` | `aws.Config.from_env()` | The region to call |
+| `AWS_DEFAULT_REGION` | `aws.Config.from_env()` | The region, when `AWS_REGION` is not set |
+| `AWS_ENDPOINT_URL` | `aws.Config.from_env()` | An address that replaces AWS's for every service: see [Where a call goes](/guide/endpoints#settings) |
+| `AWS_USE_FIPS_ENDPOINT` | `aws.Config.from_env()` | `true`, in any case, to call the FIPS 140 endpoints |
+| `AWS_USE_DUALSTACK_ENDPOINT` | `aws.Config.from_env()` | `true`, in any case, to call the endpoints that answer over IPv6 as well as IPv4 |
+| `AWS_CA_BUNDLE` | `aws.crt.Options.from_env()` | A PEM bundle that replaces the system's trust store |
+| `AWS_ACCESS_KEY_ID` | `aws.Credentials.from_env()` | The access key |
+| `AWS_SECRET_ACCESS_KEY` | `aws.Credentials.from_env()` | The secret key |
+| `AWS_SESSION_TOKEN` | `aws.Credentials.from_env()` | The session token of temporary credentials |
+| `AWS_BEARER_TOKEN_` and the name a service signs as, such as `AWS_BEARER_TOKEN_BEDROCK` | `aws.bearer_token_from_env(name)` | The [bearer token](/guide/credentials#bearer) of that service. The name is in capitals, with `_` for every `-` and space |
+
+Nothing is read behind your back: each variable is read by the function named next to it, and a
+program that builds its `aws.Config` and its `aws.crt.Options` itself reads none of them. In a test,
+`std.sys.Env.Test` stands in for the environment: see
+[Testing your code](/guide/testing#the-environment).
+
+## Read by the AWS Common Runtime
+
+The layer `aws.crt.Live` uses two parts of the CRT that read the environment themselves.
+
+**Proxies.** `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are honoured, unless `proxy_from_env` of
+[`aws.crt.Options`](/guide/configuration#aws-crt-options) is `false`.
+
+**The default credential chain.** It reads the same variables and files as the chain of the official
+SDKs that are built on the CRT. The ones this project's own runs rely on:
+
+| Variable | Meaning |
+|---|---|
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Credentials in the environment |
+| `AWS_SHARED_CREDENTIALS_FILE` | The credentials file, instead of `~/.aws/credentials` |
+| `AWS_CONFIG_FILE` | The configuration file, instead of `~/.aws/config` |
+
+`scripts/integration.sh` points the last two at the files AWS Emulator writes for a run. For the other
+sources of the chain (a named profile, a web identity token, a container or instance role), see
+[Credentials](/guide/credentials) and the documentation of
+[aws-c-auth](https://github.com/awslabs/aws-c-auth).
+
+## Read by the examples
+
+| Variable | Read by | Meaning |
+|---|---|---|
+| `BLOOD_AWS_EXAMPLE_BUCKET` | `examples.s3.main` | The bucket to create and delete. Bucket names are shared by all of AWS, so against the real service name one of your own |
+
+## Read by the scripts
+
+| Variable | Script | Meaning | Default |
+|---|---|---|---|
+| `CRT_JOBS` | `build-crt.sh` | How many jobs build at once | the number of CPUs |
+| `CRT_WORK_DIR` | `build-crt.sh` | Where sources and build trees go | `~/.cache/blood-aws/crt` |
+| `CRT_PREFIX` | `build-crt.sh` | Where the libraries are installed | `aws/crt/vendor` |
+| `CRT_CFLAGS` | `build-crt.sh` | Extra flags for the C compiler, such as `-fsanitize=thread` | none |
+| `CC` | `build-crt.sh`, `check-shim.sh` | The C compiler | the system's |
+| `SHIM_CHECK_CACHE` | `check-shim.sh` | Where the sanitized copies of the CRT are kept | `~/.cache/blood-aws/sanitized` |
+| `MODELS_COMMIT` | `fetch-models.sh` | Another commit of AWS's models than the pinned one | the pinned commit |
+| `AWS_EMULATOR_BIN` | `integration.sh` | The `aws-emulator` command to run | the one on `PATH` |
+| `AWS_EMULATOR_PORT` | `integration.sh` | The port the emulator listens on | `9297` |
+
+`scripts/integration.sh` sets `AWS_REGION`, `AWS_ENDPOINT_URL`, `AWS_CA_BUNDLE`,
+`AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` for the examples it runs. See
+[Scripts](/reference/scripts).
+
+## Read when this website is built
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `DOCS_BASE` | The path the site is served under | `/Blood-aws/` |
+| `DOCS_REPOSITORY_URL` | The repository that source links point to | the project's repository |
+
+See [This website](/project/website).

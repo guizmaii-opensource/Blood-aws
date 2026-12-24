@@ -1,0 +1,144 @@
+---
+title: Limits
+description: What blood-aws does not do - protocols, signing other than SigV4, streaming, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
+---
+
+# Limits
+
+This is a proof of concept. It is complete enough to call most of AWS's APIs and to be judged, and it
+is not an SDK. This page lists what is missing, most important first. [Roadmap](/project/roadmap) says
+what each would take.
+
+## Not verified against AWS itself {#not-verified}
+
+No signed request has been accepted by AWS itself with real credentials: the project was built without
+any. The signer is checked against AWS's published test vectors and against AWS Emulator, which
+verifies every signature with the signer of the AWS SDK for Rust. A read-only program,
+`examples.list.main`, run with real credentials would close that gap. See
+[What is tested](/project/testing#not-verified).
+
+## Blood is pre-alpha {#blood}
+
+Blood itself is early pre-alpha and makes no compatibility promise. This was written against Blood
+{{ $facts.blood_version }}; a later Blood may not compile it.
+
+## Protocols {#protocols}
+
+**No rpcv2Cbor.** That leaves out the services that speak nothing else:
+
+<CoverageNumbers show="refusals" />
+
+The table has every service the generator refuses, with the reason.
+
+## Only SigV4, and tokens you bring {#sigv4}
+
+A request is signed with Signature Version 4, carries a bearer token, or is sent as it is: the model of
+its service says which, and [Credentials](/guide/credentials#unsigned) shows each. What is missing:
+
+- **Other signatures.** An endpoint that can be signed with nothing but SigV4A or a session is refused
+  before anything is sent, with a `Config` error whose code is `UnsupportedAuth`:
+  - every operation of CloudFront KeyValueStore, the global endpoints of EventBridge (`PutEvents`
+    with an `EndpointId`), the multi-region endpoints of SES and the Multi-Region Access Points of
+    S3, which all want SigV4A, the signature for more than one region;
+  - the directory buckets of S3 Express, which sign with a session.
+- **Finding a bearer token.** `aws.Call.Bearer` sends the token the program gives it and never
+  refreshes it. Nothing reads one from an IAM Identity Center session.
+
+## Nothing streams {#streaming}
+
+A request or response body is whole in memory, an S3 object included (`aws.Blob`). An answer larger
+than {{ $size($facts.shim.max_body_bytes) }} is refused.
+
+The generator skips the operations it cannot get right, {{ $n($t.skipped_operations) }} in
+{{ $t.services_with_skipped }} services:
+
+<CoverageNumbers show="skips" />
+
+Among the operations with an event stream are S3 `SelectObjectContent`, Lambda
+`InvokeWithResponseStream` and Bedrock Runtime `ConverseStream`. The operation sent somewhere else is
+S3's `WriteGetObjectResponse`, which goes to S3 Object Lambda.
+
+## Amazon S3 is the plain path {#s3}
+
+Requests to a bucket or an access point, addressed the way S3's endpoint rules say (virtual-hosted,
+path-style, FIPS, dual stack), signed the way S3 wants, with `Content-MD5` where S3 requires a
+checksum. [Where a call goes](/guide/endpoints#s3) shows the addresses.
+
+Not there:
+
+- presigned URLs;
+- the flexible checksums (CRC32, SHA-256);
+- directory buckets and Multi-Region Access Points, which are [refused](#sigv4) before anything is
+  sent;
+- transfer acceleration;
+- following a redirect to the bucket's region;
+- a transfer manager.
+
+Access points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the way the
+SDKs do.
+
+With `aws.Config.endpoint_url` a bucket always goes in the path, the way emulators and most proxies
+want it, where the SDKs would put it in the host name unless told otherwise.
+
+An error S3 sends after answering 200 fails the call, but `aws.Call.Retry` does not send the request
+again: it has seen a 200.
+
+## Endpoints follow the rule sets, with three gaps {#endpoints}
+
+Where a call goes is decided by the endpoint rule set of its service:
+[Where a call goes](/guide/endpoints). Three things are missing there:
+
+- **No endpoints per account.** The rules never learn the account of the credentials, so DynamoDB
+  stays on its regional endpoints and never uses the ones per account.
+- **No `operationContextParams`.** DynamoDB's batch and transaction operations do not hand the rules
+  their table ARNs (`smithy.rules#operationContextParams`).
+- **No cache.** The rule set is parsed again for every call, which costs
+  {{ $facts.measured.endpoints.cost[0].microseconds }} microseconds for
+  {{ $facts.measured.endpoints.cost[0].service }} and
+  {{ $facts.measured.endpoints.cost.at(-1).microseconds }} for
+  {{ $facts.measured.endpoints.cost.at(-1).service }}, whose rules are
+  {{ $facts.measured.endpoints.cost.at(-1).kilobytes }} KB.
+
+A service [declared by hand](/guide/endpoints#by-hand) without rules gets the regional pattern, which
+knows no global service, no FIPS and no dual stack.
+
+## No pagination helpers or waiters {#pagination}
+
+An operation that answers in pages is called in a loop, and waiting for a resource is a loop too:
+[Pagination and parallel calls](/guide/pagination-concurrency). The models mark
+{{ $n($t.paginated_operations) }} operations as paginated and {{ $n($t.waitable_operations) }} as
+something to wait for.
+
+## Unions {#unions}
+
+A union is a structure of optional members; nothing checks that exactly one is set.
+
+## One error type {#errors}
+
+Every operation fails with one `aws.Error`, matched by code. Per-operation error types are not
+generated. See [Errors](/guide/errors).
+
+## Calls block {#blocking}
+
+A call holds a Blood worker thread until the CRT answers. Calls made at once are spelled out with
+`std.tasks.par_map` or `fork`, as <SourceLink path="examples/sqs.blood" /> does.
+
+## Credentials {#credentials}
+
+Credentials come from the CRT's default chain or from static keys. SSO profiles need
+[a workaround](/guide/credentials#sso).
+
+## Retries {#retries}
+
+One simple policy: exponential backoff with jitter, for errors marked retryable. The standard and
+adaptive retry strategies of the official SDKs, with their retry quotas, are not there.
+
+## Platform {#platform}
+
+Linux only. The CRT is built from source by a script, into the repository's own directory.
+
+## Very large services {#large}
+
+Not a limit for a caller, but worth knowing: Blood bounds the work of one derive, so for the largest
+services (EC2, SageMaker, Connect) the generator writes the client's implementation out instead of
+leaving it to the deriver. See [Generated packages](/reference/generated-packages#written-out).

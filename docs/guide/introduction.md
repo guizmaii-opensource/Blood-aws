@@ -1,0 +1,89 @@
+---
+title: Introduction
+description: What blood-aws is, what is in it, and how far it goes.
+---
+
+# Introduction
+
+blood-aws is a proof of concept of a native AWS SDK for [Blood](https://github.com/anomalyco/blood),
+in the spirit of [zio-aws](https://github.com/zio/zio-aws): one client for each AWS service, generated
+from AWS's own service models, provided as a layer, on top of AWS's C runtime.
+
+A function says which services it calls and how it can fail, and nothing else:
+
+<<< @/../examples/guide.blood#hero{blood}
+
+Which transport, signer, credentials and retry policy stand behind those two clients is decided
+once, where the program starts:
+
+<<< @/../examples/guide.blood#wiring-main{blood}
+
+## What is in it
+
+- **Clients.** The generator writes a client for {{ $n($t.generated_services) }} of AWS's
+  {{ $n($t.services) }} services: {{ $n($t.generated_operations) }} of {{ $n($t.operations) }}
+  operations, over the protocols {{ $list($spoken) }}. [Every one of them type-checks](/project/testing).
+  {{ $facts.clients.length }} are checked into the repository, ready to depend on:
+
+<ClientList />
+
+- **A runtime**, in Blood: errors, configuration, the protocols, an XML reader and writer, retries,
+  idempotency tokens, a Signature Version 4 signer, and the derivers that write a client from a
+  declaration. See the [runtime API](/reference/api/).
+- **A binding to the AWS Common Runtime (CRT)**, the C libraries under most official AWS SDKs. It does
+  HTTP, TLS, signing and the default credential chain, through one C file and
+  {{ $facts.native_functions }} functions. See [The C shim](/reference/shim).
+- **A generator**, written in Blood, that turns the Smithy model of a service into a package of
+  declarations. See [Generating a service](/guide/generating).
+- **{{ $facts.examples.length }} example programs** that run end to end against AWS's own local
+  emulator in CI. See [The example programs](/guide/examples).
+
+## What the research found
+
+The full write-up is on the [Research](/research) page. In brief:
+
+- **C is the right target, but there is no AWS SDK for C.** The thing to bind is the AWS Common
+  Runtime: the C libraries under most official AWS SDKs. It provides HTTP, TLS, SigV4 signing and the
+  default credential chain.
+- **Not the Rust SDK, and not the C++ one.** Neither has a C ABI. Each of the
+  {{ $n($t.operations) }} operations in AWS's models would need a C wrapper and then a Blood binding,
+  to reuse code that is itself generated from those models. Generating Blood from the models directly is less work.
+- **Service clients come from AWS's Smithy models**, the way they do in the AWS SDKs for Swift and
+  Kotlin. A generator written in Blood turns a model into a Blood package.
+- **Blood's derivers do the rest.** A generated package holds only declarations: types, and a
+  `service` whose operations carry an `@aws.op` attribute. The `aws.Client` deriver writes the client
+  layer from that at compile time. A service declared by hand gets a client the same way, with no
+  generator.
+- **Blood's services and layers map onto ZIO's almost one to one**: `needs` is `R`, `fails` is `E`, a
+  layer is a `ZLayer`, a layer wrapping the service it provides is an aspect. See
+  [Coming from zio-aws](/project/zio-aws).
+
+## What it is not
+
+It is a proof of concept, on a language that is early pre-alpha:
+
+- Blood makes no compatibility promise before 1.0. This was written against Blood
+  {{ $facts.blood_version }}, and a later Blood may not compile it.
+- Nothing streams: a request or a response body is whole in memory.
+- No request accepted by AWS itself has been verified with real credentials. The signatures rest on
+  AWS's published test vectors and on AWS Emulator, which verifies every request it is sent.
+- It runs on Linux, and the CRT is built from source by a script.
+
+[Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) what it would take to
+turn this into an SDK.
+
+::: warning Unofficial
+This project is not affiliated with, endorsed by or sponsored by Amazon Web Services or Anomaly. It
+uses AWS's public API models and AWS's open-source C libraries.
+:::
+
+## Where to go next
+
+| If you want to | Read |
+|---|---|
+| Run something | [Getting started](/guide/getting-started) |
+| Understand the code above without knowing Blood | [Blood in ten minutes](/guide/blood-concepts) |
+| Know what each layer of `provide` does | [Wiring a program](/guide/wiring) |
+| Build requests and read answers | [Calling services](/guide/calling-services) |
+| See whether a service is covered | [Coverage](/services/) |
+| Know how it works inside | [Architecture](/project/architecture) |
