@@ -658,7 +658,7 @@ documentation website. What remains, in rough order of value:
     for 1.54 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.
 
-Smaller things known to be missing are listed under Limits in the README.
+Smaller things known to be missing are on the [Limits](project/limits.md) page.
 
 The main risk is Blood itself: pre-alpha, with an FFI and capability model that may change.
 The split used here limits the exposure. The FFI surface is twelve C functions, the generated
