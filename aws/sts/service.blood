@@ -30,7 +30,7 @@ pub shareable service Sts {
     /// Errors: `ExpiredTokenException`, `IDPRejectedClaimException`,
     /// `InvalidIdentityTokenException`, `MalformedPolicyDocumentException`,
     /// `PackedPolicyTooLargeException`, `RegionDisabledException`.
-    @aws.op(name: "AssumeRoleWithSAML")
+    @aws.op(name: "AssumeRoleWithSAML", auth: "none")
     fn assume_role_with_saml(input: AssumeRoleWithSAMLRequest) -> AssumeRoleWithSAMLResponse fails { aws.Error }
 
     /// Returns a set of temporary security credentials for users who have been authenticated in a
@@ -42,7 +42,7 @@ pub shareable service Sts {
     /// `IDPRejectedClaimException`, `InvalidIdentityTokenException`,
     /// `MalformedPolicyDocumentException`, `PackedPolicyTooLargeException`,
     /// `RegionDisabledException`.
-    @aws.op(name: "AssumeRoleWithWebIdentity")
+    @aws.op(name: "AssumeRoleWithWebIdentity", auth: "none")
     fn assume_role_with_web_identity(input: AssumeRoleWithWebIdentityRequest) -> AssumeRoleWithWebIdentityResponse fails { aws.Error }
 
     /// Returns a set of short term credentials you can use to perform privileged tasks on a member

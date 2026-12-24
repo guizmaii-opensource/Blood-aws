@@ -504,7 +504,72 @@ test "a model that cannot name or sign its service is refused" {
     assert plan_error("{\"smithy\": \"2.0\", \"shapes\": {}}") == "it defines no service"
     assert plan_error(sample_with("\"com.example#Json\": {\"type\": \"document\"}", "\"com.example#Second\": {\"type\": \"service\", \"version\": \"1\"}")) == "it defines 2 services; a model must define one"
     assert plan_error(sample_with("\"sdkId\": \"Sample Queue\", ", "")) == "service `Sample_20200101` has no `aws.api#service` sdkId to name the package after"
-    assert plan_error(sample_with("\"aws.auth#sigv4\": {\"name\": \"samplequeue\"},", "")) == "service `Sample_20200101` has no `aws.auth#sigv4` name: it is not signed with SigV4"
+    assert plan_error(sample_with("\"aws.auth#sigv4\": {\"name\": \"samplequeue\"},", "")) == "service `Sample_20200101` authenticates with nothing; only `aws.auth#sigv4` and `smithy.api#httpBearerAuth` are supported"
+    assert plan_error(sample_with("\"aws.auth#sigv4\": {\"name\": \"samplequeue\"},", "\"aws.auth#sigv4\": {},")) == "service `Sample_20200101` has no `aws.auth#sigv4` name to sign for"
+    assert plan_error(sample_with("\"aws.auth#sigv4\": {\"name\": \"samplequeue\"},", "\"aws.auth#sigv4a\": {\"name\": \"samplequeue\"}, \"smithy.api#httpBasicAuth\": {},")) == "service `Sample_20200101` authenticates with aws.auth#sigv4a, smithy.api#httpBasicAuth; only `aws.auth#sigv4` and `smithy.api#httpBearerAuth` are supported"
+}
+
+/// The sample model with the service's `aws.auth#sigv4` trait replaced by `traits`.
+priv fn sample_auth(traits: str) -> Plan {
+    let .Ok(p) = plan_text(sample_with("\"aws.auth#sigv4\": {\"name\": \"samplequeue\"},", traits)) else {
+        assert false
+        return empty_plan()
+    }
+    p
+}
+
+test "a service authenticates the first way of its model the runtime knows" {
+    assert sample_plan().auth == "sigv4"
+    assert sample_plan().signing_name == "samplequeue"
+
+    // A token and nothing else. There is no name to sign for: the endpoint's is the name
+    // the token is found under.
+    let bearer = sample_auth("\"smithy.api#httpBearerAuth\": {},")
+    assert bearer.auth == "bearer"
+    assert bearer.signing_name == bearer.endpoint_prefix
+    assert !bearer.signing_name.is_empty()
+
+    // Without `smithy.api#auth` the schemes are tried in the order of their names: a
+    // signature before a token.
+    assert sample_auth("\"smithy.api#httpBearerAuth\": {}, \"aws.auth#sigv4\": {\"name\": \"samplequeue\"},").auth == "sigv4"
+    // With it, in the order it gives.
+    let both = "\"smithy.api#httpBearerAuth\": {}, \"aws.auth#sigv4\": {\"name\": \"samplequeue\"},"
+    assert sample_auth("${both} \"smithy.api#auth\": [\"smithy.api#httpBearerAuth\", \"aws.auth#sigv4\"],").auth == "bearer"
+    assert sample_auth("${both} \"smithy.api#auth\": [\"aws.auth#sigv4\", \"smithy.api#httpBearerAuth\"],").auth == "sigv4"
+    // A scheme the runtime does not know is passed over for one it knows.
+    let either = "\"aws.auth#sigv4a\": {\"name\": \"samplequeue\"}, \"aws.auth#sigv4\": {\"name\": \"samplequeue\"},"
+    assert sample_auth("${either} \"smithy.api#auth\": [\"aws.auth#sigv4a\", \"aws.auth#sigv4\"],").auth == "sigv4"
+}
+
+test "an operation says how it authenticates when that is not the service's way" {
+    let documented = "\"traits\": {\"smithy.api#documentation\": \"Answers.\"}"
+    for op in sample_plan().ops {
+        assert op.auth == ""
+    }
+
+    // No authentication at all: what the models say of the calls made before there are
+    // credentials.
+    let .Ok(open) = plan_text(sample_with(documented, "\"traits\": {\"smithy.api#auth\": []}")) else {
+        assert false
+        return
+    }
+    assert the_op(open, "Ping").auth == "none"
+    assert the_op(open, "Ping").skipped == ""
+    assert the_op(open, "Purge").auth == ""
+
+    // The service's own way, said again.
+    let .Ok(same) = plan_text(sample_with(documented, "\"traits\": {\"smithy.api#auth\": [\"aws.auth#sigv4\"]}")) else {
+        assert false
+        return
+    }
+    assert the_op(same, "Ping").auth == ""
+
+    // A way the runtime does not know: the operation is left out, and says why.
+    let .Ok(other) = plan_text(sample_with(documented, "\"traits\": {\"smithy.api#auth\": [\"aws.auth#sigv4a\"]}")) else {
+        assert false
+        return
+    }
+    assert the_op(other, "Ping").skipped == "it authenticates with aws.auth#sigv4a, which is not supported"
 }
 
 test "a reference to a shape the model does not define is refused" {

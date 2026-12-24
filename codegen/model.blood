@@ -151,6 +151,11 @@ priv struct Shape {
     priv object_lambda: bool = false
     /// An operation's `smithy.rules#staticContextParams`, as `static_params_text` writes them.
     priv static_params: str = ""
+    /// `smithy.api#auth` on an operation: the ways it authenticates, most wanted first, where
+    /// the model says so for the operation itself. An empty list is an operation that takes
+    /// no authentication.
+    priv auth_given: bool = false
+    priv auth: Vec<str> = []
     /// `smithy.api#xmlName` on a structure, and on the `member` of a list or the `value` of a map.
     priv xml_name: str = ""
     priv element_xml_name: str = ""
@@ -171,6 +176,9 @@ priv struct ServiceTraits {
     priv arn_namespace: str = ""
     /// `aws.auth#sigv4`'s `name`.
     priv signing_name: str = ""
+    /// The ways the service authenticates, most wanted first: what `smithy.api#auth` lists,
+    /// or without it every scheme the service declares, in the order of their names.
+    priv auth: Vec<str> = []
     /// The names of the protocol traits, without their namespace: `awsJson1_0`, `restJson1`.
     priv protocols: Vec<str> = []
     /// The `uri` of `smithy.api#xmlNamespace` on the service.
@@ -216,6 +224,26 @@ priv fn targets_at(node: std.json.DocNode, key: str, mut into: Vec<str>) {
     while it.next(list) is .Some(reference) {
         let target = text_at(reference, "target")
         if !target.is_empty() { into.push(target) }
+    }
+}
+
+/// The authentication schemes a service can declare, in the order of their names: the order
+/// they are tried in when `smithy.api#auth` does not give one.
+priv const AUTH_SCHEMES: [str; 6] = [
+    "aws.auth#sigv4",
+    "aws.auth#sigv4a",
+    "smithy.api#httpApiKeyAuth",
+    "smithy.api#httpBasicAuth",
+    "smithy.api#httpBearerAuth",
+    "smithy.api#httpDigestAuth",
+]
+
+/// Appends each string of the list under `key`.
+priv fn texts_at(node: std.json.DocNode, key: str, mut into: Vec<str>) {
+    let .Some(list) = node.get(key) else { return }
+    let it = list.elems()
+    while it.next(list) is .Some(item) {
+        if item.as_str() is .Some(text) { into.push(text) }
     }
 }
 
@@ -443,6 +471,10 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
         shape.object_lambda = has_endpoint_param(traits, "UseObjectLambdaEndpoint")
         shape.static_params = static_params_text(traits)
+        if traits is .Some(given) {
+            shape.auth_given = given.get("smithy.api#auth") is .Some(_)
+            texts_at(given, "smithy.api#auth", mut shape.auth)
+        }
     } else if kind == .Service || kind == .Resource {
         targets_at(node, "operations", mut shape.operations)
         targets_at(node, "collectionOperations", mut shape.operations)
@@ -467,6 +499,13 @@ priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
     }
     if traits.get("aws.auth#sigv4") is .Some(sigv4) {
         out.signing_name = text_at(sigv4, "name")
+    }
+    if traits.get("smithy.api#auth") is .Some(_) {
+        texts_at(traits, "smithy.api#auth", mut out.auth)
+    } else {
+        for scheme in AUTH_SCHEMES {
+            if traits.get(scheme) is .Some(_) { out.auth.push(scheme.clone()) }
+        }
     }
     if traits.get("smithy.api#xmlNamespace") is .Some(declared) {
         out.xml_namespace = text_at(declared, "uri")

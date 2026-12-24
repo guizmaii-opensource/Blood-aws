@@ -79,6 +79,7 @@ priv fn render_op(op: OpDef, derived: bool = true) -> str {
         if op.checksum { how.push(", checksum: true") }
         if !op.token.is_empty() { how.push(", token: ${string_literal(op.token)}") }
         if !op.params_fn.is_empty() { how.push(", endpoint_params: ${op.params_fn}") }
+        if !op.auth.is_empty() { how.push(", auth: ${string_literal(op.auth)}") }
         out.push("    @aws.op(${how})\n")
     }
     out.push("    ${op_signature(op)}\n")
@@ -110,6 +111,7 @@ priv fn is_derived_client(p: Plan) -> bool {
 /// `@derive(aws.Client)` would write.
 priv fn op_call(p: Plan, op: OpDef) -> str {
     let api = if op.params_fn.is_empty() { "${p.service}.api()" } else { "aws.internal.addressed(${p.service}.api(), ${op.params_fn}(input))" }
+    if !op.auth.is_empty() { api = "aws.internal.with_auth(${api}, ${string_literal(op.auth)})" }
     let both = !op.input.is_empty() && !op.output.is_empty()
     let types = if both { "<${op.input}, ${op.output}>" } else if !op.input.is_empty() { "<${op.input}>" } else if !op.output.is_empty() { "<${op.output}>" } else { "" }
     let shape = if both { "" } else if !op.input.is_empty() { "_unit" } else if !op.output.is_empty() { "_empty" } else { "_bare" }
@@ -130,6 +132,7 @@ priv fn render_client(p: Plan) -> str {
     out.push(doc_lines("What `aws.Call` needs to know of the service. `@derive(aws.Client)` writes this function and the layer below for a smaller service; this one reaches more types than the compiler lets one derive look at, so the generator writes them out.", ""))
     out.push("pub fn ${p.service}.api() -> aws.Api {\n")
     let rules = if p.endpoint_rules.is_empty() { "" } else { ", endpoint_rules: ${p.package}.endpoint_rules()" }
+    if p.auth != "sigv4" { rules.push(", auth: ${string_literal(p.auth)}") }
     out.push("    aws.Api { sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}, version: ${string_literal(p.version)}, target_prefix: ${string_literal(p.target_prefix)}, xml_namespace: ${string_literal(p.xml_namespace)}${rules} }\n")
     out.push("}\n\n")
     out.push(doc_lines("Each operation encodes its input for ${p.protocol}, sends it through `aws.Call` and decodes the answer.", ""))
@@ -166,6 +169,7 @@ priv fn render_service_as(p: Plan, derived: bool) -> str {
         api.push(", version: ${string_literal(p.version)}")
         if !p.xml_namespace.is_empty() { api.push(", xml_namespace: ${string_literal(p.xml_namespace)}") }
         if !p.endpoint_rules.is_empty() { api.push(", endpoint_rules: ${p.package}.endpoint_rules") }
+        if p.auth != "sigv4" { api.push(", auth: ${string_literal(p.auth)}") }
         out.push("@aws.api(${api})\n")
     }
     if p.ops.is_empty() {

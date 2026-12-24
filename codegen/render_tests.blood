@@ -416,6 +416,27 @@ test "a field is required with a default, or optional and left out when unset" {
 "#
 }
 
+test "a service that takes a token and an operation that takes nothing say so" {
+    let p = sample_plan()
+    assert !std.text.contains(render_service(p), "auth:")
+
+    p.auth = "bearer"
+    for i in 0..p.ops.len() {
+        if p.ops[i].wire == "Ping" { p.ops[i].auth = "none" }
+    }
+    let derived = render_service_as(p, true)
+    assert std.text.contains(derived, ", version: \"2020-01-01\", auth: \"bearer\")\n")
+    assert std.text.contains(derived, "    @aws.op(name: \"Ping\", auth: \"none\")\n    fn ping() -> PingOutput fails { aws.Error }\n")
+    assert std.text.contains(derived, "    @aws.op(name: \"Purge\")\n")
+
+    // The client that is written out says the same in the calls it makes.
+    let written = render_service_as(p, false)
+    assert std.text.contains(written, ", xml_namespace: \"\", auth: \"bearer\" }\n")
+    assert std.text.contains(written, "aws.internal.call_json_empty<PingOutput>(aws.internal.with_auth(SampleQueue.api(), \"none\"), \"Ping\", \"\")?")
+    assert std.text.contains(written, "(SampleQueue.api(), \"Purge\", ")
+    assert !std.text.contains(written, "@aws.op")
+}
+
 test "a wide structure has its JSON written out instead of derived" {
     let wide = StructDef {
         name: "Wide",
