@@ -11,6 +11,13 @@ import { QUOTES, QUOTE_NAMES, quotes } from './theme/quotes'
 // name, so the workflow passes `/<repository>/`; a site at the root of a domain passes `/`.
 const base = normalizeBase(process.env.DOCS_BASE ?? '/blood-aws/')
 const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizmaii-opensource/blood-aws').replace(/\/+$/, '')
+// The address the site is published at, for what has to name it whole: the picture and the
+// address a link to a page is shown with elsewhere.
+const origin = (process.env.DOCS_ORIGIN || 'https://guizmaii-opensource.github.io').replace(/\/+$/, '')
+const socialTitle = 'blood-aws: AWS, native in Blood'
+const socialDescription =
+  "An unofficial AWS SDK for the Blood language: a client for every AWS service, generated from AWS's Smithy models, on top of the AWS Common Runtime."
+const socialImage = `${origin}${base}social.png`
 
 function normalizeBase(value: string): string {
   const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
@@ -181,9 +188,29 @@ export default defineConfig({
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}favicon.svg` }],
     ['meta', { name: 'theme-color', content: '#232f3e' }],
     ['meta', { property: 'og:type', content: 'website' }],
-    ['meta', { property: 'og:title', content: 'blood-aws: AWS, native in Blood' }],
-    ['meta', { property: 'og:description', content: description }],
+    ['meta', { property: 'og:site_name', content: 'blood-aws' }],
+    ['meta', { property: 'og:title', content: socialTitle }],
+    ['meta', { property: 'og:description', content: socialDescription }],
+    // docs/public/social.png, drawn from docs/assets/social-card.html.
+    ['meta', { property: 'og:image', content: socialImage }],
+    ['meta', { property: 'og:image:type', content: 'image/png' }],
+    ['meta', { property: 'og:image:width', content: '1200' }],
+    ['meta', { property: 'og:image:height', content: '630' }],
+    ['meta', { property: 'og:image:alt', content: 'AWS, native in Blood. An unofficial AWS SDK for the Blood language.' }],
+    ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+    ['meta', { name: 'twitter:title', content: socialTitle }],
+    ['meta', { name: 'twitter:description', content: socialDescription }],
+    ['meta', { name: 'twitter:image', content: socialImage }],
   ],
+  // The address of each page, for whoever shows a link to it.
+  transformHead({ pageData }) {
+    const path = pageData.relativePath.replace(/(^|\/)index\.md$/, '$1').replace(/\.md$/, '')
+    const url = `${origin}${base}${path}`
+    return [
+      ['link', { rel: 'canonical', href: url }],
+      ['meta', { property: 'og:url', content: url }],
+    ]
+  },
   markdown: {
     languages: [{ ...bloodGrammar, name: 'blood' }],
     theme: { light: 'github-light', dark: 'github-dark-dimmed' },
