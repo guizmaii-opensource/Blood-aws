@@ -181,10 +181,10 @@ export function repoFacts() {
 
   const crt = []
   for (const line of read('scripts/build-crt.sh').split('\n')) {
-    const m = /^([a-z0-9-]+)\|(https:\/\/github\.com\/[\w.-]+\/[\w.-]+)\|(v[\w.]+)$/.exec(line)
-    if (m) crt.push({ name: m[1], repository: m[2], tag: m[3] })
+    const m = /^([a-z0-9-]+)\|(https:\/\/github\.com\/[\w.-]+\/[\w.-]+)\|(v[\w.]+)\|([0-9a-f]{40})$/.exec(line)
+    if (m) crt.push({ name: m[1], repository: m[2], tag: m[3], commit: m[4] })
   }
-  if (crt.length === 0) throw new Error('cannot find the pinned CRT tags in scripts/build-crt.sh')
+  if (crt.length === 0) throw new Error('cannot find the pinned CRT libraries in scripts/build-crt.sh')
 
   const shim = read('aws/crt/shim.c')
   const native = [...new Set(read('aws/crt/crt.blood').match(/blood_aws_[a-z_]+/g) || [])]
@@ -213,6 +213,8 @@ export function repoFacts() {
     // The limits and the error codes the C shim is built with, from its `#define`s.
     shim: {
       max_body_bytes: shimConstant(shim, 'BA_MAX_BODY'),
+      max_headers_bytes: shimConstant(shim, 'BA_MAX_HEADERS'),
+      max_pools: shimConstant(shim, 'BA_MAX_POOLS'),
       stop_wait_seconds: shimConstant(shim, 'BA_STOP_WAIT_NS') / 1e9,
       max_wait_hours: shimConstant(shim, 'BA_MAX_TIMEOUT_MS') / 3600000,
       error_codes: (shim.match(/^#define BA_ERR_\w+ /gm) || []).length,

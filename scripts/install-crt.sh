@@ -6,6 +6,7 @@
 #
 #   scripts/build-crt.sh && sudo scripts/install-crt.sh
 #   sudo scripts/install-crt.sh --remove
+#   sudo CRT_PREFIX=/tmp/crt-debug scripts/install-crt.sh   # another build than aws/crt/vendor
 #
 # A fetched package holds only what its repository holds, so it cannot carry libraries
 # built on the spot, and Blood lets a package name directories outside itself only under a
@@ -13,7 +14,8 @@
 # own keep the headers of AWS-LC, which are named like OpenSSL's, out of every other build
 # on the machine.
 #
-# CRT_PREFIX names another build to copy (default: aws/crt/vendor).
+# CRT_PREFIX names another build to copy (default: aws/crt/vendor). Write it after sudo, as
+# above: sudo does not hand the variables of your shell to the command it runs.
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -36,9 +38,21 @@ if [ ! -f "$PREFIX/lib/libaws-c-auth.a" ] || [ ! -d "$PREFIX/include/aws" ]; the
   exit 1
 fi
 
-# Both directories are replaced whole, so that nothing of an older version stays behind.
+# Each directory is copied next to its place and then moved there: a run that is interrupted
+# leaves the install that was there, not half of a new one. And each is replaced whole, so that
+# nothing of an older version stays behind.
+new_include=$INCLUDE.new.$$
+new_lib=$LIB.new.$$
+trap 'rm -rf "$new_include" "$new_lib"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+rm -rf "$new_include" "$new_lib"
+mkdir -p "$new_include" "$new_lib"
+cp -R "$PREFIX/include/." "$new_include/"
+cp "$PREFIX"/lib/*.a "$new_lib/"
+# Readable by whoever builds, whatever umask root has.
+chmod -R a+rX "$new_include" "$new_lib"
 rm -rf "$INCLUDE" "$LIB"
-mkdir -p "$INCLUDE" "$LIB"
-cp -R "$PREFIX/include/." "$INCLUDE/"
-cp "$PREFIX"/lib/*.a "$LIB/"
+mv "$new_include" "$INCLUDE"
+mv "$new_lib" "$LIB"
 echo "installed the headers into $INCLUDE and the archives into $LIB"

@@ -6,16 +6,21 @@
 # in. scripts/install-crt.sh copies the build under /usr/local, for a program that
 # depends on aws.crt from another repository.
 #
-#   scripts/build-crt.sh            # fetch pinned tags, build, install
+#   scripts/build-crt.sh            # fetch the pinned sources, build, install
 #   CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
 #
-# Needs: git, cmake >= 3.9, ninja (or make), a C compiler. No Go or Perl.
-# Sources and build trees go to $CRT_WORK_DIR (default ~/.cache/blood-aws/crt).
+# Needs: git, cmake >= 3.10, ninja (or make), a C compiler. No Go or Perl.
+# Sources and build trees go to $CRT_WORK_DIR (default ~/.cache/blood-aws/crt), and one
+# build at a time uses it. CRT_BUILD_TYPE is the CMake build type (default Release).
 #
 # CRT_PREFIX and CRT_CFLAGS build a second copy elsewhere, for example one that
 # ThreadSanitizer can see into (scripts/check-shim.sh uses it):
 #
 #   CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt.sh
+#
+# A library is built again when its pin or its options, those of a library built before
+# it, the compiler CC names, the flags or the build type are no longer what its installed
+# copy was built from.
 #
 # Nothing here is specific to Blood: this is the same dependency chain that
 # aws-crt-python, aws-crt-java, aws-crt-swift, ... build before they add their
@@ -31,50 +36,78 @@ EXTRA_CFLAGS=${CRT_CFLAGS:-}
 # Build trees are per prefix, so a second prefix never reuses objects built with other flags.
 BUILD_ROOT=$WORK/build/$(printf '%s' "$PREFIX" | cksum | cut -d' ' -f1)
 
-# name|repository|tag, in dependency order.
+# name|repository|tag|commit, in dependency order. The commit is what the tag named when it
+# was pinned here. A tag can be moved, and this is the code that speaks TLS and signs requests,
+# so a checkout that is not that commit is refused. To move to another release, change both:
+#
+#   git ls-remote https://github.com/awslabs/aws-c-io 'refs/tags/v1.1.5*'
+#
+# prints the commit (for an annotated tag, on the line that ends in ^{}).
 LIBS='
-aws-lc|https://github.com/aws/aws-lc|v5.19.0
-s2n-tls|https://github.com/aws/s2n-tls|v1.7.16
-aws-c-common|https://github.com/awslabs/aws-c-common|v1.0.8
-aws-c-cal|https://github.com/awslabs/aws-c-cal|v1.0.0
-aws-c-io|https://github.com/awslabs/aws-c-io|v1.1.5
-aws-c-compression|https://github.com/awslabs/aws-c-compression|v1.0.0
-aws-c-http|https://github.com/awslabs/aws-c-http|v1.3.2
-aws-c-sdkutils|https://github.com/awslabs/aws-c-sdkutils|v1.0.1
-aws-c-auth|https://github.com/awslabs/aws-c-auth|v1.2.1
+aws-lc|https://github.com/aws/aws-lc|v5.19.0|99ba05918ab9a80159d7404f8aefc2c21fb668ed
+s2n-tls|https://github.com/aws/s2n-tls|v1.7.16|a2b91239cc587b818c4d44b6a369410be27350f1
+aws-c-common|https://github.com/awslabs/aws-c-common|v1.0.8|0bd1085c424a3040bb7061f34a9f66f0d8f0ab8c
+aws-c-cal|https://github.com/awslabs/aws-c-cal|v1.0.0|2441187f3bdbe0f0fe7fa5dd1736be98227ad556
+aws-c-io|https://github.com/awslabs/aws-c-io|v1.1.5|a7f60214f6ab6201f882569ece32fbe02446b22f
+aws-c-compression|https://github.com/awslabs/aws-c-compression|v1.0.0|891312c058e69a4d55f569f79dde1ee221982532
+aws-c-http|https://github.com/awslabs/aws-c-http|v1.3.2|d73ecbe0fa253af42d74a349c077c6406d2edaf0
+aws-c-sdkutils|https://github.com/awslabs/aws-c-sdkutils|v1.0.1|66a79c011dbe057fcc6e9620f93a52c2c29843e8
+aws-c-auth|https://github.com/awslabs/aws-c-auth|v1.2.1|24bae874ee6964b56f1ccc9aac6cae220f699907
 '
 
 if command -v ninja >/dev/null 2>&1; then GEN=Ninja; else GEN='Unix Makefiles'; fi
 
 say() { printf '== %s\n' "$*"; }
 
-# A checkout is kept only if it finished and holds the pinned tag: the tag file is written
-# last, so an interrupted clone or a tag bumped above is fetched again.
+# fetch NAME URL TAG COMMIT. A checkout is kept only if it finished and holds the pinned
+# commit: the pin file is written last, so an interrupted clone, a pin changed above or a
+# checkout from before the commits were pinned is fetched again.
 fetch() {
-  name=$1 url=$2 tag=$3
+  name=$1 url=$2 tag=$3 commit=$4
   src="$WORK/src/$name"
-  if [ "$(cat "$src/.blood-aws-tag" 2>/dev/null)" = "$tag" ]; then
+  if [ "$(cat "$src/.blood-aws-pin" 2>/dev/null)" = "$tag $commit" ]; then
     return 0
   fi
   say "fetch $name $tag"
   mkdir -p "$WORK/src"
   rm -rf "$src"
   git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "$url" "$src"
-  printf '%s\n' "$tag" >"$src/.blood-aws-tag"
+  got=$(git -C "$src" rev-parse HEAD)
+  if [ "$got" != "$commit" ]; then
+    rm -rf "$src"
+    echo "build-crt.sh: $name $tag is commit $got upstream, and $commit is pinned here:" >&2
+    echo "  the tag was moved, or the pin is wrong. Nothing was built from it." >&2
+    exit 1
+  fi
+  printf '%s %s\n' "$tag" "$commit" >"$src/.blood-aws-pin"
 }
 
+# What was built so far in this run, with which options: build() adds to it.
+CHAIN=''
+
+# build NAME CMAKE_OPTIONS...
 build() {
   name=$1
   shift
+  pin=$(printf '%s\n' "$LIBS" | grep "^$name|") || { echo "build-crt.sh: $name is not in the table" >&2; exit 1; }
+  url=$(printf '%s' "$pin" | cut -d'|' -f2)
+  tag=$(printf '%s' "$pin" | cut -d'|' -f3)
+  commit=$(printf '%s' "$pin" | cut -d'|' -f4)
   src="$WORK/src/$name"
   bld="$BUILD_ROOT/$name"
   stamp="$PREFIX/.built-$name"
-  want=$(cat "$src/.blood-aws-tag")
-  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$want" ]; then
-    say "$name $want: up to date"
+  # What an installed copy was built from: this library and its options, and those of every
+  # library built before it, because it is compiled against their headers; then how.
+  CHAIN="$CHAIN|$name $tag $commit $*"
+  want="$tag $commit $(printf '%s' "$CHAIN|$BUILD_TYPE|$EXTRA_CFLAGS|${CC:-cc}" | cksum | tr ' ' '-')"
+  if [ "$(cat "$stamp" 2>/dev/null)" = "$want" ]; then
+    say "$name $tag: up to date"
     return 0
   fi
-  say "build $name $want"
+  fetch "$name" "$url" "$tag" "$commit"
+  say "build $name $tag"
+  # From nothing: a build tree keeps the compiler and the flags it was first configured with.
+  rm -rf "$bld" "$stamp"
   cmake -S "$src" -B "$bld" -G "$GEN" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -95,10 +128,23 @@ build() {
 
 mkdir -p "$PREFIX" "$BUILD_ROOT"
 
-printf '%s\n' "$LIBS" | while IFS='|' read -r name url tag; do
-  [ -n "$name" ] || continue
-  fetch "$name" "$url" "$tag"
-done
+# One build at a time: two would clone into the same checkouts. The lock names the process
+# that holds it, so the lock of a build that was killed is taken over.
+LOCK=$WORK/.lock
+if ! mkdir "$LOCK" 2>/dev/null; then
+  holder=$(cat "$LOCK/pid" 2>/dev/null || :)
+  if [ -z "$holder" ] || kill -0 "$holder" 2>/dev/null; then
+    echo "build-crt.sh: another build${holder:+ (process $holder)} uses $WORK: wait for it." >&2
+    echo "  If none runs, remove $LOCK" >&2
+    exit 1
+  fi
+  rm -rf "$LOCK"
+  mkdir "$LOCK"
+fi
+printf '%s\n' "$$" >"$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 # libcrypto only: the CRT uses s2n for TLS and AWS-LC purely as the crypto backend.
 build aws-lc -DBUILD_LIBSSL=OFF -DBUILD_TOOL=OFF -DDISABLE_GO=ON -DDISABLE_PERL=ON
