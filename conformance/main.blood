@@ -200,8 +200,7 @@ priv fn run_case(rules: str, case: std.json.DocNode) -> Option<str> {
 priv struct Package {
     /// The rule set its `endpoint_rules.blood` returns.
     rules: str
-    /// The operations of the client, by their names in the model. Empty for a client the
-    /// generator wrote out: its operations carry no `@aws.op`.
+    /// The operations of the client, by their names in the model.
     operations: Vec<str> = []
     /// The operations that hand the rules members of their input, and for each the
     /// parameters it hands them.
@@ -214,6 +213,17 @@ priv fn between(text: str, from: u64, open: str, close: str) -> Option<str> {
     let .Some(start) = (try std.text.find_from(text, open, from)).ok() else { return .None }
     let .Some(stop) = (try std.text.find_from(text, close, start + open.len())).ok() else { return .None }
     .Some(text[start + open.len()..stop].clone())
+}
+
+/// Adds to `names` the text that follows every `mark` of `text`, up to the next `"`.
+priv fn names_after(text: str, mark: str, mut names: Vec<str>) {
+    let at: u64 = 0
+    loop {
+        let .Some(found) = (try std.text.find_from(text, mark, at)).ok() else { break }
+        let .Some(end) = (try std.text.find_from(text, "\"", found + mark.len())).ok() else { break }
+        names.push(text[found + mark.len()..end].clone())
+        at = end
+    }
 }
 
 /// Reads the generated package `package` of `generated`. Nothing when the service was not
@@ -246,13 +256,13 @@ priv fn generated_package(generated: str, package: str) -> Option<Package> needs
         std.sys.IoError { .. } => return .Some(out),
         std.Malformed { .. } => return .Some(out),
     }
-    let mark = "@aws.op(name: \""
-    let at: u64 = 0
-    loop {
-        let .Some(found) = (try std.text.find_from(service, mark, at)).ok() else { break }
-        let .Some(end) = (try std.text.find_from(service, "\"", found + mark.len())).ok() else { break }
-        out.operations.push(service[found + mark.len()..end].clone())
-        at = end
+    names_after(service, "@aws.op(name: \"", mut out.operations)
+    if out.operations.is_empty() {
+        // A client the generator wrote out has no `@aws.op`: each operation of its layer
+        // names itself where it calls the runtime, after the description of the service
+        // or, in a REST service, in the description of the operation.
+        names_after(service, ".api(), \"", mut out.operations)
+        names_after(service, ".api(), aws.RestOp { name: \"", mut out.operations)
     }
     .Some(out)
 }
@@ -315,8 +325,8 @@ priv fn unreached_with_input(rules: str, operation: str, wanted: Vec<str>, cases
 priv fn survey(service: str, package: Package, cases: Option<std.json.DocNode>, mut tally: Tally) {
     let names = package.operations.clone()
     if names.is_empty() {
-        // A client that is written out: the operations the model fixes parameters for, and
-        // one that stands for all the others.
+        // A client whose operations could not be read: the operations the model fixes
+        // parameters for, and one that stands for all the others.
         names.push("")
         let parsed = try std.json.Doc.parse(package.rules)
         if parsed is .Ok(doc) {
