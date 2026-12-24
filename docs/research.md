@@ -475,7 +475,7 @@ The README lists the commands. In summary:
   CRT installed under `/usr/local`, and sends a signed request to a closed port.
 - Nine examples end to end against AWS's own local emulator, below.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
-- GitHub Actions runs all but the last on every push, in about two and a half minutes once
+- GitHub Actions runs all but the last on every push, in about three and a half minutes once
   its caches are warm.
 
 ### AWS Emulator
