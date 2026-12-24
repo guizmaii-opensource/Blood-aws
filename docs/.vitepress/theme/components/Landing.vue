@@ -468,10 +468,12 @@ h1 {
   line-height: 1.04;
 }
 
-/* The gradient runs over the first line; "Blood" is in the red of Blood's own logo. */
+/* The first line runs from AWS's orange into the red of Blood's logo, which "Blood" has too. */
 .grad {
   display: block;
-  background: var(--ba-gradient);
+  /* As wide as its words, so that the gradient ends where they do. */
+  width: fit-content;
+  background: var(--ba-gradient-title);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
