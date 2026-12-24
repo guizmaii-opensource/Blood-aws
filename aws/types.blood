@@ -45,6 +45,11 @@ impl std.Json for Blob {
 ///
 /// The JSON protocols carry it as epoch seconds with an optional millisecond fraction; an
 /// RFC 3339 string is accepted on input too.
+///
+/// The nanoseconds reach from 1677-09-21 to 2262-04-11. A service may send a date beyond
+/// them, `9999-12-31T23:59:59Z` for "never" being one: it is read as the nearest end of that
+/// range, `std.i64.MAX` or `std.i64.MIN`, so that one far-off date does not cost the whole
+/// response. The same holds for `DateTime`, `HttpDate` and `EpochSeconds`.
 @derive(Copy, Eq, Default)
 pub struct Timestamp {
     pub ns: i64
@@ -59,7 +64,7 @@ pub fn Timestamp.to_time(t: Timestamp) -> std.time.Timestamp {
 }
 
 pub fn Timestamp.from_epoch_seconds(seconds: i64) -> Timestamp {
-    Timestamp { ns: seconds * 1_000_000_000 }
+    Timestamp { ns: aws.internal.ns_of_seconds(seconds) }
 }
 
 pub fn Timestamp.epoch_seconds(t: Timestamp) -> i64 {
@@ -67,7 +72,7 @@ pub fn Timestamp.epoch_seconds(t: Timestamp) -> i64 {
 }
 
 priv fn timestamp_text(t: Timestamp) -> str {
-    let ms = t.ns / 1_000_000
+    let ms = std.i64.div_floor(t.ns, 1_000_000)
     let whole = ms / 1000
     let frac = ms % 1000
     let s = ""
@@ -86,15 +91,10 @@ priv fn instant_from_json(bytes: [u8], mut at: u64, depth: u64) -> i64 fails { s
     let start = std.json.skip_ws(bytes, at)
     if start < bytes.len() && bytes[start] == '"' {
         let text = std.json.get_str(bytes, mut at)?
-        let t = try { std.time.parse_rfc3339(text)? } catch {
-            std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str },
-        }
-        return t.ns
+        return aws.internal.ns_of_rfc3339(text) ?? fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str }
     }
     let seconds: f64 = std.Json.from_json_at(bytes, mut at, depth)?
-    let ms: f64 = seconds * 1000.0
-    let rounded: f64 = if ms < 0.0 { ms - 0.5 } else { ms + 0.5 }
-    rounded.to_i64() * 1_000_000
+    aws.internal.ns_of_number(seconds) ?? fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Number }
 }
 
 impl std.Json for Timestamp {
@@ -141,7 +141,7 @@ pub fn DateTime.to_timestamp(t: DateTime) -> Timestamp {
 }
 
 pub fn DateTime.from_epoch_seconds(seconds: i64) -> DateTime {
-    DateTime { ns: seconds * 1_000_000_000 }
+    DateTime { ns: aws.internal.ns_of_seconds(seconds) }
 }
 
 pub fn DateTime.epoch_seconds(t: DateTime) -> i64 {
@@ -150,8 +150,7 @@ pub fn DateTime.epoch_seconds(t: DateTime) -> i64 {
 
 impl std.Json for DateTime {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
-        let ms = x.ns / 1_000_000
-        std.json.put_str(mut out, mut at, std.time.format_rfc3339(std.time.Timestamp { ns: ms * 1_000_000 }))
+        std.json.put_str(mut out, mut at, aws.internal.date_time(x.ns))
     }
 
     fn from_json(bytes: [u8], mut at: u64) -> DateTime fails { std.json.Bad } {
@@ -184,7 +183,7 @@ pub fn HttpDate.to_time(t: HttpDate) -> std.time.Timestamp {
 }
 
 pub fn HttpDate.from_epoch_seconds(seconds: i64) -> HttpDate {
-    HttpDate { ns: seconds * 1_000_000_000 }
+    HttpDate { ns: aws.internal.ns_of_seconds(seconds) }
 }
 
 pub fn HttpDate.epoch_seconds(t: HttpDate) -> i64 {
@@ -239,7 +238,7 @@ pub fn EpochSeconds.to_time(t: EpochSeconds) -> std.time.Timestamp {
 }
 
 pub fn EpochSeconds.from_epoch_seconds(seconds: i64) -> EpochSeconds {
-    EpochSeconds { ns: seconds * 1_000_000_000 }
+    EpochSeconds { ns: aws.internal.ns_of_seconds(seconds) }
 }
 
 pub fn EpochSeconds.epoch_seconds(t: EpochSeconds) -> i64 {

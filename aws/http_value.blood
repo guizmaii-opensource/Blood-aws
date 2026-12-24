@@ -73,21 +73,27 @@ pub fn number_text(x: f64, text: str) -> str {
 
 priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
+/// `ns` rounded down to a whole number of `unit` nanoseconds. The first `unit` of what an
+/// `i64` holds has no such number below it, and gives the first one there is.
+pub fn floored_ns(ns: i64, unit: i64) -> i64 {
+    let first = std.i64.div_floor(std.i64.MIN, unit) + 1
+    let whole = std.i64.div_floor(ns, unit)
+    (if whole < first { first } else { whole }) * unit
+}
+
 /// An instant as HTTP writes dates (RFC 7231): `Tue, 29 Apr 2014 18:30:38 GMT`.
 pub fn http_date(ns: i64) -> str {
-    let seconds = if ns >= 0 { ns / 1_000_000_000 } else { (ns - 999_999_999) / 1_000_000_000 }
-    std.time.format_civil(std.time.utc(std.time.Timestamp { ns: seconds * 1_000_000_000 }), "%a, %d %b %Y %H:%M:%S GMT")
+    std.time.format_civil(std.time.utc(std.time.Timestamp { ns: floored_ns(ns, 1_000_000_000) }), "%a, %d %b %Y %H:%M:%S GMT")
 }
 
 /// An instant as RFC 3339 in UTC with at most millisecond precision: `2014-04-29T18:30:38Z`.
 pub fn date_time(ns: i64) -> str {
-    let ms = if ns >= 0 { ns / 1_000_000 } else { (ns - 999_999) / 1_000_000 }
-    std.time.format_rfc3339(std.time.Timestamp { ns: ms * 1_000_000 })
+    std.time.format_rfc3339(std.time.Timestamp { ns: floored_ns(ns, 1_000_000) })
 }
 
 /// An instant as seconds since the Unix epoch, with a fraction when it has one: `1398796238.25`.
 pub fn epoch_seconds(ns: i64) -> str {
-    let ms = if ns >= 0 { ns / 1_000_000 } else { (ns - 999_999) / 1_000_000 }
+    let ms = std.i64.div_floor(ns, 1_000_000)
     if ms % 1000 == 0 { return "${ms / 1000}" }
     // Millisecond precision survives an f64 for any real date.
     let seconds: f64 = ms.to_f64() / 1000.0
@@ -105,11 +111,43 @@ priv fn http_date_ns(text: str) -> Option<i64> {
     if month == 0 { return .None }
     let day = if words[1].len() == 1 { "0${words[1]}" } else { words[1].clone() }
     let mm = if month < 10 { "0${month}" } else { "${month}" }
-    let parsed = try std.time.parse_rfc3339("${words[3]}-${mm}-${day}T${words[4]}Z")
-    match parsed {
-        .Ok(t) => .Some(t.ns),
-        .Err(_) => .None,
+    ns_of_rfc3339("${words[3]}-${mm}-${day}T${words[4]}Z")
+}
+
+/// Whole `seconds` since the Unix epoch in nanoseconds. Seconds beyond what an `i64` of
+/// nanoseconds holds give the nearest end of its range: see `aws.Timestamp`.
+pub fn ns_of_seconds(seconds: i64) -> i64 {
+    std.i64.saturating_mul(seconds, 1_000_000_000)
+}
+
+/// The same for seconds with a fraction, to the millisecond. NaN is no instant.
+pub fn ns_of_number(seconds: f64) -> Option<i64> {
+    if std.f64.is_nan(seconds) { return .None }
+    let ms: f64 = seconds * 1000.0
+    let rounded: f64 = if ms < 0.0 { ms - 0.5 } else { ms + 0.5 }
+    // The conversion stops at the ends of an `i64`, and so does the product.
+    .Some(std.i64.saturating_mul(rounded.to_i64(), 1_000_000))
+}
+
+/// An RFC 3339 date and time in nanoseconds since the Unix epoch: `.None` when `text` is not
+/// one. A date beyond what the nanoseconds hold, `9999-12-31T23:59:59Z` for one, gives the
+/// nearest end of their range.
+pub fn ns_of_rfc3339(text: str) -> Option<i64> {
+    if (try std.time.parse_rfc3339(text)).ok() is .Some(t) { return .Some(t.ns) }
+    // Not a date, or a date that does not fit? The same text in a year that fits tells the two
+    // apart: a leap year for a leap year, so that a 29th of February is judged as written.
+    if text.len() < 5 || text.byte(4) != '-' { return .None }
+    let year: u64 = 0
+    for i in 0..4 {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return .None }
+        year = year * 10 + (c - '0').to_u64()
     }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let rest: str = text[4..text.len()].clone()
+    let stand_in = if leap { "2000${rest}" } else { "2001${rest}" }
+    if (try std.time.parse_rfc3339(stand_in)).ok() is .None { return .None }
+    .Some(if year < 1970 { std.i64.MIN } else { std.i64.MAX })
 }
 
 /// Reads an instant in any of the three forms a service may send it in: an HTTP date, an
@@ -117,13 +155,11 @@ priv fn http_date_ns(text: str) -> Option<i64> {
 pub fn instant(text: str) -> i64 fails { aws.Error } {
     let trimmed = text.trim()
     if http_date_ns(trimmed) is .Some(ns) { return ns }
-    if (try std.time.parse_rfc3339(trimmed)).ok() is .Some(t) { return t.ns }
+    if ns_of_rfc3339(trimmed) is .Some(ns) { return ns }
     let seconds = try { std.json.decode<f64>(trimmed)? } catch {
         std.json.Bad { .. } => fail unreadable(trimmed, "a timestamp"),
     }
-    let ms: f64 = seconds * 1000.0
-    let rounded: f64 = if ms < 0.0 { ms - 0.5 } else { ms + 0.5 }
-    rounded.to_i64() * 1_000_000
+    ns_of_number(seconds) ?? fail unreadable(trimmed, "a timestamp")
 }
 
 priv fn instant_of(texts: Vec<str>) -> i64 fails { aws.Error } {

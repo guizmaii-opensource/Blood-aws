@@ -666,6 +666,8 @@ test "a timestamp is the seconds since the epoch under tag 1" {
     assert cbor_of<Timestamp>(Timestamp { ns: 946845296123456789 }) == "c1fb41cc37db380fbe77"
     assert cbor_of<Timestamp>(Timestamp { ns: 0 }) == "c1fb0000000000000000"
     assert cbor_of<Timestamp>(Timestamp { ns: -1500000000 }) == "c1fbbff8000000000000"
+    // One nanosecond before the epoch is in the millisecond below it, as in the text forms.
+    assert cbor_of<Timestamp>(Timestamp { ns: -1 }) == "c1fbbf50624dd2f1a9fc"
 
     // RpcV2CborDateTimeWithFractionalSeconds.
     let read = read_cbor<CborDated>("bf 68 6461746574696d65 c1 fb 41cc37db380fbe77 ff")?
@@ -681,6 +683,13 @@ test "a timestamp is the seconds since the epoch under tag 1" {
     assert read_cbor<Timestamp>("c1 fb bff8000000000000")?.ns == -1500000000
     assert read_cbor<Timestamp>("1a 514b67b0")?.ns == 1363896240000000000
     assert read_cbor<Timestamp>("fb 41d452d9ec200000")?.ns == 1363896240500000000
+    // Seconds beyond what the nanoseconds hold are the nearest end of their range: ten
+    // thousand million of them either way, and the two infinities.
+    assert read_cbor<Timestamp>("c1 1b 00000002540be400")?.ns == std.i64.MAX
+    assert read_cbor<Timestamp>("c1 3b 00000002540be3ff")?.ns == std.i64.MIN
+    assert read_cbor<Timestamp>("c1 f9 7c00")?.ns == std.i64.MAX
+    assert read_cbor<Timestamp>("c1 f9 fc00")?.ns == std.i64.MIN
+    assert misread_cbor<Timestamp>("c1 f9 7e00") == "`NaN` is not a timestamp"
 
     assert misread_cbor<Timestamp>("c1 63 666f6f") == "expected a timestamp, found a text"
     assert misread_cbor<Timestamp>("c0 74 323031332d30332d32315432303a30343a30305a") == "expected a timestamp, found a tagged item"

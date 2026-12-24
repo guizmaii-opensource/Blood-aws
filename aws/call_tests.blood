@@ -431,6 +431,51 @@ test "a timestamp crosses JSON as epoch seconds" {
     assert (text.at ?? Timestamp { ns: 0 }).to_time().ns == 1_700_000_000_000_000_000
 }
 
+test "a date beyond what the nanoseconds hold is read as the nearest end of their range" {
+    // 9999-12-31T23:59:59Z, which a service sends for "never", as a number and as a string.
+    let never = std.json.decode<Carrier>("{\"At\":253402300799}")?
+    assert (never.at ?? Timestamp { ns: 0 }).ns == std.i64.MAX
+    let written = std.json.decode<Carrier>("{\"At\":\"9999-12-31T23:59:59Z\"}")?
+    assert (written.at ?? Timestamp { ns: 0 }).ns == std.i64.MAX
+    let leap = std.json.decode<Dated>("{\"At\":\"2400-02-29T12:00:00+02:00\"}")?
+    assert (leap.at ?? DateTime { ns: 0 }).ns == std.i64.MAX
+    // 0001-01-01T00:00:00Z, which another sends for "never happened".
+    let first = std.json.decode<Carrier>("{\"At\":-62135596800}")?
+    assert (first.at ?? Timestamp { ns: 0 }).ns == std.i64.MIN
+    let first_written = std.json.decode<Dated>("{\"At\":\"0001-01-01T00:00:00Z\"}")?
+    assert (first_written.at ?? DateTime { ns: 0 }).ns == std.i64.MIN
+    let huge = std.json.decode<Carrier>("{\"At\":1e300}")?
+    assert (huge.at ?? Timestamp { ns: 0 }).ns == std.i64.MAX
+
+    // The last second that fits is read as it is, and the next one is the end of the range.
+    let last = std.json.decode<Carrier>("{\"At\":\"2262-04-11T23:47:16Z\"}")?
+    assert (last.at ?? Timestamp { ns: 0 }).ns == 9_223_372_036_000_000_000
+    let after = std.json.decode<Carrier>("{\"At\":\"2262-04-11T23:47:17Z\"}")?
+    assert (after.at ?? Timestamp { ns: 0 }).ns == std.i64.MAX
+
+    // What is no date stays an error, in a far year too.
+    assert (try std.json.decode<Carrier>("{\"At\":\"9999-02-29T00:00:00Z\"}")).is_err()
+    assert (try std.json.decode<Carrier>("{\"At\":\"9999-12-31\"}")).is_err()
+    assert (try std.json.decode<Carrier>("{\"At\":\"99999-12-31T23:59:59Z\"}")).is_err()
+
+    // The same when a program makes the instant, and what was read is written again.
+    assert Timestamp.from_epoch_seconds(253_402_300_799).ns == std.i64.MAX
+    assert DateTime.from_epoch_seconds(-62_135_596_800).ns == std.i64.MIN
+    assert HttpDate.from_epoch_seconds(std.i64.MAX).ns == std.i64.MAX
+    assert EpochSeconds.from_epoch_seconds(std.i64.MIN).ns == std.i64.MIN
+    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: std.i64.MAX }) }) == "{\"At\":9223372036.854}"
+    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: std.i64.MIN }) }) == "{\"At\":-9223372036.855}"
+    assert std.json.encode(Dated { at: .Some(DateTime { ns: std.i64.MAX }) }) == "{\"At\":\"2262-04-11T23:47:16.854Z\"}"
+    assert std.json.encode(Dated { at: .Some(DateTime { ns: std.i64.MIN }) }) == "{\"At\":\"1677-09-21T00:12:43.146Z\"}"
+}
+
+test "an instant before the epoch is rounded down to the millisecond in every form" {
+    // One nanosecond before the epoch is in the last millisecond of 1969, not at the epoch.
+    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: -1 }) }) == "{\"At\":-0.001}"
+    assert std.json.encode(Dated { at: .Some(DateTime { ns: -1 }) }) == "{\"At\":\"1969-12-31T23:59:59.999Z\"}"
+    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: -1_000_000_000 }) }) == "{\"At\":-1}"
+}
+
 test "Call.Live makes a version 4 UUID, and every try of a call carries the same one" {
     provide {
         std.sys.Clock.Test,

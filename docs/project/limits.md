@@ -120,6 +120,14 @@ An operation that answers in pages is called in a loop, and waiting for a resour
 {{ $n($t.paginated_operations) }} operations as paginated and {{ $n($t.waitable_operations) }} as
 something to wait for.
 
+## Dates from 1677 to 2262 {#dates}
+
+An instant is a number of nanoseconds since 1970 in an `i64`, like Blood's own
+`std.time.Timestamp`, and that reaches from 1677-09-21 to 2262-04-11. A date beyond it, such as the
+`9999-12-31T23:59:59Z` a service sends for "never", is read as the nearest end of the range:
+`std.i64.MAX` or `std.i64.MIN` in the value's `ns`. Nothing fails, and the date that was sent is not
+kept.
+
 ## Unions {#unions}
 
 A union is a structure of optional members; nothing checks that exactly one is set.

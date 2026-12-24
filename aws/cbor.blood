@@ -513,11 +513,12 @@ impl Cbor for Blob {
 
 /// The seconds since the Unix epoch under tag 1, as a double: the protocol has no other
 /// form for an instant, whatever format its model asks for. It is sent to the millisecond.
-/// An integer or a float of any size is read, with the tag or without.
+/// An integer or a float of any size is read, with the tag or without: seconds beyond what
+/// the nanoseconds hold are the nearest end of their range, and NaN is refused.
 impl Cbor for Timestamp {
     fn to_cbor(x: Self, mut out: Vec<u8>) {
         aws.cbor.put_tag(mut out, 1)
-        aws.cbor.put_f64(mut out, (x.ns / 1_000_000).to_f64() / 1000.0)
+        aws.cbor.put_f64(mut out, std.i64.div_floor(x.ns, 1_000_000).to_f64() / 1000.0)
     }
 
     fn from_cbor(v: aws.cbor.Value) -> Timestamp fails { Error } {
@@ -666,12 +667,8 @@ pub fn cbor_number(v: aws.cbor.Value) -> f64 fails { aws.Error } {
 /// The nanoseconds since the Unix epoch of an instant given in seconds, to the millisecond.
 pub fn cbor_instant(v: aws.cbor.Value) -> i64 fails { aws.Error } {
     match v {
-        aws.cbor.Value.Int { value } => value * 1_000_000_000,
-        aws.cbor.Value.Float { value } => {
-            let ms: f64 = value * 1000.0
-            let rounded: f64 = if ms < 0.0 { ms - 0.5 } else { ms + 0.5 }
-            rounded.to_i64() * 1_000_000
-        },
+        aws.cbor.Value.Int { value } => ns_of_seconds(value),
+        aws.cbor.Value.Float { value } => ns_of_number(value) ?? fail unreadable("NaN", "a timestamp"),
         _ => fail not_cbor(v, "a timestamp"),
     }
 }

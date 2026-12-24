@@ -651,6 +651,16 @@ test "values travel as the text each place wants" {
     assert texts<EpochSeconds>(EpochSeconds { ns: 1_700_000_000_000_000_000 }, .Header) == "1700000000"
     assert texts<Timestamp>(Timestamp { ns: 0 }, .Header) == "Thu, 01 Jan 1970 00:00:00 GMT"
     assert texts<Timestamp>(Timestamp { ns: -1 }, .Header) == "Wed, 31 Dec 1969 23:59:59 GMT"
+    assert texts<Timestamp>(Timestamp { ns: -1 }, .Query) == "1969-12-31T23:59:59.999Z"
+    assert texts<EpochSeconds>(EpochSeconds { ns: -1 }, .Header) == "-0.001"
+
+    // The two ends of what the nanoseconds hold are written like any instant.
+    assert texts<Timestamp>(Timestamp { ns: std.i64.MAX }, .Header) == "Fri, 11 Apr 2262 23:47:16 GMT"
+    assert texts<Timestamp>(Timestamp { ns: std.i64.MAX }, .Query) == "2262-04-11T23:47:16.854Z"
+    assert texts<EpochSeconds>(EpochSeconds { ns: std.i64.MAX }, .Header) == "9223372036.854"
+    assert texts<Timestamp>(Timestamp { ns: std.i64.MIN }, .Header) == "Tue, 21 Sep 1677 00:12:44 GMT"
+    assert texts<Timestamp>(Timestamp { ns: std.i64.MIN }, .Query) == "1677-09-21T00:12:43.146Z"
+    assert texts<EpochSeconds>(EpochSeconds { ns: std.i64.MIN }, .Header) == "-9223372036.855"
 }
 
 test "values are read back from any form a service sends" {
@@ -662,6 +672,15 @@ test "values are read back from any form a service sends" {
     assert read<Timestamp>("2023-11-14T22:13:20.250Z", .Header)?.ns == 1_700_000_000_250_000_000
     assert read<Timestamp>("1700000000.25", .Header)?.ns == 1_700_000_000_250_000_000
     assert read<HttpDate>("1700000000", .Header)?.ns == 1_700_000_000_000_000_000
+    // A date beyond what the nanoseconds hold is the nearest end of their range, in each form.
+    assert read<Timestamp>("Fri, 31 Dec 9999 23:59:59 GMT", .Header)?.ns == std.i64.MAX
+    assert read<Timestamp>("9999-12-31T23:59:59Z", .Header)?.ns == std.i64.MAX
+    assert read<Timestamp>("253402300799", .Header)?.ns == std.i64.MAX
+    assert read<Timestamp>("1e300", .Header)?.ns == std.i64.MAX
+    assert read<Timestamp>("Mon, 01 Jan 0001 00:00:00 GMT", .Header)?.ns == std.i64.MIN
+    assert read<DateTime>("0001-01-01T00:00:00Z", .Header)?.ns == std.i64.MIN
+    assert read<EpochSeconds>("-62135596800", .Header)?.ns == std.i64.MIN
+    assert (try read<Timestamp>("Fri, 31 Feb 9999 23:59:59 GMT", .Header)).is_err()
     assert read<Option<i64>>("5", .Header)? == .Some(5)
     let listed = read<Vec<str>>("a, \"b, \\\"c\\\"\",d", .Header)?
     assert listed.len() == 3
