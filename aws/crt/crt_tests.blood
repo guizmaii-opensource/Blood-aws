@@ -378,6 +378,11 @@ test "what a failed call of the shim becomes" {
     assert unsigned.kind == .Signing && !unsigned.retryable
     let cut = failure(ERR_CANCELLED, "cut", false)
     assert cut.kind == .Transport && cut.code == "Cancelled" && !cut.retryable
+    // A call after the end of its layer: the program's mistake, the same on every try.
+    let closed = failure(ERR_CLOSED, "closed", false)
+    assert closed.kind == .Config && closed.code == "RuntimeClosed" && !closed.retryable
+    let closed_resolving = failure(ERR_CLOSED, "closed", true)
+    assert closed_resolving.kind == .Config && closed_resolving.code == "RuntimeClosed"
     let odd = failure(-6, "odd", false)
     assert odd.kind == .Transport && odd.code == "CrtFailure" && !odd.retryable
 }
@@ -549,9 +554,7 @@ priv fn hang_up_once(listener: std.os.Fd) needs { std.sys.Net } {
 }
 
 test "a timeout around a call ends it long before the transport's own would" {
-    // Windows has no descriptor that Blood's poller could wait on: a call waits inside C there,
-    // where no timeout of Blood's reaches it.
-    if std.os.windows() { return }
+    // On Windows the call waits inside C, which comes back to look whether it is still wanted.
     provide {
         std.sys.Net.Live,
         std.sys.Poll.Live,
@@ -601,8 +604,6 @@ test "a timeout around a call ends it long before the transport's own would" {
 }
 
 test "cancelling a task ends the call it waits in" {
-    // As above: on Windows a call waits inside C.
-    if std.os.windows() { return }
     provide {
         std.sys.Net.Live,
         std.sys.Poll.Live,
@@ -721,5 +722,180 @@ test "Live.WithProvider signs with the provided credentials and sends over the C
         let resp = outcome?
         assert resp.status == 201
         assert std.text.contains(std.text.ascii_lower_str(resp.text()), "\r\nauthorization: aws4-hmac-sha256 credential=akidexample/")
+    }
+}
+
+priv fn code_of<T>(r: Result<T, aws.Error>) -> str {
+    match r {
+        .Ok(_) => "ok",
+        .Err(e) => e.code.clone(),
+    }
+}
+
+test "a task that outlives its layer is told that the runtime is closed" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+    } {
+        // Nobody accepts: a request that did go out would wait for its own timeout.
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/" }
+
+        let block_over = std.sync.WaitFlag.new()
+        let started = std.sys.Clock.now()
+        let outcome = scope {
+            // A task is linear: it can be handed out of the block of the layer it was forked in,
+            // and the operations it calls still name the runtime of that layer.
+            let late: std.tasks.Task<Vec<str>, std.tasks.NoError> = provide { Live(Options { proxy_from_env: false, request_timeout_ms: 5_000, credentials_timeout_ms: 5_000 }) } {
+                let t: std.tasks.Task<Vec<str>, std.tasks.NoError> = fork {
+                    let _ = block_over.wait_timeout(30_000_000_000)
+                    let codes: Vec<str> = []
+                    codes.push(code_of(try aws.Transport.send(req)))
+                    codes.push(code_of(try aws.Signer.sign(req, "eu-west-1", "sqs")))
+                    codes.push(code_of(try aws.CredentialsProvider.credentials()))
+                    codes
+                }
+                t
+            }
+            block_over.notify_all()
+            std.tasks.Task.join_ok(move late)
+        }
+        let took_ms = (std.sys.Clock.now() - started) / 1_000_000
+        assert outcome == ["RuntimeClosed", "RuntimeClosed", "RuntimeClosed"]
+        // Nothing was sent and nothing was waited for.
+        assert took_ms < 2_000
+    }
+}
+
+/// A listener nobody accepts on: the system makes the connection, and no request is ever read.
+priv fn quiet_listener() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+}
+
+test "a wait inside the shim ends with a timeout around it, and with its task" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+    } {
+        let first: std.os.Fd = quiet_listener()?
+        defer { std.sys.Net.close(move first) ?? () }
+        let first_port: u16 = std.sys.Net.local_port(first)?
+        let req = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${first_port}/" }
+
+        // A timeout around the call. The call's own is a minute away.
+        let started = std.sys.Clock.now()
+        let cancelled = std.sync.Atomic.new<u64>(0)
+        let cut = try {
+            with_timeout(std.time.millis(300)) {
+                let got = try send_once_in_c(req, 60_000)
+                if got is .Err(e) && e.kind == .Transport && e.code == "Cancelled" && !e.retryable && e.message == "cancelled before the response came" {
+                    cancelled.store(1, std.sync.Ordering.SeqCst)
+                }
+            }
+            false
+        } catch {
+            std.tasks.Timeout {} => true,
+        }
+        let took_ms = (std.sys.Clock.now() - started) / 1_000_000
+        assert cut
+        assert cancelled.load(std.sync.Ordering.SeqCst) == 1
+        assert took_ms < 10_000
+
+        // A task that is cancelled while it waits.
+        let second: std.os.Fd = quiet_listener()?
+        defer { std.sys.Net.close(move second) ?? () }
+        let second_port: u16 = std.sys.Net.local_port(second)?
+        let again = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${second_port}/" }
+        let restarted = std.sys.Clock.now()
+        let ended = std.sync.Atomic.new<u64>(0)
+        let accepted = scope {
+            let client: std.tasks.Task<(), std.tasks.NoError> = fork {
+                let got = try send_once_in_c(again, 60_000)
+                if got is .Err(e) && e.kind == .Transport && e.code == "Cancelled" && !e.retryable {
+                    ended.store(1, std.sync.Ordering.SeqCst)
+                }
+            }
+            // The request is under way once its connection is here, and no answer will come.
+            let accepted = try std.sys.Net.accept(second)
+            std.tasks.Task.cancel(move client)
+            accepted
+        }
+        let retook_ms = (std.sys.Clock.now() - restarted) / 1_000_000
+        match accepted {
+            .Ok(conn) => std.sys.Net.close(move conn) ?? (),
+            .Err(_) => assert false,
+        }
+        assert ended.load(std.sync.Ordering.SeqCst) == 1
+        assert retook_ms < 10_000
+    }
+}
+
+/// Whether a connection waits at `listener`, which does not block. One that does is closed.
+priv fn connection_waits(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let next = try std.sys.Net.accept(listener)
+    match next {
+        .Ok(conn) => {
+            std.sys.Net.close(move conn) ?? ()
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+test "a call in a scope that is already cancelled is not sent" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+    } {
+        let listener: std.os.Fd = quiet_listener()?
+        defer { std.sys.Net.close(move listener) ?? () }
+        std.sys.Net.set_nonblocking(listener, true)?
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/" }
+        let handle: Handle = open_handle(Options { proxy_from_env: false })?
+        defer close_handle(handle)
+
+        let unsent = std.sync.Atomic.new<u64>(0)
+        let cut = try {
+            with_timeout(std.time.millis(50)) {
+                // A flag nobody sets: the wait ends when the timeout cancels this scope, which
+                // is cancelled from then on.
+                let never = std.sync.WaitFlag.new()
+                let _ = never.wait_cancel(.Some(30_000_000_000))
+                if std.tasks.scope_cancelled() {
+                    let on_descriptor = try send_on(handle, req, 5_000, .OnDescriptor)
+                    if on_descriptor is .Err(e) && e.kind == .Transport && e.code == "Cancelled" && !e.retryable && e.message == "cancelled before the request was sent" {
+                        unsent.store(unsent.load(std.sync.Ordering.SeqCst) + 1, std.sync.Ordering.SeqCst)
+                    }
+                    let in_c = try send_on(handle, req, 5_000, .InC)
+                    if in_c is .Err(e) && e.kind == .Transport && e.code == "Cancelled" && !e.retryable && e.message == "cancelled before the request was sent" {
+                        unsent.store(unsent.load(std.sync.Ordering.SeqCst) + 1, std.sync.Ordering.SeqCst)
+                    }
+                }
+            }
+            false
+        } catch {
+            std.tasks.Timeout {} => true,
+        }
+        assert cut
+        assert unsent.load(std.sync.Ordering.SeqCst) == 2
+
+        // Nothing went out for them. A call that is sent, and that waits out its own time, leaves
+        // a connection at the listener: one connection, and it would not be alone there.
+        let sent = try send_on(handle, req, 300, .OnDescriptor)
+        assert sent is .Err(e) && e.kind == .Transport && e.code == "Timeout"
+        assert connection_waits(listener)
+        assert !connection_waits(listener)
     }
 }

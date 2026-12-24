@@ -220,6 +220,10 @@ export function repoFacts() {
       max_wait_hours: shimConstant(shim, 'BA_MAX_TIMEOUT_MS') / 3600000,
       error_codes: (shim.match(/^#define BA_ERR_\w+ /gm) || []).length,
     },
+    // What the binding is built with, from the constants of `aws/crt/crt.blood`.
+    binding: {
+      wait_slice_ms: Number(capture(read('aws/crt/crt.blood'), /^priv const WAIT_SLICE_MS: u64 = (\d+)$/m, 'WAIT_SLICE_MS in aws/crt/crt.blood')),
+    },
     // The machines CI spreads the type-check of every generated client over.
     ci: { shards: ciShards() },
     // The files of a generated package, as the smallest checked-in one has them.

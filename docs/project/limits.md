@@ -217,9 +217,14 @@ with `std.tasks.for_n_bounded`, as <SourceLink path="examples/sqs.blood" /> does
 
 The wait for a response keeps no worker of Blood's task pool, and a `with_timeout` around a call ends
 it. Three things are still done inside a C call, which keeps its worker until it returns: signing,
-resolving credentials, and on Windows the wait for a response itself. A task that waits for a response
-is a parked thread, of which Blood 0.0.22 allows 254 on a machine of up to 16 processors. See
+resolving credentials, and on Windows the wait for a response itself, which a `with_timeout` ends
+there too. A task that waits for a response is a parked thread, of which Blood 0.0.22 allows 254 on a
+machine of up to 16 processors, and it holds three descriptors of the process besides its socket. See
 [what blocks, and for how long](/guide/pagination-concurrency#what-blocks-and-for-how-long).
+
+The tasks that call through a layer end inside its `provide` block. One that is still running after
+it gets a `Config` error, code `RuntimeClosed`, for what it asks then: see
+[tasks and their layer](/guide/pagination-concurrency#tasks-and-layers).
 
 ## Credentials {#credentials}
 
@@ -254,7 +259,7 @@ SQS](/project/testing#not-verified). Three things are different there:
   and AWS-LC. What this site says about s2n, such as [a failed handshake that is reported
   late](/reference/shim#tls-failure), was not looked at there.
 - **A request waits for its response inside a C call**, because Blood's poller takes sockets only on
-  Windows: see [what blocks](/guide/pagination-concurrency#what-blocks-and-for-how-long).
+  Windows, and keeps its worker meanwhile: see [what still happens inside C](/guide/pagination-concurrency#in-c).
 
 Three checks do not run on Windows: the shim's own, under sanitizers, the examples against AWS
 Emulator, and the program outside the workspace.
@@ -278,6 +283,19 @@ Through a proxy for `https` endpoints, such an address does not work either, and
 the CRT asks the proxy for a tunnel to the address without its brackets, `CONNECT fd00::1:8443`.
 
 A host that `NO_PROXY` lists is reached directly, and none of this applies to it.
+
+## One response for each request {#http}
+
+Every connection speaks HTTP/1.1, where nothing but its place in the stream says which request a
+response answers. A peer that answers one request twice, as a proxy that is broken can, is found out
+in most cases and not in all:
+
+- The second response comes while the first exchange is not over, which is likely behind a request
+  with a large body. The call fails as `ConnectionError` and the connection is closed: see
+  [The C shim](/reference/shim#two-responses) for what is seen and what is not.
+- It comes while the connection waits in the pool. The CRT closes the connection.
+- It comes after the next request has gone out on that connection. It is then read as the answer to
+  that request, and nothing tells the two apart.
 
 ## TLS {#tls}
 

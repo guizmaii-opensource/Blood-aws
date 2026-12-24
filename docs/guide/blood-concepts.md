@@ -110,7 +110,7 @@ of a package that was granted the capability. That is why every program on this 
 `aws.crt.Live` itself, in `main`: no library function can do it for you.
 
 A C call keeps the worker thread it runs on until it returns. That is why the binding does not wait
-for a response inside C: see
+for a response inside C where it can help it: see
 [what blocks, and for how long](/guide/pagination-concurrency#what-blocks-and-for-how-long).
 
 ## The commands you will use

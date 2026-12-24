@@ -449,7 +449,12 @@ request into a start, a wait and a take. The points that needed care:
   server that answers none before it has read them all are answered after 0.1 seconds; with
   the wait inside C the same takes 17 seconds, because the pool starts a thread for a task
   that is stuck only about every 0.4 seconds. A `with_timeout` around a call ends it, which
-  no timeout does to a C call.
+  no timeout does to a C call. Where the wait has to be inside C all the same (Windows, and a
+  process with no descriptor to spare) it comes back every 20 milliseconds to ask Blood
+  whether the task is still wanted.
+- A runtime crosses the boundary as a number, not as an address. The shim keeps the list of
+  the runtimes that are open, so a task that outlives its layer, which Blood allows because a
+  task is a value, gets an error where an address would have pointed into freed memory.
 - State shared with a CRT callback is reference counted, so a call that gives up at its
   deadline never frees memory a late callback will touch.
 - Signing with the default chain keeps the secret key inside C. The access key id and the
@@ -471,7 +476,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 487 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 490 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the ten generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written

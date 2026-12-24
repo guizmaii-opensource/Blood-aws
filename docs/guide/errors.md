@@ -44,7 +44,7 @@ The kind says which stage failed, and so who has to act:
 | `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
-| `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors) |
+| `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors), a task that calls after [its layer has ended](/guide/pagination-concurrency#tasks-and-layers) |
 
 ### Codes made on this side
 
@@ -81,7 +81,7 @@ error document. Quote it when you ask AWS about a failed call.
   `ServiceUnavailable` and `RequestTimeout`;
 - failures of the transport: `Timeout` and `ConnectionError`. A call that was ended from outside, by
   a `with_timeout` around it or by the cancellation of its task, fails as `Cancelled`, which is not
-  retryable.
+  retryable. Neither is one that was made when its scope was cancelled already, and was not sent.
 
 Nothing is retried unless [`aws.Call.Retry`](/guide/retries-logging) is in the stack. It reads this
 field and nothing else.

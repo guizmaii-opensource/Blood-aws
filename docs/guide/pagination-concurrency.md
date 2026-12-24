@@ -69,6 +69,17 @@ as many runs as the pool is wide, one for each processor unless `BLOOD_THREADS` 
 makes the calls of a run one after the other. Two calls of different kinds at once are two `fork`s in a
 `scope`.
 
+### Tasks end inside the block of their layer {#tasks-and-layers}
+
+The tasks that make calls end inside the `provide` block of the layer they call through. A `scope`
+inside that block sees to it: it waits for its tasks. A task is a value, though, and one that is
+handed out of the block is still running when the block ends and its layer closes the CRT.
+
+Such a task is not left with a runtime that is gone. What it then asks of `aws.crt.Live`, a request, a
+signature or credentials, fails with a `Config` error, code `RuntimeClosed`. A request it had under way
+when the block ended goes on to its own end, and a signature or a lookup of credentials it was in
+the middle of is waited for before the CRT stops.
+
 ### What blocks, and for how long
 
 A task that makes a call waits until the answer is whole in memory, and it does not keep a worker of
@@ -78,7 +89,7 @@ the task's thread is parked, and its place in the pool goes to another task. See
 [The C shim](/reference/shim#waiting).
 
 So the width of the pool, one worker for each processor, does not bound how many calls are under way.
-Three other numbers do:
+Four other numbers do:
 
 - **What the program asks for.** `for_n_bounded` runs 64 at once at most, whatever it is told. `fork`
   has no bound of its own.
@@ -86,6 +97,13 @@ Three other numbers do:
   says otherwise. A call past that number waits for a connection, inside its own `request_timeout_ms`.
 - **The threads of the pool.** A task that waits is a parked thread, and Blood 0.0.22 lets 254 threads
   hold a task at once on a machine of up to 16 processors.
+- **The descriptors of the process.** A call that waits holds three besides the socket of its
+  connection: the one it is woken on, and a poller of its own with the poller's wake-up. With
+  Blood 0.0.22 on Linux, 32 calls that waited held 64 event descriptors and 32 pollers. On macOS the
+  three are the two ends of a pipe and a queue, and a shell there usually starts a program with a limit
+  of 256 descriptors (`ulimit -n`), which some eighty calls at once use up. A call that finds none left
+  for its wait [waits inside C](#in-c) instead, and one that finds none for a connection fails as
+  `ConnectionError`.
 
 Measured with Blood 0.0.22 on Linux, on four processors: 48 requests to a local server that answers
 none of them before it has read them all were all answered after 0.1 seconds. And without AWS in the
@@ -94,8 +112,11 @@ the last was back after 2.
 
 A `with_timeout` around a call ends it when that time is up, and so does the cancellation of the scope
 it runs in: the wait ends, the connection of the call is closed, and the call fails with a `Transport`
-error, code `Cancelled`, which [`aws.Call.Retry`](/guide/retries-logging) does not send again. Left
-alone, a slow call is bounded by `request_timeout_ms`, one minute by default.
+error, code `Cancelled`, which [`aws.Call.Retry`](/guide/retries-logging) does not send again. A
+request that is made in a scope that is cancelled already is not sent at all, and fails the same way.
+Left alone, a slow call is bounded by `request_timeout_ms`, one minute by default.
+
+### What still happens inside C {#in-c}
 
 Three things still happen inside a C call, and a C call keeps its worker until it returns:
 
@@ -103,8 +124,10 @@ Three things still happen inside a C call, and a C call keeps its worker until i
 - **Resolving credentials**, which is part of signing with `aws.crt.Live`. It returns at once when
   the CRT has them cached. When the chain has to ask a service for them, on the first call and when
   they expire, it can take up to `credentials_timeout_ms`.
-- **The wait for a response on Windows**, where Blood's poller takes sockets only. A call there keeps
-  its worker until AWS has answered, and a `with_timeout` around it is noticed only then.
+- **The wait for a response on Windows**, where Blood's poller takes sockets only, and anywhere in a
+  process that has no descriptor left for the wait. A call there keeps its worker until AWS has
+  answered. A `with_timeout` around it and the cancellation of its scope still end it: the wait comes
+  back every {{ $n($facts.binding.wait_slice_ms) }} milliseconds to look.
 
 A pool whose workers are all inside C calls is slowed down, not stuck: Blood 0.0.22 starts another
 thread for a task that waits to run. Thirty-two tasks that each spent four seconds in a C call, on four
