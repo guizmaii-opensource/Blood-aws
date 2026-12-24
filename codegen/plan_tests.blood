@@ -151,7 +151,7 @@ test "members take the type of the shape they target" {
 }
 
 priv fn timestamp_type_text(format: str, rest: bool) -> str {
-    try { timestamp_type(format, "x", rest)? } catch {
+    try { timestamp_type(format, "x", if rest { .Places } else { .Json })? } catch {
         Error { message } => message.clone(),
     }
 }
@@ -495,9 +495,9 @@ test "awsJson1_0 is chosen when a service speaks several protocols" {
 }
 
 test "a service that speaks no protocol the generator knows is refused" {
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#restJson2\": {},")) == "service `Sample_20200101` speaks restJson2; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported"
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"smithy.protocols#rpcv2Cbor\": {}, \"aws.protocols#restJson2\": {},")) == "service `Sample_20200101` speaks rpcv2Cbor, restJson2; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported"
-    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "")) == "service `Sample_20200101` speaks no protocol; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"aws.protocols#restJson2\": {},")) == "service `Sample_20200101` speaks restJson2; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query and rpcv2Cbor are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "\"smithy.protocols#rpcv2Json\": {}, \"aws.protocols#restJson2\": {},")) == "service `Sample_20200101` speaks rpcv2Json, restJson2; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query and rpcv2Cbor are supported"
+    assert plan_error(sample_with("\"aws.protocols#awsJson1_1\": {},", "")) == "service `Sample_20200101` speaks no protocol; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query and rpcv2Cbor are supported"
 }
 
 test "a model that cannot name or sign its service is refused" {

@@ -1,0 +1,384 @@
+/// rpcv2Cbor: a made-up service that speaks nothing else, and what the generator makes of it.
+/// Its model carries what the models of such services carry and the protocol does not look
+/// at: HTTP bindings, timestamp formats and JSON names.
+namespace aws.codegen
+
+priv const CBOR_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#LedgerService": {
+            "type": "service",
+            "version": "2021-01-01",
+            "operations": [
+                {"target": "com.example#PutEntry"},
+                {"target": "com.example#GetEntry"},
+                {"target": "com.example#DropEntry"},
+                {"target": "com.example#Reset"},
+                {"target": "com.example#Describe"},
+                {"target": "com.example#Watch"}
+            ],
+            "traits": {
+                "aws.api#service": {"sdkId": "Ledger", "endpointPrefix": "ledger"},
+                "aws.auth#sigv4": {"name": "ledger"},
+                "smithy.protocols#rpcv2Cbor": {},
+                "smithy.api#title": "Ledger"
+            }
+        },
+        "com.example#PutEntry": {
+            "type": "operation",
+            "input": {"target": "com.example#PutEntryRequest"},
+            "output": {"target": "com.example#PutEntryResult"},
+            "errors": [{"target": "com.example#EntryExists"}, {"target": "com.example#LimitExceeded"}],
+            "traits": {
+                "smithy.api#endpoint": {"hostPrefix": "write."},
+                "smithy.api#http": {"method": "PUT", "uri": "/entries/{Name}", "code": 201}
+            }
+        },
+        "com.example#PutEntryRequest": {
+            "type": "structure",
+            "members": {
+                "Name": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}, "smithy.api#httpLabel": {}}},
+                "Kind": {"target": "com.example#Kind", "traits": {"smithy.api#httpQuery": "kind"}},
+                "Labels": {"target": "com.example#Labels"},
+                "Settings": {"target": "com.example#Settings"},
+                "Gaps": {"target": "com.example#Gaps"},
+                "Amounts": {"target": "com.example#Amounts"},
+                "Expires": {"target": "smithy.api#Timestamp"},
+                "Created": {"target": "smithy.api#Timestamp", "traits": {"smithy.api#timestampFormat": "date-time"}},
+                "Stamped": {"target": "com.example#HttpStamp", "traits": {"smithy.api#httpHeader": "X-Stamped"}},
+                "Payload": {"target": "smithy.api#Blob"},
+                "Source": {"target": "com.example#Source"},
+                "Note": {"target": "smithy.api#String", "traits": {"smithy.api#jsonName": "note_text"}},
+                "Parent": {"target": "com.example#PutEntryRequest"},
+                "Size": {"target": "smithy.api#Long", "traits": {"smithy.api#required": {}}},
+                "Ratio": {"target": "smithy.api#Double"},
+                "ClientToken": {"target": "smithy.api#String", "traits": {"smithy.api#idempotencyToken": {}, "smithy.api#required": {}}}
+            }
+        },
+        "com.example#HttpStamp": {"type": "timestamp", "traits": {"smithy.api#timestampFormat": "http-date"}},
+        "com.example#Kind": {
+            "type": "enum",
+            "members": {"PLAIN": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "plain"}}, "SEALED": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "sealed"}}}
+        },
+        "com.example#Labels": {"type": "list", "member": {"target": "com.example#Label"}},
+        "com.example#Label": {
+            "type": "structure",
+            "members": {
+                "Key": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}},
+                "Value": {"target": "smithy.api#String"}
+            }
+        },
+        "com.example#Settings": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "smithy.api#String"}},
+        "com.example#Gaps": {"type": "list", "member": {"target": "smithy.api#String"}, "traits": {"smithy.api#sparse": {}}},
+        "com.example#Amounts": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "smithy.api#Integer"}, "traits": {"smithy.api#sparse": {}}},
+        "com.example#Source": {
+            "type": "union",
+            "members": {
+                "Url": {"target": "smithy.api#String"},
+                "Mirror": {"target": "com.example#EntryRef"},
+                "Nowhere": {"target": "smithy.api#Unit"}
+            }
+        },
+        "com.example#PutEntryResult": {
+            "type": "structure",
+            "members": {"Entry": {"target": "com.example#Entry", "traits": {"smithy.api#httpPayload": {}}}}
+        },
+        "com.example#GetEntry": {
+            "type": "operation",
+            "input": {"target": "com.example#EntryRef"},
+            "output": {"target": "com.example#Entry"},
+            "errors": [{"target": "com.example#NoSuchEntry"}],
+            "traits": {"smithy.api#http": {"method": "GET", "uri": "/entries/{Name}"}}
+        },
+        "com.example#EntryRef": {
+            "type": "structure",
+            "members": {"Name": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}, "smithy.api#httpLabel": {}}}}
+        },
+        "com.example#Entry": {
+            "type": "structure",
+            "members": {
+                "Name": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}},
+                "Kind": {"target": "com.example#Kind", "traits": {"smithy.api#required": {}}},
+                "Created": {"target": "smithy.api#Timestamp", "traits": {"smithy.api#required": {}, "smithy.api#timestampFormat": "epoch-seconds"}},
+                "Labels": {"target": "com.example#Labels"},
+                "Payload": {"target": "smithy.api#Blob", "traits": {"smithy.api#required": {}}}
+            }
+        },
+        "com.example#DropEntry": {
+            "type": "operation",
+            "input": {"target": "com.example#EntryRef"},
+            "output": {"target": "smithy.api#Unit"}
+        },
+        "com.example#Reset": {"type": "operation", "input": {"target": "smithy.api#Unit"}, "output": {"target": "smithy.api#Unit"}},
+        "com.example#Describe": {
+            "type": "operation",
+            "input": {"target": "smithy.api#Unit"},
+            "output": {"target": "com.example#DescribeResult"}
+        },
+        "com.example#DescribeResult": {
+            "type": "structure",
+            "members": {"Count": {"target": "smithy.api#Integer"}}
+        },
+        "com.example#Watch": {
+            "type": "operation",
+            "input": {"target": "com.example#EntryRef"},
+            "output": {"target": "com.example#WatchResult"}
+        },
+        "com.example#WatchResult": {
+            "type": "structure",
+            "members": {"Changes": {"target": "com.example#Changes"}}
+        },
+        "com.example#Changes": {
+            "type": "union",
+            "members": {"Changed": {"target": "com.example#Entry"}},
+            "traits": {"smithy.api#streaming": {}}
+        },
+        "com.example#EntryExists": {
+            "type": "structure",
+            "members": {"message": {"target": "smithy.api#String"}},
+            "traits": {"smithy.api#error": "client", "smithy.api#httpError": 409}
+        },
+        "com.example#LimitExceeded": {
+            "type": "structure",
+            "members": {"message": {"target": "smithy.api#String"}},
+            "traits": {"smithy.api#error": "client"}
+        },
+        "com.example#NoSuchEntry": {
+            "type": "structure",
+            "members": {"message": {"target": "smithy.api#String"}},
+            "traits": {"smithy.api#error": "client", "smithy.api#httpError": 404}
+        }
+    }
+}"#
+
+priv fn cbor_with(from: str, to: str) -> str {
+    assert (try CBOR_MODEL.find(from)).is_ok()
+    std.text.replace(CBOR_MODEL, from, to)
+}
+
+priv fn cbor_plan() -> Plan {
+    plan_text(CBOR_MODEL).ok() ?? empty_plan()
+}
+
+test "an rpcv2Cbor service is planned as CBOR maps both ways" {
+    let model = (try load_model(CBOR_MODEL)).ok() ?? Model { shapes: [], index: [], services: [], service: ServiceTraits {} }
+    assert model.service.protocols == ["rpcv2Cbor"]
+
+    let p = cbor_plan()
+    assert p.protocol == "rpcv2Cbor"
+    // The paths of its operations call the service by the name of its shape.
+    assert p.target_prefix == "LedgerService"
+    assert p.service == "Ledger" && p.package == "aws.ledger"
+    assert p.signing_name == "ledger" && p.endpoint_prefix == "ledger" && p.auth == "sigv4"
+    assert generated_ops(p) == 5
+
+    // Every structure travels in a body, and none is taken apart over an HTTP message.
+    for d in p.structs {
+        assert d.cbor && d.in_body && !d.xml && !d.query && !d.is_input && !d.is_output && !d.wide
+    }
+    // A member is called what the model calls it: the protocol does not look at a JSON name.
+    assert field_named(p, "PutEntryRequest", "note").wire == "Note"
+    assert field_named(p, "PutEntryRequest", "name").wire == "Name"
+    assert field_of(p, "PutEntryRequest", "Name") == "name: str"
+    assert field_of(p, "PutEntryRequest", "Size") == "size: i64"
+    assert field_of(p, "PutEntryRequest", "Kind") == "?kind: Kind"
+    assert field_of(p, "PutEntryRequest", "Labels") == "?labels: Vec<Label>"
+    assert field_of(p, "PutEntryRequest", "Settings") == "?settings: Map<str, str>"
+    assert field_of(p, "PutEntryRequest", "Gaps") == "?gaps: Vec<Option<str>>"
+    assert field_of(p, "PutEntryRequest", "Amounts") == "?amounts: Map<str, Option<i32>>"
+    assert field_of(p, "PutEntryRequest", "Payload") == "?payload: aws.Blob"
+    assert field_of(p, "PutEntryRequest", "Ratio") == "?ratio: f64"
+    // A structure that holds itself holds a box.
+    assert field_of(p, "PutEntryRequest", "Parent") == "?parent: aws.Boxed<PutEntryRequest>"
+
+    // CBOR has one form for a timestamp, whatever a member or its shape asks for.
+    assert field_of(p, "PutEntryRequest", "Expires") == "?expires: aws.Timestamp"
+    assert field_of(p, "PutEntryRequest", "Created") == "?created: aws.Timestamp"
+    assert field_of(p, "PutEntryRequest", "Stamped") == "?stamped: aws.Timestamp"
+    assert field_of(p, "Entry", "Created") == "created: aws.Timestamp"
+
+    // The operation names the key of its token, which no caller has to give.
+    assert the_op(p, "PutEntry").token == "ClientToken"
+    assert field_of(p, "PutEntryRequest", "ClientToken") == "?client_token: str"
+    assert !field_named(p, "PutEntryRequest", "client_token").token
+    assert the_op(p, "GetEntry").token == ""
+    assert the_op(p, "PutEntry").host_prefix == "write."
+    // Every operation is a POST to a path the protocol makes: the model's own is not used.
+    assert the_op(p, "PutEntry").method == "" && the_op(p, "PutEntry").uri == ""
+    assert the_op(p, "PutEntry").input == "PutEntryRequest" && the_op(p, "PutEntry").output == "PutEntryResult"
+    assert the_op(p, "Reset").input == "" && the_op(p, "Reset").output == ""
+
+    // What flows is not generated.
+    assert the_op(p, "Watch").skipped == "its output member `Changes` is an event stream (`Changes`)"
+    assert struct_names(p).contains("Entry") && !struct_names(p).contains("WatchResult")
+
+    // An error is known by the name of its shape, which is what `__type` ends with.
+    assert the_error(p, "ENTRY_EXISTS") == "EntryExists"
+    assert the_error(p, "NO_SUCH_ENTRY") == "NoSuchEntry"
+    assert the_op(p, "PutEntry").errors == ["EntryExists", "LimitExceeded"]
+}
+
+test "the structures of an rpcv2Cbor service derive `aws.Cbor`" {
+    let p = cbor_plan()
+    assert render_struct(the_struct(p, "PutEntryRequest")) == r#"@derive(aws.Cbor, Default)
+pub struct PutEntryRequest {
+    @aws.Cbor(name: "Name")
+    pub name: str
+    @aws.Cbor(name: "Kind")
+    pub kind: Option<Kind> = .None
+    @aws.Cbor(name: "Labels")
+    pub labels: Option<Vec<Label>> = .None
+    @aws.Cbor(name: "Settings")
+    pub settings: Option<Map<str, str>> = .None
+    @aws.Cbor(name: "Gaps")
+    pub gaps: Option<Vec<Option<str>>> = .None
+    @aws.Cbor(name: "Amounts")
+    pub amounts: Option<Map<str, Option<i32>>> = .None
+    @aws.Cbor(name: "Expires")
+    pub expires: Option<aws.Timestamp> = .None
+    @aws.Cbor(name: "Created")
+    pub created: Option<aws.Timestamp> = .None
+    @aws.Cbor(name: "Stamped")
+    pub stamped: Option<aws.Timestamp> = .None
+    @aws.Cbor(name: "Payload")
+    pub payload: Option<aws.Blob> = .None
+    @aws.Cbor(name: "Source")
+    pub source: Option<Source> = .None
+    @aws.Cbor(name: "Note")
+    pub note: Option<str> = .None
+    @aws.Cbor(name: "Parent")
+    pub parent: Option<aws.Boxed<PutEntryRequest>> = .None
+    @aws.Cbor(name: "Size")
+    pub size: i64
+    @aws.Cbor(name: "Ratio")
+    pub ratio: Option<f64> = .None
+    @aws.Cbor(name: "ClientToken")
+    pub client_token: Option<str> = .None
+}
+"#
+    // A required member has no attribute to ask for its default: `aws.Cbor` reads a missing
+    // one so without being asked.
+    assert render_struct(the_struct(p, "Entry")) == r#"@derive(aws.Cbor, Default)
+pub struct Entry {
+    @aws.Cbor(name: "Name")
+    pub name: str
+    @aws.Cbor(name: "Kind")
+    pub kind: Kind
+    @aws.Cbor(name: "Created")
+    pub created: aws.Timestamp
+    @aws.Cbor(name: "Labels")
+    pub labels: Option<Vec<Label>> = .None
+    @aws.Cbor(name: "Payload")
+    pub payload: aws.Blob
+}
+"#
+    assert render_struct(the_struct(p, "Source")) == r#"/// A union: exactly one member is set.
+@derive(aws.Cbor, Default)
+pub struct Source {
+    @aws.Cbor(name: "Url")
+    pub url: Option<str> = .None
+    @aws.Cbor(name: "Mirror")
+    pub mirror: Option<EntryRef> = .None
+    @aws.Cbor(name: "Nowhere")
+    pub nowhere: Option<Unit> = .None
+}
+"#
+    assert render_struct(the_struct(p, "Unit")) == "/// The value of a union member that carries no data. On the wire it is an empty map.\n@derive(aws.Cbor, Default)\npub struct Unit {}\n"
+
+    // An enum is its value.
+    assert render_enum(the_enum(p, "Kind"), "rpcv2Cbor") == r#"@derive(aws.Cbor, Eq, Default)
+@aws.Cbor(transparent: true)
+pub struct Kind {
+    pub value: str
+}
+
+pub const Kind.PLAIN: Kind = Kind { value: "plain" }
+pub const Kind.SEALED: Kind = Kind { value: "sealed" }
+"#
+    // Nothing of another protocol is said anywhere.
+    for file in render(p) {
+        assert !file.text.contains("std.Json") && !file.text.contains("aws.Http") && !file.text.contains("aws.Xml") && !file.text.contains("aws.Query")
+    }
+}
+
+test "an rpcv2Cbor client says the name its paths call the service by" {
+    let p = cbor_plan()
+    let derived = render_service_as(p, true)
+    assert derived.contains("@derive(aws.Client)\n@aws.api(sdk_id: \"Ledger\", endpoint_prefix: \"ledger\", signing_name: \"ledger\", protocol: \"rpcv2Cbor\", target_prefix: \"LedgerService\", version: \"2021-01-01\")\npub shareable service Ledger {\n")
+    assert derived.contains("    @aws.op(name: \"PutEntry\", host_prefix: \"write.\", token: \"ClientToken\")\n    fn put_entry(input: PutEntryRequest) -> PutEntryResult fails { aws.Error }\n")
+    assert derived.contains("    @aws.op(name: \"GetEntry\")\n    fn get_entry(input: EntryRef) -> Entry fails { aws.Error }\n")
+    assert derived.contains("    @aws.op(name: \"Reset\")\n    fn reset() fails { aws.Error }\n")
+    assert derived.contains("    // skipped: Watch: its output member `Changes` is an event stream (`Changes`)\n")
+    assert !derived.contains("method:") && !derived.contains("uri:")
+
+    // The client written out for a service too large to derive calls what the derive would.
+    let written = render_service_as(p, false)
+    assert written.contains("    aws.Api { sdk_id: \"Ledger\", endpoint_prefix: \"ledger\", signing_name: \"ledger\", protocol: \"rpcv2Cbor\", version: \"2021-01-01\", target_prefix: \"LedgerService\", xml_namespace: \"\" }\n")
+    assert written.contains("/// Each operation encodes its input for rpcv2Cbor, sends it through `aws.Call` and decodes the\n/// answer.\n")
+    assert written.contains("        aws.internal.call_cbor<PutEntryRequest, PutEntryResult>(Ledger.api(), \"PutEntry\", \"write.\", \"ClientToken\", input)?\n")
+    assert written.contains("        aws.internal.call_cbor<EntryRef, Entry>(Ledger.api(), \"GetEntry\", \"\", \"\", input)?\n")
+    assert written.contains("        aws.internal.call_cbor_unit<EntryRef>(Ledger.api(), \"DropEntry\", \"\", \"\", input)?\n")
+    assert written.contains("        aws.internal.call_cbor_empty<DescribeResult>(Ledger.api(), \"Describe\", \"\")?\n")
+    assert written.contains("        aws.internal.call_cbor_bare(Ledger.api(), \"Reset\", \"\")?\n")
+    assert !written.contains("call_json") && !written.contains("@aws.op")
+}
+
+test "what CBOR cannot carry, or the generator does not write, is refused" {
+    assert plan_error(cbor_with("\"Ratio\": {\"target\": \"smithy.api#Double\"}", "\"Ratio\": {\"target\": \"smithy.api#Document\"}")) == "`com.example#PutEntryRequest$$Ratio` is a document, which the rpcv2Cbor protocol cannot carry"
+    assert plan_error(cbor_with("\"Ratio\": {\"target\": \"smithy.api#Double\"}", "\"Ratio\": {\"target\": \"smithy.api#BigDecimal\"}")) == "`com.example#PutEntryRequest$$Ratio` is a big number, which is not supported in a CBOR body"
+    assert plan_error(cbor_with("\"Size\": {\"target\": \"smithy.api#Long\", \"traits\": {\"smithy.api#required\": {}}}", "\"Size\": {\"target\": \"smithy.api#BigInteger\"}")) == "`com.example#PutEntryRequest$$Size` is a big number, which is not supported in a CBOR body"
+    // Inside a list or a map as well.
+    assert plan_error(cbor_with("\"value\": {\"target\": \"smithy.api#Integer\"}", "\"value\": {\"target\": \"smithy.api#Document\"}")) == "`com.example#Amounts` is a document, which the rpcv2Cbor protocol cannot carry"
+    assert plan_error(cbor_with("\"com.example#Gaps\": {\"type\": \"list\", \"member\": {\"target\": \"smithy.api#String\"}", "\"com.example#Gaps\": {\"type\": \"list\", \"member\": {\"target\": \"smithy.api#BigInteger\"}")) == "`com.example#Gaps` is a big number, which is not supported in a CBOR body"
+    // What no generated operation reaches is nobody's trouble.
+    assert plan_error(cbor_with("\"Changed\": {\"target\": \"com.example#Entry\"}", "\"Changed\": {\"target\": \"smithy.api#Document\"}")) == "no error"
+    // The other protocols carry a document, and take a big number for the nearest type.
+    let json = cbor_with("\"smithy.protocols#rpcv2Cbor\": {}", "\"aws.protocols#awsJson1_0\": {}")
+    assert plan_error(std.text.replace(json, "\"Ratio\": {\"target\": \"smithy.api#Double\"}", "\"Ratio\": {\"target\": \"smithy.api#Document\"}")) == "no error"
+}
+
+test "a service that speaks another protocol too keeps the client it had" {
+    let .Ok(p) = plan_text(cbor_with("\"smithy.protocols#rpcv2Cbor\": {}", "\"smithy.protocols#rpcv2Cbor\": {}, \"aws.protocols#awsJson1_0\": {}")) else {
+        assert false
+        return
+    }
+    assert p.protocol == "awsJson1_0"
+    assert !the_struct(p, "Entry").cbor
+    assert render_struct(the_struct(p, "Entry")).starts_with("@derive(std.Json, Default)\n")
+    // And there the model's formats count again.
+    assert field_of(p, "PutEntryRequest", "Created") == "?created: aws.DateTime"
+    assert field_of(p, "PutEntryRequest", "Stamped") == "?stamped: aws.HttpDate"
+
+    // Whichever of them the model names first: here awsQuery, which finds in this model
+    // what its XML cannot carry.
+    assert plan_error(cbor_with("\"smithy.protocols#rpcv2Cbor\": {}", "\"smithy.protocols#rpcv2Cbor\": {}, \"aws.protocols#awsQuery\": {}")) == "`com.example#PutEntryRequest$$Gaps` is a sparse list or map, which is not supported in an XML body"
+}
+
+test "a wide structure of an rpcv2Cbor service is derived like any other" {
+    let members = "\"Count\": {\"target\": \"smithy.api#Integer\"}"
+    for i in 0..MAX_JSON_MEMBERS + 10 {
+        members.push(", \"Wide${i}\": {\"target\": \"smithy.api#String\"}")
+    }
+    let .Ok(p) = plan_text(cbor_with("\"Count\": {\"target\": \"smithy.api#Integer\"}", members)) else {
+        assert false
+        return
+    }
+    let wide = the_struct(p, "DescribeResult")
+    assert wide.fields.len() == MAX_JSON_MEMBERS + 11 && !wide.wide && wide.cbor
+    assert render_struct(wide).starts_with("@derive(aws.Cbor, Default)\npub struct DescribeResult {\n")
+    assert !render_struct(wide).contains("impl ")
+}
+
+test "the timestamps of an rpcv2Cbor service have one type" {
+    assert (try timestamp_type("", "x", .Cbor)).ok() == .Some("aws.Timestamp")
+    assert (try timestamp_type("date-time", "x", .Cbor)).ok() == .Some("aws.Timestamp")
+    assert (try timestamp_type("http-date", "x", .Cbor)).ok() == .Some("aws.Timestamp")
+    assert (try timestamp_type("epoch-seconds", "x", .Cbor)).ok() == .Some("aws.Timestamp")
+    // Not even a format nobody knows is looked at.
+    assert (try timestamp_type("fortnights", "x", .Cbor)).ok() == .Some("aws.Timestamp")
+    assert (try timestamp_type("fortnights", "x", .Json)).is_err()
+    assert times_of("rpcv2Cbor") == .Cbor
+    assert times_of("awsJson1_1") == .Json && times_of("awsJson1_0") == .Json
+    assert times_of("restJson1") == .Places && times_of("restXml") == .Places
+    assert times_of("awsQuery") == .Places && times_of("ec2Query") == .Places
+}

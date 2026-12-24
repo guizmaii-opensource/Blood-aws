@@ -1,0 +1,325 @@
+/// The generated `aws.eventbridgev2` at work, without a network: an rpcv2Cbor client whose
+/// calls go through the derived `Live` layer into a fake `aws.Call`, which records the request
+/// it is sent, the body in the diagnostic notation of CBOR, and answers with a canned response.
+/// The answers are written item by item with the writers of `aws.cbor`, in maps of a known
+/// length as a service sends them, and not with the structures under test.
+namespace aws.codegen
+
+priv fn cbor_wire(status: u16, body: Vec<u8>) -> std.sync.Shared<std.sync.Mutex<RestWire>> {
+    std.sync.Shared.new_mutex<RestWire>(RestWire {
+        sent: [],
+        answer: aws.HttpResponse {
+            status,
+            headers: [aws.Header { name: "smithy-protocol", value: "rpc-v2-cbor" }, aws.Header { name: "content-type", value: "application/cbor" }],
+            body: body.clone(),
+        },
+    })
+}
+
+/// Stands in for AWS: no signing, no HTTP. An answer that is not a 2xx fails the call the way
+/// the real `aws.Call.Live` does.
+priv layer CborFake(w: std.sync.Shared<std.sync.Mutex<RestWire>>): aws.Call {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let line = "${req.method} ${req.path}"
+        for h in req.headers {
+            line.push(" [${h.name}: ${h.value}]")
+        }
+        if !req.host_prefix.is_empty() { line.push(" (host ${req.host_prefix})") }
+        if !req.body.is_empty() {
+            let read = try aws.cbor.decode(req.body)
+            match read {
+                .Ok(item) => line.push(" ${aws.cbor.show(item)}"),
+                .Err(_) => line.push(" a body that is not CBOR"),
+            }
+        }
+        let resp = std.sync.Shared.with_mutex<RestWire, aws.HttpResponse>(w, |mut state: RestWire| -> aws.HttpResponse {
+            state.sent.push(line)
+            state.answer.clone()
+        })
+        if resp.status >= 300 { fail aws.internal.error_of(req.api.protocol, resp) }
+        resp
+    }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
+}
+
+priv fn cbor_pair(mut out: Vec<u8>, key: str, value: str) {
+    aws.cbor.put_text(mut out, key)
+    aws.cbor.put_text(mut out, value)
+}
+
+priv const ORDERS_BUS: str = "arn:aws:events:eu-west-1:123456789012:event-busv2/orders/abcdefghij0123456789abcde"
+
+test "EventBridgeV2 create_event_bus posts a CBOR map to the path of its operation" {
+    let answer: Vec<u8> = []
+    aws.cbor.put_map(mut answer, 5)
+    cbor_pair(mut answer, "EventBusArn", ORDERS_BUS)
+    cbor_pair(mut answer, "Name", "orders")
+    cbor_pair(mut answer, "State", "CREATING")
+    aws.cbor.put_text(mut answer, "CreationTime")
+    aws.cbor.put_tag(mut answer, 1)
+    aws.cbor.put_f64(mut answer, 1700000000.25)
+    aws.cbor.put_text(mut answer, "EncryptionConfiguration")
+    aws.cbor.put_map(mut answer, 1)
+    cbor_pair(mut answer, "KmsKeyIdentifier", "alias/orders")
+    let w = cbor_wire(200, answer)
+    defer rest_hang_up(move w)
+
+    let tags: Map<str, str> = []
+    let _ = tags.insert("team", "shop")
+    provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+        let out = aws.eventbridgev2.EventBridgeV2.create_event_bus(aws.eventbridgev2.CreateEventBusRequest {
+            name: "orders",
+            description: .Some("Orders of the shop"),
+            encryption_configuration: .Some(aws.eventbridgev2.EncryptionConfiguration { kms_key_identifier: .Some("alias/orders") }),
+            tags: .Some(tags),
+        })?
+        assert out.event_bus_arn == .Some(ORDERS_BUS)
+        assert out.name == .Some("orders")
+        // An enum is the text of its value, and compares with its constants.
+        assert out.state == .Some(aws.eventbridgev2.BusState.CREATING)
+        assert out.state != .Some(aws.eventbridgev2.BusState.ACTIVE)
+        // A timestamp is tag 1 on epoch seconds.
+        assert (out.creation_time ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
+        assert (out.encryption_configuration ?? aws.eventbridgev2.EncryptionConfiguration {}).kms_key_identifier == .Some("alias/orders")
+        // What the answer leaves out is unset.
+        assert out.description is .None && out.state_reason is .None && out.storage_configuration is .None
+    }
+    // The path names the service by its shape and the operation; nothing is in a header or the
+    // query string. Unset members are left out, but for the idempotency token: the client
+    // makes the one its caller did not give.
+    assert rest_sent(w) == [
+        "POST /service/AWSEventsV2/operation/CreateEventBus [smithy-protocol: rpc-v2-cbor] [accept: application/cbor] [content-type: application/cbor] {\"Name\": \"orders\", \"Description\": \"Orders of the shop\", \"EncryptionConfiguration\": {\"KmsKeyIdentifier\": \"alias/orders\"}, \"Tags\": {\"team\": \"shop\"}, \"ClientToken\": \"token-1\"}",
+    ]
+}
+
+test "EventBridgeV2 sends the idempotency token of its caller" {
+    let w = cbor_wire(200, [])
+    defer rest_hang_up(move w)
+    provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+        // An answer without a body is an empty structure.
+        let out = aws.eventbridgev2.EventBridgeV2.create_event_bus(aws.eventbridgev2.CreateEventBusRequest { name: "orders", client_token: .Some("mine") })?
+        assert out.event_bus_arn is .None && out.state is .None && out.creation_time is .None
+    }
+    assert rest_sent(w) == [
+        "POST /service/AWSEventsV2/operation/CreateEventBus [smithy-protocol: rpc-v2-cbor] [accept: application/cbor] [content-type: application/cbor] {\"Name\": \"orders\", \"ClientToken\": \"mine\"}",
+    ]
+}
+
+test "EventBridgeV2 put_events sends nested structures, a timestamp and an enum, and reads the results" {
+    let answer: Vec<u8> = []
+    aws.cbor.put_map(mut answer, 2)
+    aws.cbor.put_text(mut answer, "FailedEntryCount")
+    aws.cbor.put_int(mut answer, 1)
+    aws.cbor.put_text(mut answer, "Entries")
+    aws.cbor.put_array(mut answer, 2)
+    aws.cbor.put_map(mut answer, 3)
+    cbor_pair(mut answer, "EventId", "e-1")
+    cbor_pair(mut answer, "SequenceNumber", "49590338271490256608559692538361571095921575989136588898")
+    cbor_pair(mut answer, "SuccessCode", "PUBLISHED")
+    aws.cbor.put_map(mut answer, 3)
+    cbor_pair(mut answer, "ErrorCode", "InternalFailure")
+    cbor_pair(mut answer, "ErrorMessage", "try again")
+    // A member that is null is one that is not there.
+    aws.cbor.put_text(mut answer, "EventId")
+    aws.cbor.put_null(mut answer)
+    let w = cbor_wire(200, answer)
+    defer rest_hang_up(move w)
+
+    provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+        let out = aws.eventbridgev2.EventBridgeV2.put_events(aws.eventbridgev2.PutEventsRequest {
+            event_bus_arn: ORDERS_BUS,
+            entries: [
+                aws.eventbridgev2.PutEventsRequestEntry {
+                    source: "shop.orders",
+                    detail_type: "OrderPlaced",
+                    detail: .Some("{\"id\":7}"),
+                    resources: .Some(["arn:aws:s3:::orders"]),
+                    time: .Some(aws.Timestamp.from_epoch_seconds(1_700_000_000)),
+                    system_metadata: .Some(aws.eventbridgev2.PutEventsSystemMetadata { event_group_id: .Some("order-7") }),
+                },
+                aws.eventbridgev2.PutEventsRequestEntry { source: "shop.orders", detail_type: "OrderPaid" },
+            ],
+            deduplication_configuration: .Some(aws.eventbridgev2.DeduplicationConfiguration { deduplication_type: aws.eventbridgev2.DeduplicationType.CONTENT_BASED }),
+        })?
+        assert out.failed_entry_count == .Some(1)
+        let entries = out.entries ?? []
+        assert entries.len() == 2
+        assert entries[0].event_id == .Some("e-1")
+        assert entries[0].success_code == .Some(aws.eventbridgev2.SuccessCode.PUBLISHED)
+        assert entries[0].error_code is .None
+        assert entries[1].event_id is .None && entries[1].success_code is .None
+        assert entries[1].error_code == .Some("InternalFailure") && entries[1].error_message == .Some("try again")
+    }
+    assert rest_sent(w) == [
+        "POST /service/AWSEventsV2/operation/PutEvents [smithy-protocol: rpc-v2-cbor] [accept: application/cbor] [content-type: application/cbor] {\"EventBusArn\": \"${ORDERS_BUS}\", \"Entries\": [{\"Source\": \"shop.orders\", \"DetailType\": \"OrderPlaced\", \"Detail\": \"{\\\"id\\\":7}\", \"Resources\": [\"arn:aws:s3:::orders\"], \"Time\": 1(1700000000.0), \"SystemMetadata\": {\"EventGroupId\": \"order-7\"}}, {\"Source\": \"shop.orders\", \"DetailType\": \"OrderPaid\"}], \"DeduplicationConfiguration\": {\"DeduplicationType\": \"CONTENT_BASED\"}}",
+    ]
+}
+
+test "EventBridgeV2 put_raw_events sends bytes as a byte string" {
+    let w = cbor_wire(200, [])
+    defer rest_hang_up(move w)
+    let metadata: Map<str, str> = []
+    let _ = metadata.insert("trace", "t-1")
+    provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+        let out = aws.eventbridgev2.EventBridgeV2.put_raw_events(aws.eventbridgev2.PutRawEventsRequest {
+            event_bus_arn: ORDERS_BUS,
+            entries: [
+                aws.eventbridgev2.PutRawEventsRequestEntry {
+                    data: aws.Blob.from_text("raw"),
+                    metadata: .Some(metadata),
+                    system_metadata: aws.eventbridgev2.PutRawEventsSystemMetadata { content_type: "application/octet-stream" },
+                },
+            ],
+        })?
+        assert out.failed_entry_count is .None && out.entries is .None
+    }
+    // Not base64, as in a JSON body: the bytes themselves.
+    assert rest_sent(w) == [
+        "POST /service/AWSEventsV2/operation/PutRawEvents [smithy-protocol: rpc-v2-cbor] [accept: application/cbor] [content-type: application/cbor] {\"EventBusArn\": \"${ORDERS_BUS}\", \"Entries\": [{\"Data\": h'726177', \"Metadata\": {\"trace\": \"t-1\"}, \"SystemMetadata\": {\"ContentType\": \"application/octet-stream\"}}]}",
+    ]
+}
+
+test "EventBridgeV2 list_event_buses sends an empty map for an empty input and reads the page" {
+    let answer: Vec<u8> = []
+    // A map and a list with no length given, which a client must read as well.
+    aws.cbor.put_map_open(mut answer)
+    aws.cbor.put_text(mut answer, "EventBuses")
+    aws.cbor.put_array(mut answer, 2)
+    aws.cbor.put_map(mut answer, 4)
+    cbor_pair(mut answer, "Name", "orders")
+    cbor_pair(mut answer, "EventBusArn", ORDERS_BUS)
+    cbor_pair(mut answer, "State", "ACTIVE")
+    // A time in whole seconds, as an integer.
+    aws.cbor.put_text(mut answer, "CreationTime")
+    aws.cbor.put_tag(mut answer, 1)
+    aws.cbor.put_int(mut answer, 1_700_000_000)
+    aws.cbor.put_map(mut answer, 2)
+    cbor_pair(mut answer, "Name", "returns")
+    // A state this client has no constant for is still a state.
+    cbor_pair(mut answer, "State", "ARCHIVING")
+    cbor_pair(mut answer, "NextToken", "page-2")
+    // What this client does not know about is skipped.
+    aws.cbor.put_text(mut answer, "Total")
+    aws.cbor.put_int(mut answer, 12)
+    aws.cbor.put_break(mut answer)
+    let w = cbor_wire(200, answer)
+    defer rest_hang_up(move w)
+
+    provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+        let page = aws.eventbridgev2.EventBridgeV2.list_event_buses(aws.eventbridgev2.ListEventBusesRequest {})?
+        assert page.next_token == .Some("page-2")
+        let buses = page.event_buses ?? []
+        assert buses.len() == 2
+        assert buses[0].name == .Some("orders") && buses[0].event_bus_arn == .Some(ORDERS_BUS)
+        assert buses[0].state == .Some(aws.eventbridgev2.BusState.ACTIVE)
+        assert (buses[0].creation_time ?? aws.Timestamp { ns: 0 }).epoch_seconds() == 1_700_000_000
+        assert buses[1].name == .Some("returns") && buses[1].event_bus_arn is .None
+        assert (buses[1].state ?? aws.eventbridgev2.BusState { value: "" }).value == "ARCHIVING"
+        let _ = aws.eventbridgev2.EventBridgeV2.list_event_buses(aws.eventbridgev2.ListEventBusesRequest { name_prefix: .Some("ord"), max_results: .Some(10) })?
+    }
+    assert rest_sent(w) == [
+        "POST /service/AWSEventsV2/operation/ListEventBuses [smithy-protocol: rpc-v2-cbor] [accept: application/cbor] [content-type: application/cbor] {}",
+        "POST /service/AWSEventsV2/operation/ListEventBuses [smithy-protocol: rpc-v2-cbor] [accept: application/cbor] [content-type: application/cbor] {\"NamePrefix\": \"ord\", \"MaxResults\": 10}",
+    ]
+}
+
+test "EventBridgeV2 delete_event_bus answers with a structure that has no members" {
+    // An empty map, and no body at all, are both that structure.
+    let empty: Vec<u8> = []
+    aws.cbor.put_map(mut empty, 0)
+    let bodies: Vec<Vec<u8>> = [empty, []]
+    for body in bodies {
+        let w = cbor_wire(200, body)
+        defer rest_hang_up(move w)
+        provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+            let _ = aws.eventbridgev2.EventBridgeV2.delete_event_bus(aws.eventbridgev2.DeleteEventBusRequest { event_bus_arn: ORDERS_BUS })?
+        }
+        assert rest_sent(w) == [
+            "POST /service/AWSEventsV2/operation/DeleteEventBus [smithy-protocol: rpc-v2-cbor] [accept: application/cbor] [content-type: application/cbor] {\"EventBusArn\": \"${ORDERS_BUS}\"}",
+        ]
+    }
+}
+
+test "EventBridgeV2 turns a CBOR error into an aws.Error with the code of its shape" {
+    let missing: Vec<u8> = []
+    aws.cbor.put_map(mut missing, 2)
+    cbor_pair(mut missing, "__type", "com.amazonaws.eventbridgev2#ResourceNotFoundException")
+    cbor_pair(mut missing, "message", "Event bus orders does not exist.")
+    let w = cbor_wire(404, missing)
+    defer rest_hang_up(move w)
+    provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+        let failed = try aws.eventbridgev2.EventBridgeV2.describe_event_bus(aws.eventbridgev2.DescribeEventBusRequest { event_bus_arn: ORDERS_BUS })
+        let .Err(e) = failed else {
+            assert false
+            return
+        }
+        assert e.kind == .Service
+        assert e.code == aws.eventbridgev2.error.RESOURCE_NOT_FOUND_EXCEPTION
+        assert e.message == "Event bus orders does not exist."
+        assert e.status == 404
+        assert !e.retryable
+    }
+
+    let throttled: Vec<u8> = []
+    aws.cbor.put_map(mut throttled, 2)
+    cbor_pair(mut throttled, "__type", "com.amazonaws.eventbridgev2#ThrottlingException")
+    cbor_pair(mut throttled, "message", "Rate exceeded")
+    let busy = cbor_wire(429, throttled)
+    defer rest_hang_up(move busy)
+    provide { CborFake(busy), aws.eventbridgev2.EventBridgeV2.Live } {
+        let failed = try aws.eventbridgev2.EventBridgeV2.list_event_buses(aws.eventbridgev2.ListEventBusesRequest {})
+        let .Err(e) = failed else {
+            assert false
+            return
+        }
+        assert e.code == aws.eventbridgev2.error.THROTTLING_EXCEPTION
+        assert e.retryable
+    }
+}
+
+test "EventBridgeV2 refuses an answer that is not the CBOR its model describes" {
+    // A text where the model has a number.
+    let wrong: Vec<u8> = []
+    aws.cbor.put_map(mut wrong, 1)
+    cbor_pair(mut wrong, "FailedEntryCount", "one")
+    let w = cbor_wire(200, wrong)
+    defer rest_hang_up(move w)
+    provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+        let failed = try aws.eventbridgev2.EventBridgeV2.put_events(aws.eventbridgev2.PutEventsRequest { event_bus_arn: ORDERS_BUS, entries: [] })
+        let .Err(e) = failed else {
+            assert false
+            return
+        }
+        assert e.kind == .Serialization
+        assert e.code == "MalformedResponse"
+        assert e.message == "the response body is not the CBOR the model describes: member `FailedEntryCount`: expected an integer, found a text"
+    }
+}
+
+priv fn eventbridgev2_goes(config: aws.Config, bus: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.eventbridgev2.EventBridgeV2.Live } {
+        failure_of<aws.eventbridgev2.DescribeEventBusResponse>(try aws.eventbridgev2.EventBridgeV2.describe_event_bus(aws.eventbridgev2.DescribeEventBusRequest { event_bus_arn: bus.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+test "EventBridgeV2 goes where the rule set of its model sends it" {
+    provide { std.sys.Random.Fixed } {
+        // The model binds the bus to the rules' `EventBusArn`, which only counts in an account
+        // endpoint mode, and this client sets none.
+        assert aws.eventbridgev2.endpoint.describe_event_bus(aws.eventbridgev2.DescribeEventBusRequest { event_bus_arn: ORDERS_BUS }).len() == 1
+        assert eventbridgev2_goes(in_region("us-east-1"), ORDERS_BUS) == "POST https://eventsv2.us-east-1.amazonaws.com/service/AWSEventsV2/operation/DescribeEventBus for us-east-1/events"
+        assert eventbridgev2_goes(in_region("cn-north-1"), ORDERS_BUS) == "POST https://eventsv2.cn-north-1.amazonaws.com.cn/service/AWSEventsV2/operation/DescribeEventBus for cn-north-1/events"
+        let fips = in_region("us-east-1")
+        fips.use_fips = true
+        assert eventbridgev2_goes(fips, ORDERS_BUS) == "POST https://eventsv2-fips.us-east-1.amazonaws.com/service/AWSEventsV2/operation/DescribeEventBus for us-east-1/events"
+        let dual = in_region("us-east-1")
+        dual.use_dual_stack = true
+        assert eventbridgev2_goes(dual, ORDERS_BUS) == "POST https://eventsv2.us-east-1.api.aws/service/AWSEventsV2/operation/DescribeEventBus for us-east-1/events"
+    }
+}

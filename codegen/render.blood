@@ -120,7 +120,7 @@ priv fn op_call(p: Plan, op: OpDef) -> str {
         let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum} }"
         return "aws.internal.call_rest${shape}${types}(${api}, ${how}${input})?"
     }
-    let family = if is_query(p.protocol) { "query" } else { "json" }
+    let family = if is_query(p.protocol) { "query" } else if is_cbor(p.protocol) { "cbor" } else { "json" }
     // Only an operation with an input can have a token in it.
     let token = if op.input.is_empty() { "" } else { ", ${string_literal(op.token)}" }
     "aws.internal.call_${family}${shape}${types}(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}${input})?"
@@ -164,7 +164,8 @@ priv fn render_service_as(p: Plan, derived: bool) -> str {
     if derived {
         out.push("@derive(aws.Client)\n")
         let api = "sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}"
-        // Only an awsJson operation is named in a header, with this in front.
+        // An awsJson operation is named in a header with this in front, and an rpcv2Cbor
+        // one in a path that starts with it.
         if !is_rest(p.protocol) && !is_query(p.protocol) { api.push(", target_prefix: ${string_literal(p.target_prefix)}") }
         api.push(", version: ${string_literal(p.version)}")
         if !p.xml_namespace.is_empty() { api.push(", xml_namespace: ${string_literal(p.xml_namespace)}") }
@@ -249,9 +250,12 @@ priv fn render_field(f: Field, d: StructDef) -> str {
     let key = string_literal(f.wire)
     if d.is_input || d.is_output { out.push(http_attr(f, d.xml)) }
     // A structure whose JSON is written out has nothing to tell the deriver.
-    let json = d.in_body && !d.xml && !d.wide
+    let json = d.in_body && !d.xml && !d.wide && !d.cbor
     if d.query { out.push(query_attr(f, d.ec2)) }
     if d.in_body && d.xml { out.push(xml_attr(f)) }
+    // In a CBOR map a member is called what its model calls it. One that is missing is read
+    // as the default of its type without being asked to.
+    if d.cbor { out.push("    @aws.Cbor(name: ${key})\n") }
     if !f.required {
         if json { out.push("    @std.Json(rename: ${key}, omit_empty: true)\n") }
         out.push("    pub ${f.name}: Option<${f.ty}> = .None\n")
@@ -283,7 +287,8 @@ priv fn render_struct(d: StructDef) -> str {
     let derives: Vec<str> = []
     if d.query { derives.push("aws.Query") }
     if d.in_body && d.xml { derives.push("aws.Xml") }
-    if d.in_body && !d.xml && !d.wide { derives.push("std.Json") }
+    if d.cbor { derives.push("aws.Cbor") }
+    if d.in_body && !d.xml && !d.wide && !d.cbor { derives.push("std.Json") }
     if d.is_input { derives.push("aws.RestInput") }
     if d.is_output { derives.push("aws.RestOutput") }
     derives.push("Default")
@@ -377,6 +382,9 @@ priv fn render_enum(d: EnumDef, protocol: str) -> str {
     } else if protocol == "restXml" {
         out.push("@derive(aws.Xml, aws.HttpValue, Eq, Default)\n")
         out.push("@aws.Xml(text: true)\n")
+    } else if is_cbor(protocol) {
+        out.push("@derive(aws.Cbor, Eq, Default)\n")
+        out.push("@aws.Cbor(transparent: true)\n")
     } else {
         out.push(if is_rest(protocol) { "@derive(std.Json, aws.HttpValue, Eq, Default)\n" } else { "@derive(std.Json, Eq, Default)\n" })
         out.push("@std.Json(transparent: true)\n")

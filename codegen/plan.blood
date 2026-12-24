@@ -77,6 +77,8 @@ priv struct StructDef {
     /// It travels in JSON and is wider than `MAX_JSON_MEMBERS`: its JSON is written out
     /// instead of derived.
     priv wide: bool = false
+    /// The service's bodies are CBOR.
+    priv cbor: bool = false
 }
 
 /// A string constant: an enum value or an error code.
@@ -131,8 +133,8 @@ priv struct OpDef {
     priv bucket: str = ""
     /// The service wants a checksum of the request body.
     priv checksum: bool = false
-    /// The key of the idempotency token in the input of an awsJson, awsQuery or ec2Query
-    /// operation. A REST input marks the member instead.
+    /// The key of the idempotency token in the input of an awsJson, awsQuery, ec2Query or
+    /// rpcv2Cbor operation. A REST input marks the member instead.
     priv token: str = ""
     /// What the endpoint rules take from the input, and the function that reads it there:
     /// `aws.s3control.endpoint.get_access_point`. Empty when they take nothing.
@@ -159,8 +161,11 @@ priv struct Plan {
     /// How the service's requests are authenticated: `sigv4` or `bearer`, the values of
     /// `aws.Api.auth`.
     priv auth: str = "sigv4"
-    /// `awsJson1_0`, `awsJson1_1`, `restJson1`, `restXml`, `awsQuery` or `ec2Query`.
+    /// `awsJson1_0`, `awsJson1_1`, `restJson1`, `restXml`, `awsQuery`, `ec2Query` or
+    /// `rpcv2Cbor`.
     priv protocol: str
+    /// The name of the service's shape, for a protocol that tells the service its operations
+    /// with it: the awsJson ones and rpcv2Cbor.
     priv target_prefix: str
     priv version: str
     /// The XML namespace of a restXml service's bodies.
@@ -229,10 +234,11 @@ priv fn scalar_type(kind: Kind) -> str {
     }
 }
 
-/// The protocols a client can be generated for, the preferred one first.
-priv const PROTOCOLS: [str; 6] = ["awsJson1_0", "awsJson1_1", "restJson1", "restXml", "awsQuery", "ec2Query"]
+/// The protocols a client can be generated for, the preferred one first. rpcv2Cbor is the
+/// last: a service that also speaks one of the others keeps the client it had.
+priv const PROTOCOLS: [str; 7] = ["awsJson1_0", "awsJson1_1", "restJson1", "restXml", "awsQuery", "ec2Query", "rpcv2Cbor"]
 
-/// "awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery and ec2Query".
+/// "awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query and rpcv2Cbor".
 priv fn supported_protocols() -> str {
     let out = ""
     for i in 0..PROTOCOLS.len() {
@@ -250,6 +256,27 @@ priv fn is_rest(protocol: str) -> bool {
 /// Whether an input travels as a form and an output as an XML document.
 priv fn is_query(protocol: str) -> bool {
     protocol == "awsQuery" || protocol == "ec2Query"
+}
+
+/// Whether inputs and outputs travel as CBOR maps.
+priv fn is_cbor(protocol: str) -> bool {
+    protocol == "rpcv2Cbor"
+}
+
+/// What decides the type of a timestamp: the protocol of its service.
+@derive(Copy, Eq)
+priv enum Times {
+    /// awsJson: every timestamp is in a JSON body, where epoch seconds are the default.
+    Json
+    /// The REST protocols, awsQuery and ec2Query: the default depends on the place.
+    Places
+    /// rpcv2Cbor: every timestamp is epoch seconds under a tag, whatever its model asks for.
+    Cbor
+}
+
+priv fn times_of(protocol: str) -> Times {
+    if is_cbor(protocol) { return .Cbor }
+    if is_rest(protocol) || is_query(protocol) { .Places } else { .Json }
 }
 
 /// `text` with its first letter a capital.
@@ -277,12 +304,13 @@ priv fn query_name(m: Member, ec2: bool) -> str {
 /// default: epoch seconds in a JSON body, RFC 3339 in an XML body or a form, an HTTP date in
 /// a header, RFC 3339 in a query parameter or a label. The other types travel in their one
 /// form wherever they are. Every timestamp of an awsJson service is in a JSON body, where
-/// `epoch-seconds` is the default; `rest` says the service is not one of those.
-priv fn timestamp_type(format: str, by: str, rest: bool) -> str fails { Error } {
-    if format.is_empty() { return "aws.Timestamp" }
+/// `epoch-seconds` is the default. CBOR has one form for a timestamp, and the rpcv2Cbor
+/// protocol does not look at the format a model asks for.
+priv fn timestamp_type(format: str, by: str, times: Times) -> str fails { Error } {
+    if format.is_empty() || times == .Cbor { return "aws.Timestamp" }
     if format == "date-time" { return "aws.DateTime" }
     if format == "http-date" { return "aws.HttpDate" }
-    if format == "epoch-seconds" { return if rest { "aws.EpochSeconds" } else { "aws.Timestamp" } }
+    if format == "epoch-seconds" { return if times == .Places { "aws.EpochSeconds" } else { "aws.Timestamp" } }
     fail refuse("`${by}` asks for the timestamp format `${format}`, which is not supported")
 }
 
@@ -317,9 +345,9 @@ priv fn missing(id: str, by: str) -> Error {
 }
 
 /// The Blood type for the shape `id`, which `by` refers to. `names` holds the type name of
-/// each generated structure, union and enum, by its place in `model.shapes`; `rest` says
-/// the service speaks a REST protocol.
-priv fn type_ref(model: Model, names: Vec<str>, rest: bool, id: str, by: str, depth: u64) -> str fails { Error } {
+/// each generated structure, union and enum, by its place in `model.shapes`; `times` says
+/// how the service's protocol types a timestamp.
+priv fn type_ref(model: Model, names: Vec<str>, times: Times, id: str, by: str, depth: u64) -> str fails { Error } {
     if depth > 64 { fail refuse("`${by}` nests lists and maps without end") }
     if id == UNIT { return UNIT_TYPE }
     if prelude_kind(id) is .Some(kind) { return scalar_type(kind) }
@@ -328,15 +356,15 @@ priv fn type_ref(model: Model, names: Vec<str>, rest: bool, id: str, by: str, de
     match shape.kind {
         .Structure | .Union | .Enum => names[at].clone(),
         .List => {
-            let item = type_ref(model, names, rest, shape.element, shape.id, depth + 1)?
+            let item = type_ref(model, names, times, shape.element, shape.id, depth + 1)?
             if shape.sparse { "Vec<Option<${item}>>" } else { "Vec<${item}>" }
         }
         .Map => {
-            let value = type_ref(model, names, rest, shape.element, shape.id, depth + 1)?
+            let value = type_ref(model, names, times, shape.element, shape.id, depth + 1)?
             if shape.sparse { "Map<str, Option<${value}>>" } else { "Map<str, ${value}>" }
         }
         .Service | .Resource | .Operation | .Other => fail refuse("`${by}` has a member of shape `${id}`, which is not a data shape"),
-        .Timestamp => timestamp_type(shape.timestamp_format, shape.id, rest)?,
+        .Timestamp => timestamp_type(shape.timestamp_format, shape.id, times)?,
         _ => scalar_type(shape.kind),
     }
 }
@@ -438,7 +466,8 @@ priv fn role_reason(model: Model, id: str, role: str) -> str {
     stream_reason(model, id, role)
 }
 
-/// Why the operation of an awsJson service cannot be generated; empty when it can.
+/// Why the operation of an awsJson or an rpcv2Cbor service cannot be generated; empty when
+/// it can.
 priv fn skip_reason(model: Model, op: Shape) -> str {
     if (try op.host_prefix.find("{")).ok() is .Some(_) { return "its host prefix `${op.host_prefix}` has labels" }
     let reason = role_reason(model, op.input, "input")
@@ -672,8 +701,8 @@ priv fn break_cycles(model: Model, generated: Vec<bool>) -> Breaks {
 /// What a structure is for, which decides what it derives.
 @derive(Copy)
 priv struct Role {
-    /// The service's protocol: `awsJson1_0`, `restJson1`.
-    priv rest: bool
+    /// How the service's protocol types a timestamp.
+    priv times: Times
     /// Whether member names follow `smithy.api#jsonName`: restJson1 only.
     priv json_names: bool
     /// Whether bodies are XML: restXml, and the answers of awsQuery and ec2Query.
@@ -682,6 +711,8 @@ priv struct Role {
     priv query: bool
     /// The service speaks ec2Query.
     priv ec2: bool
+    /// Whether bodies are CBOR: rpcv2Cbor.
+    priv cbor: bool
     priv in_body: bool
     priv is_input: bool
     priv is_output: bool
@@ -721,6 +752,30 @@ priv fn check_xml_member(model: Model, owner: Shape, m: Member) fails { Error } 
     if inner is .Some(.Document) { fail refuse("`${by}` holds documents, which an XML body cannot carry") }
 }
 
+/// Fails for the shape `id`, which `by` holds, when CBOR cannot carry it or this generator
+/// does not write it: the protocol has no form for a document, and a big integer or a big
+/// decimal travels under a tag of its own.
+priv fn check_cbor_kind(model: Model, id: str, by: str) fails { Error } {
+    let .Some(kind) = kind_at(model, id) else { return }
+    if kind == .Document { fail refuse("`${by}` is a document, which the rpcv2Cbor protocol cannot carry") }
+    if kind == .BigInteger || kind == .BigDecimal { fail refuse("`${by}` is a big number, which is not supported in a CBOR body") }
+}
+
+/// Checks every shape an rpcv2Cbor service's operations reach with `check_cbor_kind`.
+priv fn check_cbor(model: Model, reached: Vec<bool>) fails { Error } {
+    for at in 0..model.shapes.len() {
+        if !reached[at] { continue }
+        let shape = model.shapes[at]
+        if shape.kind == .Structure || shape.kind == .Union {
+            for m in shape.members {
+                check_cbor_kind(model, m.target, "${shape.id}$$${m.name}")?
+            }
+        } else if shape.kind == .List || shape.kind == .Map {
+            check_cbor_kind(model, shape.element, shape.id)?
+        }
+    }
+}
+
 priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role: Role) -> StructDef fails { Error } {
     let shape = model.shapes[at]
     let top = role.is_input || role.is_output
@@ -731,14 +786,14 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         let name = unique_snake(field_name(m.name), taken)
         let _ = taken.insert(name.clone())
         let key = member_key(at, mi)
-        let ty = type_ref(model, names, role.rest, m.target, shape.id, 0)?
+        let ty = type_ref(model, names, role.times, m.target, shape.id, 0)?
         // Only what travels in the XML body has to fit XML: a header may be a map. What a
         // form can carry is what XML can.
         let in_xml = role.xml && (role.in_body || role.query || m.http_place.is_empty() || m.http_place == "payload")
         if in_xml && payload_kind(model, m.target) == "data" { check_xml_member(model, shape, m)? }
         // A format on the member wins over the one on its shape.
         if !m.timestamp_format.is_empty() && kind_at(model, m.target) is .Some(.Timestamp) {
-            ty = timestamp_type(m.timestamp_format, "${shape.id}$$${m.name}", role.rest)?
+            ty = timestamp_type(m.timestamp_format, "${shape.id}$$${m.name}", role.times)?
         }
         if breaks.boxed.contains(key) { ty = "aws.Boxed<${ty}>" }
         let document = kind_at(model, m.target) is .Some(.Document)
@@ -815,6 +870,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         ec2: role.ec2,
         xml_root: if !role.xml { "" } else if shape.xml_name.is_empty() { shape.name.clone() } else { shape.xml_name.clone() },
         unwrapped: role.unwrapped,
+        cbor: role.cbor,
     }
 }
 
@@ -824,8 +880,8 @@ priv fn is_token(model: Model, m: Member) -> bool {
 }
 
 /// The member of the shape `input` that is its idempotency token, by its key: its name in
-/// the JSON body of an awsJson operation, or what the form of an awsQuery or ec2Query
-/// operation calls it. Empty when the input has none.
+/// the JSON body of an awsJson operation or in the CBOR map of an rpcv2Cbor one, or what the
+/// form of an awsQuery or ec2Query operation calls it. Empty when the input has none.
 priv fn token_member(model: Model, input: str, protocol: str) -> str {
     let .Some(shape) = shape_at(model, input) else { return "" }
     for m in shape.members {
@@ -939,6 +995,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let rest = is_rest(protocol)
     let xml = protocol == "restXml"
     let query = is_query(protocol)
+    let cbor = is_cbor(protocol)
+    let times = times_of(protocol)
     if traits.sdk_id.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.api#service` sdkId to name the package after") }
     let service_auth = auth_of(traits.auth)
     if service_auth.is_empty() {
@@ -1017,6 +1075,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         reasons.push(reason)
     }
     let reached = reach(model, roots)?
+    if cbor { check_cbor(model, reached)? }
     let in_body = if rest { reach(model, inner_roots)? } else if query { reach(model, answered_roots)? } else { reached.clone() }
     let sent = if query { reach(model, sent_roots)? } else { falses(model.shapes.len()) }
 
@@ -1058,11 +1117,12 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             enums.push(enum_def(model, names, at, sent[at], query && in_body[at]))
         } else {
             let role = Role {
-                rest: rest || query,
+                times,
                 json_names: protocol == "restJson1",
                 xml: xml || query,
                 query: sent[at],
                 ec2: protocol == "ec2Query",
+                cbor,
                 in_body: in_body[at],
                 is_input: is_input[at],
                 is_output: is_output[at],
@@ -1074,17 +1134,24 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     if needs_unit {
         structs.push(StructDef {
             name: UNIT_TYPE,
-            doc: if xml || query { "The value of a union member that carries no data. On the wire it is an empty element." } else { "The value of a union member that carries no data. On the wire it is an empty object." },
+            doc: if xml || query {
+                "The value of a union member that carries no data. On the wire it is an empty element."
+            } else if cbor {
+                "The value of a union member that carries no data. On the wire it is an empty map."
+            } else {
+                "The value of a union member that carries no data. On the wire it is an empty object."
+            },
             is_union: false,
             fields: [],
             xml: xml || query,
             query,
+            cbor,
         })
     }
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for d in mut structs {
-        d.wide = d.in_body && !d.xml && d.fields.len() > MAX_JSON_MEMBERS
+        d.wide = d.in_body && !d.xml && !d.cbor && d.fields.len() > MAX_JSON_MEMBERS
     }
 
     // Operations and the errors of the generated ones.
@@ -1109,8 +1176,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             if !fixed.is_empty() { fixed.push(",\n") }
             fixed.push("${std.json.encode(op.name)}:${op.static_params}")
         }
-        let input = if reasons[k].is_empty() && op.input != UNIT { type_ref(model, names, rest || query, op.input, op.id, 0)? } else { "" }
-        let output = if reasons[k].is_empty() && op.output != UNIT { type_ref(model, names, rest || query, op.output, op.id, 0)? } else { "" }
+        let input = if reasons[k].is_empty() && op.input != UNIT { type_ref(model, names, times, op.input, op.id, 0)? } else { "" }
+        let output = if reasons[k].is_empty() && op.output != UNIT { type_ref(model, names, times, op.output, op.id, 0)? } else { "" }
         // Only S3 has buckets, and only its endpoints take one in the host name.
         let bucket = if rest && traits.sdk_id == "S3" { bucket_label(model, op.input, op.http_uri) } else { "" }
         let rule_params = bound_params(structs, input, traits.endpoint_rules, bucket)
