@@ -533,8 +533,8 @@ Ten clients are checked in. `scripts/generate.sh --all` generates every service 
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
-- **All 459 services generate**: 20,945 operations, 69,386 structures and unions, 11,582
-  enums and 6,039 error codes, in 1.54 million lines of Blood. Going through all 459 models,
+- **All 459 services generate**: 20,945 operations, 69,386 structures and unions, 12,647
+  enums and 6,039 error codes, in 1.55 million lines of Blood. Going through all 459 models,
   187 MB of JSON, takes a few seconds.
 - **All 459 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
@@ -669,7 +669,7 @@ documentation website. What remains, in rough order of value:
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
     rest of the clients. Only ten of the 459 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
-    for 1.54 million lines in Git. The CRT stays a build from source on the user's machine
+    for 1.55 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.
 
 Smaller things known to be missing are on the [Limits](project/limits.md) page.
