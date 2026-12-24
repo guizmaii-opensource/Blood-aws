@@ -105,6 +105,25 @@ test "STS is regional, and global only when asked for" {
     }
 }
 
+test "STS takes a web identity token from a caller that has no credentials yet" {
+    provide { std.sys.Random.Fixed } {
+        let w = net()
+        defer net_hang_up(move w)
+        // The model says of two operations that they take no authentication: they are how a
+        // caller gets its first credentials. They are sent as they are, to the same endpoint.
+        let failure = provide { NetFake(w), aws.Call.Live(in_region("eu-west-1")), aws.sts.Sts.Live } {
+            let input = aws.sts.AssumeRoleWithWebIdentityRequest {
+                role_arn: "arn:aws:iam::123456789012:role/ci",
+                role_session_name: .Some("build"),
+                web_identity_token: "a.b.c",
+            }
+            failure_of<aws.sts.AssumeRoleWithWebIdentityResponse>(try aws.sts.Sts.assume_role_with_web_identity(input))
+        }
+        assert went(net_sent(w), failure) == "POST https://sts.eu-west-1.amazonaws.com/ for nobody"
+        assert aws.sts.Sts.api().auth == "sigv4"
+    }
+}
+
 priv fn sqs_goes(config: aws.Config) -> str needs { std.sys.Random } {
     let w = net()
     defer net_hang_up(move w)

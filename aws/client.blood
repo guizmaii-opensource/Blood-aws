@@ -9,6 +9,9 @@ namespace aws
 /// JSON document: `endpoint_rules: aws.sqs.endpoint_rules`. With it `aws.Call.Live` asks the
 /// rules where each call goes (see `aws.Api.endpoint_rules`); without it the service is taken
 /// to live at `https://{endpoint_prefix}.{region}.{partition suffix}`.
+///
+/// `auth` says how the service's requests are authenticated when that is not Signature
+/// Version 4: `auth: "bearer"` for a service that takes a token (see `aws.Api.auth`).
 pub trait api {}
 
 /// Operation attribute. `name` is the operation's name in the model, and all an operation
@@ -18,7 +21,8 @@ pub trait api {}
 ///
 /// Optional: `host_prefix` goes in front of the endpoint's host name, `bucket` names the
 /// label that is an S3 bucket, and `checksum: true` says the service wants a checksum of the
-/// request body.
+/// request body. `auth` says how the operation is authenticated when that is not the
+/// service's way: `auth: "none"` for one sent without a signature.
 ///
 /// `endpoint_params` names a function from the operation's input to the parameters it gives
 /// the endpoint rules, `fn(Input) -> Vec<aws.rules.Param>`:
@@ -53,7 +57,7 @@ pub trait op {}
     aws.internal.derive_client,
     outputs: ["fn {T}.api", "layer {T}.Live"],
     uses: [
-        aws.api, aws.op, aws.Api, aws.Call, aws.RestOp, aws.internal.addressed,
+        aws.api, aws.op, aws.Api, aws.Call, aws.RestOp, aws.internal.addressed, aws.internal.with_auth,
         aws.internal.call_json, aws.internal.call_json_unit,
         aws.internal.call_json_empty, aws.internal.call_json_bare,
         aws.internal.call_rest, aws.internal.call_rest_unit,
@@ -96,6 +100,18 @@ priv const API_OPTIONAL_KEYS: [str; 2] = ["target_prefix", "xml_namespace"]
 /// `Api.endpoint_rules`.
 priv const API_RULES_KEY: str = "endpoint_rules"
 
+/// The key of `@aws.api(...)` and of `@aws.op(...)` that says how requests are authenticated,
+/// and what it may say: the values of `aws.Api.auth`.
+priv const AUTH_KEY: str = "auth"
+
+priv fn attr_auth(owner: str, arg: std.meta.AttrArg) -> str fails { std.meta.Refused } {
+    let auth = attr_text(owner, arg)?
+    if auth != aws.AUTH_SIGV4 && auth != aws.AUTH_BEARER && auth != aws.AUTH_NONE {
+        fail refused(owner, "`auth` is `sigv4`, `bearer` or `none`, not `${auth}`")
+    }
+    auth
+}
+
 priv fn is_api_key(key: str) -> bool {
     for known in API_KEYS {
         if known == key { return true }
@@ -127,6 +143,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let call_svc = std.meta.declared_use(s, "aws.Call")?
     let rest_op = std.meta.declared_use(s, "aws.RestOp")?
     let addressed = std.meta.declared_use(s, "aws.internal.addressed")?
+    let with_auth = std.meta.declared_use(s, "aws.internal.with_auth")?
     let call_json = std.meta.declared_use(s, "aws.internal.call_json")?
     let call_json_unit = std.meta.declared_use(s, "aws.internal.call_json_unit")?
     let call_json_empty = std.meta.declared_use(s, "aws.internal.call_json_empty")?
@@ -143,6 +160,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     // The service description, from `@aws.api(...)`.
     let values: Map<str, str> = []
     let rules: Option<std.meta.Def> = .None
+    let api_auth = ""
     let described = false
     for a in attrs {
         if a.by.id != api_attr.id { continue }
@@ -153,6 +171,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                     std.meta.AttrValue.Fn { def } => { rules = .Some(def) },
                     _ => fail refused(name, "`endpoint_rules` must name a function that returns the rule set, without quotes"),
                 }
+                continue
+            }
+            if arg.key == AUTH_KEY {
+                api_auth = attr_auth(name, arg)?
                 continue
             }
             if !is_api_key(arg.key) { fail refused(name, "unknown `@aws.api` key `${arg.key}`") }
@@ -186,6 +208,9 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     if rules is .Some(written) {
         inits.push(std.meta.FieldInit { name: API_RULES_KEY, value: std.meta.fn_call(mut b, written, []) })
     }
+    if !api_auth.is_empty() {
+        inits.push(std.meta.FieldInit { name: AUTH_KEY, value: std.meta.str_lit(mut b, api_auth) })
+    }
     let api_body: std.meta.Expr = quote { $api_def { ..$inits } }
     let api_fn = std.meta.emitted_def(0)
 
@@ -196,6 +221,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         let texts: Map<str, str> = []
         let checksum = false
         let token = ""
+        let op_auth = ""
         let params_fn: Option<std.meta.Def> = .None
         for a in op.attrs {
             if a.by.id != op_attr.id { continue }
@@ -205,6 +231,8 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                         std.meta.AttrValue.Fn { def } => { params_fn = .Some(def) },
                         _ => fail refused(op_name, "`endpoint_params` must name a function from the input to the parameters, without quotes"),
                     }
+                } else if arg.key == AUTH_KEY {
+                    op_auth = attr_auth(op_name, arg)?
                 } else if arg.key == "checksum" {
                     checksum = attr_flag(op_name, arg)?
                 } else if arg.key == "token" {
@@ -228,6 +256,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             let read = std.meta.param(mut b, 0)
             let params = std.meta.fn_call(mut b, written, [std.meta.CallArg { convention: .Read, value: read }])
             api_call = quote { $addressed($api_call, $params) }
+        }
+        if !op_auth.is_empty() {
+            let how = std.meta.str_lit(mut b, op_auth)
+            api_call = quote { $with_auth($api_call, $how) }
         }
         let out_ty = op.sig.return_type
         let returns_unit = std.meta.ty_node(s, out_ty) is std.meta.TyNode.Unit

@@ -1,0 +1,193 @@
+namespace aws
+
+/// A service that takes a bearer token, with one operation anybody may call.
+@derive(aws.Client)
+@aws.api(sdk_id: "Vault", endpoint_prefix: "vault", signing_name: "vault", protocol: "awsJson1_0", target_prefix: "Vault_20200101", version: "2020-01-01", auth: "bearer")
+priv shareable service Vault {
+    @aws.op(name: "Open")
+    fn open(input: EchoInput) -> EchoOutput fails { Error }
+
+    @aws.op(name: "Knock", auth: "none")
+    fn knock(input: EchoInput) -> EchoOutput fails { Error }
+}
+
+/// A service that signs, with one operation a caller makes before having credentials and
+/// one that says again what the service says.
+@derive(aws.Client)
+@aws.api(sdk_id: "Door", endpoint_prefix: "door", signing_name: "door", protocol: "restJson1", version: "2020-01-01")
+priv shareable service Door {
+    @aws.op(name: "Enter", method: "GET", uri: "/enter")
+    fn enter() fails { Error }
+
+    @aws.op(name: "Register", method: "POST", uri: "/register", auth: "none")
+    fn register() fails { Error }
+
+    @aws.op(name: "Leave", method: "DELETE", uri: "/leave", auth: "sigv4")
+    fn leave() fails { Error }
+}
+
+priv fn pong() -> Vec<Result<HttpResponse, Error>> {
+    [reply(200, "{\"Message\":\"pong\"}")]
+}
+
+priv fn failure<T>(out: Result<T, Error>) -> str {
+    match out {
+        .Ok(_) => "no failure",
+        .Err(e) => "${e.kind.name()} ${e.code}: ${e.message}",
+    }
+}
+
+test "a service says how its requests are authenticated, and an operation may say otherwise" {
+    assert Demo.api().auth == "sigv4"
+    assert Vault.api().auth == "bearer"
+    assert Door.api().auth == "sigv4"
+    assert aws.internal.with_auth(Door.api(), AUTH_NONE).auth == "none"
+    assert aws.internal.with_auth(Door.api(), AUTH_NONE).signing_name == "door"
+}
+
+test "a request to a service that takes a bearer token carries the token and is not signed" {
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Call.Bearer("vault", "secret-token"), Vault.Live } {
+        let out = Vault.open(EchoInput { message: "ping" })?
+        assert out.message == "pong"
+        let sent = TapeCtl.sent()
+        assert sent.len() == 1
+        assert TapeCtl.signed() == 0
+        assert sent[0].url == "https://vault.eu-west-1.amazonaws.com/"
+        assert (sent[0].header("authorization") ?? "") == "Bearer secret-token"
+        assert sent[0].header("x-signed-for") is .None
+        assert (sent[0].header("x-amz-target") ?? "") == "Vault_20200101.Open"
+    }
+}
+
+test "Call.Bearer wraps the other call layers in any order" {
+    let policy = RetryPolicy { max_attempts: 2, base_delay_ms: 1, max_delay_ms: 1 }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([broken(), reply(200, "{\"Message\":\"pong\"}")]), Call.Live(eu()), Call.Bearer("vault", "t1"), Call.Retry(policy), Vault.Live } {
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        let sent = TapeCtl.sent()
+        // Each try carries the token.
+        assert sent.len() == 2
+        assert (sent[0].header("authorization") ?? "") == "Bearer t1"
+        assert (sent[1].header("authorization") ?? "") == "Bearer t1"
+        assert TapeCtl.signed() == 0
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(pong()), Call.Live(eu()), Call.Retry(policy), Call.Bearer("vault", "t2"), Vault.Live } {
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        assert (TapeCtl.sent()[0].header("authorization") ?? "") == "Bearer t2"
+        // The layers hand a request for an idempotency token on, as every wrapping layer does.
+        assert Call.token()?.len() == 36
+    }
+}
+
+test "without a token a bearer service is not called, and a token is never sent in the clear" {
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Vault.Live } {
+        assert failure<EchoOutput>(try Vault.open(EchoInput { message: "ping" })) == "credentials NoToken: Vault takes a bearer token and the call has none: provide `aws.Call.Bearer(\"vault\", token)` after `aws.Call.Live`"
+        assert TapeCtl.sent().is_empty()
+    }
+    let plain = Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566" }
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(plain), Call.Bearer("vault", "secret-token"), Vault.Live } {
+        assert failure<EchoOutput>(try Vault.open(EchoInput { message: "ping" })) == "config InvalidEndpoint: a bearer token is only sent over HTTPS, and http://127.0.0.1:4566/ is not"
+        assert TapeCtl.sent().is_empty()
+    }
+    let tls = Config { region_name: "eu-west-1", endpoint_url: "https://localhost:4566" }
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(tls), Call.Bearer("vault", "secret-token"), Vault.Live } {
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        assert TapeCtl.sent()[0].url == "https://localhost:4566/"
+    }
+}
+
+test "an operation that takes no authentication is sent as it is" {
+    // In a service that signs: no signature, and no need for a signer that could make one.
+    provide { std.sys.Random.Fixed, Taped([]), Call.Live(eu()), Door.Live } {
+        Door.register()?
+        Door.enter()?
+        Door.leave()?
+        let sent = TapeCtl.sent()
+        assert sent.len() == 3
+        assert TapeCtl.signed() == 2
+        assert sent[0].url == "https://door.eu-west-1.amazonaws.com/register"
+        assert sent[0].header("x-signed-for") is .None
+        assert sent[0].header("authorization") is .None
+        assert (sent[0].header("host") ?? "") == "door.eu-west-1.amazonaws.com"
+        assert (sent[1].header("x-signed-for") ?? "") == "eu-west-1/door"
+        assert (sent[2].header("x-signed-for") ?? "") == "eu-west-1/door"
+    }
+    // In a service that takes a token: no token either, with or without the layer that has one.
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Call.Bearer("vault", "secret-token"), Vault.Live } {
+        assert Vault.knock(EchoInput { message: "ping" })?.message == "pong"
+        assert TapeCtl.sent()[0].header("authorization") is .None
+        assert TapeCtl.signed() == 0
+    }
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Vault.Live } {
+        assert Vault.knock(EchoInput { message: "ping" })?.message == "pong"
+    }
+}
+
+test "a token goes to the service it is for and to no other" {
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Call.Bearer("vault", "secret-token"), Demo.Live, Vault.Live, Door.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        Door.enter()?
+        let sent = TapeCtl.sent()
+        assert sent.len() == 3
+        assert sent[0].header("authorization") is .None
+        assert (sent[0].header("x-signed-for") ?? "") == "eu-west-1/demo"
+        assert (sent[1].header("authorization") ?? "") == "Bearer secret-token"
+        assert sent[2].header("authorization") is .None
+        assert (sent[2].header("x-signed-for") ?? "") == "eu-west-1/door"
+        assert TapeCtl.signed() == 2
+    }
+    // A token for another service is no token for this one.
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Call.Bearer("door", "other-token"), Vault.Live } {
+        let refused = try Vault.open(EchoInput { message: "ping" })
+        assert refused is .Err(e) && e.code == "NoToken"
+        assert TapeCtl.sent().is_empty()
+    }
+    // Two services, a token each.
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Call.Bearer("door", "door-token"), Call.Bearer("vault", "vault-token"), Vault.Live, Door.Live } {
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        Door.enter()?
+        let sent = TapeCtl.sent()
+        assert (sent[0].header("authorization") ?? "") == "Bearer vault-token"
+        assert (sent[1].header("authorization") ?? "") == "Bearer door-token"
+        assert TapeCtl.signed() == 0
+    }
+}
+
+test "a service that takes a signature or a token is signed unless a token is named for it" {
+    provide { std.sys.Random.Fixed, Taped([]), Call.Live(eu()), Door.Live } {
+        Door.enter()?
+        assert (TapeCtl.sent()[0].header("x-signed-for") ?? "") == "eu-west-1/door"
+    }
+    provide { std.sys.Random.Fixed, Taped([]), Call.Live(eu()), Call.Bearer("door", "api-key"), Door.Live } {
+        Door.enter()?
+        Door.register()?
+        let sent = TapeCtl.sent()
+        assert (sent[0].header("authorization") ?? "") == "Bearer api-key"
+        assert sent[0].header("x-signed-for") is .None
+        // What takes no authentication gets no token either.
+        assert sent[1].header("authorization") is .None
+        assert TapeCtl.signed() == 0
+    }
+}
+
+test "a way of authenticating the client does not know is refused" {
+    provide { std.sys.Random.Fixed, Taped([]), Call.Live(eu()) } {
+        let api = aws.internal.with_auth(Door.api(), "basic")
+        let req = Request { api, operation: "Enter", method: "GET", path: "/enter", headers: [], body: [] }
+        assert failure<HttpResponse>(try Call.send(req)) == "config UnsupportedAuth: `basic` is no way this client authenticates a request"
+        assert TapeCtl.sent().is_empty()
+    }
+}
+
+test "the bearer token of a service comes from the variable the AWS SDKs read" {
+    provide { std.sys.Env.Test } {
+        assert failure<str>(try bearer_token_from_env("codecatalyst")) == "credentials NoToken: AWS_BEARER_TOKEN_CODECATALYST is not set"
+        std.sys.Env.Test.set("AWS_BEARER_TOKEN_CODECATALYST", "t-1")
+        assert bearer_token_from_env("codecatalyst")? == "t-1"
+        // `-` and spaces become `_`.
+        std.sys.Env.Test.set("AWS_BEARER_TOKEN_BEDROCK_RUNTIME", "t-2")
+        assert bearer_token_from_env("bedrock-runtime")? == "t-2"
+        assert bearer_token_from_env("Bedrock Runtime")? == "t-2"
+        assert failure<str>(try bearer_token_from_env("bedrock")) == "credentials NoToken: AWS_BEARER_TOKEN_BEDROCK is not set"
+    }
+}

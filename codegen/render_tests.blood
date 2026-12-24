@@ -416,6 +416,101 @@ test "a field is required with a default, or optional and left out when unset" {
 "#
 }
 
+test "a service that takes a token and an operation that takes nothing say so" {
+    let p = sample_plan()
+    assert !std.text.contains(render_service(p), "auth:")
+
+    p.auth = "bearer"
+    for i in 0..p.ops.len() {
+        if p.ops[i].wire == "Ping" { p.ops[i].auth = "none" }
+    }
+    let derived = render_service_as(p, true)
+    assert std.text.contains(derived, ", version: \"2020-01-01\", auth: \"bearer\")\n")
+    assert std.text.contains(derived, "    @aws.op(name: \"Ping\", auth: \"none\")\n    fn ping() -> PingOutput fails { aws.Error }\n")
+    assert std.text.contains(derived, "    @aws.op(name: \"Purge\")\n")
+
+    // The client that is written out says the same in the calls it makes.
+    let written = render_service_as(p, false)
+    assert std.text.contains(written, ", xml_namespace: \"\", auth: \"bearer\" }\n")
+    assert std.text.contains(written, "aws.internal.call_json_empty<PingOutput>(aws.internal.with_auth(SampleQueue.api(), \"none\"), \"Ping\", \"\")?")
+    assert std.text.contains(written, "(SampleQueue.api(), \"Purge\", ")
+    assert !std.text.contains(written, "@aws.op")
+}
+
+test "a wide structure has its JSON written out instead of derived" {
+    let wide = StructDef {
+        name: "Wide",
+        doc: "",
+        is_union: false,
+        fields: [
+            Field { name: "queue_url", wire: "QueueUrl", ty: "str", required: true, document: false, doc: "<p>The URL.</p>" },
+            Field { name: "r#type", wire: "type", ty: "Kind", required: false, document: false, doc: "" },
+            Field { name: "policy", wire: "Policy", ty: "std.json.Value", required: true, document: true, doc: "" },
+            Field { name: "next", wire: "Next", ty: "aws.Boxed<Wide>", required: false, document: false, doc: "" },
+        ],
+        wide: true,
+    }
+    assert render_struct(wide) == r#"@derive(Default)
+pub struct Wide {
+    /// The URL.
+    pub queue_url: str
+    pub r#type: Option<Kind> = .None
+    pub policy: std.json.Value = .Null
+    pub next: Option<aws.Boxed<Wide>> = .None
+}
+
+// 4 members are more than `@derive(std.Json)` expands within its step budget.
+impl std.Json for Wide {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "QueueUrl", x.queue_url)
+        aws.internal.json_member_opt<Kind>(mut out, mut at, mut more, "type", x.r#type)
+        aws.internal.json_member<std.json.Value>(mut out, mut at, mut more, "Policy", x.policy)
+        aws.internal.json_member_opt<aws.Boxed<Wide>>(mut out, mut at, mut more, "Next", x.next)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Wide fails { std.json.Bad } {
+        Wide.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Wide fails { std.json.Bad } {
+        let out: Wide = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "QueueUrl" => out.queue_url = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "type" => out.r#type = aws.internal.json_value<Option<Kind>>(bytes, mut at, depth, key)?,
+                "Policy" => out.policy = aws.internal.json_value<std.json.Value>(bytes, mut at, depth, key)?,
+                "Next" => out.next = aws.internal.json_value<Option<aws.Boxed<Wide>>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Wide fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Wide", found: .Missing }
+    }
+}
+"#
+
+    // The output of a REST operation that is also wide keeps what the REST deriver reads.
+    wide.is_output = true
+    let text = render_struct(wide)
+    assert text.starts_with("@derive(aws.RestOutput, Default)\n")
+    assert std.text.contains(text, "    @aws.Http(body: \"QueueUrl\")\n    pub queue_url: str\n")
+    assert !std.text.contains(text, "@std.Json")
+
+    // A structure of an XML service is never written out: `aws.Xml` is not the deriver that
+    // runs out of steps.
+    let xml = StructDef { name: "Wide", doc: "", is_union: false, fields: [], xml: true }
+    assert render_struct(xml) == "@derive(aws.Xml, Default)\npub struct Wide {}\n"
+}
+
 test "documentation cannot leave its comment" {
     let d = StructDef { name: "Odd", doc: "<p>First line\n@derive(Evil) */ \"quoted\" $$x {y}\r\n/// more</p>", is_union: false, fields: [] }
     assert render_struct(d) == "/// First line @derive(Evil) */ \"quoted\" $$x {y} /// more\n@derive(std.Json, Default)\npub struct Odd {}\n"

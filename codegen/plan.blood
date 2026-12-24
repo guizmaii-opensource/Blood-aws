@@ -74,6 +74,9 @@ priv struct StructDef {
     priv xml_root: str = ""
     /// The output of an operation whose XML body is the member itself, with no root around it.
     priv unwrapped: bool = false
+    /// It travels in JSON and is wider than `MAX_JSON_MEMBERS`: its JSON is written out
+    /// instead of derived.
+    priv wide: bool = false
 }
 
 /// A string constant: an enum value or an error code.
@@ -135,6 +138,9 @@ priv struct OpDef {
     /// `aws.s3control.endpoint.get_access_point`. Empty when they take nothing.
     priv rule_params: Vec<RuleParam> = []
     priv params_fn: str = ""
+    /// How the operation authenticates where that is not the service's way: `none` for one
+    /// sent without a signature. Empty for the service's way.
+    priv auth: str = ""
 }
 
 priv struct Plan {
@@ -150,6 +156,9 @@ priv struct Plan {
     priv sdk_id: str
     priv endpoint_prefix: str
     priv signing_name: str
+    /// How the service's requests are authenticated: `sigv4` or `bearer`, the values of
+    /// `aws.Api.auth`.
+    priv auth: str = "sigv4"
     /// `awsJson1_0`, `awsJson1_1`, `restJson1`, `restXml`, `awsQuery` or `ec2Query`.
     priv protocol: str
     priv target_prefix: str
@@ -280,8 +289,18 @@ priv fn timestamp_type(format: str, by: str, rest: bool) -> str fails { Error } 
 /// The widest structure `@derive(std.Json)` is asked to expand. Blood's JSON deriver has a
 /// fixed step budget (`@budget(max_steps: 2000000)` in `std/meta/json.blood`) that a structure
 /// of about a hundred members exhausts, sooner when its member names are long; nothing in
-/// generated code can raise it.
+/// generated code can raise it. A wider structure gets its `impl std.Json` written out.
 priv const MAX_JSON_MEMBERS: u64 = 90
+
+/// The first of the authentication schemes `offered` the runtime knows, as `aws.Api.auth`
+/// names it; empty when it knows none of them.
+priv fn auth_of(offered: Vec<str>) -> str {
+    for scheme in offered {
+        if scheme == "aws.auth#sigv4" { return "sigv4" }
+        if scheme == "smithy.api#httpBearerAuth" { return "bearer" }
+    }
+    ""
+}
 
 /// The type a union member without data has: `smithy.api#Unit` as a member target.
 priv const UNIT_TYPE: str = "Unit"
@@ -921,13 +940,29 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let xml = protocol == "restXml"
     let query = is_query(protocol)
     if traits.sdk_id.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.api#service` sdkId to name the package after") }
-    if traits.signing_name.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.auth#sigv4` name: it is not signed with SigV4") }
+    let service_auth = auth_of(traits.auth)
+    if service_auth.is_empty() {
+        let declared = if traits.auth.is_empty() { "nothing" } else { join_names(traits.auth) }
+        fail refuse("service `${service_shape.name}` authenticates with ${declared}; only `aws.auth#sigv4` and `smithy.api#httpBearerAuth` are supported")
+    }
+    if service_auth == "sigv4" && traits.signing_name.is_empty() {
+        fail refuse("service `${service_shape.name}` has no `aws.auth#sigv4` name to sign for")
+    }
+    // A service that takes a token has no name to sign for: its tokens are found under the
+    // name its endpoint has, as the SDKs find them.
+    let signing_name = if !traits.signing_name.is_empty() {
+        traits.signing_name.clone()
+    } else if !traits.endpoint_prefix.is_empty() {
+        traits.endpoint_prefix.clone()
+    } else {
+        traits.arn_namespace.clone()
+    }
     let endpoint_prefix = if !traits.endpoint_prefix.is_empty() {
         traits.endpoint_prefix.clone()
     } else if !traits.arn_namespace.is_empty() {
         traits.arn_namespace.clone()
     } else {
-        traits.signing_name.clone()
+        signing_name.clone()
     }
     let service = service_name(traits.sdk_id)
 
@@ -955,6 +990,9 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     for at in op_ats {
         let op = model.shapes[at]
         let reason = if rest { rest_skip_reason(model, op, xml) } else { skip_reason(model, op) }
+        if reason.is_empty() && op.auth_given && !op.auth.is_empty() && auth_of(op.auth).is_empty() {
+            reason = "it authenticates with ${join_names(op.auth)}, which is not supported"
+        }
         if reason.is_empty() {
             push_shape(model, op.input, op.id, mut roots)?
             push_shape(model, op.output, op.id, mut roots)?
@@ -1045,10 +1083,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     }
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
-    for d in structs {
-        if d.in_body && !d.xml && d.fields.len() > MAX_JSON_MEMBERS {
-            fail refuse("structure `${d.name}` has ${d.fields.len()} members: `@derive(std.Json)` runs out of steps on a structure wider than ${MAX_JSON_MEMBERS}")
-        }
+    for d in mut structs {
+        d.wide = d.in_body && !d.xml && d.fields.len() > MAX_JSON_MEMBERS
     }
 
     // Operations and the errors of the generated ones.
@@ -1080,6 +1116,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         let rule_params = bound_params(structs, input, traits.endpoint_rules, bucket)
         let params_fn = if rule_params.is_empty() { "" } else { "${package_name(traits.sdk_id)}.endpoint.${name}" }
         let host_prefix = if rules_place_prefix(structs, input, op.host_prefix, rule_params) { "" } else { op.host_prefix.clone() }
+        let op_auth = if !op.auth_given { service_auth.clone() } else if op.auth.is_empty() { "none" } else { auth_of(op.auth) }
         ops.push(OpDef {
             name,
             wire: op.name.clone(),
@@ -1096,6 +1133,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             params_fn,
             checksum: rest && op.checksum_required,
             token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
+            auth: if op_auth == service_auth { "" } else { op_auth },
         })
     }
 
@@ -1126,7 +1164,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         doc: service_shape.doc.clone(),
         sdk_id: traits.sdk_id.clone(),
         endpoint_prefix,
-        signing_name: traits.signing_name.clone(),
+        signing_name,
+        auth: service_auth,
         xml_namespace: if xml { traits.xml_namespace.clone() } else { "" },
         protocol,
         target_prefix: if rest || query { "" } else { service_shape.name.clone() },

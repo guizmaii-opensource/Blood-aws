@@ -79,6 +79,7 @@ priv fn render_op(op: OpDef, derived: bool = true) -> str {
         if op.checksum { how.push(", checksum: true") }
         if !op.token.is_empty() { how.push(", token: ${string_literal(op.token)}") }
         if !op.params_fn.is_empty() { how.push(", endpoint_params: ${op.params_fn}") }
+        if !op.auth.is_empty() { how.push(", auth: ${string_literal(op.auth)}") }
         out.push("    @aws.op(${how})\n")
     }
     out.push("    ${op_signature(op)}\n")
@@ -110,6 +111,7 @@ priv fn is_derived_client(p: Plan) -> bool {
 /// `@derive(aws.Client)` would write.
 priv fn op_call(p: Plan, op: OpDef) -> str {
     let api = if op.params_fn.is_empty() { "${p.service}.api()" } else { "aws.internal.addressed(${p.service}.api(), ${op.params_fn}(input))" }
+    if !op.auth.is_empty() { api = "aws.internal.with_auth(${api}, ${string_literal(op.auth)})" }
     let both = !op.input.is_empty() && !op.output.is_empty()
     let types = if both { "<${op.input}, ${op.output}>" } else if !op.input.is_empty() { "<${op.input}>" } else if !op.output.is_empty() { "<${op.output}>" } else { "" }
     let shape = if both { "" } else if !op.input.is_empty() { "_unit" } else if !op.output.is_empty() { "_empty" } else { "_bare" }
@@ -130,6 +132,7 @@ priv fn render_client(p: Plan) -> str {
     out.push(doc_lines("What `aws.Call` needs to know of the service. `@derive(aws.Client)` writes this function and the layer below for a smaller service; this one reaches more types than the compiler lets one derive look at, so the generator writes them out.", ""))
     out.push("pub fn ${p.service}.api() -> aws.Api {\n")
     let rules = if p.endpoint_rules.is_empty() { "" } else { ", endpoint_rules: ${p.package}.endpoint_rules()" }
+    if p.auth != "sigv4" { rules.push(", auth: ${string_literal(p.auth)}") }
     out.push("    aws.Api { sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}, version: ${string_literal(p.version)}, target_prefix: ${string_literal(p.target_prefix)}, xml_namespace: ${string_literal(p.xml_namespace)}${rules} }\n")
     out.push("}\n\n")
     out.push(doc_lines("Each operation encodes its input for ${p.protocol}, sends it through `aws.Call` and decodes the answer.", ""))
@@ -166,6 +169,7 @@ priv fn render_service_as(p: Plan, derived: bool) -> str {
         api.push(", version: ${string_literal(p.version)}")
         if !p.xml_namespace.is_empty() { api.push(", xml_namespace: ${string_literal(p.xml_namespace)}") }
         if !p.endpoint_rules.is_empty() { api.push(", endpoint_rules: ${p.package}.endpoint_rules") }
+        if p.auth != "sigv4" { api.push(", auth: ${string_literal(p.auth)}") }
         out.push("@aws.api(${api})\n")
     }
     if p.ops.is_empty() {
@@ -244,7 +248,8 @@ priv fn render_field(f: Field, d: StructDef) -> str {
     let out = doc_comment(f.doc, "    ")
     let key = string_literal(f.wire)
     if d.is_input || d.is_output { out.push(http_attr(f, d.xml)) }
-    let json = d.in_body && !d.xml
+    // A structure whose JSON is written out has nothing to tell the deriver.
+    let json = d.in_body && !d.xml && !d.wide
     if d.query { out.push(query_attr(f, d.ec2)) }
     if d.in_body && d.xml { out.push(xml_attr(f)) }
     if !f.required {
@@ -277,7 +282,8 @@ priv fn render_struct(d: StructDef) -> str {
     }
     let derives: Vec<str> = []
     if d.query { derives.push("aws.Query") }
-    if d.in_body { derives.push(if d.xml { "aws.Xml" } else { "std.Json" }) }
+    if d.in_body && d.xml { derives.push("aws.Xml") }
+    if d.in_body && !d.xml && !d.wide { derives.push("std.Json") }
     if d.is_input { derives.push("aws.RestInput") }
     if d.is_output { derives.push("aws.RestOutput") }
     derives.push("Default")
@@ -297,6 +303,49 @@ priv fn render_struct(d: StructDef) -> str {
     for f in d.fields {
         out.push(render_field(f, d))
     }
+    out.push("}\n")
+    if d.wide { out.push(render_json(d)) }
+    out
+}
+
+/// `impl std.Json` for a structure too wide for `@derive(std.Json)`, written out: a line for
+/// each member each way. It reads and writes the JSON the deriver's code would: an optional
+/// member that is unset is left out, a required one that is missing is the default of its
+/// type, a member the structure does not have is skipped.
+priv fn render_json(d: StructDef) -> str {
+    let out = "\n// ${d.fields.len()} members are more than `@derive(std.Json)` expands within its step budget.\n"
+    out.push("impl std.Json for ${d.name} {\n")
+    out.push("    fn to_json(x: Self, mut out: [u8], mut at: u64) {\n")
+    out.push("        let more = false\n")
+    out.push("        std.json.put(mut out, mut at, \"{\")\n")
+    for f in d.fields {
+        let write = if f.required { "json_member" } else { "json_member_opt" }
+        out.push("        aws.internal.${write}<${f.ty}>(mut out, mut at, mut more, ${string_literal(f.wire)}, x.${f.name})\n")
+    }
+    out.push("        std.json.put(mut out, mut at, \"}\")\n")
+    out.push("    }\n\n")
+    out.push("    fn from_json(bytes: [u8], mut at: u64) -> ${d.name} fails { std.json.Bad } {\n")
+    out.push("        ${d.name}.from_json_at(bytes, mut at, 0)?\n")
+    out.push("    }\n\n")
+    out.push("    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ${d.name} fails { std.json.Bad } {\n")
+    out.push("        let out: ${d.name} = std.Default.default()\n")
+    out.push("        aws.internal.json_open(bytes, mut at, depth)?\n")
+    out.push("        let first = true\n")
+    out.push("        loop {\n")
+    out.push("            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }\n")
+    out.push("            match key {\n")
+    for f in d.fields {
+        let ty = if f.required { f.ty.clone() } else { "Option<${f.ty}>" }
+        out.push("                ${string_literal(f.wire)} => out.${f.name} = aws.internal.json_value<${ty}>(bytes, mut at, depth, key)?,\n")
+    }
+    out.push("                _ => aws.internal.json_skip(bytes, mut at, depth)?,\n")
+    out.push("            }\n")
+    out.push("        }\n")
+    out.push("        out\n")
+    out.push("    }\n\n")
+    out.push("    fn absent() -> ${d.name} fails { std.json.Bad } {\n")
+    out.push("        fail std.json.Bad { at: 0, field: .None, expected: ${string_literal(d.name)}, found: .Missing }\n")
+    out.push("    }\n")
     out.push("}\n")
     out
 }

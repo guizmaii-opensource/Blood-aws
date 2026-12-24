@@ -1,0 +1,93 @@
+/// A JSON object written and read one member at a time.
+///
+/// `@derive(std.Json)` runs out of its step budget on a structure of about a hundred members,
+/// and nothing in a package can raise it. For such a structure the generator writes
+/// `impl std.Json` out with the functions here: the code is one line for a member each way,
+/// and it reads and writes the same JSON the deriver's code would. Nothing here is meant to
+/// be called by hand.
+namespace aws.internal
+
+priv fn json_found(bytes: [u8], at: u64) -> std.json.Token {
+    let probe = at
+    std.json.lex(bytes, mut probe)
+}
+
+/// Writes the member `key` of an object. `more` is whether a member was written before it.
+pub fn json_member<T: std.Json>(mut out: [u8], mut at: u64, mut more: bool, key: str, value: T) {
+    if more { std.json.put(mut out, mut at, ",") }
+    more = true
+    std.json.put_str(mut out, mut at, key)
+    std.json.put(mut out, mut at, ":")
+    std.Json.to_json(value, mut out, mut at)
+}
+
+/// `json_member` for an optional member: one that is unset is left out.
+pub fn json_member_opt<T: std.Json>(mut out: [u8], mut at: u64, mut more: bool, key: str, value: Option<T>) {
+    if value is .Some(set) { json_member<T>(mut out, mut at, mut more, key, set) }
+}
+
+/// Moves `at` into the object it stands before, which `depth` containers enclose.
+pub fn json_open(bytes: [u8], mut at: u64, depth: u64) fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start >= bytes.len() || bytes[start] != '{' {
+        fail std.json.Bad { at: start, field: .None, expected: "an object", found: json_found(bytes, start) }
+    }
+    if depth >= std.json.MAX_DEPTH {
+        fail std.json.Bad {
+            at: start,
+            field: .None,
+            expected: "at most ${std.json.MAX_DEPTH} levels of nesting",
+            found: .Open,
+        }
+    }
+    at = start + 1
+}
+
+/// The key of the next member of the object `json_open` moved into, with `at` moved to the
+/// member's value; nothing where the object ends, with `at` moved past it. `first` is
+/// whether no member was read yet.
+pub fn json_key(bytes: [u8], mut at: u64, mut first: bool) -> Option<str> fails { std.json.Bad } {
+    let p = std.json.skip_ws(bytes, at)
+    if p < bytes.len() && bytes[p] == '}' {
+        at = p + 1
+        return .None
+    }
+    if !first {
+        if p >= bytes.len() || bytes[p] != ',' {
+            fail std.json.Bad { at: p, field: .None, expected: "`,` or `}`", found: json_found(bytes, p) }
+        }
+        p = std.json.skip_ws(bytes, p + 1)
+    }
+    first = false
+    if p >= bytes.len() || bytes[p] != '"' {
+        fail std.json.Bad { at: p, field: .None, expected: "a key", found: json_found(bytes, p) }
+    }
+    at = p
+    let key = std.json.get_str(bytes, mut at)?
+    let colon = std.json.skip_ws(bytes, at)
+    if colon >= bytes.len() || bytes[colon] != ':' {
+        fail std.json.Bad { at: colon, field: .Some(key), expected: "`:`", found: json_found(bytes, colon) }
+    }
+    at = colon + 1
+    .Some(key)
+}
+
+/// The value of the member `key`, read from `at` inside an object that `depth` containers
+/// enclose. What cannot be read is reported with the member's name.
+pub fn json_value<T: std.Json>(bytes: [u8], mut at: u64, depth: u64, key: str) -> T fails { std.json.Bad } {
+    let read: Result<T, std.json.Bad> = try std.Json.from_json_at(bytes, mut at, depth + 1)
+    match read {
+        .Ok(value) => value,
+        .Err(bad) => fail std.json.Bad {
+            at: bad.at,
+            field: .Some(bad.field ?? key),
+            expected: bad.expected.clone(),
+            found: bad.found,
+        },
+    }
+}
+
+/// Moves `at` past the value of a member the structure does not have.
+pub fn json_skip(bytes: [u8], mut at: u64, depth: u64) fails { std.json.Bad } {
+    std.json.skip_value_at(bytes, mut at, depth + 1)?
+}

@@ -28,7 +28,21 @@ pub struct Api {
     /// S3 Control call or the ARN of a Kinesis stream. `{Service}.api()` leaves it empty; a
     /// generated client fills it for the calls that have such members.
     pub endpoint_params: Vec<aws.rules.Param> = []
+    /// How a request shows who sends it:
+    ///
+    /// - `sigv4`: signed with Signature Version 4 by `aws.Signer`, as almost every service
+    ///   wants;
+    /// - `bearer`: a token in the `Authorization` header, which `aws.Call.Bearer` supplies.
+    ///   CodeCatalyst takes nothing else, and `aws.Call.Bearer` can send the calls of a
+    ///   service that takes either, such as Amazon Bedrock, with a token as well;
+    /// - `none`: sent as it is. A generated client says so for the operations a caller makes
+    ///   before having credentials, such as STS `AssumeRoleWithWebIdentity`.
+    pub auth: str = AUTH_SIGV4
 }
+
+pub const AUTH_SIGV4: str = "sigv4"
+pub const AUTH_BEARER: str = "bearer"
+pub const AUTH_NONE: str = "none"
 
 /// One operation call, before endpoint resolution and signing.
 pub struct Request {
@@ -195,6 +209,9 @@ pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
         headers: endpoint.headers.clone(),
     }
 
+    // Only a signature has a scope to learn from the endpoint.
+    if req.api.auth != AUTH_SIGV4 { return target }
+
     // The first way of signing this client knows: Signature Version 4.
     let schemes = endpoint.properties.member("authSchemes")
     let offered = ""
@@ -227,8 +244,30 @@ pub fn Config.url(config: Config, req: Request) -> str fails { Error } {
     config.target(req)?.url
 }
 
+/// Refuses a request to a service that takes a bearer token when it has none, or would
+/// carry it in the clear.
+priv fn bearer_checked(api: Api, http: HttpRequest) fails { Error } {
+    if http.header("authorization") is .None {
+        fail Error {
+            kind: .Credentials,
+            code: "NoToken",
+            message: "${api.sdk_id} takes a bearer token and the call has none: provide `aws.Call.Bearer(\"${api.signing_name}\", token)` after `aws.Call.Live`",
+        }
+    }
+    if !http.url.starts_with("https://") {
+        fail Error {
+            kind: .Config,
+            code: "InvalidEndpoint",
+            message: "a bearer token is only sent over HTTPS, and ${http.url} is not",
+        }
+    }
+}
+
 /// Resolves the endpoint, signs and sends. Its idempotency tokens are version 4 UUIDs made
 /// from `std.sys.Random`.
+///
+/// What `Api.auth` says decides the signing: a `sigv4` request goes through `aws.Signer`, a
+/// `bearer` one is sent with the token `Call.Bearer` gave it, and a `none` one as it is.
 pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Random } {
     fn send(req: Request) -> HttpResponse fails { Error } {
         let target = config.target(req)?
@@ -239,7 +278,16 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         headers.push(Header { name: "host", value: host_of(target.url)? })
         headers.push(Header { name: "user-agent", value: user_agent(config) })
         let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone() }
-        let signed = Signer.sign(http, target.signing_region, target.signing_name)?
+        let signed = if req.api.auth == AUTH_NONE {
+            http
+        } else if req.api.auth == AUTH_BEARER {
+            bearer_checked(req.api, http)?
+            http
+        } else if req.api.auth == AUTH_SIGV4 {
+            Signer.sign(http, target.signing_region, target.signing_name)?
+        } else {
+            fail Error { kind: .Config, code: "UnsupportedAuth", message: "`${req.api.auth}` is no way this client authenticates a request" }
+        }
         let resp = Transport.send(signed)?
         if resp.status >= 200 && resp.status < 300 { return resp }
         fail aws.internal.error_of(req.api.protocol, resp)
@@ -293,6 +341,35 @@ pub layer Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock } {
     ..
 }
 
+/// Gives the calls of one service their bearer token. A request of a service that signs as
+/// `signing_name` (`{Service}.api().signing_name`) goes out with the token in its
+/// `Authorization` header and without a signature. Every other request passes untouched: one
+/// scope can hold clients that sign and clients that take a token, and one `Call.Bearer` for
+/// each service that has one, and no token goes to a service it is not for. Provide it after
+/// `Call.Live`:
+///
+/// ```blood
+/// let token = aws.bearer_token_from_env("codecatalyst")?
+/// provide { ..., aws.Call.Live(config), aws.Call.Bearer("codecatalyst", token), aws.codecatalyst.CodeCatalyst.Live } { ... }
+/// ```
+///
+/// CodeCatalyst takes nothing but a token. A service that takes a signature or a token, as
+/// Amazon Bedrock does with its API keys (`bedrock`), is signed unless this layer names it.
+/// An operation that takes no authentication is sent as it is either way.
+///
+/// The token is the caller's to find: `aws.bearer_token_from_env` reads the variable the AWS
+/// SDKs read. It is sent as it is, only over HTTPS, and never refreshed.
+pub layer Call.Bearer(signing_name: str, token: str): Call needs { Call } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        if req.api.signing_name != signing_name || req.api.auth == AUTH_NONE { return Call.send(req)? }
+        let authorized = req.clone()
+        authorized.api.auth = AUTH_BEARER
+        authorized.headers.push(Header { name: "authorization", value: "Bearer ${token}" })
+        Call.send(authorized)?
+    }
+    ..
+}
+
 /// Logs one line per call through `std.Log`: service, operation, status and duration.
 pub layer Call.Logged: Call needs { Call, std.Log, std.sys.Clock } {
     fn send(req: Request) -> HttpResponse fails { Error } {
@@ -319,6 +396,14 @@ namespace aws.internal
 pub fn addressed(api: aws.Api, params: Vec<aws.rules.Param>) -> aws.Api {
     let out = api.clone()
     out.endpoint_params = params.clone()
+    out
+}
+
+/// `api` for one call that authenticates another way than the service does: an operation
+/// sent without a signature in a service that signs.
+pub fn with_auth(api: aws.Api, auth: str) -> aws.Api {
+    let out = api.clone()
+    out.auth = auth.clone()
     out
 }
 
