@@ -61,8 +61,10 @@ table in the script shows the `git ls-remote` that prints the commit of a tag.
 
 The sources are built as they are released, but for the patches in `aws/crt/patches`. Those in the
 directory of a library's name are applied to its sources, in the order of their names, after the
-commit was compared; a patch that does not apply stops the build. Each says in its head why it is
-there and when to drop it. There is one,
+commit was compared; a patch that does not apply stops the build. So does anything in
+`aws/crt/patches` that nothing would apply: a directory that is not named like a library of the
+table, or a file that is not a `.patch`. Each patch says in its head why it is there and when to drop
+it. There is one,
 <SourceLink path="aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch" />: a line without
 which a peer can end the process, as [The C shim](/reference/shim#answered-early) tells.
 
@@ -229,7 +231,10 @@ scripts/check-shim.sh
 Runs <SourceLink path="aws/crt/shim_check.c" />, a C program that drives the shim directly, three
 times: plain, under AddressSanitizer with UndefinedBehaviorSanitizer, and under ThreadSanitizer.
 Before each, <SourceLink path="aws/crt/crt_check.c" /> drives that copy of the CRT alone through what
-the patches in `aws/crt/patches` are there for: a CRT built without them ends it in a crash.
+the patches in `aws/crt/patches` are there for: a CRT built without them ends it in a crash, and a run
+that did not get as far as the patched code fails and says that nothing was checked. The script keeps
+its two sanitizer copies up to date and not the copy in `aws/crt/vendor`: after a patch was added or
+changed, `build-crt.sh` builds that one again, and the script says so when the check ends badly.
 
 The sanitizer runs link their own copies of the CRT, built with the same sanitizer, so that the checks
 reach into the CRT. Those copies are built on first use, a minute or two each, into `SHIM_CHECK_CACHE`,

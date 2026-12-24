@@ -53,7 +53,13 @@ run() {
     -I"$prefix/include" "$CRT/crt_check.c" \
     -L"$prefix/lib" $LIBS -o "$CACHE/crt_check_$name"
   printf '== %s: ' "$name"
-  "$CACHE/crt_check_$name"
+  "$CACHE/crt_check_$name" || {
+    echo "check-shim.sh: crt_check did not end well with the CRT in $prefix." >&2
+    echo "  A CRT that was built before a patch in aws/crt/patches was added or changed ends it in" >&2
+    echo "  a crash. This script keeps its own two copies up to date, and not the one in" >&2
+    echo "  aws/crt/vendor: scripts/build-crt.sh builds that one again." >&2
+    exit 1
+  }
   # shellcheck disable=SC2086
   "$CC" -std=c11 -Wall -Wextra -Werror -g -O1 -fno-omit-frame-pointer "$@" \
     '-DBA_MAX_BODY=((size_t)65536)' '-DBA_MAX_HEADERS=((size_t)4096)' '-DBA_MAX_POOLS=((size_t)4)' \

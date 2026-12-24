@@ -340,7 +340,7 @@ under sanitizers. `scripts/check-shim.sh` runs it three times: plain, under Addr
 UndefinedBehaviorSanitizer, and under ThreadSanitizer. The sanitizer runs link copies of the CRT built
 with the same sanitizer, so the checks reach into the CRT. Each of the three starts with
 <SourceLink path="aws/crt/crt_check.c" />, which drives that copy of the CRT alone through what
-[its patch](#answered-early) is there for.
+[its patch](#answered-early) is there for, and fails if the exchange did not get that far.
 
 It covers:
 

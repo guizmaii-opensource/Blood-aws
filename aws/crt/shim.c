@@ -1532,16 +1532,17 @@ static void s_hand_back_later(struct ba_http_call *call, struct aws_http_connect
  *
  * What the CRT read behind a response can stay with the connection: after a status line without
  * headers it waits for a body that ends with the connection, takes the answer to the next request
- * for that body, and reads through a null pointer when such a connection goes down while no
- * request waits on it. So a connection is used again only if the CRT had noted the request as
- * written before the response ended (s_on_stream_metrics): then it read nothing behind the
- * response, and takes bytes that come with no request waiting as the end of the connection. Any
- * other is closed the moment its exchange is over (s_on_stream_complete).
+ * for that body, and, as it is released, reads through a null pointer when such a connection goes
+ * down while no request waits on it. So a connection is used again only if the CRT had noted the
+ * request as written before the response ended (s_on_stream_metrics): then it read nothing behind
+ * the response, and takes bytes that come with no request waiting as the end of the connection.
+ * Any other is closed the moment its exchange is over (s_on_stream_complete).
  *
- * One way to that null pointer is left, and it is the peer's: a status line behind the response
- * while the request is still being written, and the connection ended by the peer in the very
- * turn of the event loop in which the CRT notes the request as written. Nothing here can get in
- * front of that; it is aws-c-http's to check that a request waits before it ends such a body.
+ * That closing does not always come first: a peer can put a status line behind the response
+ * while the request is still being written, and end the connection in the very turn of the event
+ * loop in which the CRT notes the request as written. Nothing here can get in front of that; it
+ * is aws-c-http's to check that a request waits before it ends such a body. scripts/build-crt.sh
+ * builds aws-c-http with that check (aws/crt/patches), and crt_check.c is the check of it.
  */
 static int s_second_response(struct ba_http_call *call) {
     call->second = true; /* read once the stream completes */

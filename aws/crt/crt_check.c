@@ -1,7 +1,8 @@
 /*
  * crt_check.c: a C program that drives the AWS Common Runtime alone, without the shim, through what
  * aws/crt/patches is there for. scripts/check-shim.sh runs it against each copy of the CRT that it
- * runs shim_check.c against. It ends with "crt_check: ok", or the process ends before that.
+ * runs shim_check.c against. It ends with "crt_check: ok", with a line that begins "FAIL", or the
+ * process ends before either.
  *
  * The one case so far (aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch):
  *
@@ -15,8 +16,12 @@
  *   5. The server closes. aws-c-http 1.3.2 as it is released ends that body for a request that
  *      is not there, through a null pointer.
  *
- * The shim closes such a connection as soon as its exchange is over (shim.c, "answered early"),
+ * The shim closes such a connection as soon as its exchange is over (shim.c, s_on_stream_complete),
  * which is why this program goes around it: the peer of step 5 can still be faster than that.
+ *
+ * Step 3 is a matter of timing, and the size of the body sees to it. An exchange in which the
+ * request was written first has checked nothing: the program then tries again, and after five
+ * such exchanges it says so and fails.
  */
 #define _POSIX_C_SOURCE 200809L /* nanosleep, with -std=c11 */
 
@@ -44,7 +49,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef BODY
 #define BODY ((size_t)24 * 1024 * 1024)
+#endif
 
 static const char s_reply[] = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
                               "HTTP/1.1 200 OK\r\n\r\n";
@@ -108,7 +115,8 @@ static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_changed = PTHREAD_COND_INITIALIZER;
 static struct aws_http_connection *s_connection;
 static bool s_setup_done, s_shut_down, s_complete;
-static int s_setup_error;
+static bool s_early; /* the response had ended before the CRT noted the request as written */
+static int s_setup_error, s_complete_error;
 
 static void s_on_setup(struct aws_http_connection *connection, int error_code, void *user_data) {
     (void)user_data;
@@ -130,17 +138,37 @@ static void s_on_shutdown(struct aws_http_connection *connection, int error_code
     pthread_mutex_unlock(&s_lock);
 }
 
-static void s_on_complete(struct aws_http_stream *stream, int error_code, void *user_data) {
+/* The CRT's own times for the exchange, which it hands over right before s_on_complete. */
+static void s_on_metrics(
+    struct aws_http_stream *stream,
+    const struct aws_http_stream_metrics *metrics,
+    void *user_data) {
     (void)stream;
-    (void)error_code;
     (void)user_data;
     pthread_mutex_lock(&s_lock);
+    s_early = metrics->receive_end_timestamp_ns != -1 && metrics->send_end_timestamp_ns != -1 &&
+              metrics->receive_end_timestamp_ns <= metrics->send_end_timestamp_ns;
+    pthread_mutex_unlock(&s_lock);
+}
+
+static void s_on_complete(struct aws_http_stream *stream, int error_code, void *user_data) {
+    (void)stream;
+    (void)user_data;
+    pthread_mutex_lock(&s_lock);
+    s_complete_error = error_code;
     s_complete = true;
     pthread_cond_broadcast(&s_changed);
     pthread_mutex_unlock(&s_lock);
 }
 
-static void s_check_peer_closes_behind_a_status_line(void) {
+/* One exchange. True if it got to step 4: the response was there first, and the exchange ended well. */
+static bool s_peer_closes_behind_a_status_line(void) {
+    pthread_mutex_lock(&s_lock);
+    s_connection = NULL;
+    s_setup_done = s_shut_down = s_complete = s_early = false;
+    s_setup_error = s_complete_error = 0;
+    pthread_mutex_unlock(&s_lock);
+
     int listener = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -226,6 +254,7 @@ static void s_check_peer_closes_behind_a_status_line(void) {
     AWS_ZERO_STRUCT(request_options);
     request_options.self_size = sizeof(request_options);
     request_options.request = request;
+    request_options.on_metrics = s_on_metrics;
     request_options.on_complete = s_on_complete;
     struct aws_http_stream *stream = aws_http_connection_make_request(s_connection, &request_options);
     CHECK(stream != NULL, "exchange: %s", aws_error_name(aws_last_error()));
@@ -237,6 +266,7 @@ static void s_check_peer_closes_behind_a_status_line(void) {
     while (!s_complete || !s_shut_down) {
         pthread_cond_wait(&s_changed, &s_lock);
     }
+    bool reached = s_early && s_complete_error == 0;
     pthread_mutex_unlock(&s_lock);
 
     aws_http_stream_release(stream);
@@ -249,6 +279,7 @@ static void s_check_peer_closes_behind_a_status_line(void) {
     aws_client_bootstrap_release(bootstrap);
     aws_host_resolver_release(resolver);
     aws_event_loop_group_release(elg);
+    return reached;
 }
 
 int main(void) {
@@ -257,7 +288,11 @@ int main(void) {
     alarm(120); /* nothing here takes a second; a run that hangs ends itself */
 
     aws_http_library_init(aws_default_allocator());
-    s_check_peer_closes_behind_a_status_line();
+    bool reached = false;
+    for (int attempt = 0; attempt < 5 && !reached; attempt++) {
+        reached = s_peer_closes_behind_a_status_line();
+    }
+    CHECK(reached, "in five exchanges the response was never there before the request was written: nothing was checked");
     aws_http_library_clean_up(); /* waits for the CRT's threads */
 
     printf("crt_check: ok\n");

@@ -83,11 +83,37 @@ fi
 
 say() { printf '== %s\n' "$*"; }
 
-# patch_sum NAME: a checksum of the patches of NAME, or nothing if it has none.
+# A patch that nothing applies would be a fix that is believed to be there. So every entry of
+# aws/crt/patches is the directory of a library of the table, and holds nothing but patches.
+nl='
+'
+for dir in "$PATCHES"/*; do
+  [ -e "$dir" ] || continue
+  name=${dir##*/}
+  case $LIBS in
+    *"$nl$name|"*) [ -d "$dir" ] || name='' ;;
+    *) name='' ;;
+  esac
+  if [ -z "$name" ]; then
+    echo "build-crt.sh: aws/crt/patches/${dir##*/} is not the directory of a library that is built here" >&2
+    exit 1
+  fi
+  for file in "$dir"/*; do
+    [ -e "$file" ] || continue
+    case $file in
+      *.patch) [ ! -f "$file" ] || continue ;;
+    esac
+    echo "build-crt.sh: aws/crt/patches/$name/${file##*/} is not a patch: nothing would apply it" >&2
+    exit 1
+  done
+done
+
+# patch_sum NAME: a checksum of the patches of NAME, or nothing if it has none. It reads the
+# files that fetch() applies, in that order. (4294967295 0 is the sum of nothing.)
 patch_sum() {
-  set -- "$PATCHES/$1"/*.patch
-  [ -f "$1" ] || return 0
-  cat "$@" | cksum | tr ' ' '-'
+  for patch in "$PATCHES/$1"/*.patch; do
+    [ ! -f "$patch" ] || cat "$patch"
+  done | cksum | tr ' ' '-' | grep -v '^4294967295-0$' || :
 }
 
 # fetch NAME URL TAG COMMIT. A checkout is kept only if it finished, holds the pinned commit
