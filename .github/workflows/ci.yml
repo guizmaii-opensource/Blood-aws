@@ -68,30 +68,17 @@ jobs:
         run: CC=clang-18 scripts/check-shim.sh
 
   integration:
-    name: Examples against ${{ matrix.emulator.name }}
+    # AWS's own emulator: TLS, its own keys, and it checks every signature itself.
+    name: Examples against AWS Emulator
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        emulator:
-          # AWS's own emulator: TLS, its own keys, and it checks every signature itself.
-          - { id: aws-emulator, name: AWS Emulator }
-          # moto, behind the proxy that checks every signature with botocore.
-          - { id: moto, name: moto }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
       - name: Install AWS Emulator
-        if: matrix.emulator.id == 'aws-emulator'
         run: scripts/install-aws-emulator.sh
       - name: Run the examples end to end
-        env:
-          BLOOD_AWS_EMULATOR: ${{ matrix.emulator.id }}
         run: scripts/integration.sh
 
   generate:

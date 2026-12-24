@@ -268,7 +268,7 @@ maps. With the restXml protocol on top it comes to about 1,200 lines.
 Many operations take an idempotency token, a `ClientToken` the service uses to tell the retry
 of a call from a second call. The models mark 1,667 such members, never more than one in an
 input. An SDK fills the token in when the caller leaves it unset, and some services insist on
-one. [AWS Emulator](#two-emulators) refuses to create an EventBridge Scheduler schedule group
+one. [AWS Emulator](#aws-emulator) refuses to create an EventBridge Scheduler schedule group
 without it, as its source says the service does, and that is how the gap was found.
 
 The token has to be the same for every try of one call, and random, so it cannot be made where
@@ -353,40 +353,36 @@ The README lists the commands. In summary:
   ThreadSanitizer, linked against CRT builds instrumented the same way. ThreadSanitizer is what
   found the exit-time race described above.
 - All 430 generated clients type-check with the runtime.
-- Six examples end to end against two local emulators, below.
+- Six examples end to end against AWS's own local emulator, below.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
 - GitHub Actions runs all but the last on every push, in about two and a half minutes once
   its caches are warm.
 
-### Two emulators
+### AWS Emulator
 
-The first end-to-end runs used [moto](https://github.com/getmoto/moto). moto accepts any
-signature, so the run goes through a proxy that recomputes each request's signature with
-botocore, the signer of boto3 and the AWS CLI, and refuses a mismatch.
-
-[AWS Emulator](https://github.com/aws/aws-emulator) is AWS's own local emulator. It makes the
-proxy unnecessary, because it does what AWS does:
+The examples run end to end against [AWS Emulator](https://github.com/aws/aws-emulator), AWS's
+own local emulator. It does what AWS does:
 
 - It serves HTTPS with a certificate it publishes, and makes access keys for the run. The
   examples reach it the way they reach AWS: `AWS_CA_BUNDLE` for the trust, and the CRT's
   default chain reading the keys from a shared credentials file.
 - It verifies every signature itself, with the signer of the AWS SDK for Rust. The run ends
   with a request signed with another secret, which has to be refused.
-- It enforces what the services enforce. The Scheduler example passed against moto with two
-  things AWS Emulator refuses: a schedule group created without an idempotency token, and a
-  schedule whose role does not exist. The first led to
-  [idempotency tokens](#idempotency-tokens); the second to an example that names a role of the
-  calling account, which the script creates.
+- It enforces what the services enforce. It refused two things in the Scheduler example: a
+  schedule group created without an idempotency token, and a schedule whose role does not
+  exist. The first led to [idempotency tokens](#idempotency-tokens); the second to an example
+  that names a role of the calling account, which the script creates.
 
-So AWS Emulator is the better check, and alone it would be enough. Both are kept because they
-fail differently: botocore is a second, independent judge of the signatures, and moto installs
-with `pip` on any machine, where AWS Emulator comes as a package or a container image from
-AWS. `scripts/install-aws-emulator.sh` installs the Debian package after checking its
-signature against the key AWS publishes, and `scripts/integration.sh` runs it with its
-telemetry off.
+`scripts/install-aws-emulator.sh` installs AWS's Debian package after checking its signature
+against the key AWS publishes, and `scripts/integration.sh` runs the emulator with its
+telemetry off. The runs were made in GitHub Actions: the sandbox this was written in cannot
+reach AWS's download host.
 
-The AWS Emulator runs were made in GitHub Actions: the sandbox this was written in cannot
-reach AWS's download host. The moto runs were made in both.
+Up to commit `b736977` the examples also ran against [moto](https://github.com/getmoto/moto).
+moto accepts any signature and both of the things above, so it ran behind a proxy that
+recomputed the signature of every request with botocore, the signer of boto3 and the AWS CLI.
+botocore agreed with all 53 requests of the last run. moto and the proxy were then removed:
+AWS's own emulator checks the same thing, and more.
 
 ### What is not verified
 
@@ -394,7 +390,8 @@ A signed request accepted by AWS itself. The sandbox this was built in has no AW
 The real endpoints answered `UnrecognizedClientException`, which shows that TLS, the proxy
 path, the request format and error decoding work against the real services. That the
 signatures are right rests on the published test vectors, on AWS Emulator verifying the
-requests actually sent, and on botocore computing the same signatures for them.
+requests actually sent, and on botocore having computed the same signatures while moto was
+part of the runs.
 
 ## How far the generator carries
 
@@ -532,7 +529,7 @@ them.
 - AWS Emulator: <https://github.com/aws/aws-emulator> at `v1.0.1367` (its source, for what its
   EventBridge Scheduler requires), and its user guide,
   <https://docs.aws.amazon.com/emulator/latest/userguide/what-is-service.html>
-- moto: <https://github.com/getmoto/moto>, and botocore, whose signers the proxy uses:
-  <https://github.com/boto/botocore>
+- moto and botocore, which checked the signatures of the end-to-end runs up to commit
+  `b736977`: <https://github.com/getmoto/moto>, <https://github.com/boto/botocore>
 - The Amazon S3 API reference, for S3's signature examples and the requests and responses in
   the tests: <https://docs.aws.amazon.com/AmazonS3/latest/API/>

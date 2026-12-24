@@ -128,13 +128,15 @@ scripts/build-crt.sh
 # Unit tests of every package
 blood test
 
-# The six examples against a local AWS emulator
+# The six examples against AWS Emulator, AWS's own local emulator
+scripts/install-aws-emulator.sh    # once, on Debian or Ubuntu; checks the package's signature
 scripts/integration.sh
 ```
 
-`scripts/integration.sh` uses [AWS Emulator](https://github.com/aws/aws-emulator) when it is
-installed and [moto](https://github.com/getmoto/moto) otherwise; `BLOOD_AWS_EMULATOR=aws-emulator`
-or `=moto` picks one. See [Two emulators](#two-emulators).
+`scripts/integration.sh` needs the `aws-emulator` command, `curl`, and the AWS CLI, with which
+it makes the IAM role of `examples.scheduler`. On another system, install
+[AWS Emulator](https://github.com/aws/aws-emulator) the way its guide says. See
+[End to end](#end-to-end).
 
 To run an example against a real account, set a region and have credentials where the CRT's
 default chain looks: the `AWS_*` environment variables, a profile in `~/.aws` (static keys,
@@ -172,53 +174,40 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 | Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering, and the generated SQS, DynamoDB, Scheduler, Lambda and S3 clients called against a fake `aws.Call` with the requests and responses of the API references |
 | C shim under sanitizers | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, under ASan + UBSan and under TSan, linked against CRT builds instrumented the same way. No reports, and no CRT thread left after a runtime is freed |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 430 generated services type-check together with the runtime |
-| End to end | `scripts/integration.sh` | The six examples against AWS Emulator and against moto: see below |
+| End to end | `scripts/integration.sh` | The six examples against AWS Emulator: see below |
 
-### Two emulators
+### End to end
 
-The examples run against two local emulators, which check different things.
+The examples run against [AWS Emulator](https://github.com/aws/aws-emulator), AWS's own local
+emulator. They reach it the way they reach AWS: over TLS, trusting the certificate it
+publishes (`AWS_CA_BUNDLE`), with the keys it makes for the run, which the CRT's default chain
+reads from a shared credentials file.
 
-**[AWS Emulator](https://github.com/aws/aws-emulator)** is AWS's own. It is reached the way AWS
-is: over TLS, trusting the certificate it publishes (`AWS_CA_BUNDLE`), with the keys it makes
-for the run, which the CRT's default chain reads from a shared credentials file. It verifies
-every signature itself, with the signer of the AWS SDK for Rust, and the run ends with a
-request signed with another secret, which it has to refuse. It also enforces what the services
-enforce: EventBridge Scheduler there refuses a schedule group without an idempotency token, and
-a schedule whose role does not exist or cannot be assumed by `scheduler.amazonaws.com`. The
-first was a gap in the client and the second in its example; both are closed.
-
-**moto** accepts any signature, so it runs behind `scripts/sigv4_check_proxy.py`, a proxy that
-recomputes each request's signature with botocore (the signer of boto3 and the AWS CLI) and
-refuses a mismatch. That is a second, independent check of the signatures, S3's rules included.
-
-AWS Emulator is the stricter of the two and would be enough alone. moto stays because it
-installs with `pip` anywhere, where AWS Emulator needs AWS's package:
-
-```sh
-scripts/install-aws-emulator.sh    # Debian or Ubuntu; checks the package's signature
-```
-
-`scripts/integration.sh` needs `python3`, and for AWS Emulator the AWS CLI, with which it
-makes the IAM role of `examples.scheduler`.
+It verifies every signature itself, with the signer of the AWS SDK for Rust, and the run ends
+with a request signed with another secret, which it has to refuse. It also enforces what the
+services enforce: EventBridge Scheduler there refuses a schedule group without an idempotency
+token, and a schedule whose role does not exist or cannot be assumed by
+`scheduler.amazonaws.com`. The first was a gap in the client and the second in its example;
+both are closed.
 
 One thing is still **not** verified: a signed request accepted by AWS itself. The environment
 this was built in has no AWS credentials. Requests to the real SQS and KMS endpoints were
 answered by AWS with `UnrecognizedClientException`, which exercises TLS, proxying, the request
 format and error decoding against the real services. That the signatures are right rests on
-the published test vectors, on AWS Emulator's verification and on botocore's. Running
+the published test vectors and on AWS Emulator verifying the requests actually sent. Running
 `examples.list.main` with real credentials would close that gap.
 
 ## CI
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push, modelled on
-zio-aws's workflow: the core first, the examples against a local emulator, then every
+zio-aws's workflow: the core first, the examples against a local AWS emulator, then every
 generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
 | Check, test, lint | `blood check`, `blood test`, `blood lint`, and the six examples built against the CRT |
 | C shim under sanitizers | `scripts/check-shim.sh` |
-| Examples against AWS Emulator, against moto | `scripts/integration.sh`, once for each |
+| Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all 430 services are generated |
 | Type-check all clients (1 to 4) | Four shards that type-check them |
 | CI | Succeeds when every job above did: the one check to require on a branch |
