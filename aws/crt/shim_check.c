@@ -10,18 +10,25 @@
  *   - requests to a local server from many threads at once, and what reaches the server: the
  *     request line and the Host header, read back from a server that echoes them;
  *   - what fails, and as what: a server that never answers (the deadline), a refused connection,
- *     a request the CRT will not write (which costs no connection), a response past the limits;
+ *     a request the CRT will not write (which costs no connection), a length that is not the
+ *     body's, an address the machine cannot reach, a response past the limits;
+ *   - a response that comes after an interim one;
  *   - the pools: more servers than a runtime keeps pools for, from one thread and from many;
  *   - proxies named by the environment: forwarding, the switch, no_proxy, a URL without a port,
  *     and the variable that would turn off the verification of a proxy;
  *   - the default credential chain: keys in the environment, nothing at all, the container
  *     endpoint reached through a proxy;
  *   - calls abandoned at their deadline, each with the runtime stopped right after: waiting for
- *     a connection, for a response, for credentials, for a signature.
+ *     a connection, for a response, for credentials, for a signature;
+ *   - a busy pool: a long row of callers that left before the connection came free, a caller
+ *     that waits longer than the pool lets one wait, and that the waits of callers that left end.
  *
  * Not covered: TLS. Every server here speaks plain HTTP on the loopback address.
  */
 
+#ifdef __linux__
+#define _GNU_SOURCE /* pthread_setattr_default_np */
+#endif
 #define _POSIX_C_SOURCE 200809L
 
 #include <arpa/inet.h>
@@ -31,27 +38,30 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
 /*
  * The limits of shim.c, which this program goes past: both files are built with the same small
- * ones, so that it takes kilobytes and a handful of servers.
+ * ones, so that it takes kilobytes, a handful of servers and a fraction of a second.
  */
-#if !defined(BA_MAX_BODY) || !defined(BA_MAX_HEADERS) || !defined(BA_MAX_POOLS)
-#error "build as scripts/check-shim.sh does: with -DBA_MAX_BODY=..., -DBA_MAX_HEADERS=... and -DBA_MAX_POOLS=..."
+#if !defined(BA_MAX_BODY) || !defined(BA_MAX_HEADERS) || !defined(BA_MAX_POOLS) || !defined(BA_ACQUIRE_WAIT_MS)
+#error "build as scripts/check-shim.sh does: with -DBA_MAX_BODY=..., -DBA_MAX_HEADERS=..., -DBA_MAX_POOLS=... and -DBA_ACQUIRE_WAIT_MS=..."
 #endif
 
 void *blood_aws_runtime_new(const uint8_t *, size_t, uint32_t, uint32_t, uint32_t, uint8_t *, size_t, size_t *);
 void blood_aws_runtime_free(void *);
 size_t blood_aws_runtime_pool_count(void *);
+size_t blood_aws_requests_held(void);
 void *blood_aws_http_send(
     void *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
     uint64_t, int32_t *, uint8_t *, size_t, size_t *);
@@ -100,6 +110,12 @@ static void s_pause_ms(long ms) {
 
 static bool s_starts(const char *text, const char *prefix) {
     return strncmp(text, prefix, strlen(prefix)) == 0;
+}
+
+static uint64_t s_now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
 /* ---- a tiny server: answers every request on a connection, or never answers ---- */
@@ -206,9 +222,14 @@ static bool s_reply_headers_of(int fd, size_t total) {
     return sent;
 }
 
+/* While this is set, a request that asks to be held (x-check-hold) is not answered. */
+static atomic_int s_holding;
+
 /*
  * Answers one request, whose head (with its empty line) is `head`. A request says what it wants
  * back with a header of this program's own:
+ *   x-check-hold: no answer before s_holding is cleared;
+ *   x-check-early: an interim response (103, with a header x-early) before the answer;
  *   x-check-echo: the head as it arrived, as the body;
  *   x-check-body: full or over: a body of exactly the shim's limit, or one byte more;
  *   x-check-headers: full or over: the same for the headers.
@@ -226,6 +247,17 @@ static bool s_reply(int fd, const char *head, size_t head_len) {
     const char *creds = strstr(head, "/creds");
     const char *value;
 
+    if (s_head_value(lower, "x-check-hold:") != NULL) {
+        while (atomic_load(&s_holding) != 0) {
+            s_pause_ms(1);
+        }
+    }
+    if (s_head_value(lower, "x-check-early:") != NULL) {
+        const char *early = "HTTP/1.1 103 Early Hints\r\nx-early: 1\r\nx-amzn-requestid: early\r\n\r\n";
+        if (!s_send_all(fd, early, strlen(early))) {
+            return false;
+        }
+    }
     if (s_head_value(lower, "x-check-echo:") != NULL) {
         char reply_head[128];
         snprintf(reply_head, sizeof(reply_head), "HTTP/1.1 200 OK\r\ncontent-length: %zu\r\n\r\n", head_len);
@@ -723,6 +755,23 @@ static void s_check_signed_parts(void *rt) {
         s.err,
         s.headers);
 
+    /* An address of IP version 6 keeps its brackets in the Host header, with a port and without. */
+    s = s_sign(rt, "GET", "https://[2001:db8::1]/", NULL, "service", SUITE_TIME, SUITE_KEY, SUITE_SECRET);
+    CHECK(
+        s.ok && s_header(s.headers, s.headers_len, "host", value, sizeof(value)) == 1 && strcmp(value, "[2001:db8::1]") == 0,
+        "Host for an address of IP version 6: code %d: %s%s",
+        s.code,
+        s.err,
+        s.headers);
+    s = s_sign(rt, "GET", "https://[2001:db8::1]:8443/", NULL, "service", SUITE_TIME, SUITE_KEY, SUITE_SECRET);
+    CHECK(
+        s.ok && s_header(s.headers, s.headers_len, "host", value, sizeof(value)) == 1 &&
+            strcmp(value, "[2001:db8::1]:8443") == 0,
+        "Host for an address of IP version 6 with a port: code %d: %s%s",
+        s.code,
+        s.err,
+        s.headers);
+
     /* A query right after the host is signed as the query of "/", which is how it is sent. */
     struct signing with_path = s_sign(rt, "GET", "https://example.amazonaws.com/?Param1=value1", NULL, "service", SUITE_TIME, SUITE_KEY, SUITE_SECRET);
     s = s_sign(rt, "GET", "https://example.amazonaws.com?Param1=value1", NULL, "service", SUITE_TIME, SUITE_KEY, SUITE_SECRET);
@@ -955,11 +1004,75 @@ static void s_check_urls(struct server *server) {
     CHECK(!x.ok && x.code == -1, "a control byte in a header value: code %d: %s", x.code, x.err);
     x = s_request(rt, "GE T", url, NULL, 5000);
     CHECK(!x.ok && x.code == -1, "a space in the method: code %d: %s", x.code, x.err);
+    /* So is a length that is not the body's: the CRT would write the head, find the body short or
+     * long, and end the connection. */
+    x = s_request(rt, "GET", url, "content-length\n5\n", 5000);
+    CHECK(
+        !x.ok && x.code == -1 && strstr(x.err, "content-length") != NULL, "a length for a body that is not there: code %d: %s",
+        x.code, x.err);
+    x = s_request(rt, "GET", url, "Content-Length\n0\ncontent-length\n1\n", 5000);
+    CHECK(!x.ok && x.code == -1, "two lengths, one of them wrong: code %d: %s", x.code, x.err);
+    x = s_request(rt, "GET", url, "content-length\n0x0\n", 5000);
+    CHECK(!x.ok && x.code == -1, "a length that is no number: code %d: %s", x.code, x.err);
+    {
+        uint8_t err[256];
+        size_t err_len = 0;
+        int32_t code = 1;
+        void *r = blood_aws_http_send(
+            rt, B("POST"), (const uint8_t *)url, strlen(url), B("content-length\n3\n"), B("hello"), 5000, &code, err,
+            sizeof(err), &err_len);
+        CHECK(r == NULL && code == -1, "a length shorter than the body: code %d: %.*s", code, (int)err_len, err);
+        blood_aws_result_free(r);
+
+        /* The right length, written by the caller, is sent once. */
+        uint8_t body[1024];
+        r = blood_aws_http_send(
+            rt, B("POST"), (const uint8_t *)url, strlen(url), B("Content-Length\n5\nx-check-echo\n1\n"), B("hello"), 5000,
+            &code, err, sizeof(err), &err_len);
+        size_t n = r == NULL ? 0 : blood_aws_result_copy_body(r, body, sizeof(body) - 1);
+        body[n] = '\0';
+        for (size_t i = 0; i < n; ++i) {
+            body[i] = (uint8_t)(body[i] >= 'A' && body[i] <= 'Z' ? body[i] - 'A' + 'a' : body[i]);
+        }
+        const char *first = strstr((char *)body, "\r\ncontent-length: 5\r\n");
+        CHECK(
+            r != NULL && first != NULL && strstr(first + 3, "content-length") == NULL,
+            "the caller's own length: code %d: %.*s%s", code, (int)err_len, err, body);
+        blood_aws_result_free(r);
+    }
+
     x = s_request(rt, "GET", url, NULL, 5000);
     CHECK(x.ok && x.status == 200, "a request after the refused ones: code %d: %s", x.code, x.err);
     CHECK(
         s_server_accepted(server) == before, "the refused requests cost connections: %d before, %d after", before,
         s_server_accepted(server));
+
+    /* An interim response before the answer is not the answer: neither its status nor its headers
+     * reach the result. */
+    {
+        uint8_t err[256];
+        size_t err_len = 0;
+        int32_t code = 1;
+        uint8_t headers[1024];
+        char value[64];
+        void *r = blood_aws_http_send(
+            rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-early\n1\n"), NULL, 0, 5000, &code, err,
+            sizeof(err), &err_len);
+        size_t n = r == NULL ? 0 : blood_aws_result_copy_headers(r, headers, sizeof(headers));
+        CHECK(
+            r != NULL && blood_aws_result_status(r) == 200 && s_header((char *)headers, n, "x-early", value, sizeof(value)) == 0 &&
+                s_header((char *)headers, n, "x-amzn-requestid", value, sizeof(value)) == 1 && strcmp(value, "check") == 0,
+            "an interim response: code %d: %.*s, status %u, %.*s", code, (int)err_len, err, blood_aws_result_status(r),
+            (int)n, headers);
+        blood_aws_result_free(r);
+    }
+
+    /* An address of IP version 6 is a URL like any other. Nothing listens on this one (the servers
+     * of this program listen on 127.0.0.1), and a machine without that protocol cannot even try:
+     * either way it is a connection that failed, and not a URL to put right. */
+    snprintf(url, sizeof(url), "http://[::1]:%u/", port);
+    x = s_request(rt, "GET", url, NULL, 5000);
+    CHECK(!x.ok && x.code == -3 && s_starts(x.err, "connect: "), "an address of IP version 6: code %d: %s", x.code, x.err);
 
     blood_aws_runtime_free(rt);
     CHECK(s_crt_threads_settled() == 0, "threads left after the URLs: %d", s_crt_threads());
@@ -1099,6 +1212,45 @@ static void s_check_proxies(struct server *server) {
         x.code,
         x.err,
         x.body);
+
+    /*
+     * For such a proxy the CRT reads the path and query once more, as a whole URL, and takes a
+     * first colon with a slash behind it for the end of a scheme: left to itself it would ask for
+     * "/admin" here, and be answered. Not sent, and neither is the shape it cannot read at all.
+     * A colon further back, behind one that no slash follows, goes through as it is written.
+     */
+    int before = s_server_accepted(server);
+    x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/redirect?next=http://other.invalid/admin", echo, 5000);
+    CHECK(
+        !x.ok && x.code == -1 && strstr(x.err, "%3A") != NULL, "a URL inside a query, through the proxy: code %d: %s%s",
+        x.code, x.err, x.body);
+    x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/bucket/folder:/file", echo, 5000);
+    CHECK(!x.ok && x.code == -1, "a colon and a slash in a path, through the proxy: code %d: %s%s", x.code, x.err, x.body);
+    x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/at?t=12:30&next=http://other.invalid/x", echo, 5000);
+    CHECK(
+        x.ok && s_starts(x.body, "GET http://blood-aws-check.invalid:8080/at?t=12:30&next=http://other.invalid/x HTTP/1.1\r\n"),
+        "a later colon, through the proxy: code %d: %s%s",
+        x.code,
+        x.err,
+        x.body);
+
+    x = s_request(rt, "GET", "http://blood-aws-check.invalid:8080/after", echo, 5000);
+    CHECK(
+        x.ok && s_server_accepted(server) == before, "the refused URLs cost connections to the proxy: %d",
+        s_server_accepted(server) - before);
+
+    /* An endpoint that is an address of IP version 6 is a URL the CRT cannot write for a proxy:
+     * the caller's to put right. Its pool takes a connection to the proxy, and keeps it: asking
+     * twice costs one. */
+    for (int i = 0; i < 2; ++i) {
+        x = s_request(rt, "GET", "http://[2001:db8::1]:8080/six", echo, 5000);
+        CHECK(
+            !x.ok && x.code == -1 && strstr(x.err, "IP version 6") != NULL,
+            "an address of IP version 6, through the proxy: code %d: %s%s", x.code, x.err, x.body);
+    }
+    CHECK(
+        s_server_accepted(server) == before + 1, "connections to the proxy for a URL it is never asked for: %d",
+        s_server_accepted(server) - before);
     blood_aws_runtime_free(rt);
     unsetenv("HTTP_PROXY");
 
@@ -1108,6 +1260,15 @@ static void s_check_proxies(struct server *server) {
     rt = s_runtime_with(0, 2000, 8);
     x = s_request(rt, "GET", direct, echo, 5000);
     CHECK(x.ok && s_starts(x.body, "GET / HTTP/1.1\r\n"), "the variables ignored: code %d: %s%s", x.code, x.err, x.body);
+    char inside[96];
+    snprintf(inside, sizeof(inside), "%sredirect?next=http://other.invalid/admin", direct);
+    x = s_request(rt, "GET", inside, echo, 5000);
+    CHECK(
+        x.ok && s_starts(x.body, "GET /redirect?next=http://other.invalid/admin HTTP/1.1\r\n"),
+        "a URL inside a query, with no proxy: code %d: %s%s",
+        x.code,
+        x.err,
+        x.body);
     blood_aws_runtime_free(rt);
 
     rt = s_runtime_with(1, 2000, 8);
@@ -1119,6 +1280,14 @@ static void s_check_proxies(struct server *server) {
     rt = s_runtime_with(1, 2000, 8);
     x = s_request(rt, "GET", direct, echo, 5000);
     CHECK(x.ok && s_starts(x.body, "GET / HTTP/1.1\r\n"), "no_proxy: code %d: %s%s", x.code, x.err, x.body);
+    /* What a proxy cannot be asked for is asked of a server that no proxy stands before. */
+    x = s_request(rt, "GET", inside, echo, 5000);
+    CHECK(
+        x.ok && s_starts(x.body, "GET /redirect?next=http://other.invalid/admin HTTP/1.1\r\n"),
+        "a URL inside a query, past the proxy: code %d: %s%s",
+        x.code,
+        x.err,
+        x.body);
     blood_aws_runtime_free(rt);
     unsetenv("no_proxy");
 
@@ -1134,6 +1303,127 @@ static void s_check_proxies(struct server *server) {
 
     s_clear_proxy_variables();
     CHECK(s_crt_threads_settled() == 0, "threads left after the proxies: %d", s_crt_threads());
+}
+
+/*
+ * The CRT has one error for a port that cannot be one and for a system that has no local port
+ * left to connect from. The first is a proxy URL to put right (above), the second passes: a
+ * connection that failed, to be tried again.
+ *
+ * To have no port left, this takes them all: every connection attempt to one address and port
+ * holds a local port of its own, finished or not, and the listener here finishes almost none.
+ * That is some tens of thousands of sockets, so the limit of open files is raised for it where
+ * the system allows; where it does not, the check says so and is left out.
+ */
+static void s_check_no_local_port(void) {
+    enum { MOST = 70000 };
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(addr);
+    if (listener < 0 || bind(listener, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(listener, 0) != 0 ||
+        getsockname(listener, (struct sockaddr *)&addr, &len) != 0) {
+        perror("listener");
+        exit(2);
+    }
+
+    struct rlimit usual;
+    bool raised = false;
+    if (getrlimit(RLIMIT_NOFILE, &usual) == 0 && usual.rlim_cur < (rlim_t)MOST + 1024) {
+        struct rlimit more = {.rlim_cur = (rlim_t)MOST + 1024, .rlim_max = usual.rlim_max};
+        if (more.rlim_max < more.rlim_cur) {
+            more.rlim_max = more.rlim_cur;
+        }
+        if (setrlimit(RLIMIT_NOFILE, &more) != 0) {
+            more.rlim_max = usual.rlim_max;
+            more.rlim_cur = usual.rlim_max;
+            (void)setrlimit(RLIMIT_NOFILE, &more);
+        }
+        raised = true;
+    }
+
+    /* Where the system says how many local ports it hands out, and that is more than this
+     * program may open sockets, there is no use in starting. */
+    bool enough = true;
+    struct rlimit now;
+    FILE *range = fopen("/proc/sys/net/ipv4/ip_local_port_range", "r");
+    if (range != NULL) {
+        long low = 0;
+        long high = 0;
+        if (fscanf(range, "%ld %ld", &low, &high) == 2 && getrlimit(RLIMIT_NOFILE, &now) == 0) {
+            enough = now.rlim_cur == RLIM_INFINITY || (rlim_t)(high - low + 1) + 256 < now.rlim_cur;
+        }
+        fclose(range);
+    }
+
+    int *taken = malloc(sizeof(int) * MOST);
+    int count = 0;
+    bool none_left = false;
+    while (enough && taken != NULL && count < MOST && !none_left) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0 || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) != 0) {
+            if (fd >= 0) {
+                close(fd);
+            }
+            break;
+        }
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 && errno == EADDRNOTAVAIL) {
+            none_left = true;
+            close(fd);
+        } else {
+            taken[count++] = fd;
+        }
+    }
+
+    if (none_left) {
+        /* A proxy variable without a port is set, but for the other scheme: it says nothing here. */
+        s_clear_proxy_variables();
+        setenv("https_proxy", "http://127.0.0.1", 1);
+        void *rt = s_runtime_with(1, 2000, 8);
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)ntohs(addr.sin_port));
+        struct exchange x = s_request(rt, "GET", url, NULL, 5000);
+        CHECK(
+            !x.ok && x.code == -3 && strstr(x.err, "AWS_IO_SOCKET_INVALID_ADDRESS") != NULL &&
+                strstr(x.err, "proxy") == NULL,
+            "no local port left: code %d: %s",
+            x.code,
+            x.err);
+        blood_aws_runtime_free(rt);
+
+        /* And one for this scheme, with a no_proxy that takes this server out of its hands. */
+        s_clear_proxy_variables();
+        setenv("http_proxy", "http://127.0.0.1", 1);
+        setenv("NO_PROXY", "127.0.0.1", 1);
+        rt = s_runtime_with(1, 2000, 8);
+        x = s_request(rt, "GET", url, NULL, 5000);
+        CHECK(
+            !x.ok && x.code == -3 && strstr(x.err, "AWS_IO_SOCKET_INVALID_ADDRESS") != NULL &&
+                strstr(x.err, "proxy") == NULL,
+            "no local port left, past the proxy: code %d: %s",
+            x.code,
+            x.err);
+        blood_aws_runtime_free(rt);
+        s_clear_proxy_variables();
+    } else {
+        fprintf(
+            stderr,
+            "shim_check: left out: \"no local port left\" (this program may not open as many sockets as there are local "
+            "ports: %d opened)\n",
+            count);
+    }
+
+    for (int i = 0; i < count; ++i) {
+        close(taken[i]);
+    }
+    free(taken);
+    close(listener);
+    if (raised) {
+        (void)setrlimit(RLIMIT_NOFILE, &usual);
+    }
+    CHECK(s_crt_threads_settled() == 0, "threads left after the local ports: %d", s_crt_threads());
 }
 
 /* The default chain reads the environment, so the environment is only changed while no runtime runs. */
@@ -1244,19 +1534,141 @@ static void s_check_credential_chain(struct server *server) {
     err[err_len] = '\0';
     CHECK(code == -2 && strstr((char *)err, "timed out resolving credentials") != NULL, "an abandoned lookup: code %d: %s", code, err);
     signed_req = blood_aws_sign(
-        rt, B("GET"), B("https://example.amazonaws.com/"), NULL, 0, NULL, 0, B("us-east-1"), B("service"), SUITE_TIME,
-        NULL, 0, NULL, 0, NULL, 0, 50, &code, err, sizeof(err) - 1, &err_len);
+        rt, B("PUT"), B("https://example.amazonaws.com/"), NULL, 0, B("a body to sign"), B("us-east-1"), B("service"),
+        SUITE_TIME, NULL, 0, NULL, 0, NULL, 0, 50, &code, err, sizeof(err) - 1, &err_len);
     err[err_len] = '\0';
     CHECK(
         signed_req == NULL && code == -2 && strstr((char *)err, "timed out resolving credentials for signing") != NULL,
         "an abandoned signature: code %d: %s",
         code,
         err);
+    /* The chain still owes its answer, and may owe it for ever: the request is not kept for it. */
+    CHECK(blood_aws_requests_held() == 0, "an abandoned signature keeps its request: %zu held", blood_aws_requests_held());
     CHECK(s_server_accepted(&held) >= 1, "the chain never reached its endpoint");
     s_server_stop(&held);
     blood_aws_runtime_free(rt);
     CHECK(s_crt_threads_settled() == 0, "threads left after the abandoned chain: %d", s_crt_threads());
     unsetenv("AWS_CONTAINER_CREDENTIALS_FULL_URI");
+}
+
+/* ---- a busy pool: one connection, and callers that wait for it ---- */
+
+struct waiting_call {
+    void *rt;
+    const char *url;
+    const char *headers;
+    uint64_t timeout_ms;
+    struct exchange x;
+};
+
+static void *s_waiting_call(void *arg) {
+    struct waiting_call *call = arg;
+    call->x = s_request(call->rt, "GET", call->url, call->headers, call->timeout_ms);
+    return NULL;
+}
+
+struct leaver {
+    void *rt;
+    const char *url;
+    int rounds;
+    int left; /* the calls that ended because no connection came in their time */
+};
+
+static void *s_leaver(void *arg) {
+    struct leaver *leaver = arg;
+    for (int i = 0; i < leaver->rounds; ++i) {
+        struct exchange x = s_request(leaver->rt, "GET", leaver->url, NULL, 1);
+        if (!x.ok && x.code == -2 && strstr(x.err, "timed out waiting for a connection") != NULL) {
+            ++leaver->left;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * One call has the only connection, and its answer is held back. Behind it wait:
+ *   - a caller with time, for longer than the pool lets a wait last (BA_ACQUIRE_WAIT_MS): the
+ *     pool ends that wait, and the caller has to ask again to get the connection in the end;
+ *   - then a row of callers that leave after a millisecond each;
+ *   - then one more caller with time.
+ * When the answer comes, the connection goes down that queue. Each caller that left is handed it
+ * and has no use for it. Handed on from inside the call that gives it back, those hand-overs nest
+ * one in the other, and the stack of the CRT's thread ends long before the row does: a crash, and
+ * no failed check. So the CRT's threads get the smallest stack the CRT gives one here.
+ *
+ * A machine slow enough to take longer than BA_ACQUIRE_WAIT_MS over the row makes this check
+ * weaker, not wrong: the pool then ends the oldest of those waits before the connection comes.
+ */
+static void s_check_busy_pool(struct server *server) {
+    enum { THREADS = 32, EACH = 125 };
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)server->port);
+
+#ifdef __linux__
+    /* The CRT raises a default below a mebibyte to that, and takes a larger one as it is. */
+    pthread_attr_t attr;
+    size_t usual = 0;
+    pthread_getattr_default_np(&attr);
+    pthread_attr_getstacksize(&attr, &usual);
+    pthread_attr_setstacksize(&attr, (size_t)1 << 20);
+    pthread_setattr_default_np(&attr);
+#endif
+    void *rt = s_runtime_with(0, 2000, 1);
+#ifdef __linux__
+    pthread_attr_setstacksize(&attr, usual);
+    pthread_setattr_default_np(&attr);
+    pthread_attr_destroy(&attr);
+#endif
+
+    int before = s_server_accepted(server);
+    atomic_store(&s_holding, 1);
+    struct waiting_call holder = {.rt = rt, .url = url, .headers = "x-check-hold\n1\n", .timeout_ms = 60000};
+    pthread_t holder_thread;
+    pthread_create(&holder_thread, NULL, s_waiting_call, &holder);
+    for (int i = 0; i < 5000 && s_server_accepted(server) == before; ++i) {
+        s_pause_ms(1);
+    }
+    CHECK(s_server_accepted(server) == before + 1, "the call that holds the connection never reached the server");
+
+    struct waiting_call patient = {.rt = rt, .url = url, .headers = NULL, .timeout_ms = 20000};
+    pthread_t patient_thread;
+    pthread_create(&patient_thread, NULL, s_waiting_call, &patient);
+    s_pause_ms((long)(BA_ACQUIRE_WAIT_MS) + (long)(BA_ACQUIRE_WAIT_MS) / 5);
+
+    pthread_t threads[THREADS];
+    struct leaver leavers[THREADS];
+    for (int i = 0; i < THREADS; ++i) {
+        leavers[i] = (struct leaver){.rt = rt, .url = url, .rounds = EACH, .left = 0};
+        pthread_create(&threads[i], NULL, s_leaver, &leavers[i]);
+    }
+    int left = 0;
+    for (int i = 0; i < THREADS; ++i) {
+        pthread_join(threads[i], NULL);
+        left += leavers[i].left;
+    }
+    CHECK(left == THREADS * EACH, "callers that left a busy pool: %d of %d", left, THREADS * EACH);
+
+    struct waiting_call last = {.rt = rt, .url = url, .headers = NULL, .timeout_ms = 20000};
+    pthread_t last_thread;
+    pthread_create(&last_thread, NULL, s_waiting_call, &last);
+    s_pause_ms(20); /* in the queue, behind the row */
+
+    atomic_store(&s_holding, 0);
+    pthread_join(holder_thread, NULL);
+    pthread_join(patient_thread, NULL);
+    pthread_join(last_thread, NULL);
+    CHECK(holder.x.ok && holder.x.status == 200, "the call that held the connection: code %d: %s", holder.x.code, holder.x.err);
+    CHECK(
+        patient.x.ok && patient.x.status == 200, "a caller that waited longer than the pool lets one wait: code %d: %s",
+        patient.x.code, patient.x.err);
+    CHECK(last.x.ok && last.x.status == 200, "the caller behind the row: code %d: %s", last.x.code, last.x.err);
+    CHECK(
+        s_server_accepted(server) == before + 1, "the queue cost connections: %d more than the one",
+        s_server_accepted(server) - before - 1);
+    CHECK(blood_aws_requests_held() == 0, "requests still held after the busy pool: %zu", blood_aws_requests_held());
+
+    blood_aws_runtime_free(rt);
+    CHECK(s_crt_threads_settled() == 0, "threads left after the busy pool: %d", s_crt_threads());
 }
 
 /*
@@ -1310,6 +1722,28 @@ static void s_check_abandoned_acquisition(void) {
     blood_aws_runtime_free(rt);
     CHECK(s_crt_threads_settled() == 0, "threads left after the abandoned wait for a connection: %d", s_crt_threads());
 
+    /*
+     * Many such calls, and one connection at a time. A connection attempt that fails ends the wait
+     * of one caller, so the waits of sixty would last sixty attempts, here eighteen seconds: the
+     * pool ends them itself, after BA_ACQUIRE_WAIT_MS. The runtime that is stopped right after
+     * the calls is the witness: it waits for them, and gives up after ten seconds.
+     */
+    enum { LEFT = 60 };
+    rt = s_runtime_with(0, 300, 1);
+    int gave_up = 0;
+    for (int i = 0; i < LEFT; ++i) {
+        x = s_request(rt, "GET", url, NULL, 1);
+        gave_up += !x.ok && x.code == -2 ? 1 : 0;
+    }
+    CHECK(gave_up == LEFT, "calls that gave up on a server that takes no connection: %d of %d", gave_up, LEFT);
+    uint64_t stopping = s_now_ms();
+    blood_aws_runtime_free(rt);
+    uint64_t stopped_after = s_now_ms() - stopping;
+    CHECK(
+        stopped_after < 5000 && s_crt_threads_settled() == 0,
+        "a runtime after %d abandoned waits for a connection: stopped after %llu ms, %d threads left", LEFT,
+        (unsigned long long)stopped_after, s_crt_threads());
+
     for (int i = 0; i < made; ++i) {
         close(fillers[i]);
     }
@@ -1354,7 +1788,9 @@ int main(void) {
 
     s_check_pools();
     s_check_proxies(&answering);
+    s_check_no_local_port();
     s_check_credential_chain(&answering);
+    s_check_busy_pool(&answering);
     s_check_abandoned_acquisition();
 
     /* A runtime stopped while a call it abandoned at its deadline is still unwinding. */
@@ -1372,6 +1808,7 @@ int main(void) {
         blood_aws_runtime_free(again);
     }
     CHECK(s_crt_threads_settled() == 0, "threads left after abandoned calls: %d", s_crt_threads());
+    CHECK(blood_aws_requests_held() == 0, "requests still held at the end: %zu", blood_aws_requests_held());
 
     s_server_stop(&answering);
     s_server_stop(&silent);

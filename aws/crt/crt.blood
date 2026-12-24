@@ -118,6 +118,8 @@ pub struct Options {
     /// names the host. The name in small letters wins. What the credential chain fetches itself
     /// follows them too. A runtime that follows them does not start while
     /// `AWS_PROXY_NO_VERIFY_PEER` is set, because the CRT then stops verifying an https proxy.
+    /// That is looked at when the runtime starts: the CRT reads the variable again each time it
+    /// connects through such a proxy.
     pub proxy_from_env: bool = true
     /// Bounds connecting, and then the TLS handshake once more.
     pub connect_timeout_ms: u32 = 10_000
