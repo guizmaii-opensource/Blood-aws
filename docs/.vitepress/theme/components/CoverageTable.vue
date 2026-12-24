@@ -22,7 +22,7 @@ const STATUSES: { value: Status; label: string }[] = [
   { value: 'generated', label: 'Generated' },
   { value: 'skipped', label: 'Generated, with skipped operations' },
   { value: 'refused', label: 'Refused' },
-  { value: 'checked-in', label: 'Checked in to the repository' },
+  { value: 'checked-in', label: 'Checked into the repository' },
 ]
 
 const searchable = new Map<Service, string>(

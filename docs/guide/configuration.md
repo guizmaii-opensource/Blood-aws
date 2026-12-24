@@ -56,9 +56,11 @@ The options of the layer that does HTTP, TLS, signing and credentials with the A
 <!--@include: @/.vitepress/excerpts/crt-options.md-->
 
 - **Timeouts.** `connect_timeout_ms` bounds opening a connection, `request_timeout_ms` one whole
-  exchange, `credentials_timeout_ms` the resolution of credentials. A call that runs out of time fails
-  with a `Transport` error, code `Timeout`, which [`aws.Call.Retry`](/guide/retries-logging) sends
-  again.
+  exchange, `credentials_timeout_ms` the resolution of credentials. An exchange that runs out of time
+  fails with a `Transport` error, code `Timeout`, and a connection that is not opened in time with a
+  `Transport` error, code `ConnectionError`: [`aws.Call.Retry`](/guide/retries-logging) sends both
+  again. Credentials that are not resolved in time fail with a `Credentials` error, code
+  `NoCredentials`, which it does not send again.
 - **Proxies.** `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are honoured unless `proxy_from_env` is
   `false`.
 - **Trust.** The system's trust store is used unless `ca_file` names a PEM bundle, which then replaces

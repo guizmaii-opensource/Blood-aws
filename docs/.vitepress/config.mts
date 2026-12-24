@@ -177,7 +177,7 @@ const project = [
 
 export default defineConfig({
   base,
-  lang: 'en-US',
+  lang: 'en-GB',
   title: 'blood-aws',
   titleTemplate: ':title | blood-aws',
   description,

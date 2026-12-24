@@ -25,8 +25,9 @@ Blood, turns one model into one Blood package.
    The models land in `api-models-aws/models`, one directory for each service.
    [Coverage](/services/) lists all {{ $n($t.services) }} with the directory's name.
 
-2. **Add a line** at the end of <SourceLink path="scripts/generate.sh" />, next to the ones that are
-   there. The first word is the model's directory, the second where the package goes:
+2. **Add a line** to the list near the end of <SourceLink path="scripts/generate.sh" />, before the
+   final `blood check`. After `generate`, the first word is the model's directory, the second where
+   the package goes:
 
    ```sh
    generate kms aws/kms
@@ -114,7 +115,8 @@ services:
 
 <CoverageNumbers show="skips" />
 
-[Limits](/project/limits) says what each of these would take.
+[Limits](/project/limits#streaming) lists them, and [Roadmap](/project/roadmap#streaming) says what
+they would take.
 
 ## Every service at once
 

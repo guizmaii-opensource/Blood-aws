@@ -5,16 +5,15 @@ description: Install Blood, build the AWS Common Runtime, run the tests and the 
 
 # Getting started
 
-From nothing to a call against AWS Emulator, and then against a real account. Allow ten minutes, most
-of it for one build.
+From nothing to a call against AWS Emulator, and then against a real account. Allow ten minutes.
 
 ## What you need
 
 - Linux on x86-64 or arm64, or macOS on arm64: the platforms Blood {{ $facts.blood_version }} is
   published for. CI runs on all three.
 - `git`, `cmake`, `ninja` or `make`, and Clang 16 or newer.
-- For the examples against AWS Emulator: Debian or Ubuntu for the install script, `curl`, and the AWS
-  CLI.
+- For the examples against AWS Emulator: Debian or Ubuntu for the install script, `curl`, `gpg`, and
+  the AWS CLI.
 
 ## 1. Install Blood {{ $facts.blood_version }}
 
@@ -100,7 +99,7 @@ Reading it from the bottom:
 
 ### In a package of your own
 
-The simplest way to write your own program today is as one more package of this workspace:
+The quickest way to try a program of your own is as one more package of this workspace:
 
 1. Make a directory next to `examples`, say `myapp`, with a `package.blood` like the one of the
    examples. Name the package `myapp`, and keep the dependencies you use: `aws`, `aws.crt` with
@@ -114,7 +113,7 @@ The simplest way to write your own program today is as one more package of this 
    `blood run myapp.main`.
 
 A program in a repository of its own depends on the packages through `blood pkg`, from Git:
-[In a project of your own](/guide/your-project) shows how, and what is still in the way.
+[In a project of your own](/guide/your-project) shows how, and what is missing.
 
 ## 7. Against a real account
 

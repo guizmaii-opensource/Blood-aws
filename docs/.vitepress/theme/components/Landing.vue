@@ -361,7 +361,7 @@ const mapping = [
 
     <section class="band final">
       <div class="wrap">
-        <h2>Try it in a few minutes.</h2>
+        <h2>Try it in ten minutes.</h2>
         <p class="lead">
           Install Blood, build the runtime once, and run {{ facts.examples.length }} example programs against AWS's own local
           emulator.

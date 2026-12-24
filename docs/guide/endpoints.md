@@ -42,8 +42,8 @@ These fields of [`aws.Config`](/guide/configuration) are the parameters the rule
 | `use_dual_stack` | `AWS_USE_DUALSTACK_ENDPOINT` | The endpoint that answers over IPv6 as well as IPv4 |
 | `endpoint_url` | `AWS_ENDPOINT_URL` | That URL instead of AWS's, for every service of the stack: an emulator, a proxy |
 
-`aws.Config.from_env()` reads each of them. A switch is on when its variable says `true`, in any
-case, and off otherwise.
+`aws.Config.from_env()` reads each of them. A switch is on when its variable says `true`, in upper or
+lower case, and off otherwise.
 
 ## Seen from a test {#tested}
 
@@ -89,7 +89,7 @@ of a client says so at each operation, under *Endpoint*.
 
 </template>
 
-What a model fixes for an operation whatever its input is travels in the rule set document itself,
+What a model fixes for an operation, whatever its input, travels in the rule set document itself,
 under `operationParams`: S3's `CreateBucket` sets `DisableAccessPoints` there, for one.
 
 ## When there is no endpoint {#errors}

@@ -19,7 +19,7 @@ With the other checks:
 | Check | Command | What it shows |
 |---|---|---|
 | Runtime | `blood test aws` | Endpoint rules (Smithy's own tests of the rules language's functions among them), headers, error decoding, retry policy and timing, idempotency tokens, configuration and credentials from the environment, the protocols (members in the path, the query, the headers, a JSON, an XML or a CBOR body, payloads, forms), the XML and the CBOR reader and writer, the derivers, clients called from parallel tasks. The awsQuery, ec2Query and rpcv2Cbor tests are Smithy's own protocol tests, and the CBOR reader also reads the examples of RFC 8949. All against a scripted transport, with no network |
-| SigV4 test vectors | `blood test aws` | The signer written in Blood and the CRT's signer both reproduce AWS's published signatures, including the Amazon S3 examples, and agree with each other on SDK-shaped requests |
+| SigV4 test vectors | `blood test aws`, `blood test aws/crt` | The signer written in Blood and the CRT's signer both reproduce AWS's published signatures, including the Amazon S3 examples, and agree with each other on SDK-shaped requests |
 | CRT binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input |
 | Generator | `blood test codegen` | Reading models, naming, breaking recursive structures, skipping what cannot be generated, rendering; the generated {{ $list($facts.clients.map((c) => c.sdk_id)) }} clients called against a fake `aws.Call`, with the requests and responses of the API references, with service answers recorded in botocore's test suite and, for EventBridgeV2, with answers written from its model; and where those clients send their calls and what they sign for, through the real `aws.Call.Live` |
 | C shim under sanitizers | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, under ASan with UBSan and under TSan, linked against CRT builds instrumented the same way. No reports, and no CRT thread left after a runtime is freed |
@@ -27,7 +27,7 @@ With the other checks:
 | Endpoint rules | `aws.conformance.main` | The {{ $n($facts.conformance.model_tests) }} endpoint tests the AWS models carry pass on the rule set of each of the {{ $n($facts.conformance.models) }} models, and the {{ $n($facts.conformance.package_tests) }} of the generated services pass again on the rule set each generated package carries. Every generated operation is then asked where it goes: [see below](#endpoints) |
 | End to end | `scripts/integration.sh` | The {{ $facts.examples.length }} examples against AWS Emulator |
 | AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers `UnrecognizedClientException`: the name was resolved, TLS verified against the system's trust store, the request read and the error decoded |
-| From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add`, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request. CI runs it twice: from a tag of a repository made out of the checkout, and from the pushed commit as GitHub serves it |
+| From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add`, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request. CI runs it twice on every push: from a tag of a repository made out of the checkout, and from the pushed commit as GitHub serves it. For a pushed tag it runs a third time, by the tag's name |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
 
 CI runs all of it on every push: see [Contributing and CI](/project/contributing#ci).
@@ -89,8 +89,8 @@ those of S3 Control, which have the account in their address:
 <li v-for="entry in $facts.conformance.input_needed" :key="entry.service"><code>{{ entry.service }}</code>: {{ $n(entry.operations) }} operations</li>
 </ul>
 
-And these are not reached, each for a reason the program knows; a service it does not know for it
-fails the run:
+And these are not reached, each for a reason the program knows. Any other service with an operation
+that reaches no endpoint fails the run:
 
 <ul>
 <li v-for="entry in $facts.conformance.not_reached" :key="entry.service + entry.why"><code>{{ entry.service }}</code>, {{ $n(entry.operations) }} operations: {{ entry.why }}</li>

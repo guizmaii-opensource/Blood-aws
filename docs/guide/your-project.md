@@ -34,8 +34,8 @@ the rest.
 
 ## What these packages ask for {#capabilities}
 
-Every package of this repository declares the same three capabilities, because every one of them
-depends on the runtime and has to hand them on:
+Every package you can depend on declares the same three capabilities: the runtime uses them, and the
+binding and each client depend on the runtime and have to hand them on:
 
 | Capability | What it is used for |
 |---|---|
@@ -49,9 +49,10 @@ A generated client says the same and nothing more:
 
 <<< @/.vitepress/excerpts/generated-package.blood
 
-None of them asks for `.Net` or `.Fs`. The connections, and the files the credential chain reads, are
-the work of the AWS Common Runtime, which is C: that is what `allow_ffi: true` on `aws.crt` lets in,
-and it is the grant that counts. C code runs with everything the process may do.
+None of them asks for `.Net` or `.Fs`. `test_caps` is what a package's own tests may use; a program
+that depends on the package is not asked for it. The connections, and the files the credential chain
+reads, are the work of the AWS Common Runtime, which is C: that is what `allow_ffi: true` on `aws.crt`
+lets in, and it is the grant that counts. C code runs with everything the process may do.
 
 <<< @/.vitepress/excerpts/crt-package.blood
 

@@ -52,7 +52,8 @@ where the libraries are looked for:
 ## Errors
 
 The shim has {{ $word($facts.shim.error_codes) }} codes. The binding turns each failure into an [`aws.Error`](/guide/errors) with a
-kind, a code of its own and the CRT's message:
+kind, a code of its own and the CRT's message. The table lists every code made on this side of the
+boundary, the runtime's included; the binding's are the rows made in `aws/crt/crt.blood`:
 
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
 
@@ -69,8 +70,8 @@ kind, a code of its own and the CRT's message:
 ## Starting and stopping
 
 `aws.crt.Live` starts one runtime when its `provide` block begins and frees it when the block ends.
-`runtime_free` waits until the CRT's threads are gone. Without that, a program that exits right after
-its last call races the CRT's own cleanup at exit.
+`runtime_free` waits for the CRT's threads to be gone, for no longer than the table above says.
+Without that, a program that exits right after its last call races the CRT's own cleanup at exit.
 
 ## Credentials stay in C
 

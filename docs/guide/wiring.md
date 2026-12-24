@@ -128,7 +128,8 @@ run. [Testing your code](/guide/testing) shows the layers to swap.
 4. `aws.Call.Live` works out the URL, adds `host` and `user-agent`, and asks `aws.Signer` to sign,
    unless the service takes a [bearer token](/guide/credentials#bearer) or the model leaves the
    operation [unsigned](/guide/credentials#unsigned).
-5. `aws.Transport` sends it. With `aws.crt.Live`, both are one blocking call each into the CRT.
+5. `aws.Transport` sends it. With `aws.crt.Live`, signing and sending are one blocking call each into
+   the CRT.
 6. A 2xx answer goes back up and the client decodes it into the response structure. Anything else
    becomes an [`aws.Error`](/guide/errors).
 

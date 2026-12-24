@@ -62,11 +62,11 @@ above lists them service by service: choose *Generated, with skipped operations*
 
 <CoverageNumbers show="skips" />
 
-[Limits](/project/limits) says what each gap would take to close.
+[Roadmap](/project/roadmap#streaming) says what each gap would take to close.
 
 ## Where these numbers come from
 
 `scripts/generate.sh --all` generates every service and writes a report with one line for each model.
 `docs/scripts/coverage.mjs` joins that report with the models themselves and writes
-`docs/data/coverage.json`, which is checked in and which every number on this site is read from. See
-[This website](/project/website#numbers).
+`docs/data/coverage.json`, which is checked in and which the coverage numbers on this site are read
+from. See [This website](/project/website#numbers).

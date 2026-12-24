@@ -18,10 +18,10 @@ has the whole list.
 
 ## What is it good for, then?
 
-For judging whether a native AWS SDK for Blood is feasible, and what it would look like. The answer
-this project gives is yes: a client for {{ $n($t.generated_services) }} of {{ $n($t.services) }}
-services is generated and type-checks, and {{ $facts.examples.length }} programs run end to end against
-AWS's own emulator. [Roadmap](/project/roadmap) lists what separates that from an SDK.
+For trying AWS from Blood, and for seeing what a native AWS SDK for Blood looks like: a client for
+{{ $n($t.generated_services) }} of {{ $n($t.services) }} services is generated and type-checks, and
+{{ $facts.examples.length }} programs run end to end against AWS's own emulator.
+[Roadmap](/project/roadmap) lists what separates it from an SDK you would run in production.
 
 ## Why bind C, and not the AWS SDK for Rust or C++?
 
@@ -60,9 +60,11 @@ Emulator. The others are known to compile and to find their endpoints.
 
 ## Has it been run against real AWS?
 
-Not with credentials. Unsigned requests to real endpoints were answered by AWS as expected, with an
-error. A signed request accepted by AWS itself is the one thing not verified. If you run
-`examples.list.main`, which only reads, with real credentials, you close that gap.
+Not with an account. On every push CI sends one request to the real Amazon SQS, signed with
+credentials AWS does not know, and AWS answers as expected, with `UnrecognizedClientException`: see
+[What is tested](/project/testing#not-verified). A signed request accepted by AWS itself is the one
+thing not verified. If you run `examples.list.main`, which only reads, with real credentials, you
+close that gap.
 
 ## Does it work on macOS or Windows?
 
@@ -71,8 +73,8 @@ On macOS, yes, on arm64: CI runs the tests there on every push. It came after
 release.
 
 On Windows, not yet. Blood publishes a toolchain for it from 0.0.21 on, this is written against
-{{ $facts.blood_version }}, and `aws.crt` has no link settings for it. The CRT supports all three, so
-it is a matter of work, not of design. [Limits](/project/limits#platform) has the detail.
+{{ $facts.blood_version }}, and `aws.crt` has no link settings for it. The CRT supports Windows too,
+so it is a matter of work, not of design. [Limits](/project/limits#platform) has the detail.
 
 ## Do I need Go, Perl or Rust to build it?
 
@@ -95,9 +97,9 @@ for AWS Emulator. See [Testing your code](/guide/testing#against-aws-emulator).
 
 Yes. A client carries the endpoint rule set of its service, so IAM is called at `iam.amazonaws.com`
 and signed for `us-east-1` from every commercial region, and FIPS and dual-stack endpoints are
-settings of `aws.Config`. [Where a call goes](/guide/endpoints) shows it, and
-[Limits](/project/limits#endpoints) what is missing: endpoints that only accept SigV4A, and DynamoDB's
-endpoints per account.
+settings of `aws.Config`. [Where a call goes](/guide/endpoints) shows it, and Limits what is missing:
+[endpoints that only accept SigV4A](/project/limits#sigv4), and
+[DynamoDB's endpoints per account](/project/limits#endpoints).
 
 ## Can I call a service that has no checked-in client?
 
@@ -113,8 +115,9 @@ waits for the CRT's callback. Calls made at once use `std.tasks.par_map`. See
 ## Why are some clients written out instead of derived?
 
 Blood bounds the work of one derive. The deriver that writes a client looks at every type its
-operations reach, and for EC2, SageMaker and Connect that is more than the bound allows. The generator
-writes the same code out for them. See
+operations reach, and for the largest services
+({{ $list($facts.coverage.written_out.clients.map((c) => c.title)) }}) that is more than the bound
+allows, or close to it. The generator writes the same code out for them. See
 [Generated packages](/reference/generated-packages#written-out).
 
 ## How big is it?

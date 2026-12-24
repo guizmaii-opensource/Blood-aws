@@ -39,7 +39,8 @@ left:
 - the Outposts ARNs of S3 Control;
 - a cache, so that a rule set is parsed once.
 
-[Limits](/project/limits#endpoints) says what a caller sees of each today.
+Limits says what a caller sees of each today, under [signatures](/project/limits#sigv4),
+[Amazon S3](/project/limits#s3) and [endpoints](/project/limits#endpoints).
 
 ### Typed errors
 
@@ -67,9 +68,10 @@ supported.
 ### rpcv2Cbor against a service
 
 The protocol is written and tested against Smithy's protocol tests, and has never met a service: AWS
-Emulator has none that speaks it, and the project has no AWS credentials. One read-only call to
-EventBridgeV2 with real credentials would say whether the two agree. See
-[Limits](/project/limits#protocols).
+Emulator has none of the
+{{ $word($facts.coverage.protocols.find((x) => x.name === 'rpcv2Cbor').services) }} services that
+speak nothing else, and the project has no AWS credentials. One read-only call to EventBridgeV2 with
+real credentials would say whether the two agree. See [Limits](/project/limits#protocols).
 
 ### Windows
 
@@ -87,9 +89,10 @@ releases are tags. Two things are still open:
 - **What a version covers.** One tag covers the runtime, the generator and the clients as generated
   from the models of {{ $facts.measured.models.date }}. How an update of the models is told apart
   from a change to the runtime is not decided.
-- **All the clients.** Ten are checked in. A repository, or a branch, that holds every generated
-  package for a release would make each of the {{ $n($t.generated_services) }} services one
-  `blood pkg add` away, at the price of {{ $n($t.generated_lines) }} lines in Git.
+- **All the clients.** <span class="capitalize">{{ $word($facts.clients.length) }}</span> are checked
+  in. A repository, or a branch, that holds every generated package for a release would make each of
+  the {{ $n($t.generated_services) }} services one `blood pkg add` away, at the price of
+  {{ $n($t.generated_lines) }} lines in Git.
 
 The CRT stays a build from source on the user's machine until Blood has a way to ship native
 libraries with a package. [In a project of your own](/guide/your-project) is what works today.

@@ -278,7 +278,7 @@ export const TABLES = {
     as: 'keys',
     notes: { method: 'The HTTP method of a REST operation: `GET`, `PUT`.' },
     more: [
-      ['token', 'text', 'In an awsJson, awsQuery or ec2Query service: the key of the input member that is the idempotency token. A REST input marks the member itself, with `@aws.Http(token: true)`.'],
+      ['token', 'text', 'In an awsJson, awsQuery, ec2Query or rpcv2Cbor service: the key of the input member that is the idempotency token. A REST input marks the member itself, with `@aws.Http(token: true)`.'],
       ['auth', 'text', 'How the operation is authenticated when that is not the service\'s way: `auth: "none"` for one sent without a signature. See `auth` of `@aws.api`.'],
       [
         'endpoint_params',

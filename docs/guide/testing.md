@@ -104,9 +104,10 @@ scripts/install-aws-emulator.sh    # once, on Debian or Ubuntu
 scripts/integration.sh sqs s3      # or no argument for every example
 ```
 
-What the script sets is all a program of yours needs to reach an emulator it started itself: a region,
-`AWS_ENDPOINT_URL`, `AWS_CA_BUNDLE` for the certificate the emulator publishes, and
-`AWS_SHARED_CREDENTIALS_FILE` for the keys it makes. See [Scripts](/reference/scripts#integration).
+What the script sets is all a program of yours needs to reach an emulator you started yourself: a
+region, `AWS_ENDPOINT_URL`, `AWS_CA_BUNDLE` for the certificate the emulator publishes, and
+`AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` for the keys the emulator makes. See
+[Scripts](/reference/scripts#integration).
 
 ## Practical notes
 

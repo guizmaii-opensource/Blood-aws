@@ -44,8 +44,9 @@ is retried, nor where it is encoded:
 
 The model marks the member, and the generator passes the mark on.
 
-In a service whose requests are one document or one form (awsJson, awsQuery, ec2Query), the operation
-names the member's key, and the client adds the member when the input does not have it:
+In a service whose requests are one document, one form or one CBOR map (awsJson, awsQuery, ec2Query,
+rpcv2Cbor), the operation names the member's key, and the client adds the member when the input does
+not have it:
 
 <<< @/.vitepress/excerpts/generated-token-json.blood
 

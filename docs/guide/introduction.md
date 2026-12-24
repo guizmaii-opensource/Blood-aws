@@ -69,8 +69,8 @@ It is young, and the language under it is early pre-alpha:
   AWS's published test vectors and on AWS Emulator, which verifies every request it is sent.
 - It runs on Linux and macOS, not on Windows, and the CRT is built from source by a script.
 
-[Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) what it would take to
-turn this into an SDK.
+[Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) what separates it from
+an SDK you would run in production.
 
 ::: warning Unofficial
 This project is not affiliated with, endorsed by or sponsored by Amazon Web Services or Anomaly. It

@@ -84,9 +84,9 @@ Two texts are shown as the repository has them, numbers included: the
 [research write-up](/research), and the table of the README's section "Where a call goes", which
 [the page of that name](/guide/endpoints) quotes.
 
-A page quotes them as expressions: this sentence's source says <code v-pre>{{ $n($t.generated_services) }}</code> where
-you read {{ $n($t.generated_services) }}. The names a page may use are in
-<SourceLink path="docs/.vitepress/theme/quotes.ts" />.
+A page quotes a computed number as an expression: this sentence's source says
+<code v-pre>{{ $n($t.generated_services) }}</code> where you read {{ $n($t.generated_services) }}.
+The names a page may use are in <SourceLink path="docs/.vitepress/theme/quotes.ts" />.
 
 The coverage data on this site is that of AWS's models of {{ $facts.measured.models.date }}, at commit
 <code>{{ $facts.models_commit.slice(0, 12) }}</code>.
@@ -116,7 +116,8 @@ Those pages are not checked in.
 | `docs/.vitepress/config.mts` | Navigation, search, highlighting, and the imports every page gets |
 | `docs/.vitepress/theme/` | The theme: colours, the landing page, the components the pages use |
 | `docs/.vitepress/languages/` | Blood's grammar for the highlighter |
-| `docs/public/` | The logo and the icon |
+| `docs/public/` | The logo, the icon and the preview picture |
+| `docs/assets/` | The banners the README shows, and the page the preview picture is drawn from |
 
 ## Publishing {#publishing}
 

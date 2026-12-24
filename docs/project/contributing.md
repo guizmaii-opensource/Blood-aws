@@ -63,8 +63,10 @@ excerpt of the sources. To change a snippet, change the code. See
   `scripts/build-crt.sh`.
 - `blood lint` stays at zero findings.
 - Generated packages are checked in, so that a program builds without the models or the generator.
-- The numbers in the documentation are computed from the sources or from
-  `docs/data/coverage.json`. Nothing is typed in by hand.
+- The numbers in the documentation are computed from the sources or read from
+  `docs/data/coverage.json` and `docs/data/conformance.json`. The few that no program settles are in
+  `docs/data/facts.json`, each with where it was measured; the research write-up and the preview
+  picture (`docs/assets/social-card.html`) carry their own.
 
 ## CI {#ci}
 
@@ -97,17 +99,25 @@ How it is put together:
 - Actions are pinned by commit, which Dependabot keeps current.
 - A newer push to the same branch cancels the run of the older one.
 
+### The website's workflow
+
+<SourceLink path=".github/workflows/website.yml" /> builds this site on every push. The build fails on
+a dead link, and on an excerpt whose declaration was renamed or removed, so documentation that quotes
+code cannot fall behind it silently. On the default branch it also publishes the site to GitHub Pages.
+See [This website](/project/website#publishing).
+
 ## Releasing {#releasing}
 
 Blood has no registry, so a release is a tag of this repository: `v` and the version every
 `package.blood` and `aws.VERSION` carry. All the packages are released together, at one commit.
 
-1. Set the new version: in `aws.VERSION` (<SourceLink path="aws/aws.blood" />), in the handwritten
-   `package.blood` files, and in the generator (`render_package` in
-   <SourceLink path="codegen/render.blood" />, and the two packages its tests expect). Then run
-   `scripts/generate.sh`, so that the generated packages carry it, and change the two commands of the
-   README that name the tag. `git grep -F` on the old version finds all of these. The pages of this
-   site follow `aws.VERSION`.
+1. Set the new version: in `aws.VERSION` (<SourceLink path="aws/aws.blood" />), in the hand-written
+   `package.blood` files, in the generator (`render_package` in
+   <SourceLink path="codegen/render.blood" />, and the two packages its tests expect), and in the
+   tests that expect it in the `user-agent` header (`aws/call_tests.blood`,
+   `examples/guide_tests.blood`). Then run `scripts/generate.sh`, so that the generated packages carry
+   it, and change the two commands of the README that name the tag. `git grep -F` on the old version
+   finds all of these. The pages of this site follow `aws.VERSION`.
 2. Push, and wait for CI to pass on that commit.
 3. Publish a release on GitHub at that commit, with what it holds and what changed since the one
    before. This creates the tag:
@@ -123,14 +133,7 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
 A tag is never moved: `package.lock` pins the commit a tag named when it was fetched, and a program
 that fetches it later has to get the same one.
 
-### The website's workflow
-
-<SourceLink path=".github/workflows/website.yml" /> builds this site on every push. The build fails on
-a dead link, and on an excerpt whose declaration was renamed or removed, so documentation that quotes
-code cannot fall behind it silently. On the default branch it also publishes the site to GitHub Pages.
-See [This website](/project/website#publishing).
-
-## License
+## Licence
 
 Apache License 2.0. By contributing you agree that your contribution is licensed under it.
 
