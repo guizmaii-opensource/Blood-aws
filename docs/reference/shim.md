@@ -6,8 +6,8 @@ description: The one C file between Blood and the AWS Common Runtime - its funct
 # The C shim
 
 The only C in the project that is not AWS's is one file, <SourceLink path="aws/crt/shim.c" />:
-{{ $n($facts.lines.shim) }} lines, {{ $facts.native_functions }} functions. It is a small blocking
-facade over the AWS Common Runtime (CRT) for the Blood package `aws.crt`.
+{{ $n($facts.lines.shim) }} lines, {{ $facts.native_functions }} functions for Blood to call. It is a
+small blocking facade over the AWS Common Runtime (CRT) for the Blood package `aws.crt`.
 
 ## Why a shim
 
@@ -34,6 +34,9 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
 | `error_text` | The text of an error code |
 
+One more function, `blood_aws_runtime_pool_count`, is there for the shim's own checks. Blood does not
+bind it.
+
 The package's manifest says which symbols may be bound, which C file is compiled, what is linked, and
 where the libraries are looked for:
 
@@ -42,8 +45,9 @@ where the libraries are looked for:
 ## Conventions
 
 - A pointer and a length are a byte slice. Slices are never NUL-terminated and may be empty.
-- A list of headers crosses as one blob of `name\nvalue\n` pairs. Names and values are checked for line
-  breaks on both sides of the boundary.
+- A list of headers crosses as one blob of `name\nvalue\n` pairs. A name or a value that holds a line
+  feed, a carriage return or a NUL byte is refused on both sides of the boundary: by the binding before
+  anything crosses, as a `Config` error with the code `InvalidHeader`, and again by the shim.
 - A call that fails returns a null handle or a negative code, writes a code where the caller asked for
   one, and writes a message into a buffer the caller gave it.
 - A context that is shared with a CRT callback is reference counted, so a caller that gives up at its
@@ -57,31 +61,107 @@ boundary, the runtime's included; the binding's are the rows made in `aws/crt/cr
 
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
 
-`Timeout` and `ConnectionError` are retryable.
+`Timeout` and `ConnectionError` are retryable, and nothing else is. A request the caller got wrong
+(`InvalidRequest`, `InvalidHeader`) and a response past a limit (`ResponseTooLarge`) would fail the
+same way again. Credentials that are not resolved in time fail as `NoCredentials`, not as `Timeout`.
 
-## Limits built into it
+## What a request must look like {#requests}
+
+The shim checks a request before the CRT sees it. The signer written in Blood applies the same rules to
+a URL, so both signers and the transport agree on what a URL means:
+
+- The URL starts with `http://` or `https://`, in either case of the letters, and names a host of at
+  most 255 bytes.
+- It holds no user information (`user:password@host`) and no fragment (`#...`). Neither is ever sent,
+  and a password in a URL ends up in logs. The message of the refusal does not repeat the URL.
+- A port is a number from 1 to 65535.
+- A query that follows the host directly, as in `https://host?x=1`, is sent and signed as
+  `https://host/?x=1`.
+- The method is not empty, and neither the method nor the URL holds a line break.
+
+A request that breaks a rule fails with a `Config` error, code `InvalidRequest`; from the signer
+written in Blood it is a `Signing` error with the same code. So does a request the CRT's HTTP encoder
+will not write, such as one with a space in a header name or in the path. Such a request costs no
+connection: one that was taken from the pool for it goes back.
+
+An `endpoint_url` of [`aws.Config`](/guide/configuration#aws-config) is a URL like any other here: one
+with user information or a fragment fails the first call.
+
+## Limits built into it {#limits}
 
 | Limit | Value |
 |---|---|
-| A response body | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one is refused instead of buffered |
-| Any wait | at most {{ $n($facts.shim.max_wait_hours) }} hours, whatever timeout it is given |
-| Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's threads, then leaves them to finish alone |
+| A response body | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one fails as `ResponseTooLarge` instead of being buffered |
+| The headers of a response | at most {{ $size($facts.shim.max_headers_bytes) }} all together; more fails as `ResponseTooLarge` |
+| The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}, one for each scheme, host and port; past that, the pool that was asked for longest ago is given up, and its idle connections close |
+| A timeout | at most {{ $n($facts.shim.max_wait_hours) }} hours, whatever it is given |
+| Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's event loops, and as long again for its other threads; then leaves them to finish alone |
+| TLS | version 1.2 or later |
+
+The first three are constants at the top of the file. `scripts/check-shim.sh` builds the shim with
+much smaller ones, so that its checks go past each of them with kilobytes and a handful of servers.
+
+### Deadlines
+
+A deadline is taken from a monotonic clock, and the shim looks at that clock again after every wake,
+because the CRT's condition variables wait on the wall clock. A wall clock that is set forward ends no
+wait early. One that is set back while a call waits can lengthen that wait by as much as it was set
+back.
+
+One wait has no deadline. A call that has run out of time closes its connection and then waits for the
+CRT to say that the exchange is over, because until then the CRT's callbacks write into the call. The
+CRT says so as soon as the connection is closed.
+
+### A failed TLS handshake is reported late {#tls-failure}
+
+When a handshake fails (a certificate the trust store does not know, an expired one, a name that does
+not match), s2n holds the connection for a random 10 to 30 seconds before it lets go of it, and the CRT
+reports the failure only then. The delay is deliberate: it keeps an attacker from timing where the
+handshake stopped.
+
+So a call to such an endpoint fails with `ConnectionError`, and a message that names the TLS error,
+only after that long. With a `request_timeout_ms` shorter than the delay it fails with `Timeout`
+instead, and the cause is not in the message. A runtime that is stopped inside the delay waits its
+{{ $n($facts.shim.stop_wait_seconds) }} seconds and leaves the threads of that connection to finish
+alone.
 
 ## Starting and stopping
 
 `aws.crt.Live` starts one runtime when its `provide` block begins and frees it when the block ends.
-`runtime_free` waits for the CRT's threads to be gone, for no longer than the table above says.
-Without that, a program that exits right after its last call races the CRT's own cleanup at exit.
 
-## Credentials stay in C
+`runtime_free` waits for the CRT's event loops to stop and then, when no other runtime is left in the
+process, for the CRT's remaining threads, each for no longer than the table above says. Without that,
+a program that exits right after its last call races the CRT's own cleanup at exit. A stop normally
+takes milliseconds.
 
-When a request is signed with the default chain, the credentials are resolved and used inside C. They
-only cross into Blood when a program asks for them, through `aws.CredentialsProvider.credentials()`.
+A runtime does not start in two cases, and says which in the message of a `Config` error whose code is
+`CrtStartFailed`:
+
+- no `ca_file` is given and the machine has no CA certificates where the CRT looks for them. That holds
+  even for a program that only signs, or only talks plain HTTP;
+- `proxy_from_env` is on and the variable `AWS_PROXY_NO_VERIFY_PEER` is set: see
+  [Proxies](/guide/configuration#proxies).
+
+## What stays in C {#credentials}
+
+When a request is signed with the default chain, the credentials are resolved and used inside C, and
+the secret key does not cross into Blood. The access key id and the session token do, as in any signed
+request: inside `Authorization` and as `X-Amz-Security-Token`. All three cross when a program asks for
+them, through `aws.CredentialsProvider.credentials()`.
+
+What the shim holds of a call is wiped before it is freed, and each time a buffer moves to grow: the
+body of a request, and the headers and the body of a result, which is where a session token or an
+answer of Secrets Manager passes. The binding wipes the buffers it copies keys through. That covers
+what the two of them own: not what the CRT keeps inside its providers and its connections, and not the
+values a program holds.
 
 ## Threads
 
 One runtime serves every worker of a program: requests can be sent from several threads at once, which
 the shim's own checks do under ThreadSanitizer.
+
+In Blood the layers are how several tasks share one. `aws.crt.Runtime`, the value behind them, is
+linear: it is closed exactly once, and it stays with the task that opened it.
 
 A call blocks the Blood worker it runs on until the CRT answers. That is the main thing a second
 version of this boundary would change: see [Roadmap](/project/roadmap).
@@ -96,14 +176,23 @@ with the same sanitizer, so the checks reach into the CRT.
 
 It covers:
 
-- starting and stopping;
-- signing: a published test vector, bad input, signing again;
+- starting and stopping, and what a runtime refuses to start with;
+- signing: AWS's published test vectors and signed examples of the Amazon S3 API reference, bad input,
+  signing again, and the headers a caller writes by hand;
 - requests to a local server from many threads at once;
-- a server that never answers, which is the deadline path;
+- a server that never answers, which is the deadline path, and a connection that cannot be had in time;
 - a refused connection;
-- a response the caller abandons, and stopping the runtime right after;
-- the default credential chain with and without credentials in the environment;
+- a call the caller abandons, and stopping the runtime right after;
+- a body and headers at exactly their limit, and one byte past it;
+- URLs: what is sent for each shape, and what is refused;
+- more endpoints than a runtime keeps pools for, from several threads;
+- proxies named by the environment, for requests and for the credential chain;
+- the default credential chain: keys in the environment, none anywhere, and a container endpoint;
 - that a freed runtime leaves no CRT thread behind.
+
+It does not cover TLS: every server in it speaks plain HTTP. `scripts/integration.sh` and
+`scripts/check-real-aws.sh` go through TLS, against AWS Emulator and against AWS, and both verify the
+certificate they are shown. No check makes a handshake fail, and none goes through a proxy over TLS.
 
 CI runs it on every push. The Blood side has its own tests in the package `aws.crt`: against a local
 server, and the CRT's signatures compared with those of the signer written in Blood.
@@ -115,16 +204,27 @@ Blood's standard library. The tests sign the same requests with both and require
 each checks the other, and both are checked against AWS's published SigV4 test vectors and the signed
 examples of the Amazon S3 API reference.
 
+Both treat the headers a caller writes the same way:
+
+- A header that a signature writes (`Authorization`, `X-Amz-Date`, `X-Amz-Security-Token`,
+  `X-Amz-Content-Sha256`) is dropped before signing, so a signed request can be signed again, as a
+  retry does.
+- `Connection` and `Expect` are sent but not signed, because a proxy may rewrite them. So are
+  `User-Agent`, `X-Amzn-Trace-Id`, `Upgrade`, `Transfer-Encoding` and the WebSocket headers.
+- `Host` comes from the URL.
+
 ## What is built underneath
 
-`scripts/build-crt.sh` builds these libraries, at pinned tags, as static libraries:
+`scripts/build-crt.sh` builds these libraries as static libraries. Each is pinned by its tag and by
+the commit that tag named when it was pinned, and a checkout that is another commit is refused:
 
 <table>
-  <thead><tr><th>Library</th><th>Tag</th></tr></thead>
+  <thead><tr><th>Library</th><th>Tag</th><th>Commit</th></tr></thead>
   <tbody>
     <tr v-for="lib in $facts.crt" :key="lib.name">
       <td><a :href="lib.repository" target="_blank" rel="noreferrer">{{ lib.name }}</a></td>
       <td><code>{{ lib.tag }}</code></td>
+      <td><a :href="lib.repository + '/commit/' + lib.commit" target="_blank" rel="noreferrer"><code>{{ lib.commit.slice(0, 12) }}</code></a></td>
     </tr>
   </tbody>
 </table>

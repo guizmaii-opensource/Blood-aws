@@ -27,8 +27,14 @@ Nothing in the program names a source. The same binary runs on a laptop with a p
 container with a role.
 
 Resolution is bounded by `credentials_timeout_ms` of [`aws.crt.Options`](/guide/configuration#aws-crt-options),
-because it may have to ask a metadata service or STS. When the chain finds nothing, a call fails with
-a `Credentials` error, code `NoCredentials`.
+because it may have to ask a metadata service or STS. When the chain finds nothing, or does not answer
+in time, a call fails with a `Credentials` error, code `NoCredentials`, which
+[`aws.Call.Retry`](/guide/retries-logging) does not send again.
+
+What the chain fetches goes through the [proxy the environment names](/guide/configuration#proxies),
+like every other request. On a machine that sets a proxy variable, keep the metadata addresses out of
+it with `NO_PROXY=169.254.169.254,169.254.170.2`, or the role of an instance or a container is asked
+for through the proxy.
 
 ### IAM Identity Center (SSO) profiles {#sso}
 

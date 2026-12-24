@@ -56,19 +56,52 @@ The options of the layer that does HTTP, TLS, signing and credentials with the A
 
 <!--@include: @/.vitepress/excerpts/crt-options.md-->
 
-- **Timeouts.** `connect_timeout_ms` bounds opening a connection, `request_timeout_ms` one whole
-  exchange, `credentials_timeout_ms` the resolution of credentials. An exchange that runs out of time
-  fails with a `Transport` error, code `Timeout`, and a connection that is not opened in time with a
-  `Transport` error, code `ConnectionError`: [`aws.Call.Retry`](/guide/retries-logging) sends both
-  again. Credentials that are not resolved in time fail with a `Credentials` error, code
-  `NoCredentials`, which it does not send again.
-- **Proxies.** `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are honoured unless `proxy_from_env` is
-  `false`.
-- **Trust.** The system's trust store is used unless `ca_file` names a PEM bundle, which then replaces
-  it. `aws.crt.Options.from_env()` takes that bundle from `AWS_CA_BUNDLE`.
-
 A structure literal names only what differs from the defaults: `aws.crt.Options { ca_file: "ca.pem" }`
 keeps every other default, as the [second stack of the wiring page](/guide/wiring#your-own-keys-another-endpoint) does.
+A `0` for one of the three timeouts or for `max_connections` means the default too.
+
+### Timeouts
+
+`connect_timeout_ms` bounds opening a connection, and then the TLS handshake once more.
+`request_timeout_ms` bounds one whole exchange, from taking a connection out of the pool to the last
+byte of the body, so it also covers the wait for a free connection when all `max_connections` of an
+endpoint are busy. `credentials_timeout_ms` bounds the resolution of credentials.
+
+An exchange that runs out of time fails with a `Transport` error, code `Timeout`, and a connection
+that cannot be opened with a `Transport` error, code `ConnectionError`:
+[`aws.Call.Retry`](/guide/retries-logging) sends both again. Credentials that are not resolved in time
+fail with a `Credentials` error, code `NoCredentials`, which it does not send again.
+
+A TLS handshake that fails is reported 10 to 30 seconds late, whatever these say: see
+[The C shim](/reference/shim#tls-failure).
+
+### Trust
+
+The system's trust store is used unless `ca_file` names a PEM bundle, which then replaces it.
+`aws.crt.Options.from_env()` takes that bundle from `AWS_CA_BUNDLE`. TLS 1.2 is the oldest version
+spoken.
+
+With no `ca_file`, the certificates that `SSL_CERT_FILE` and `SSL_CERT_DIR` name are trusted as well:
+AWS-LC, the cryptography library underneath, reads those two variables. A machine with no CA
+certificates at all, such as a bare container image, cannot start the layer without a `ca_file`.
+
+### Proxies {#proxies}
+
+Unless `proxy_from_env` is `false`, a request goes through the proxy the environment names:
+`https_proxy` or `HTTPS_PROXY` for an `https` endpoint, `http_proxy` or `HTTP_PROXY` for an `http`
+one, unless `no_proxy` or `NO_PROXY` lists the host. When both spellings of a name are set, the one in
+small letters wins.
+
+- **Write the port.** A proxy URL is `http://host:port`. One without a port fails every call with a
+  `Config` error, code `InvalidRequest`, whose message says so.
+- **The credential chain follows them too.** What the chain fetches itself, from the instance metadata
+  service, a container endpoint or STS, goes through the same proxy. On a machine with a proxy
+  variable, list the two metadata addresses in `NO_PROXY`: `169.254.169.254` and `169.254.170.2`.
+- **An `https://` proxy is verified against the system's trust store,** not against `ca_file`.
+- **`AWS_PROXY_NO_VERIFY_PEER` stops the layer from starting.** With that variable set, to any value,
+  the CRT does not verify the certificate of an `https://` proxy. Nothing here talks to a peer it has
+  not verified, so the layer fails with a `Config` error, code `CrtStartFailed`, until the variable is
+  unset or `proxy_from_env` is `false`.
 
 ## Retries
 

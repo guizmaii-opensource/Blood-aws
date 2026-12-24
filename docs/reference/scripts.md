@@ -25,7 +25,7 @@ repository.
 ## `build-crt.sh` {#build-crt}
 
 ```sh
-scripts/build-crt.sh            # fetch pinned tags, build, install
+scripts/build-crt.sh            # fetch the pinned sources, build, install
 CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
 ```
 
@@ -33,20 +33,31 @@ Builds the C libraries that the package `aws.crt` binds, as static libraries, in
 headers in `include/`, archives in `lib/`. Blood lets a package name directories inside itself and
 under a few system trees, and nothing else: this is the one inside. The directory is not checked in.
 
-It needs `git`, `cmake` 3.9 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
+It needs `git`, `cmake` 3.10 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
 Perl. It takes {{ $facts.measured.timings.build_crt }}, once.
 
-The libraries and the tags it pins:
+The libraries it builds. Each is pinned by its tag and by the commit that tag named when it was pinned
+here:
 
 <table>
-  <thead><tr><th>Library</th><th>Tag</th></tr></thead>
+  <thead><tr><th>Library</th><th>Tag</th><th>Commit</th></tr></thead>
   <tbody>
     <tr v-for="lib in $facts.crt" :key="lib.name">
       <td><a :href="lib.repository" target="_blank" rel="noreferrer">{{ lib.name }}</a></td>
       <td><code>{{ lib.tag }}</code></td>
+      <td><a :href="lib.repository + '/commit/' + lib.commit" target="_blank" rel="noreferrer"><code>{{ lib.commit.slice(0, 12) }}</code></a></td>
     </tr>
   </tbody>
 </table>
+
+A tag can be moved, and this is the code that speaks TLS and signs requests. So after it has fetched a
+tag, the script compares the commit it got with the pinned one, and builds nothing from a checkout that
+differs. To move to another release, change the tag and the commit together; the comment above the
+table in the script shows the `git ls-remote` that prints the commit of a tag.
+
+A second run builds only what is out of date. A library is built again, from nothing, when its pin or
+its options, those of a library built before it, the compiler `CC` names, `CRT_CFLAGS` or
+`CRT_BUILD_TYPE` are no longer what its installed copy was built from.
 
 `CRT_PREFIX` and `CRT_CFLAGS` build a second copy elsewhere, for example one that ThreadSanitizer can
 see into:
@@ -55,7 +66,8 @@ see into:
 CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt.sh
 ```
 
-Sources and build trees go to `CRT_WORK_DIR`, `~/.cache/blood-aws/crt` by default.
+Sources and build trees go to `CRT_WORK_DIR`, `~/.cache/blood-aws/crt` by default. One build at a
+time uses that directory: a second one that is started meanwhile says so and stops.
 
 ## `install-crt.sh` {#install-crt}
 
@@ -73,7 +85,16 @@ They are directories of their own because the headers of AWS-LC are named like O
 Work on this workspace does not need it. `aws/crt/vendor` is named first, so the workspace builds
 against its own copy even when another one is installed.
 
-`CRT_PREFIX` names another build to copy.
+The headers and the archives are copied next to their place and then moved there, so a run that is
+interrupted leaves the install that was there. They are made readable by everyone, whatever `umask`
+root has.
+
+`CRT_PREFIX` names another build to copy. Write it after `sudo`, which does not hand the variables of
+your shell to the command it runs:
+
+```sh
+sudo CRT_PREFIX=/tmp/crt-debug scripts/install-crt.sh
+```
 
 ## `check-consumer.sh` {#check-consumer}
 
@@ -191,7 +212,13 @@ Runs <SourceLink path="aws/crt/shim_check.c" />, a C program that drives the shi
 times: plain, under AddressSanitizer with UndefinedBehaviorSanitizer, and under ThreadSanitizer.
 
 The sanitizer runs link their own copies of the CRT, built with the same sanitizer, so that the checks
-reach into the CRT. Those copies are built on first use, about a minute each, into `SHIM_CHECK_CACHE`.
+reach into the CRT. Those copies are built on first use, a minute or two each, into `SHIM_CHECK_CACHE`,
+and `build-crt.sh` builds them again whenever it finds them out of date.
+
+The shim and the program are compiled with three of the shim's [limits](/reference/shim#limits) made
+small: a response body, its headers, and the pools a runtime keeps. The program can then go past each
+of them with kilobytes and six servers.
+
 It needs clang with its sanitizer runtimes (on Debian and Ubuntu, `libclang-rt-dev`) and what
 `build-crt.sh` needs. See [The C shim](/reference/shim#checked).
 

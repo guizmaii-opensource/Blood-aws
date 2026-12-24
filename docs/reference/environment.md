@@ -27,10 +27,23 @@ program that builds its `aws.Config` and its `aws.crt.Options` itself reads none
 
 ## Read by the AWS Common Runtime
 
-The layer `aws.crt.Live` uses two parts of the CRT that read the environment themselves.
+The layers of `aws.crt` use three parts of the CRT that read the environment themselves.
 
-**Proxies.** `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are honoured, unless `proxy_from_env` of
-[`aws.crt.Options`](/guide/configuration#aws-crt-options) is `false`.
+**Proxies.** Unless `proxy_from_env` of [`aws.crt.Options`](/guide/configuration#proxies) is `false`:
+
+| Variable | Meaning |
+|---|---|
+| `https_proxy`, `HTTPS_PROXY` | The proxy for an `https` endpoint, as `http://host:port`. The name in small letters wins |
+| `http_proxy`, `HTTP_PROXY` | The proxy for an `http` endpoint |
+| `no_proxy`, `NO_PROXY` | Hosts that are reached without a proxy, separated by commas. A domain covers its subdomains, an address can be a network such as `169.254.0.0/16`, and `*` is every host |
+| `AWS_PROXY_NO_VERIFY_PEER` | Set to anything, it makes the CRT stop verifying an `https://` proxy. The layer refuses to start while it is set |
+
+**Trust.** When `ca_file` of `aws.crt.Options` is empty:
+
+| Variable | Meaning |
+|---|---|
+| `SSL_CERT_FILE` | A PEM bundle whose certificates are trusted as well as the system's |
+| `SSL_CERT_DIR` | A directory of certificates, likewise |
 
 **The default credential chain.** It reads the same variables and files as the chain of the official
 SDKs that are built on the CRT. The ones this project's own runs rely on:
@@ -63,6 +76,8 @@ sources of the chain (a named profile, a web identity token, a container or inst
 | `CRT_BUILD_TYPE` | `build-crt.sh` | The CMake build type | `Release` |
 | `CC` | `build-crt.sh`, `check-shim.sh` | The C compiler | the system's; `clang` in `check-shim.sh` |
 | `SHIM_CHECK_CACHE` | `check-shim.sh` | Where the sanitized copies of the CRT are kept | `~/.cache/blood-aws/sanitized` |
+| `XDG_CACHE_HOME` | `build-crt.sh`, `check-shim.sh` | The directory that stands in for `~/.cache` in the two defaults above | `~/.cache` |
+| `TMPDIR` | `check-consumer.sh`, `check-real-aws.sh`, `generate.sh`, `install-aws-emulator.sh`, `integration.sh` | Where each makes its scratch directory | `/tmp` |
 | `MODELS_COMMIT` | `fetch-models.sh` | Another commit of AWS's models than the pinned one | the pinned commit |
 | `AWS_EMULATOR_BIN` | `integration.sh` | The `aws-emulator` command to run | the one on `PATH` |
 | `AWS_EMULATOR_PORT` | `integration.sh` | The port the emulator listens on | `9297` |

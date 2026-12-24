@@ -53,7 +53,9 @@ its service says which, and [Credentials](/guide/credentials#unsigned) shows eac
 ## Nothing streams {#streaming}
 
 A request or response body is whole in memory, an S3 object included (`aws.Blob`). An answer larger
-than {{ $size($facts.shim.max_body_bytes) }} is refused.
+than {{ $size($facts.shim.max_body_bytes) }}, or one whose headers come to more than
+{{ $size($facts.shim.max_headers_bytes) }}, fails with a `Transport` error, code `ResponseTooLarge`,
+which is not sent again.
 
 The generator skips the operations it cannot get right, {{ $n($t.skipped_operations) }} in
 {{ $t.services_with_skipped }} services:
@@ -209,6 +211,10 @@ generated. See [Errors](/guide/errors).
 A call holds a Blood worker thread until the CRT answers. Calls made at once are spelled out with
 `std.tasks.par_map`, as <SourceLink path="examples/sqs.blood" /> does, or with `fork`.
 
+Blood's own timeout does not end such a wait early: a `with_timeout` block around a call is left
+when the call returns, not before. The timeouts that bound a call are those of
+[`aws.crt.Options`](/guide/configuration#timeouts).
+
 ## Credentials {#credentials}
 
 Credentials come from the CRT's default chain or from static keys. SSO profiles need
@@ -230,6 +236,13 @@ have one, and there the CRT rests on Windows's own TLS and cryptography, Schanne
 `aws.crt` has no link settings for.
 
 The CRT is built from source by a script, into the repository's own directory.
+
+## TLS {#tls}
+
+TLS 1.2 is the oldest version spoken. A handshake that fails is reported 10 to 30 seconds late, which
+is s2n's doing and deliberate: see [The C shim](/reference/shim#tls-failure). An `https://` proxy is
+verified against the system's trust store, whatever `ca_file` says, and the layer does not start
+while `AWS_PROXY_NO_VERIFY_PEER` is set: see [Proxies](/guide/configuration#proxies).
 
 ## Distribution {#distribution}
 

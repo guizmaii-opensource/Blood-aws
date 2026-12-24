@@ -273,6 +273,12 @@ and a writer (`aws/xml.blood`) and an `aws.Xml` deriver that does for XML what `
 for JSON: element names, attributes, namespaces, lists with or without an element around them,
 maps. With the restXml protocol on top it comes to about 1,200 lines.
 
+Blood's repository has an `xml` package, a token scanner, and a `cbor` package. The runtime
+uses neither. It depends on no package at all, so a program that adds `aws` fetches one
+thing; and the larger part of the work, a deriver that maps a structure onto elements or onto
+a map, is in neither of them. Building the reader and the writer on those packages was not
+tried.
+
 **CBOR is the body format of rpcv2Cbor, and the standard library has none of that either.**
 `aws/cbor.blood` reads and writes it (RFC 8949: the integers, floats of 16, 32 and 64 bits,
 byte and text strings of definite and indefinite length, arrays, maps, tags, the simple
@@ -435,11 +441,15 @@ resolve credentials, free. The points that needed care:
 
 - State shared with a CRT callback is reference counted, so a call that gives up at its
   deadline never frees memory a late callback will touch.
-- Signing with the default chain keeps the credentials inside C. They only cross into Blood
-  when a program asks for them.
+- Signing with the default chain keeps the secret key inside C. The access key id and the
+  session token leave it the way any signed request shows them, and all three cross into
+  Blood when a program asks for them.
 - Header names and values are checked for line breaks on both sides of the boundary.
-- `blood_aws_runtime_free` waits until the CRT's threads are gone. Without that, a program
-  that exits right after its last call races the CRT's own exit-time cleanup.
+- `blood_aws_runtime_free` waits, for a bounded time, until the CRT's threads are gone.
+  Without that, a program that exits right after its last call races the CRT's own exit-time
+  cleanup.
+- A runtime is a linear value in Blood: the compiler sees to it that it is closed exactly
+  once, which is what keeps a freed C pointer from being used or freed again.
 
 **Two signers.** `aws.crt.Live` signs with the CRT. `aws.Signer.SigV4` signs in pure Blood
 with `std`'s SHA-256 and HMAC. The tests sign the same requests with both and require
@@ -450,7 +460,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 455 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 477 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the ten generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
