@@ -32,7 +32,6 @@ each can be replaced without the others noticing.
 | `examples/` | `examples` | {{ $facts.examples.length }} runnable programs, and the snippets of this site | {{ $n($facts.lines.examples) }} |
 | `scripts/` | | Building the CRT, generating, and the checks | |
 | `docs/` | | This website | |
-| `releases/` | | What each release holds, one file for each tag | |
 
 The tests are not in those counts: {{ $n($facts.tests.total) }} tests, in files named `*_tests.blood`
 next to what they test.
