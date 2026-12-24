@@ -125,7 +125,7 @@ priv struct OpDef {
     priv input: str
     /// The output structure's type; empty for `smithy.api#Unit`.
     priv output: str
-    /// The names of the error shapes, the service-wide ones last.
+    /// The codes of its errors, as `aws.Error.code` holds them, the service-wide ones last.
     priv errors: Vec<str>
     /// Why the operation is not generated; empty when it is.
     priv skipped: str
@@ -148,6 +148,12 @@ priv struct OpDef {
     /// How the operation authenticates where that is not the service's way: `none` for one
     /// sent without a signature. Empty for the service's way.
     priv auth: str = ""
+    /// The regional endpoint does not handle the operation: it wants an address the service
+    /// gives (`aws.api#clientDiscoveredEndpoint`, required). The client does not look that
+    /// address up, and the operation's doc says so.
+    priv discovered: bool = false
+    /// The operation that gives that address, as the client calls it: `describe_endpoints`.
+    priv discovery: str = ""
 }
 
 priv struct Plan {
@@ -175,6 +181,8 @@ priv struct Plan {
     priv version: str
     /// The XML namespace of a restXml service's bodies.
     priv xml_namespace: str = ""
+    /// The headers every call of the service carries, as `aws.Api.headers` takes them.
+    priv headers: str = ""
     /// The endpoint rule set of the model, a JSON document, with the parameters the model
     /// fixes for single operations added under `operationParams`. Empty when the model has
     /// no rule set.
@@ -335,6 +343,20 @@ priv fn auth_of(offered: Vec<str>) -> str {
     ""
 }
 
+/// The headers the service called `sdk_id` wants on every request and its model does not
+/// give it, as `aws.Api.headers` takes them. The official SDKs add them by hand; botocore
+/// does it in `handlers.py`, as `add_glacier_version` and `add_accept_header`.
+///
+/// - Amazon S3 Glacier refuses a request that does not say which version of its API it
+///   speaks.
+/// - Amazon API Gateway answers in HAL (`application/hal+json`) unless it is asked for JSON,
+///   and the generated readers expect the JSON of the model.
+priv fn fixed_headers(sdk_id: str, version: str) -> str {
+    if sdk_id == "Glacier" { return "x-amz-glacier-version: ${version}" }
+    if sdk_id == "API Gateway" { return "accept: application/json" }
+    ""
+}
+
 /// The type a union member without data has: `smithy.api#Unit` as a member target.
 priv const UNIT_TYPE: str = "Unit"
 
@@ -361,17 +383,27 @@ priv fn type_ref(model: Model, names: Vec<str>, times: Times, id: str, by: str, 
     match shape.kind {
         .Structure | .Union | .Enum => names[at].clone(),
         .List => {
-            let item = type_ref(model, names, times, shape.element, shape.id, depth + 1)?
+            let item = element_type(model, names, times, shape, depth)?
             if shape.sparse { "Vec<Option<${item}>>" } else { "Vec<${item}>" }
         }
         .Map => {
-            let value = type_ref(model, names, times, shape.element, shape.id, depth + 1)?
+            let value = element_type(model, names, times, shape, depth)?
             if shape.sparse { "Map<str, Option<${value}>>" } else { "Map<str, ${value}>" }
         }
         .Service | .Resource | .Operation | .Other => fail refuse("`${by}` has a member of shape `${id}`, which is not a data shape"),
         .Timestamp => timestamp_type(shape.timestamp_format, shape.id, times)?,
         _ => scalar_type(shape.kind),
     }
+}
+
+/// The type of the elements of the list or of the values of the map `shape`. A timestamp
+/// format on the `member` or the `value` wins over the one of the shape it targets, as it
+/// does on the member of a structure.
+priv fn element_type(model: Model, names: Vec<str>, times: Times, shape: Shape, depth: u64) -> str fails { Error } {
+    if !shape.element_timestamp_format.is_empty() && kind_at(model, shape.element) is .Some(.Timestamp) {
+        return timestamp_type(shape.element_timestamp_format, shape.id, times)?
+    }
+    type_ref(model, names, times, shape.element, shape.id, depth + 1)?
 }
 
 priv fn falses(n: u64) -> Vec<bool> {
@@ -970,13 +1002,20 @@ priv fn enum_def(model: Model, names: Vec<str>, at: u64, query: bool, xml: bool)
     EnumDef { name: names[at].clone(), doc: shape.doc.clone(), members, query, xml }
 }
 
-/// Adds the errors `ids` of the operation `by` to its `names`, and those not seen before to
-/// the places `ats`.
-priv fn note_errors(model: Model, ids: Vec<str>, by: str, mut names: Vec<str>, mut seen: Set<str>, mut ats: Vec<u64>) fails { Error } {
+/// What the service calls the error `shape` in an answer, which is what `aws.Error.code`
+/// holds: the name of the shape, unless awsQuery gives it a code of its own. The trait is
+/// awsQuery's alone: an ec2Query error is called as its shape is.
+priv fn error_code(shape: Shape, aws_query: bool) -> str {
+    if aws_query && !shape.query_error_code.is_empty() { shape.query_error_code.clone() } else { shape.name.clone() }
+}
+
+/// Adds the codes of the errors `ids` of the operation `by` to its `codes`, and the errors not
+/// seen before to the places `ats`.
+priv fn note_errors(model: Model, ids: Vec<str>, by: str, aws_query: bool, mut codes: Vec<str>, mut seen: Set<str>, mut ats: Vec<u64>) fails { Error } {
     for id in ids {
         let .Some(at) = find_shape(model, id) else { fail missing(id, by) }
-        let name = model.shapes[at].name.clone()
-        if !names.contains(name) { names.push(name) }
+        let code = error_code(model.shapes[at], aws_query)
+        if !codes.contains(code) { codes.push(code) }
         if seen.insert(id.clone()) { ats.push(at) }
     }
 }
@@ -1178,8 +1217,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         let _ = fn_names.insert(name.clone())
         let error_names: Vec<str> = []
         if reasons[k].is_empty() {
-            note_errors(model, op.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
-            note_errors(model, service_shape.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
+            note_errors(model, op.errors, op.id, protocol == "awsQuery", mut error_names, mut error_ids, mut error_ats)?
+            note_errors(model, service_shape.errors, op.id, protocol == "awsQuery", mut error_names, mut error_ids, mut error_ats)?
         }
         if reasons[k].is_empty() && !op.static_params.is_empty() {
             if !fixed.is_empty() { fixed.push(",\n") }
@@ -1210,7 +1249,19 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             checksum: rest && op.checksum_required,
             token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
             auth: if op_auth == service_auth { "" } else { op_auth },
+            discovered: reasons[k].is_empty() && op.discovered,
         })
+    }
+    // The operation that tells where the others go is known once every name is.
+    let finder = ""
+    if !traits.discovery_operation.is_empty() {
+        let wire = shape_name(traits.discovery_operation)
+        for o in ops {
+            if o.wire == wire && o.skipped.is_empty() { finder = o.name.clone() }
+        }
+    }
+    for k in 0..ops.len() {
+        if ops[k].discovered { ops[k].discovery = finder.clone() }
     }
 
     error_ats = sorted_by_name(model, move error_ats)
@@ -1220,9 +1271,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         let shape = model.shapes[at]
         let name = unique_snake(upper_snake(shape.name), error_consts)
         let _ = error_consts.insert(name.clone())
-        // An awsQuery service may call an error something else than its shape.
-        let code = if query && !shape.query_error_code.is_empty() { shape.query_error_code.clone() } else { shape.name.clone() }
-        errors.push(ConstDef { name, value: code, doc: shape.doc.clone() })
+        errors.push(ConstDef { name, value: error_code(shape, protocol == "awsQuery"), doc: shape.doc.clone() })
     }
 
     // The rule set ends in `}`: the table goes in as its last member.
@@ -1243,6 +1292,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         signing_name,
         auth: service_auth,
         xml_namespace: if xml { traits.xml_namespace.clone() } else { "" },
+        headers: fixed_headers(traits.sdk_id, traits.version),
         protocol,
         target_prefix: if rest || query { "" } else { service_shape.name.clone() },
         version: traits.version.clone(),

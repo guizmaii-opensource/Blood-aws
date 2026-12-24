@@ -114,7 +114,7 @@ pub struct ChangeMessageVisibilityRequest {
 
 @derive(std.Json, Default)
 pub struct CreateQueueRequest {
-    /// The name of the new queue. The following limits apply to this name:
+    /// The name of the new queue.
     @std.Json(rename: "QueueName", default: true)
     pub queue_name: str
     /// A map of attributes with their corresponding values.
@@ -380,8 +380,7 @@ pub struct Message {
     /// The message's contents (not URL-encoded).
     @std.Json(rename: "Body", omit_empty: true)
     pub body: Option<str> = .None
-    /// A map of the attributes requested in ReceiveMessage to their respective values. Supported
-    /// attributes:
+    /// A map of the attributes requested in ReceiveMessage to their respective values.
     @std.Json(rename: "Attributes", omit_empty: true)
     pub attributes: Option<Map<str, str>> = .None
     /// An MD5 digest of the non-URL-encoded message attribute string. You can use this attribute to
@@ -457,12 +456,10 @@ pub struct ReceiveMessageRequest {
     /// The URL of the Amazon SQS queue from which messages are received.
     @std.Json(rename: "QueueUrl", default: true)
     pub queue_url: str
-    /// This parameter has been discontinued but will be supported for backward compatibility. To
-    /// provide attribute names, you are encouraged to use MessageSystemAttributeNames.
+    /// A list of attributes that need to be returned along with each message.
     @std.Json(rename: "AttributeNames", omit_empty: true)
     pub attribute_names: Option<Vec<QueueAttributeName>> = .None
-    /// A list of attributes that need to be returned along with each message. These attributes
-    /// include:
+    /// A list of attributes that need to be returned along with each message.
     @std.Json(rename: "MessageSystemAttributeNames", omit_empty: true)
     pub message_system_attribute_names: Option<Vec<MessageSystemAttributeName>> = .None
     /// The name of the message attribute, where N is the index.

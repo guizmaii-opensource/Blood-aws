@@ -114,6 +114,53 @@ A service [declared by hand](/guide/endpoints#by-hand) without rules gets the re
 knows no global service, no FIPS and no dual stack: a call that asks for a FIPS or a dual-stack
 endpoint there is refused with `NoEndpoint` before anything is sent.
 
+## No endpoint discovery {#discovery}
+
+{{ $n($t.discovered_operations) }} operations of {{ $list($t.services_with_discovered) }} are not
+handled at the regional endpoint: their model says they must go to an address that the service's
+`DescribeEndpoints` returns (`aws.api#clientDiscoveredEndpoint`, required). The SDKs look that address
+up and keep it for as long as the answer allows. This client does not: it sends such an operation to
+the regional endpoint like any other, and the doc comment of the operation says so.
+
+Until it does, ask for the address and build the client with it:
+
+```blood
+let found = aws.timestreamwrite.TimestreamWrite.describe_endpoints(aws.timestreamwrite.DescribeEndpointsRequest {})?
+let cell = aws.Config { region_name: "eu-west-1", endpoint_url: "https://${found.endpoints[0].address}" }
+// `aws.Call.Live(cell)` sends every call of the client to that address.
+```
+
+The answer also says for how many minutes the address holds (`cache_period_in_minutes`). None of this
+has been sent to AWS, and AWS Emulator has no Timestream. DynamoDB marks its operations too, as
+optional: they go to the regional endpoint, which handles them.
+
+## What the SDKs add by hand {#by-hand}
+
+A few services want something their model does not say, and each official SDK adds it by hand. The
+generator adds two of these, a header on every call of the service
+([`aws.Api.headers`](/reference/api/call)):
+
+| Service | Header | Why |
+|---|---|---|
+| Amazon S3 Glacier | `x-amz-glacier-version`, with the version of its API | the service wants to be told which version a request speaks |
+| Amazon API Gateway | `accept: application/json` | it answers in HAL otherwise, which the generated readers do not expect |
+
+Neither has been sent to AWS. The rest of what the SDK for Python adds by hand is left to the caller:
+
+- **Route 53.** An id comes back with its kind in front, `/hostedzone/Z1D633PJN98FT9`, and a request
+  takes it bare: pass what follows the last slash.
+- **Glacier.** `account_id` is `-` for the account of the credentials. An upload carries the SHA-256
+  tree hash of its body in `checksum`, which the caller computes. The SDKs also send the plain
+  SHA-256 of the body in `x-amz-content-sha256`, a header this client sends to Amazon S3 only.
+- **EC2 `RunInstances`.** `user_data` is the Base64 of the script, which the caller encodes.
+- **EC2 `CopySnapshot`, and the copies of RDS across regions.** They take a presigned URL of the
+  copy itself, and this client [presigns nothing](#s3).
+- **Amazon S3 with a key of your own (SSE-C).** The key travels as Base64 next to the Base64 of its
+  MD5, both of which the caller computes. The source of `CopyObject` is `bucket/key` with the key
+  percent-encoded by the caller.
+- **Machine Learning `Predict`.** The call goes to the address the model's `PredictEndpoint` names:
+  give it as `aws.Config.endpoint_url`.
+
 ## No pagination helpers or waiters {#pagination}
 
 An operation that answers in pages is called in a loop, and waiting for a resource is a loop too:
@@ -141,6 +188,16 @@ as Smithy says.
 ## Unions {#unions}
 
 A union is a structure of optional members; nothing checks that exactly one is set.
+
+## Defaults of the models {#defaults}
+
+A model may give a member a default value (`smithy.api#default`), and the generator does not read it.
+For a member that is not required, nothing is lost: it is an `Option`, and left unset it is not sent,
+so the service applies its default. A required member starts at Blood's zero value, `0`, `false` or
+`""`, and for {{ $n($t.required_members_with_default) }} members in
+{{ $t.services_with_such_defaults }} services the model's default is something else, such as the
+port 3128 of Device Farm's `DeviceProxy`. A structure literal has to name a required member anyway;
+only one built with `default()` carries the zero where the model wanted its default.
 
 ## One error type {#errors}
 

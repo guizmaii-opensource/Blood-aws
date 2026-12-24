@@ -14,9 +14,8 @@ pub shareable service Sts {
     /// temporary credentials, see Requesting Temporary Security Credentials and Compare STS
     /// credentials in the IAM User Guide.
     ///
-    /// Errors: `ExpiredTokenException`, `InvalidContextAssertionException`,
-    /// `MalformedPolicyDocumentException`, `PackedPolicyTooLargeException`,
-    /// `RegionDisabledException`.
+    /// Errors: `ExpiredTokenException`, `InvalidContextAssertion`, `MalformedPolicyDocument`,
+    /// `PackedPolicyTooLarge`, `RegionDisabledException`.
     @aws.op(name: "AssumeRole")
     fn assume_role(input: AssumeRoleRequest) -> AssumeRoleResponse fails { aws.Error }
 
@@ -27,9 +26,8 @@ pub shareable service Sts {
     /// operations that produce temporary credentials, see Requesting Temporary Security Credentials
     /// and Compare STS credentials in the IAM User Guide.
     ///
-    /// Errors: `ExpiredTokenException`, `IDPRejectedClaimException`,
-    /// `InvalidIdentityTokenException`, `MalformedPolicyDocumentException`,
-    /// `PackedPolicyTooLargeException`, `RegionDisabledException`.
+    /// Errors: `ExpiredTokenException`, `IDPRejectedClaim`, `InvalidIdentityToken`,
+    /// `MalformedPolicyDocument`, `PackedPolicyTooLarge`, `RegionDisabledException`.
     @aws.op(name: "AssumeRoleWithSAML", auth: "none")
     fn assume_role_with_saml(input: AssumeRoleWithSAMLRequest) -> AssumeRoleWithSAMLResponse fails { aws.Error }
 
@@ -38,9 +36,8 @@ pub shareable service Sts {
     /// 2.0 providers Login with Amazon and Facebook, or any OpenID Connect-compatible identity
     /// provider such as Google or Amazon Cognito federated identities.
     ///
-    /// Errors: `ExpiredTokenException`, `IDPCommunicationErrorException`,
-    /// `IDPRejectedClaimException`, `InvalidIdentityTokenException`,
-    /// `MalformedPolicyDocumentException`, `PackedPolicyTooLargeException`,
+    /// Errors: `ExpiredTokenException`, `IDPCommunicationError`, `IDPRejectedClaim`,
+    /// `InvalidIdentityToken`, `MalformedPolicyDocument`, `PackedPolicyTooLarge`,
     /// `RegionDisabledException`.
     @aws.op(name: "AssumeRoleWithWebIdentity", auth: "none")
     fn assume_role_with_web_identity(input: AssumeRoleWithWebIdentityRequest) -> AssumeRoleWithWebIdentityResponse fails { aws.Error }
@@ -85,8 +82,7 @@ pub shareable service Sts {
     /// credentials for a specific principal based on a trade-in token, enabling delegation of
     /// access to Amazon Web Services resources.
     ///
-    /// Errors: `ExpiredTradeInTokenException`, `PackedPolicyTooLargeException`,
-    /// `RegionDisabledException`.
+    /// Errors: `ExpiredTradeInTokenException`, `PackedPolicyTooLarge`, `RegionDisabledException`.
     @aws.op(name: "GetDelegatedAccessToken")
     fn get_delegated_access_token(input: GetDelegatedAccessTokenRequest) -> GetDelegatedAccessTokenResponse fails { aws.Error }
 
@@ -95,8 +91,7 @@ pub shareable service Sts {
     /// gets temporary security credentials on behalf of distributed applications inside a corporate
     /// network.
     ///
-    /// Errors: `MalformedPolicyDocumentException`, `PackedPolicyTooLargeException`,
-    /// `RegionDisabledException`.
+    /// Errors: `MalformedPolicyDocument`, `PackedPolicyTooLarge`, `RegionDisabledException`.
     @aws.op(name: "GetFederationToken")
     fn get_federation_token(input: GetFederationTokenRequest) -> GetFederationTokenResponse fails { aws.Error }
 
@@ -104,8 +99,8 @@ pub shareable service Sts {
     /// existing temporary security credentials. GetScopedCredentials preserves the caller's
     /// identity while narrowing the permissions and optionally shortening the session lifetime.
     ///
-    /// Errors: `InsufficientSessionLifetimeException`, `InvalidSubjectCredentialsException`,
-    /// `MalformedPolicyDocumentException`, `PackedPolicyTooLargeException`.
+    /// Errors: `InsufficientSessionLifetime`, `InvalidSubjectCredentials`,
+    /// `MalformedPolicyDocument`, `PackedPolicyTooLarge`.
     @aws.op(name: "GetScopedCredentials")
     fn get_scoped_credentials(input: GetScopedCredentialsRequest) -> GetScopedCredentialsResponse fails { aws.Error }
 
@@ -144,8 +139,7 @@ pub shareable service Sts {
     /// If the workload identity provider uses the SPIFFE naming scheme, your workload can then call
     /// GetCertificate, or GetWebIdentityToken with a TokenType of JWT_SVID.
     ///
-    /// Errors: `InvalidAttestationDocumentException`,
-    /// `InvalidWorkloadIdentityConfigurationException`.
+    /// Errors: `InvalidAttestationDocument`, `InvalidWorkloadIdentityConfiguration`.
     @aws.op(name: "IssueWorkloadIdentityContext")
     fn issue_workload_identity_context(input: IssueWorkloadIdentityContextRequest) -> IssueWorkloadIdentityContextResponse fails { aws.Error }
 }

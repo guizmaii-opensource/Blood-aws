@@ -119,6 +119,8 @@ priv struct Shape {
     priv key: str = ""
     /// The target of a list's `member` or a map's `value`.
     priv element: str = ""
+    /// `smithy.api#timestampFormat` on that `member` or `value`.
+    priv element_timestamp_format: str = ""
     priv sparse: bool = false
     priv streaming: bool = false
     /// `smithy.api#timestampFormat` on a timestamp shape.
@@ -148,6 +150,10 @@ priv struct Shape {
     priv unwrapped_output: bool = false
     /// An operation's `smithy.rules#staticContextParams`, as `static_params_text` writes them.
     priv static_params: str = ""
+    /// `aws.api#clientDiscoveredEndpoint` with `required: true`: the regional endpoint does
+    /// not handle the operation, which must go to an address the service's discovery
+    /// operation gives.
+    priv discovered: bool = false
     /// `smithy.api#auth` on an operation: the ways it authenticates, most wanted first, where
     /// the model says so for the operation itself. An empty list is an operation that takes
     /// no authentication.
@@ -183,6 +189,9 @@ priv struct ServiceTraits {
     /// `smithy.rules#endpointRuleSet` as `rule_set_text` writes it; empty when the model has
     /// none.
     priv endpoint_rules: str = ""
+    /// The id of the operation that says where the operations with a discovered endpoint
+    /// go: `aws.api#clientEndpointDiscovery`'s `operation`.
+    priv discovery_operation: str = ""
 }
 
 priv struct Model {
@@ -269,7 +278,6 @@ priv fn trait_flag(traits: Option<std.json.DocNode>, name: str, key: str) -> boo
     flag.as_bool() ?? false
 }
 
-/// Whether `smithy.rules#staticContextParams` gives the operation the endpoint parameter `name`.
 /// Writes `node` as JSON without white space and without the `documentation` members, which
 /// say nothing to the program that evaluates the rules.
 priv fn write_compact(node: std.json.DocNode, mut out: str) {
@@ -415,10 +423,15 @@ priv fn read_members(node: std.json.DocNode, mut into: Vec<Member>) {
     }
 }
 
-/// `smithy.api#xmlName` on the member `key` of a list or map shape: `member`, `key`, `value`.
-priv fn member_xml_name(node: std.json.DocNode, key: str) -> str {
+/// The string trait `name` on the member `key` of a list or map shape: `member`, `key`,
+/// `value`.
+priv fn member_trait(node: std.json.DocNode, key: str, name: str) -> str {
     let .Some(reference) = node.get(key) else { return "" }
-    trait_text(reference.get("traits"), "smithy.api#xmlName")
+    trait_text(reference.get("traits"), name)
+}
+
+priv fn member_xml_name(node: std.json.DocNode, key: str) -> str {
+    member_trait(node, key, "smithy.api#xmlName")
 }
 
 priv const LIFECYCLE: [str; 6] = ["create", "put", "read", "update", "delete", "list"]
@@ -438,16 +451,35 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         xml_name: trait_text(traits, "smithy.api#xmlName"),
         query_error_code: trait_field(traits, "aws.protocols#awsQueryError", "code"),
     }
+    // The older spelling of an enum: a string whose trait `smithy.api#enum` lists the values,
+    // each under a name of its own or else under what it says.
+    if kind == .String && traits is .Some(given) && given.get("smithy.api#enum") is .Some(entries) {
+        shape.kind = .Enum
+        let it = entries.elems()
+        while it.next(entries) is .Some(entry) {
+            let value = text_at(entry, "value")
+            let name = text_at(entry, "name")
+            shape.members.push(Member {
+                name: if name.is_empty() { value.clone() } else { name },
+                target: UNIT,
+                doc: text_at(entry, "documentation"),
+                enum_value: value,
+            })
+        }
+        return shape
+    }
     if kind == .Structure || kind == .Union || kind == .Enum {
         read_members(node, mut shape.members)
     } else if kind == .List {
         shape.element = target_at(node, "member")
         shape.element_xml_name = member_xml_name(node, "member")
+        shape.element_timestamp_format = member_trait(node, "member", "smithy.api#timestampFormat")
     } else if kind == .Map {
         shape.key = target_at(node, "key")
         shape.element = target_at(node, "value")
         shape.key_xml_name = member_xml_name(node, "key")
         shape.element_xml_name = member_xml_name(node, "value")
+        shape.element_timestamp_format = member_trait(node, "value", "smithy.api#timestampFormat")
     } else if kind == .Operation {
         // An operation that names no input or no output has the unit shape for it.
         shape.input = target_at(node, "input")
@@ -461,6 +493,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.checksum_required = has_trait(traits, "smithy.api#httpChecksumRequired") || trait_flag(traits, "aws.protocols#httpChecksum", "requestChecksumRequired")
         shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
         shape.static_params = static_params_text(traits)
+        shape.discovered = trait_flag(traits, "aws.api#clientDiscoveredEndpoint", "required")
         if traits is .Some(given) {
             shape.auth_given = given.get("smithy.api#auth") is .Some(_)
             texts_at(given, "smithy.api#auth", mut shape.auth)
@@ -499,6 +532,9 @@ priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
     }
     if traits.get("smithy.api#xmlNamespace") is .Some(declared) {
         out.xml_namespace = text_at(declared, "uri")
+    }
+    if traits.get("aws.api#clientEndpointDiscovery") is .Some(discovery) {
+        out.discovery_operation = text_at(discovery, "operation")
     }
     if traits.get("smithy.rules#endpointRuleSet") is .Some(rule_set) {
         if rule_set.is_object() { out.endpoint_rules = rule_set_text(rule_set) }

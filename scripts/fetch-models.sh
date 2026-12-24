@@ -5,8 +5,9 @@
 #     scripts/fetch-models.sh DIR [SERVICE...]
 #
 # The models land in DIR/models, which is the MODELS_DIR scripts/generate.sh takes. With
-# SERVICEs (directories of models/: sqs, dynamodb) only those are checked out. Running it
-# again on the same DIR does nothing.
+# SERVICEs (directories of models/: sqs, dynamodb) only those are checked out, and without
+# any, all of them: also in a DIR that held only some before. Running it again with the same
+# arguments does nothing.
 #
 # MODELS_COMMIT picks another commit, to try newer models: regenerate, look at the diff,
 # and when it is good, change COMMIT below in the same change.
@@ -25,6 +26,7 @@ if [ ! -d "$dir/.git" ]; then
     git -C "$dir" init -q
     git -C "$dir" remote add origin "$REPO"
 fi
+narrowed=$(git -C "$dir" config --get core.sparseCheckout || true)
 if [ "$#" -gt 0 ]; then
     paths=
     for service in "$@"; do paths="$paths models/$service"; done
@@ -39,4 +41,10 @@ elif [ "$#" -gt 0 ]; then
     # The commit is there already; a longer SERVICE list may still need its files.
     git -C "$dir" -c advice.detachedHead=false checkout -q HEAD
 fi
-echo "AWS API models at ${commit} in $dir/models"
+if [ "$#" -gt 0 ]; then
+    echo "AWS API models at ${commit} in $dir/models (only: $*)"
+else
+    # An earlier run may have kept the checkout to some services; this one asks for all.
+    if [ "$narrowed" = true ]; then git -C "$dir" sparse-checkout disable; fi
+    echo "AWS API models at ${commit} in $dir/models"
+fi

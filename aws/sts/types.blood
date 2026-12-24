@@ -290,8 +290,7 @@ pub struct AssumeRootRequest {
     @aws.Query(name: "TargetPrincipal")
     pub target_principal: str
     /// The identity based policy that scopes the session to the privileged tasks that can be
-    /// performed. You must use one of following Amazon Web Services managed policies to scope root
-    /// session actions:
+    /// performed.
     @aws.Query(name: "TaskPolicyArn")
     pub task_policy_arn: PolicyDescriptorType
     /// The duration, in seconds, of the privileged session. The value can range from 0 seconds up
@@ -629,7 +628,7 @@ pub struct GetSessionTokenResponse {
 pub struct GetTrustBundlesRequest {
     /// The Amazon Resource Name (ARN) of the workload identity provider. The ARN of a provider that
     /// an account owns contains the account ID, and the ARN of a provider that an organization owns
-    /// contains the organization ID in place of the account ID. For example:
+    /// contains the organization ID in place of the account ID.
     @aws.Query(name: "ProviderArn")
     pub provider_arn: str
 }
@@ -678,8 +677,7 @@ pub struct GetWebIdentityTokenRequest {
     @aws.Query(name: "Tags")
     pub tags: Option<Vec<Tag>> = .None
     /// The type of token to return. Valid values are AWSIdentity and JWT_SVID. If you don't specify
-    /// a value, Amazon Web Services STS uses AWSIdentity. Each value returns the following type of
-    /// token:
+    /// a value, Amazon Web Services STS uses AWSIdentity.
     @aws.Query(name: "TokenType")
     pub token_type: Option<webIdentityTokenTypeType> = .None
 }
@@ -858,8 +856,7 @@ pub struct TrustBundleEntry {
     /// IDs of workloads in this trust domain begin with spiffe:// followed by the trust domain.
     @aws.Xml(name: "TrustDomain")
     pub trust_domain: str
-    /// The SPIFFE trust bundle for the trust domain, as a JSON document. The document is a JSON Web
-    /// Key (JWK) Set, as defined in RFC 7517, with the following members:
+    /// The SPIFFE trust bundle for the trust domain, as a JSON document.
     @aws.Xml(name: "Bundle")
     pub r#bundle: str
 }

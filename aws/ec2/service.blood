@@ -91,7 +91,7 @@ pub shareable service Ec2 {
 
     /// Associates an application status check with instances or tags. Once you create an
     /// association, health monitoring automatically begins for the specified instances or for
-    /// instances that match the specified tags. The following rules apply:
+    /// instances that match the specified tags.
     fn associate_application_status_check(input: AssociateApplicationStatusCheckRequest) -> AssociateApplicationStatusCheckResult fails { aws.Error }
 
     /// Initiates a request to assign billing of the unused capacity of a shared Capacity
@@ -186,7 +186,10 @@ pub shareable service Ec2 {
     /// provisioned through bring your own IP addresses (BYOIP).
     fn associate_vpc_cidr_block(input: AssociateVpcCidrBlockRequest) -> AssociateVpcCidrBlockResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Links an EC2-Classic instance to a ClassicLink-enabled VPC through one or more of the VPC
+    /// security groups. You cannot link an EC2-Classic instance to more than one VPC at a time. You
+    /// can only link an instance that's in the running state. An instance is automatically unlinked
+    /// from a VPC when it's stopped - you can link it to the VPC again when you restart it.
     fn attach_classic_link_vpc(input: AttachClassicLinkVpcRequest) -> AttachClassicLinkVpcResult fails { aws.Error }
 
     /// Attaches a watermark to a non-public AMI. The watermark is a structured identifier that
@@ -239,8 +242,7 @@ pub shareable service Ec2 {
     /// Capacity Reservation's state to cancelled.
     fn cancel_capacity_reservation(input: CancelCapacityReservationRequest) -> CancelCapacityReservationResult fails { aws.Error }
 
-    /// Cancels one or more Capacity Reservation Fleets. When you cancel a Capacity Reservation
-    /// Fleet, the following happens:
+    /// Cancels one or more Capacity Reservation Fleets.
     fn cancel_capacity_reservation_fleets(input: CancelCapacityReservationFleetsRequest) -> CancelCapacityReservationFleetsResult fails { aws.Error }
 
     /// Cancels an active conversion task. The task can be the import of an instance or volume. The
@@ -296,7 +298,7 @@ pub shareable service Ec2 {
 
     /// Creates an application status check for monitoring the health of applications running on
     /// your instances. You can configure the protocol, port, path, and thresholds for the health
-    /// check. The following rules apply:
+    /// check.
     fn create_application_status_check(input: CreateApplicationStatusCheckRequest) -> CreateApplicationStatusCheckResult fails { aws.Error }
 
     /// Creates a new data export configuration for EC2 Capacity Manager. This allows you to
@@ -483,8 +485,7 @@ pub shareable service Ec2 {
     /// source version, and add or overwrite parameters as needed.
     fn create_launch_template_version(input: CreateLaunchTemplateVersionRequest) -> CreateLaunchTemplateVersionResult fails { aws.Error }
 
-    /// Creates a static route for the specified local gateway route table. You must specify one of
-    /// the following targets:
+    /// Creates a static route for the specified local gateway route table.
     fn create_local_gateway_route(input: CreateLocalGatewayRouteRequest) -> CreateLocalGatewayRouteResult fails { aws.Error }
 
     /// Creates a local gateway route table.
@@ -814,7 +815,7 @@ pub shareable service Ec2 {
     /// itself.
     fn create_vpn_gateway(input: CreateVpnGatewayRequest) -> CreateVpnGatewayResult fails { aws.Error }
 
-    /// Deletes an application status check. The following rules apply:
+    /// Deletes an application status check.
     fn delete_application_status_check(input: DeleteApplicationStatusCheckRequest) -> DeleteApplicationStatusCheckResult fails { aws.Error }
 
     /// Deletes an existing Capacity Manager data export configuration. This stops future scheduled
@@ -1245,8 +1246,7 @@ pub shareable service Ec2 {
     /// group.
     fn deregister_transit_gateway_multicast_group_sources(input: DeregisterTransitGatewayMulticastGroupSourcesRequest) -> DeregisterTransitGatewayMulticastGroupSourcesResult fails { aws.Error }
 
-    /// Describes attributes of your Amazon Web Services account. The following are the supported
-    /// account attributes:
+    /// Describes attributes of your Amazon Web Services account.
     fn describe_account_attributes(input: DescribeAccountAttributesRequest) -> DescribeAccountAttributesResult fails { aws.Error }
 
     /// Describes the account-level VPC Encryption Control configuration for your account. VPC
@@ -1270,8 +1270,7 @@ pub shareable service Ec2 {
     /// fully opted in for longer IDs (17-character IDs).
     fn describe_aggregate_id_format(input: DescribeAggregateIdFormatRequest) -> DescribeAggregateIdFormatResult fails { aws.Error }
 
-    /// Describes the aggregated application health status for the specified instances. The
-    /// following rules apply:
+    /// Describes the aggregated application health status for the specified instances.
     fn describe_application_status(input: DescribeApplicationStatusRequest) -> DescribeApplicationStatusResult fails { aws.Error }
 
     /// Describes the associations for one or more application status checks. For more information,
@@ -1281,7 +1280,7 @@ pub shareable service Ec2 {
 
     /// Describes application status checks, including configuration details such as protocol, port,
     /// path, thresholds, and associations. Results are paginated. Use the NextToken parameter to
-    /// retrieve additional results. The following rules apply:
+    /// retrieve additional results.
     fn describe_application_status_checks(input: DescribeApplicationStatusChecksRequest) -> DescribeApplicationStatusChecksResult fails { aws.Error }
 
     /// Describes the Availability Zones, Local Zones, and Wavelength Zones that are available to
@@ -1352,7 +1351,9 @@ pub shareable service Ec2 {
     /// Describes one or more of your carrier gateways.
     fn describe_carrier_gateways(input: DescribeCarrierGatewaysRequest) -> DescribeCarrierGatewaysResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Describes your linked EC2-Classic instances. This request only returns information about
+    /// EC2-Classic instances linked to a VPC through ClassicLink. You cannot use this request to
+    /// return information about other instances.
     fn describe_classic_link_instances(input: DescribeClassicLinkInstancesRequest) -> DescribeClassicLinkInstancesResult fails { aws.Error }
 
     /// Describes the authorization rules for a specified Client VPN endpoint.
@@ -1396,7 +1397,7 @@ pub shareable service Ec2 {
     /// match specific criteria.
     fn describe_egress_only_internet_gateways(input: DescribeEgressOnlyInternetGatewaysRequest) -> DescribeEgressOnlyInternetGatewaysResult fails { aws.Error }
 
-    /// Amazon Elastic Graphics reached end of life on January 8, 2024.
+    /// Describes the Elastic Graphics accelerator associated with your instances.
     fn describe_elastic_gpus(input: DescribeElasticGpusRequest) -> DescribeElasticGpusResult fails { aws.Error }
 
     /// Describes the specified export image tasks or all of your export image tasks.
@@ -1637,7 +1638,9 @@ pub shareable service Ec2 {
     /// Describes the specified metric categories, or all of your metric categories.
     fn describe_metric_categories(input: DescribeMetricCategoriesRequest) -> DescribeMetricCategoriesResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Describes your Elastic IP addresses that are being moved from or being restored to the
+    /// EC2-Classic platform. This request does not return information about any other Elastic IP
+    /// addresses in your account.
     fn describe_moving_addresses(input: DescribeMovingAddressesRequest) -> DescribeMovingAddressesResult fails { aws.Error }
 
     /// Describes your NAT gateways. The default is to describe all your NAT gateways.
@@ -1962,10 +1965,14 @@ pub shareable service Ec2 {
     /// about VPC BPA, see Block public access to VPCs and subnets in the Amazon VPC User Guide.
     fn describe_vpc_block_public_access_options(input: DescribeVpcBlockPublicAccessOptionsRequest) -> DescribeVpcBlockPublicAccessOptionsResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Describes the ClassicLink status of the specified VPCs.
     fn describe_vpc_classic_link(input: DescribeVpcClassicLinkRequest) -> DescribeVpcClassicLinkResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Describes the ClassicLink DNS support status of one or more VPCs. If enabled, the DNS
+    /// hostname of a linked EC2-Classic instance resolves to its private IP address when addressed
+    /// from an instance in the VPC to which it's linked. Similarly, the DNS hostname of an instance
+    /// in a VPC resolves to its private IP address when addressed from a linked EC2-Classic
+    /// instance.
     fn describe_vpc_classic_link_dns_support(input: DescribeVpcClassicLinkDnsSupportRequest) -> DescribeVpcClassicLinkDnsSupportResult fails { aws.Error }
 
     /// Describes one or more VPC Encryption Control configurations. VPC Encryption Control enables
@@ -2019,7 +2026,9 @@ pub shareable service Ec2 {
     /// Describes one or more of your virtual private gateways.
     fn describe_vpn_gateways(input: DescribeVpnGatewaysRequest) -> DescribeVpnGatewaysResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Unlinks (detaches) a linked EC2-Classic instance from a VPC. After the instance has been
+    /// unlinked, the VPC security groups are no longer associated with it. An instance is
+    /// automatically unlinked from a VPC when it's stopped.
     fn detach_classic_link_vpc(input: DetachClassicLinkVpcRequest) -> DetachClassicLinkVpcResult fails { aws.Error }
 
     /// Removes a watermark from the specified AMI. This is an idempotent operation. It succeeds
@@ -2151,10 +2160,13 @@ pub shareable service Ec2 {
     /// of a VPC.
     fn disable_vgw_route_propagation(input: DisableVgwRoutePropagationRequest) fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Disables ClassicLink for a VPC. You cannot disable ClassicLink for a VPC that has
+    /// EC2-Classic instances linked to it.
     fn disable_vpc_classic_link(input: DisableVpcClassicLinkRequest) -> DisableVpcClassicLinkResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Disables ClassicLink DNS support for a VPC. If disabled, DNS hostnames resolve to public IP
+    /// addresses when addressed between a linked EC2-Classic instance and instances in the VPC to
+    /// which it's linked.
     fn disable_vpc_classic_link_dns_support(input: DisableVpcClassicLinkDnsSupportRequest) -> DisableVpcClassicLinkDnsSupportResult fails { aws.Error }
 
     /// Disassociates an Elastic IP address from the instance or network interface it's associated
@@ -2162,7 +2174,7 @@ pub shareable service Ec2 {
     fn disassociate_address(input: DisassociateAddressRequest) fails { aws.Error }
 
     /// Disassociates an application status check from instances or tags. After disassociation,
-    /// health monitoring stops for the affected instances. The following rules apply:
+    /// health monitoring stops for the affected instances.
     fn disassociate_application_status_check(input: DisassociateApplicationStatusCheckRequest) -> DisassociateApplicationStatusCheckResult fails { aws.Error }
 
     /// Cancels a pending request to assign billing of the unused capacity of a Capacity Reservation
@@ -2170,8 +2182,7 @@ pub shareable service Ec2 {
     /// information, see Billing assignment for shared Amazon EC2 Capacity Reservations.
     fn disassociate_capacity_reservation_billing_owner(input: DisassociateCapacityReservationBillingOwnerRequest) -> DisassociateCapacityReservationBillingOwnerResult fails { aws.Error }
 
-    /// Disassociates a target network from the specified Client VPN endpoint. When you disassociate
-    /// the last target network from a Client VPN, the following happens:
+    /// Disassociates a target network from the specified Client VPN endpoint.
     fn disassociate_client_vpn_target_network(input: DisassociateClientVpnTargetNetworkRequest) -> DisassociateClientVpnTargetNetworkResult fails { aws.Error }
 
     /// Disassociates an IAM role from an Certificate Manager (ACM) certificate. Disassociating an
@@ -2249,13 +2260,11 @@ pub shareable service Ec2 {
     /// in the Amazon VPC User Guide.
     fn enable_address_transfer(input: EnableAddressTransferRequest) -> EnableAddressTransferResult fails { aws.Error }
 
-    /// Enables Allowed AMIs for your account in the specified Amazon Web Services Region. Two
-    /// values are accepted:
+    /// Enables Allowed AMIs for your account in the specified Amazon Web Services Region.
     fn enable_allowed_images_settings(input: EnableAllowedImagesSettingsRequest) -> EnableAllowedImagesSettingsResult fails { aws.Error }
 
     /// Suppresses application status checks for the specified instances. While suppressed, health
-    /// checks continue to run but do not affect the instance-level application status. The
-    /// following rules apply:
+    /// checks continue to run but do not affect the instance-level application status.
     fn enable_application_status_check_suppression(input: EnableApplicationStatusCheckSuppressionRequest) -> EnableApplicationStatusCheckSuppressionResult fails { aws.Error }
 
     /// Enables Infrastructure Performance subscriptions.
@@ -2366,10 +2375,18 @@ pub shareable service Ec2 {
     /// volume was potentially inconsistent.
     fn enable_volume_io(input: EnableVolumeIORequest) fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Enables a VPC for ClassicLink. You can then link EC2-Classic instances to your
+    /// ClassicLink-enabled VPC to allow communication over private IP addresses. You cannot enable
+    /// your VPC for ClassicLink if any of your VPC route tables have existing routes for address
+    /// ranges within the 10.0.0.0/8 IP address range, excluding local routes for VPCs in the
+    /// 10.0.0.0/16 and 10.1.0.0/16 IP address ranges.
     fn enable_vpc_classic_link(input: EnableVpcClassicLinkRequest) -> EnableVpcClassicLinkResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Enables a VPC to support DNS hostname resolution for ClassicLink. If enabled, the DNS
+    /// hostname of a linked EC2-Classic instance resolves to its private IP address when addressed
+    /// from an instance in the VPC to which it's linked. Similarly, the DNS hostname of an instance
+    /// in a VPC resolves to its private IP address when addressed from a linked EC2-Classic
+    /// instance.
     fn enable_vpc_classic_link_dns_support(input: EnableVpcClassicLinkDnsSupportRequest) -> EnableVpcClassicLinkDnsSupportResult fails { aws.Error }
 
     /// Downloads the client certificate revocation list for the specified Client VPN endpoint.
@@ -2491,8 +2508,7 @@ pub shareable service Ec2 {
 
     /// Generates a CloudFormation template that streamlines and automates the integration of VPC
     /// flow logs with Amazon Athena. This make it easier for you to query and gain insights from
-    /// VPC flow logs data. Based on the information that you provide, we configure resources in the
-    /// template to do the following:
+    /// VPC flow logs data.
     fn get_flow_logs_integration_template(input: GetFlowLogsIntegrationTemplateRequest) -> GetFlowLogsIntegrationTemplateResult fails { aws.Error }
 
     /// Lists the resource groups to which a Capacity Reservation has been added.
@@ -2746,13 +2762,11 @@ pub shareable service Ec2 {
     /// list.
     fn import_client_vpn_client_certificate_revocation_list(input: ImportClientVpnClientCertificateRevocationListRequest) -> ImportClientVpnClientCertificateRevocationListResult fails { aws.Error }
 
-    /// To import your virtual machines (VMs) with a console-based experience, you can use the
-    /// Import virtual machine images to Amazon Web Services template in the Migration Hub
-    /// Orchestrator console. For more information, see the Migration Hub Orchestrator User Guide .
+    /// Import single or multi-volume disk images or EBS snapshots into an Amazon Machine Image
+    /// (AMI).
     fn import_image(input: ImportImageRequest) -> ImportImageResult fails { aws.Error }
 
-    /// We recommend that you use the ImportImage API instead. For more information, see Importing a
-    /// VM as an image using VM Import/Export in the VM Import/Export User Guide.
+    /// Creates an import instance task using metadata from the specified disk image.
     fn import_instance(input: ImportInstanceRequest) -> ImportInstanceResult fails { aws.Error }
 
     /// Imports the public key from an RSA or ED25519 key pair that you created using a third-party
@@ -2763,8 +2777,7 @@ pub shareable service Ec2 {
     /// Imports a disk into an EBS snapshot.
     fn import_snapshot(input: ImportSnapshotRequest) -> ImportSnapshotResult fails { aws.Error }
 
-    /// This API action supports only single-volume VMs. To import multi-volume VMs, use ImportImage
-    /// instead. To import a disk to a snapshot, use ImportSnapshot instead.
+    /// Creates an import volume task using metadata from the specified disk image.
     fn import_volume(input: ImportVolumeRequest) -> ImportVolumeResult fails { aws.Error }
 
     /// Lists one or more AMIs that are currently in the Recycle Bin. For more information, see
@@ -2793,7 +2806,7 @@ pub shareable service Ec2 {
     fn modify_address_attribute(input: ModifyAddressAttributeRequest) -> ModifyAddressAttributeResult fails { aws.Error }
 
     /// Modifies an existing application status check. You can update the protocol, port, path,
-    /// thresholds, and other configuration settings. The following rules apply:
+    /// thresholds, and other configuration settings.
     fn modify_application_status_check(input: ModifyApplicationStatusCheckRequest) -> ModifyApplicationStatusCheckResult fails { aws.Error }
 
     /// Changes the opt-in status of the specified zone group for your account.
@@ -2906,7 +2919,7 @@ pub shareable service Ec2 {
     /// Change the configuration of the network performance options for an existing instance.
     fn modify_instance_network_performance_options(input: ModifyInstanceNetworkPerformanceRequest) -> ModifyInstanceNetworkPerformanceResult fails { aws.Error }
 
-    /// Modifies the placement attributes for a specified instance. You can do the following:
+    /// Modifies the placement attributes for a specified instance.
     fn modify_instance_placement(input: ModifyInstancePlacementRequest) -> ModifyInstancePlacementResult fails { aws.Error }
 
     /// Modify the configurations of an IPAM.
@@ -3037,8 +3050,7 @@ pub shareable service Ec2 {
     /// attachments are not modified.
     fn modify_transit_gateway(input: ModifyTransitGatewayRequest) -> ModifyTransitGatewayResult fails { aws.Error }
 
-    /// Modifies the NAT configuration for the specified transit gateway attachment. Use this
-    /// operation to do the following:
+    /// Modifies the NAT configuration for the specified transit gateway attachment.
     fn modify_transit_gateway_attachment_nat_configuration(input: ModifyTransitGatewayAttachmentNatConfigurationRequest) -> ModifyTransitGatewayAttachmentNatConfigurationResult fails { aws.Error }
 
     /// Modifies a transit gateway metering policy.
@@ -3148,7 +3160,7 @@ pub shareable service Ec2 {
     fn modify_vpc_tenancy(input: ModifyVpcTenancyRequest) -> ModifyVpcTenancyResult fails { aws.Error }
 
     /// Modifies the customer gateway or the target gateway of an Amazon Web Services Site-to-Site
-    /// VPN connection. To modify the target gateway, the following migration options are available:
+    /// VPN connection.
     fn modify_vpn_connection(input: ModifyVpnConnectionRequest) -> ModifyVpnConnectionResult fails { aws.Error }
 
     /// Modifies the connection options for your Site-to-Site VPN connection.
@@ -3168,15 +3180,18 @@ pub shareable service Ec2 {
     /// Guide.
     fn monitor_instances(input: MonitorInstancesRequest) -> MonitorInstancesResult fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Moves an Elastic IP address from the EC2-Classic platform to the EC2-VPC platform. The
+    /// Elastic IP address must be allocated to your account for more than 24 hours, and it must not
+    /// be associated with an instance. After the Elastic IP address is moved, it is no longer
+    /// available for use in the EC2-Classic platform. You cannot move an Elastic IP address that
+    /// was originally allocated for use in the EC2-VPC platform to the EC2-Classic platform.
     fn move_address_to_vpc(input: MoveAddressToVpcRequest) -> MoveAddressToVpcResult fails { aws.Error }
 
     /// Move a BYOIPv4 CIDR to IPAM from a public IPv4 pool.
     fn move_byoip_cidr_to_ipam(input: MoveByoipCidrToIpamRequest) -> MoveByoipCidrToIpamResult fails { aws.Error }
 
     /// Move available capacity from a source Capacity Reservation to a destination Capacity
-    /// Reservation. The source Capacity Reservation and the destination Capacity Reservation must
-    /// be active, owned by your Amazon Web Services account, and share the following:
+    /// Reservation.
     fn move_capacity_reservation_instances(input: MoveCapacityReservationInstancesRequest) -> MoveCapacityReservationInstancesResult fails { aws.Error }
 
     /// Provisions an IPv4 or IPv6 address range for use with your Amazon Web Services resources
@@ -3215,7 +3230,7 @@ pub shareable service Ec2 {
     /// lower hourly rate compared to On-Demand instance pricing.
     fn purchase_reserved_instances_offering(input: PurchaseReservedInstancesOfferingRequest) -> PurchaseReservedInstancesOfferingResult fails { aws.Error }
 
-    /// You can no longer purchase Scheduled Instances.
+    /// Purchases the Scheduled Instances with the specified schedule.
     fn purchase_scheduled_instances(input: PurchaseScheduledInstancesRequest) -> PurchaseScheduledInstancesResult fails { aws.Error }
 
     /// Requests a reboot of the specified instances. This operation is asynchronous; it only queues
@@ -3372,7 +3387,10 @@ pub shareable service Ec2 {
     /// Resets permission settings for the specified snapshot.
     fn reset_snapshot_attribute(input: ResetSnapshotAttributeRequest) fails { aws.Error }
 
-    /// This action is deprecated.
+    /// Restores an Elastic IP address that was previously moved to the EC2-VPC platform back to the
+    /// EC2-Classic platform. You cannot move an Elastic IP address that was originally allocated
+    /// for use in EC2-VPC. The Elastic IP address must not be associated with an instance or
+    /// network interface.
     fn restore_address_to_classic(input: RestoreAddressToClassicRequest) -> RestoreAddressToClassicResult fails { aws.Error }
 
     /// Restores an AMI from the Recycle Bin. For more information, see Recover deleted Amazon EBS

@@ -315,6 +315,26 @@ test "only S3 has a bucket, and only as the first segment of the path" {
     assert render_op(the_op(s3, "ListThings")).contains("@aws.op(name: \"ListThings\", method: \"GET\", uri: \"/{Shelf}?list-type=2\", bucket: \"Shelf\")")
 }
 
+test "two services get the header their SDKs add by hand to every request" {
+    assert fixed_headers("Glacier", "2012-06-01") == "x-amz-glacier-version: 2012-06-01"
+    assert fixed_headers("API Gateway", "2015-07-09") == "accept: application/json"
+    assert fixed_headers("ApiGatewayV2", "2018-11-29") == ""
+    assert fixed_headers("S3", "2006-03-01") == ""
+
+    assert rest_plan().headers == ""
+    assert !std.text.contains(render_service(rest_plan()), "headers:")
+    let .Ok(glacier) = plan_text(rest_with("\"sdkId\": \"Shelf Store\"", "\"sdkId\": \"Glacier\"")) else {
+        assert false
+        return
+    }
+    assert glacier.headers == "x-amz-glacier-version: ${glacier.version}"
+    assert !glacier.version.is_empty()
+    assert std.text.contains(render_service(glacier), ", version: \"${glacier.version}\", headers: \"x-amz-glacier-version: ${glacier.version}\"")
+    // Written out for a service too large to derive, it says the same.
+    assert std.text.contains(render_client(glacier), ", headers: \"x-amz-glacier-version: ${glacier.version}\" }\n")
+    assert !std.text.contains(render_client(rest_plan()), "headers:")
+}
+
 test "a structure derives what it is used for" {
     let p = rest_plan()
     let request = the_struct(p, "PutThingRequest")

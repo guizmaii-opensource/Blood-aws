@@ -4,9 +4,10 @@
 ///     blood run aws.codegen.main -- <model.json> <out-dir>
 ///
 /// It reads one Smithy 2.0 JSON AST document and writes `package.blood`, `service.blood`,
-/// `types.blood`, `enums.blood` and `errors.blood` into `<out-dir>`. Only services that speak
-/// awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery or ec2Query can be generated. The
-/// same model always gives the same bytes.
+/// `types.blood`, `enums.blood` and `errors.blood` into `<out-dir>`, and `endpoint_rules.blood`
+/// when the model has endpoint rules, as every AWS service has. Only services that speak
+/// awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query or rpcv2Cbor can be
+/// generated. The same model always gives the same bytes.
 ///
 /// `load_model` (model.blood) reads the JSON, `plan` (plan.blood) decides what the package
 /// says, `render` (render.blood) writes it down; names.blood and doc.blood hold the naming and
@@ -70,34 +71,44 @@ priv fn write_package(dir: str, files: Vec<OutFile>) needs { std.sys.Fs } fails 
     }
 }
 
-/// Generates the package of the model at `model_path` into `out_dir` and returns the summary.
-priv fn run(model_path: str, out_dir: str) -> str needs { std.sys.Fs } fails { Error } {
-    let source = base_name(model_path)
-    let done = try {
-        let text = read_model(model_path)?
-        generate(text, source)?
-    } catch {
-        Error { message } => fail refuse("${model_path}: ${message}"),
-    }
-    write_package(out_dir, done.files)?
-    done.summary.clone()
-}
+/// The exit status for a model the generator refuses: it was read, and it asks for something
+/// no client can be generated for. `scripts/generate.sh --all` counts such a model and goes
+/// on. Any other failure is 1, a file that cannot be read or written, and stops it.
+priv const EXIT_REFUSED: u8 = 3
 
+/// The exit status, with what it leaves on standard error and standard output. Usage:
+///
+///     0  the package was written; one line on standard output sums it up
+///     1  the model could not be read, or the package could not be written
+///     2  the arguments were wrong
+///     3  the model is refused, and nothing was written
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
     if args.len() != 2 {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    let outcome = try run(args[0], args[1])
-    match outcome {
-        .Ok(line) => {
-            let printed = try std.sys.Stdio.write_out("${line}\n")
-            if printed.is_ok() { 0 } else { 1 }
-        }
+    let read = try read_model(args[0])
+    let text = match read {
+        .Ok(text) => text,
         .Err(e) => {
-            std.sys.Stdio.eprintln("aws.codegen: ${e.message}")
-            1
+            std.sys.Stdio.eprintln("aws.codegen: ${args[0]}: ${e.message}")
+            return 1
         }
     }
+    let made = try generate(text, base_name(args[0]))
+    let done = match made {
+        .Ok(done) => done,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("aws.codegen: ${args[0]}: ${e.message}")
+            return EXIT_REFUSED
+        }
+    }
+    let written = try write_package(args[1], done.files)
+    if written is .Err(e) {
+        std.sys.Stdio.eprintln("aws.codegen: ${e.message}")
+        return 1
+    }
+    let printed = try std.sys.Stdio.write_out("${done.summary}\n")
+    if printed.is_ok() { 0 } else { 1 }
 }

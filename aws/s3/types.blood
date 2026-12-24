@@ -348,7 +348,7 @@ pub struct CORSRule {
 /// Describes how an uncompressed comma-separated values (CSV)-formatted input object is formatted.
 @derive(aws.Xml, Default)
 pub struct CSVInput {
-    /// Describes the first line of input. Valid values are:
+    /// Describes the first line of input.
     @aws.Xml(name: "FileHeaderInfo")
     pub file_header_info: Option<FileHeaderInfo> = .None
     /// A single character used to indicate that a row should be ignored when the character is
@@ -2172,8 +2172,7 @@ pub struct EncryptionConfiguration {
     pub use_source_multi_region_key: Option<UseSourceMultiRegionKey> = .None
 }
 
-/// For information about using the Amazon S3 API—including error handling—see the Amazon S3
-/// Developer Guide.
+/// Container for all error elements.
 @derive(aws.Xml, Default)
 pub struct Error {
     /// The error key.
@@ -2202,13 +2201,11 @@ pub struct Error {
 @derive(aws.Xml, Default)
 pub struct ErrorDetails {
     /// If the V1 CreateBucketMetadataTableConfiguration request succeeds, but S3 Metadata was
-    /// unable to create the table, this structure contains the error code. The possible error codes
-    /// and error messages are as follows:
+    /// unable to create the table, this structure contains the error code.
     @aws.Xml(name: "ErrorCode")
     pub error_code: Option<str> = .None
     /// If the V1 CreateBucketMetadataTableConfiguration request succeeds, but S3 Metadata was
-    /// unable to create the table, this structure contains the error message. The possible error
-    /// codes and error messages are as follows:
+    /// unable to create the table, this structure contains the error message.
     @aws.Xml(name: "ErrorMessage")
     pub error_message: Option<str> = .None
 }
@@ -2590,7 +2587,7 @@ pub struct GetBucketMetadataTableConfigurationResult {
     /// The V1 S3 Metadata configuration for a general purpose bucket.
     @aws.Xml(name: "MetadataTableConfigurationResult")
     pub metadata_table_configuration_result: MetadataTableConfigurationResult
-    /// The status of the metadata table. The status values are:
+    /// The status of the metadata table.
     @aws.Xml(name: "Status")
     pub status: str
     /// If the CreateBucketMetadataTableConfiguration request succeeds, but S3 Metadata was unable
@@ -3472,7 +3469,7 @@ pub struct GetPartOutput {
     /// The entity tag of the part.
     @aws.Http(header: "ETag")
     pub e_tag: Option<str> = .None
-    /// The status of the multipart upload. Possible values are:
+    /// The status of the multipart upload.
     @aws.Http(header: "x-amz-multipart-upload-status")
     pub multipart_upload_status: Option<MultipartUploadStatus> = .None
     /// The Base64 encoded, 32-bit CRC32 checksum of the part. This checksum is only present if the
@@ -4146,7 +4143,7 @@ pub struct InventoryTableConfigurationResult {
     /// enabled or disabled.
     @aws.Xml(name: "ConfigurationState")
     pub configuration_state: InventoryConfigurationState
-    /// The status of the inventory table. The status values are:
+    /// The status of the inventory table.
     @aws.Xml(name: "TableStatus")
     pub table_status: Option<str> = .None
     @aws.Xml(name: "Error")
@@ -4202,7 +4199,7 @@ pub struct JournalTableConfiguration {
 /// The journal table configuration for the S3 Metadata configuration.
 @derive(aws.Xml, Default)
 pub struct JournalTableConfigurationResult {
-    /// The status of the journal table. The status values are:
+    /// The status of the journal table.
     @aws.Xml(name: "TableStatus")
     pub table_status: str
     @aws.Xml(name: "Error")
@@ -5452,8 +5449,6 @@ pub struct Object {
     pub last_modified: Option<aws.Timestamp> = .None
     /// The entity tag is a hash of the object. The ETag reflects changes only to the contents of an
     /// object, not its metadata. The ETag may or may not be an MD5 digest of the object data.
-    /// Whether or not it is depends on how the object was created and how it is encrypted as
-    /// described below:
     @aws.Xml(name: "ETag")
     pub e_tag: Option<str> = .None
     /// The algorithm that was used to create a checksum of the object.
@@ -5559,7 +5554,7 @@ pub struct ObjectLockRetention {
 /// The container element for an Object Lock rule.
 @derive(aws.Xml, Default)
 pub struct ObjectLockRule {
-    /// The default Object Lock retention settings for new objects in this bucket. You can specify:
+    /// The default Object Lock retention settings for new objects in this bucket.
     @aws.Xml(name: "DefaultRetention")
     pub default_retention: Option<DefaultRetention> = .None
 }
@@ -5812,7 +5807,7 @@ pub struct PolicyStatus {
 @derive(aws.Xml, Default)
 pub struct PublicAccessBlockConfiguration {
     /// Specifies whether Amazon S3 should block public access control lists (ACLs) for this bucket
-    /// and objects in this bucket. Setting this element to TRUE causes the following behavior:
+    /// and objects in this bucket.
     @aws.Xml(name: "BlockPublicAcls")
     pub block_public_acls: Option<bool> = .None
     /// Specifies whether Amazon S3 should ignore public ACLs for this bucket and objects in this
@@ -7328,7 +7323,6 @@ pub struct ReplicationRuleFilter {
     pub tag: Option<Tag> = .None
     /// A container for specifying rule filters. The filters determine the subset of objects to
     /// which the rule applies. This element is required only if you specify more than one filter.
-    /// For example:
     @aws.Xml(name: "And")
     pub and: Option<ReplicationRuleAndOperator> = .None
     /// A container for specifying filters that exclude matching objects from the replication rule.
@@ -7445,8 +7439,7 @@ pub struct RestoreRequest {
     /// OutputLocation.
     @aws.Xml(name: "GlacierJobParameters")
     pub glacier_job_parameters: Option<GlacierJobParameters> = .None
-    /// Amazon S3 Select is no longer available to new customers. Existing customers of Amazon S3
-    /// Select can continue to use the feature as usual. Learn more
+    /// Type of restore request.
     @aws.Xml(name: "Type")
     pub r#type: Option<RestoreRequestType> = .None
     /// Retrieval tier at which the restore will be processed.
@@ -7455,8 +7448,7 @@ pub struct RestoreRequest {
     /// The optional description for the job.
     @aws.Xml(name: "Description")
     pub description: Option<str> = .None
-    /// Amazon S3 Select is no longer available to new customers. Existing customers of Amazon S3
-    /// Select can continue to use the feature as usual. Learn more
+    /// Describes the parameters for Select job types.
     @aws.Xml(name: "SelectParameters")
     pub select_parameters: Option<SelectParameters> = .None
     /// Describes the location where the restore job's output is stored.
@@ -7470,11 +7462,11 @@ pub struct RestoreRequest {
 @derive(aws.Xml, Default)
 pub struct RestoreStatus {
     /// Specifies whether the object is currently being restored. If the object restoration is in
-    /// progress, the header returns the value TRUE. For example:
+    /// progress, the header returns the value TRUE.
     @aws.Xml(name: "IsRestoreInProgress")
     pub is_restore_in_progress: Option<bool> = .None
     /// Indicates when the restored copy will expire. This value is populated only if the object has
-    /// already been restored. For example:
+    /// already been restored.
     @aws.Xml(name: "RestoreExpiryDate")
     pub restore_expiry_date: Option<aws.Timestamp> = .None
 }
@@ -7607,8 +7599,7 @@ pub struct SSEKMSEncryption {
 @derive(aws.Xml, Default)
 pub struct SSES3 {}
 
-/// Amazon S3 Select is no longer available to new customers. Existing customers of Amazon S3 Select
-/// can continue to use the feature as usual. Learn more
+/// Describes the parameters for Select job types.
 @derive(aws.Xml, Default)
 pub struct SelectParameters {
     /// Describes the serialization format of the object.
@@ -7617,8 +7608,7 @@ pub struct SelectParameters {
     /// The type of the provided expression (for example, SQL).
     @aws.Xml(name: "ExpressionType")
     pub expression_type: ExpressionType
-    /// Amazon S3 Select is no longer available to new customers. Existing customers of Amazon S3
-    /// Select can continue to use the feature as usual. Learn more
+    /// The expression that is used to query the object.
     @aws.Xml(name: "Expression")
     pub expression: str
     /// Describes how the results of the Select job are serialized.
@@ -8003,8 +7993,7 @@ pub struct UploadPartCopyRequest {
     /// The bucket name.
     @aws.Http(label: "Bucket")
     pub bucket: str
-    /// Specifies the source object for the copy operation. You specify the value in one of two
-    /// formats, depending on whether you want to access the source object through an access point:
+    /// Specifies the source object for the copy operation.
     @aws.Http(header: "x-amz-copy-source")
     pub copy_source: str
     /// Copies the object if its entity tag (ETag) matches the specified tag.

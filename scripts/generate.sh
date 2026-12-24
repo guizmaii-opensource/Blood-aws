@@ -13,11 +13,17 @@
 #         --no-check the workspace is only written: scripts/check-clients.sh type-checks it
 #         later, whole or one shard at a time. OUT_DIR/report.tsv says what became of each
 #         model, one line each: `generated` or `refused`, the model's directory, and the
-#         generator's summary of the package or its reason for refusing.
+#         generator's summary of the package or its reason for refusing. A model the
+#         generator refuses is counted and the run goes on; anything else that goes wrong
+#         with one, a crash or a file that cannot be written, stops the run.
+#         OUT_DIR is new, empty, or what an earlier run of this wrote: its packages are then
+#         removed first, so that none stays from a service no longer generated.
 #
 # MODELS_DIR is the `models` directory of a checkout of https://github.com/aws/api-models-aws,
 # laid out as <service>/service/<version>/<service>-<version>.json. scripts/fetch-models.sh
-# fetches the commit the checked-in packages were generated from.
+# fetches the commit the checked-in packages were generated from. With --all, a directory of
+# MODELS_DIR without a model laid out that way stops the run: a service that is silently left
+# out would be missing from the report too.
 set -eu
 
 usage() {
@@ -49,10 +55,18 @@ if [ ! -d "$models" ]; then
     echo "generate.sh: no models directory at $models" >&2
     exit 2
 fi
+# Only a directory this script wrote is emptied: it holds a report and a workspace.
+if [ "$all" = yes ] && [ -d "$out" ] && [ -n "$(ls -A "$out")" ]; then
+    if [ ! -f "$out/report.tsv" ] || [ ! -f "$out/workspace.blood" ]; then
+        echo "generate.sh: $out is not empty, and no earlier run of this script wrote it" >&2
+        exit 2
+    fi
+    rm -rf "$out/aws" "$out/report.tsv"
+fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/aws-codegen.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1' HUP INT QUIT PIPE TERM
 
 # The generator is built from a copy of its sources in a workspace of its own, so that it
 # builds whatever state the generated packages are in: Blood refuses a whole workspace over
@@ -102,15 +116,26 @@ if [ "$all" = yes ]; then
     for dir in "$models"/*/; do
         service=$(basename "$dir")
         model=$(newest_model "$service")
-        [ -n "$model" ] || continue
+        if [ -z "$model" ]; then
+            # Not a service laid out as this script knows them: the report would lack it.
+            echo "generate.sh: no model at $models/$service/service/<version>/$service-<version>.json" >&2
+            exit 1
+        fi
         package=$(printf '%s' "$service" | tr -d '-')
-        if "$work/aws-codegen" "$model" "$out/aws/$package" > "$work/line" 2> "$work/reason"; then
+        status=0
+        "$work/aws-codegen" "$model" "$out/aws/$package" > "$work/line" 2> "$work/reason" || status=$?
+        if [ "$status" -eq 0 ]; then
             generated=$((generated + 1))
             cat "$work/line"
             printf 'generated\t%s\t%s\n' "$service" "$(tr '\n' ' ' < "$work/line" | sed 's/ *$//')" >> "$out/report.tsv"
-        else
+        elif [ "$status" -eq 3 ]; then
+            # The generator's status for a model it refuses.
             cat "$work/reason" >> "$work/refused"
             printf 'refused\t%s\t%s\n' "$service" "$(sed -e 's/^aws\.codegen: .*\.json: //' "$work/reason" | tr '\n' ' ' | sed 's/ *$//')" >> "$out/report.tsv"
+        else
+            echo "generate.sh: the generator failed on $model (status $status):" >&2
+            cat "$work/reason" >&2
+            exit 1
         fi
     done
     echo "== generated $generated services into $out; not generated, by reason:"

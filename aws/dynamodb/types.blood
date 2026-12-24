@@ -7,7 +7,7 @@ pub struct ArchivalSummary {
     /// The date and time when table archival was initiated by DynamoDB, in UNIX epoch time format.
     @std.Json(rename: "ArchivalDateTime", omit_empty: true)
     pub archival_date_time: Option<aws.Timestamp> = .None
-    /// The reason DynamoDB archived the table. Currently, the only possible value is:
+    /// The reason DynamoDB archived the table.
     @std.Json(rename: "ArchivalReason", omit_empty: true)
     pub archival_reason: Option<str> = .None
     /// The Amazon Resource Name (ARN) of the backup the table was archived to, when applicable in
@@ -33,34 +33,34 @@ pub struct AttributeDefinition {
 /// A union: exactly one member is set.
 @derive(std.Json, Default)
 pub struct AttributeValue {
-    /// An attribute of type String. For example:
+    /// An attribute of type String.
     @std.Json(rename: "S", omit_empty: true)
     pub s: Option<str> = .None
-    /// An attribute of type Number. For example:
+    /// An attribute of type Number.
     @std.Json(rename: "N", omit_empty: true)
     pub n: Option<str> = .None
-    /// An attribute of type Binary. For example:
+    /// An attribute of type Binary.
     @std.Json(rename: "B", omit_empty: true)
     pub b: Option<aws.Blob> = .None
-    /// An attribute of type String Set. For example:
+    /// An attribute of type String Set.
     @std.Json(rename: "SS", omit_empty: true)
     pub ss: Option<Vec<str>> = .None
-    /// An attribute of type Number Set. For example:
+    /// An attribute of type Number Set.
     @std.Json(rename: "NS", omit_empty: true)
     pub ns: Option<Vec<str>> = .None
-    /// An attribute of type Binary Set. For example:
+    /// An attribute of type Binary Set.
     @std.Json(rename: "BS", omit_empty: true)
     pub bs: Option<Vec<aws.Blob>> = .None
-    /// An attribute of type Map. For example:
+    /// An attribute of type Map.
     @std.Json(rename: "M", omit_empty: true)
     pub m: Option<Map<str, AttributeValue>> = .None
-    /// An attribute of type List. For example:
+    /// An attribute of type List.
     @std.Json(rename: "L", omit_empty: true)
     pub l: Option<Vec<AttributeValue>> = .None
-    /// An attribute of type Null. For example:
+    /// An attribute of type Null.
     @std.Json(rename: "NULL", omit_empty: true)
     pub null: Option<bool> = .None
-    /// An attribute of type Boolean. For example:
+    /// An attribute of type Boolean.
     @std.Json(rename: "BOOL", omit_empty: true)
     pub bool: Option<bool> = .None
 }
@@ -388,8 +388,7 @@ pub struct BatchStatementResponse {
 @derive(std.Json, Default)
 pub struct BatchWriteItemInput {
     /// A map of one or more table names or table ARNs and, for each table, a list of operations to
-    /// be performed (DeleteRequest or PutRequest). Each element in the map consists of the
-    /// following:
+    /// be performed (DeleteRequest or PutRequest).
     @std.Json(rename: "RequestItems", default: true)
     pub request_items: Map<str, Vec<WriteRequest>>
     @std.Json(rename: "ReturnConsumedCapacity", omit_empty: true)
@@ -782,8 +781,7 @@ pub struct CreateGlobalTableOutput {
 @derive(std.Json, Default)
 pub struct CreateGlobalTableWitnessGroupMemberAction {
     /// The Amazon Web Services Region name to be added as a witness Region for the MRSC global
-    /// table. The witness must be in a different Region than the replicas and within the same
-    /// Region set:
+    /// table.
     @std.Json(rename: "RegionName", default: true)
     pub region_name: str
 }
@@ -845,8 +843,7 @@ pub struct CreateTableInput {
     /// key value; otherwise, the size of a local secondary index is unconstrained.
     @std.Json(rename: "LocalSecondaryIndexes", omit_empty: true)
     pub local_secondary_indexes: Option<Vec<LocalSecondaryIndex>> = .None
-    /// One or more global secondary indexes (the maximum is 20) to be created on the table. Each
-    /// global secondary index in the array includes the following:
+    /// One or more global secondary indexes (the maximum is 20) to be created on the table.
     @std.Json(rename: "GlobalSecondaryIndexes", omit_empty: true)
     pub global_secondary_indexes: Option<Vec<GlobalSecondaryIndex>> = .None
     /// Controls how you are charged for read and write throughput and how you manage capacity. This
@@ -857,7 +854,7 @@ pub struct CreateTableInput {
     /// can be modified using the UpdateTable operation.
     @std.Json(rename: "ProvisionedThroughput", omit_empty: true)
     pub provisioned_throughput: Option<ProvisionedThroughput> = .None
-    /// The settings for DynamoDB Streams on the table. These settings consist of:
+    /// The settings for DynamoDB Streams on the table.
     @std.Json(rename: "StreamSpecification", omit_empty: true)
     pub stream_specification: Option<StreamSpecification> = .None
     /// Represents the settings used to enable server-side encryption.
@@ -897,7 +894,7 @@ pub struct CreateTableInput {
     @std.Json(rename: "GlobalTableSettingsReplicationMode", omit_empty: true)
     pub global_table_settings_replication_mode: Option<GlobalTableSettingsReplicationMode> = .None
     /// One or more vector indexes to be created on the table. Each vector index enables similarity
-    /// search on a vector attribute. Each element in the list consists of:
+    /// search on a vector attribute.
     @std.Json(rename: "VectorIndexes", omit_empty: true)
     pub vector_indexes: Option<Vec<VectorIndex>> = .None
 }
@@ -1028,7 +1025,7 @@ pub struct DeleteItemInput {
     @std.Json(rename: "ConditionalOperator", omit_empty: true)
     pub conditional_operator: Option<ConditionalOperator> = .None
     /// Use ReturnValues if you want to get the item attributes as they appeared before they were
-    /// deleted. For DeleteItem, the valid values are:
+    /// deleted.
     @std.Json(rename: "ReturnValues", omit_empty: true)
     pub return_values: Option<ReturnValue> = .None
     @std.Json(rename: "ReturnConsumedCapacity", omit_empty: true)
@@ -1041,8 +1038,7 @@ pub struct DeleteItemInput {
     /// A condition that must be satisfied in order for a conditional DeleteItem to succeed.
     @std.Json(rename: "ConditionExpression", omit_empty: true)
     pub condition_expression: Option<str> = .None
-    /// One or more substitution tokens for attribute names in an expression. The following are some
-    /// use cases for using ExpressionAttributeNames:
+    /// One or more substitution tokens for attribute names in an expression.
     @std.Json(rename: "ExpressionAttributeNames", omit_empty: true)
     pub expression_attribute_names: Option<Map<str, str>> = .None
     /// One or more values that can be substituted in an expression.
@@ -1514,8 +1510,7 @@ pub struct ExecuteTransactionOutput {
 
 /// Represents a condition to be compared with an attribute value. This condition can be used with
 /// DeleteItem, PutItem, or UpdateItem operations; if the comparison evaluates to true, the
-/// operation succeeds; if not, the operation fails. You can use ExpectedAttributeValue in one of
-/// two different ways:
+/// operation succeeds; if not, the operation fails.
 @derive(std.Json, Default)
 pub struct ExpectedAttributeValue {
     /// Represents the data for the expected attribute.
@@ -1575,8 +1570,7 @@ pub struct ExportDescription {
     /// The Amazon S3 bucket prefix used as the file name and path of the exported snapshot.
     @std.Json(rename: "S3Prefix", omit_empty: true)
     pub s3_prefix: Option<str> = .None
-    /// Type of encryption used on the bucket where export data is stored. Valid values for
-    /// S3SseAlgorithm are:
+    /// Type of encryption used on the bucket where export data is stored.
     @std.Json(rename: "S3SseAlgorithm", omit_empty: true)
     pub s3_sse_algorithm: Option<S3SseAlgorithm> = .None
     /// The ID of the KMS managed key used to encrypt the S3 bucket where export data is stored (if
@@ -1646,8 +1640,7 @@ pub struct ExportTableToPointInTimeInput {
     /// The Amazon S3 bucket prefix to use as the file name and path of the exported snapshot.
     @std.Json(rename: "S3Prefix", omit_empty: true)
     pub s3_prefix: Option<str> = .None
-    /// Type of encryption used on the bucket where export data will be stored. Valid values for
-    /// S3SseAlgorithm are:
+    /// Type of encryption used on the bucket where export data will be stored.
     @std.Json(rename: "S3SseAlgorithm", omit_empty: true)
     pub s3_sse_algorithm: Option<S3SseAlgorithm> = .None
     /// The ID of the KMS managed key used to encrypt the S3 bucket where export data will be stored
@@ -1770,8 +1763,7 @@ pub struct GetItemInput {
     /// must be separated by commas.
     @std.Json(rename: "ProjectionExpression", omit_empty: true)
     pub projection_expression: Option<str> = .None
-    /// One or more substitution tokens for attribute names in an expression. The following are some
-    /// use cases for using ExpressionAttributeNames:
+    /// One or more substitution tokens for attribute names in an expression.
     @std.Json(rename: "ExpressionAttributeNames", omit_empty: true)
     pub expression_attribute_names: Option<Map<str, str>> = .None
 }
@@ -2274,8 +2266,7 @@ pub struct KeysAndAttributes {
     /// ProjectionExpression must be separated by commas.
     @std.Json(rename: "ProjectionExpression", omit_empty: true)
     pub projection_expression: Option<str> = .None
-    /// One or more substitution tokens for attribute names in an expression. The following are some
-    /// use cases for using ExpressionAttributeNames:
+    /// One or more substitution tokens for attribute names in an expression.
     @std.Json(rename: "ExpressionAttributeNames", omit_empty: true)
     pub expression_attribute_names: Option<Map<str, str>> = .None
 }
@@ -2812,7 +2803,7 @@ pub struct PutItemInput {
     @std.Json(rename: "Expected", omit_empty: true)
     pub expected: Option<Map<str, ExpectedAttributeValue>> = .None
     /// Use ReturnValues if you want to get the item attributes as they appeared before they were
-    /// updated with the PutItem request. For PutItem, the valid values are:
+    /// updated with the PutItem request.
     @std.Json(rename: "ReturnValues", omit_empty: true)
     pub return_values: Option<ReturnValue> = .None
     @std.Json(rename: "ReturnConsumedCapacity", omit_empty: true)
@@ -2829,8 +2820,7 @@ pub struct PutItemInput {
     /// A condition that must be satisfied in order for a conditional PutItem operation to succeed.
     @std.Json(rename: "ConditionExpression", omit_empty: true)
     pub condition_expression: Option<str> = .None
-    /// One or more substitution tokens for attribute names in an expression. The following are some
-    /// use cases for using ExpressionAttributeNames:
+    /// One or more substitution tokens for attribute names in an expression.
     @std.Json(rename: "ExpressionAttributeNames", omit_empty: true)
     pub expression_attribute_names: Option<Map<str, str>> = .None
     /// One or more values that can be substituted in an expression.
@@ -2974,8 +2964,7 @@ pub struct QueryInput {
     /// The condition that specifies the key values for items to be retrieved by the Query action.
     @std.Json(rename: "KeyConditionExpression", omit_empty: true)
     pub key_condition_expression: Option<str> = .None
-    /// One or more substitution tokens for attribute names in an expression. The following are some
-    /// use cases for using ExpressionAttributeNames:
+    /// One or more substitution tokens for attribute names in an expression.
     @std.Json(rename: "ExpressionAttributeNames", omit_empty: true)
     pub expression_attribute_names: Option<Map<str, str>> = .None
     /// One or more values that can be substituted in an expression.
@@ -3416,10 +3405,10 @@ pub struct S3BucketSource {
 /// The description of the server-side encryption status on the specified table.
 @derive(std.Json, Default)
 pub struct SSEDescription {
-    /// Represents the current state of server-side encryption. The only supported values are:
+    /// Represents the current state of server-side encryption.
     @std.Json(rename: "Status", omit_empty: true)
     pub status: Option<SSEStatus> = .None
-    /// Server-side encryption type. The only supported value is:
+    /// Server-side encryption type.
     @std.Json(rename: "SSEType", omit_empty: true)
     pub sse_type: Option<SSEType> = .None
     /// The KMS key ARN used for the KMS encryption.
@@ -3442,7 +3431,7 @@ pub struct SSESpecification {
     /// or not specified, server-side encryption is set to Amazon Web Services owned key.
     @std.Json(rename: "Enabled", omit_empty: true)
     pub enabled: Option<bool> = .None
-    /// Server-side encryption type. The only supported value is:
+    /// Server-side encryption type.
     @std.Json(rename: "SSEType", omit_empty: true)
     pub sse_type: Option<SSEType> = .None
     /// The KMS key that should be used for the KMS encryption. To specify a key, use its key ID,
@@ -3518,8 +3507,7 @@ pub struct ScanInput {
     /// returned.
     @std.Json(rename: "FilterExpression", omit_empty: true)
     pub filter_expression: Option<str> = .None
-    /// One or more substitution tokens for attribute names in an expression. The following are some
-    /// use cases for using ExpressionAttributeNames:
+    /// One or more substitution tokens for attribute names in an expression.
     @std.Json(rename: "ExpressionAttributeNames", omit_empty: true)
     pub expression_attribute_names: Option<Map<str, str>> = .None
     /// One or more values that can be substituted in an expression.
@@ -3577,7 +3565,7 @@ pub struct SearchSchemaElement {
     /// The name of the attribute.
     @std.Json(rename: "AttributeName", default: true)
     pub attribute_name: str
-    /// The role of the attribute in the search schema. Valid values:
+    /// The role of the attribute in the search schema.
     @std.Json(rename: "SearchSchemaElementType", default: true)
     pub search_schema_element_type: SearchSchemaElementType
 }
@@ -3739,7 +3727,7 @@ pub struct StreamSpecification {
     @std.Json(rename: "StreamEnabled", default: true)
     pub stream_enabled: bool
     /// When an item in the table is modified, StreamViewType determines what information is written
-    /// to the stream for this table. Valid values for StreamViewType are:
+    /// to the stream for this table.
     @std.Json(rename: "StreamViewType", omit_empty: true)
     pub stream_view_type: Option<StreamViewType> = .None
 }
@@ -3810,7 +3798,7 @@ pub struct TableDescription {
     /// The name of the table.
     @std.Json(rename: "TableName", omit_empty: true)
     pub table_name: Option<str> = .None
-    /// The primary key structure for the table. Each KeySchemaElement consists of:
+    /// The primary key structure for the table.
     @std.Json(rename: "KeySchema", omit_empty: true)
     pub key_schema: Option<Vec<KeySchemaElement>> = .None
     /// The current state of the table:
@@ -3844,11 +3832,11 @@ pub struct TableDescription {
     /// Represents one or more local secondary indexes on the table. Each index is scoped to a given
     /// partition key value. Tables with one or more local secondary indexes are subject to an item
     /// collection size limit, where the amount of data within a given item collection cannot exceed
-    /// 10 GB. Each element is composed of:
+    /// 10 GB.
     @std.Json(rename: "LocalSecondaryIndexes", omit_empty: true)
     pub local_secondary_indexes: Option<Vec<LocalSecondaryIndexDescription>> = .None
     /// The global secondary indexes, if any, on the table. Each index is scoped to a given
-    /// partition key value. Each element is composed of:
+    /// partition key value.
     @std.Json(rename: "GlobalSecondaryIndexes", omit_empty: true)
     pub global_secondary_indexes: Option<Vec<GlobalSecondaryIndexDescription>> = .None
     /// The current DynamoDB Streams configuration for the table.
@@ -3903,7 +3891,7 @@ pub struct TableDescription {
     /// Indicates one of the following consistency modes for a global table:
     @std.Json(rename: "MultiRegionConsistency", omit_empty: true)
     pub multi_region_consistency: Option<MultiRegionConsistency> = .None
-    /// The vector indexes, if any, on the table. Each element is composed of:
+    /// The vector indexes, if any, on the table.
     @std.Json(rename: "VectorIndexes", omit_empty: true)
     pub vector_indexes: Option<Vec<VectorIndexDescription>> = .None
 }
@@ -4252,7 +4240,7 @@ pub struct UpdateItemInput {
     @std.Json(rename: "ConditionalOperator", omit_empty: true)
     pub conditional_operator: Option<ConditionalOperator> = .None
     /// Use ReturnValues if you want to get the item attributes as they appear before or after they
-    /// are successfully updated. For UpdateItem, the valid values are:
+    /// are successfully updated.
     @std.Json(rename: "ReturnValues", omit_empty: true)
     pub return_values: Option<ReturnValue> = .None
     @std.Json(rename: "ReturnConsumedCapacity", omit_empty: true)
@@ -4269,8 +4257,7 @@ pub struct UpdateItemInput {
     /// A condition that must be satisfied in order for a conditional update to succeed.
     @std.Json(rename: "ConditionExpression", omit_empty: true)
     pub condition_expression: Option<str> = .None
-    /// One or more substitution tokens for attribute names in an expression. The following are some
-    /// use cases for using ExpressionAttributeNames:
+    /// One or more substitution tokens for attribute names in an expression.
     @std.Json(rename: "ExpressionAttributeNames", omit_empty: true)
     pub expression_attribute_names: Option<Map<str, str>> = .None
     /// One or more values that can be substituted in an expression.
@@ -4390,8 +4377,7 @@ pub struct UpdateTableInput {
     /// The new provisioned throughput settings for the specified table or index.
     @std.Json(rename: "ProvisionedThroughput", omit_empty: true)
     pub provisioned_throughput: Option<ProvisionedThroughput> = .None
-    /// An array of one or more global secondary indexes for the table. For each index in the array,
-    /// you can request one action:
+    /// An array of one or more global secondary indexes for the table.
     @std.Json(rename: "GlobalSecondaryIndexUpdates", omit_empty: true)
     pub global_secondary_index_updates: Option<Vec<GlobalSecondaryIndexUpdate>> = .None
     /// Represents the DynamoDB Streams configuration for the table.
@@ -4419,7 +4405,6 @@ pub struct UpdateTableInput {
     /// A list of witness updates for a MRSC global table. A witness provides a cost-effective
     /// alternative to a full replica in a MRSC global table by maintaining replicated change data
     /// written to global table replicas. You cannot perform read or write operations on a witness.
-    /// For each witness, you can request one action:
     @std.Json(rename: "GlobalTableWitnessUpdates", omit_empty: true)
     pub global_table_witness_updates: Option<Vec<GlobalTableWitnessGroupUpdate>> = .None
     /// Updates the maximum number of read and write units for the specified table in on-demand
@@ -4431,8 +4416,7 @@ pub struct UpdateTableInput {
     /// updating a table.
     @std.Json(rename: "WarmThroughput", omit_empty: true)
     pub warm_throughput: Option<WarmThroughput> = .None
-    /// Controls the settings replication mode for a global table replica. This attribute can be
-    /// defined using UpdateTable operation only on a regional table with values:
+    /// Controls the settings replication mode for a global table replica.
     @std.Json(rename: "GlobalTableSettingsReplicationMode", omit_empty: true)
     pub global_table_settings_replication_mode: Option<GlobalTableSettingsReplicationMode> = .None
     /// Specifies whether disassociation protection is enabled (true) or disabled (false) for the

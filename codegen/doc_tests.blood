@@ -14,9 +14,47 @@ test "text without a p element runs to the first block break" {
 }
 
 test "empty leading blocks are skipped" {
-    assert first_paragraph("<note> <p>Deprecated.</p> </note><p>Real text</p>") == "Deprecated."
     assert first_paragraph("<p></p><p> </p><p>Third</p>") == "Third"
     assert first_paragraph("<ul><li><p>First item</p></li><li><p>Second</p></li></ul>") == "First item"
+}
+
+test "a note that opens the documentation gives way to the paragraph after it" {
+    assert first_paragraph("<note> <p>Deprecated.</p> </note><p>Real text</p>") == "Real text"
+    assert first_paragraph("<important><p>Not for directory buckets.</p></important>\n   <p>Deletes the thing.</p><p>More.</p>") == "Deletes the thing."
+    assert first_paragraph("  <note>One.</note> <IMPORTANT>Two.</IMPORTANT> Bare text<p>next</p>") == "Bare text"
+    // A note with nothing after it is all there is to say.
+    assert first_paragraph("<note><p>Only a note.</p></note>") == "Only a note."
+    assert first_paragraph("<note><p>Only a note.</p></note> <p> </p>") == "Only a note."
+    assert first_paragraph("<note>Never closed") == "Never closed"
+    // A note further down ends the paragraph as any block does.
+    assert first_paragraph("<p>First.</p><note><p>Later.</p></note>") == "First."
+    assert first_paragraph("Text <note>inside</note>") == "Text"
+    assert after_leading_notes("<p>x</p>") == 0
+    assert after_leading_notes("<notes>x</notes>") == 0
+    assert after_leading_notes("</note>x") == 0
+}
+
+test "a last sentence that only announces a list that was cut is dropped" {
+    assert first_paragraph("<p>The name of the new queue. The following limits apply to this name:</p><ul><li>one</li></ul>") == "The name of the new queue."
+    assert first_paragraph("<p>One. Two. Valid values:</p>") == "One. Two."
+    // One sentence is all there is: better kept than nothing.
+    assert first_paragraph("<p>The following limits apply:</p><ul><li>one</li></ul>") == "The following limits apply:"
+    // A colon elsewhere, and an abbreviation, are no sentence ends.
+    assert first_paragraph("<p>Format: a.b.c</p>") == "Format: a.b.c"
+    assert first_paragraph("<p>See e.g. the following:</p>") == "See e.g. the following:"
+    assert without_announcement("") == ""
+    assert without_announcement(":") == ":"
+    assert without_announcement("A. B:") == "A."
+    assert without_announcement(". B:") == ". B:"
+}
+
+test "the tags DocBook left in a few models only mark up their text" {
+    assert first_paragraph("<p>Replaced by <link  linkend=\"Other\">Other</link> in <filename>a.conf</filename>.</p>") == "Replaced by Other in a.conf."
+    assert first_paragraph("<text>The target version.</text>") == "The target version."
+    assert first_paragraph("<p>arn:aws:lambda:<replaceable>{account}</replaceable>:function</p>") == "arn:aws:lambda:{account}:function"
+    assert first_paragraph("First<para/>Second") == "First"
+    // A placeholder that only looks like a tag stays text.
+    assert first_paragraph("<p>arn:aws:acm:<region>:<account-id>:x</p>") == "arn:aws:acm:<region>:<account-id>:x"
 }
 
 test "inline tags are stripped and their text kept" {
@@ -83,9 +121,11 @@ test "a word longer than a line is kept whole" {
 test "wrapping counts characters, not bytes" {
     assert char_count("caf\u{e9}") == 4
     assert char_count("\u{1f600}") == 1
-    // 96 two-byte characters fill one line exactly.
-    let wide = std.text.repeat("\u{e9}", 95)
-    assert doc_lines("${wide} x", "") == "/// ${wide}\n/// x\n"
+    // 94 two-byte characters and ` x` are 100 columns: one line. Counted in bytes they would
+    // be two.
+    let wide = std.text.repeat("\u{e9}", 94)
+    assert doc_lines("${wide} x", "") == "/// ${wide} x\n"
+    assert doc_lines("${wide}\u{e9} x", "") == "/// ${wide}\u{e9}\n/// x\n"
 }
 
 test "a doc comment is the first paragraph as doc lines" {

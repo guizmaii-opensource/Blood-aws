@@ -55,7 +55,7 @@ It decodes as its zero value: an empty text, `0`, `false`. It is not an error.
 | map | `Map<str, V>` |
 | structure | a structure of the same name |
 | union | a structure of optional members |
-| enum | a structure with one `value`, and a constant for each value |
+| enum, or a string with the older `enum` trait | a structure with one `value`, and a constant for each value |
 | intEnum | `i32` |
 
 ### Enums

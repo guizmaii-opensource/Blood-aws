@@ -6,16 +6,18 @@ namespace aws.codegen
 priv const DOC_WIDTH: u64 = 100
 
 /// Tags that end a paragraph.
-priv const BLOCK_TAGS: [str; 29] = [
+priv const BLOCK_TAGS: [str; 30] = [
     "p", "ul", "ol", "li", "dl", "dt", "dd", "note", "important", "div",
     "br", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "table", "tr",
-    "td", "th", "thead", "tbody", "blockquote", "hr", "examples", "example", "section",
+    "td", "th", "thead", "tbody", "blockquote", "hr", "examples", "example", "section", "para",
 ]
 
-/// Tags that only mark up the text around them.
-priv const INLINE_TAGS: [str; 20] = [
+/// Tags that only mark up the text around them. The last four are DocBook's: a few models
+/// still carry them.
+priv const INLINE_TAGS: [str; 24] = [
     "a", "i", "b", "code", "strong", "em", "u", "span", "sup", "sub",
     "tt", "var", "kbd", "samp", "small", "big", "s", "strike", "font", "img",
+    "replaceable", "link", "filename", "text",
 ]
 
 /// Tags whose text is not documentation: `<fullname>` repeats the service's title.
@@ -80,7 +82,8 @@ priv fn is_space(c: u8) -> bool {
     c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 11 || c == 12
 }
 
-/// The offset after the `</name>` that closes a dropped tag, or the end of the text.
+/// The offset after the `</name>` that closes the tag opened before `from`, or the end of the
+/// text.
 priv fn skip_dropped(html: str, from: u64, name: str) -> u64 {
     let n = html.len()
     let i = from
@@ -193,12 +196,61 @@ priv fn scalar_at(text: str, at: u64) -> (u32, u64) {
     (cp, len)
 }
 
+/// Where the text starts once the notes that open it are passed: `<note>` and `<important>`
+/// blocks, with only white space around them. 0 when `html` opens with something else.
+priv fn after_leading_notes(html: str) -> u64 {
+    let n = html.len()
+    let end: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if is_space(html.byte(i)) {
+            i += 1
+            continue
+        }
+        if html.byte(i) != '<' { break }
+        let .Some(tag) = tag_at(html, i) else { break }
+        if tag.closing || !(tag.name == "note" || tag.name == "important") { break }
+        i = skip_dropped(html, tag.end, tag.name)
+        end = i
+    }
+    end
+}
+
+/// `text` without a last sentence that only announces what the paragraph break cut off: "The
+/// name of the new queue. The following limits apply to this name:" keeps its first sentence.
+/// A text of one sentence is kept as it is.
+priv fn without_announcement(text: str) -> str {
+    let n = text.len()
+    if n < 4 || text.byte(n - 1) != ':' { return text.clone() }
+    let i = n - 3
+    while i > 0 {
+        if text.byte(i) == '.' && text.byte(i + 1) == ' ' && is_upper(text.byte(i + 2)) {
+            return text[0..i + 1].clone()
+        }
+        i -= 1
+    }
+    text.clone()
+}
+
 /// The first paragraph of `html` as plain text on one line: tags stripped, character
 /// references decoded, white space collapsed. Empty when there is no text.
+///
+/// A note that opens the documentation is passed over when a paragraph follows it: the note
+/// warns about the thing, the paragraph says what it is.
 priv fn first_paragraph(html: str) -> str {
+    let after = after_leading_notes(html)
+    if after > 0 {
+        let text = paragraph_from(html, after)
+        if !text.is_empty() { return without_announcement(text) }
+    }
+    without_announcement(paragraph_from(html, 0))
+}
+
+/// The first paragraph that starts at or after `html[from]`.
+priv fn paragraph_from(html: str, from: u64) -> str {
     let n = html.len()
     let text = PlainText { bytes: std.bytes.Bytes.new() }
-    let i: u64 = 0
+    let i: u64 = from
     while i < n {
         let c = html.byte(i)
         if c == '<' {

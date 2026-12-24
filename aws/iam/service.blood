@@ -11,8 +11,7 @@ namespace aws.iam
 pub shareable service Iam {
     /// Accepts a delegation request, granting the requested temporary access.
     ///
-    /// Errors: `ConcurrentModificationException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "AcceptDelegationRequest")
     fn accept_delegation_request(input: AcceptDelegationRequestRequest) fails { aws.Error }
 
@@ -22,18 +21,17 @@ pub shareable service Iam {
     /// duration—from the role template version that you specify. For more information about roles,
     /// see IAM roles in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `NameConflictException`, `NoSuchEntityException`, `RoleModifiedException`,
-    /// `RoleTemplateDisabledException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `MalformedPolicyDocument`, `NameConflict`, `NoSuchEntity`, `RoleModified`,
+    /// `RoleTemplateDisabled`, `ServiceFailure`.
     @aws.op(name: "AcquireRole")
     fn acquire_role(input: AcquireRoleRequest) -> AcquireRoleResponse fails { aws.Error }
 
     /// Adds a new client ID (also known as audience) to the list of client IDs already registered
     /// for the specified IAM OpenID Connect (OIDC) provider resource.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "AddClientIDToOpenIDConnectProvider")
     fn add_client_id_to_open_id_connect_provider(input: AddClientIDToOpenIDConnectProviderRequest) fails { aws.Error }
 
@@ -44,43 +42,42 @@ pub shareable service Iam {
     /// change, you must disassociate the instance profile and then associate the instance profile,
     /// or you can stop your instance and then restart it.
     ///
-    /// Errors: `EntityAlreadyExistsException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`, `UnmodifiableEntityException`.
+    /// Errors: `EntityAlreadyExists`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`,
+    /// `UnmodifiableEntity`.
     @aws.op(name: "AddRoleToInstanceProfile")
     fn add_role_to_instance_profile(input: AddRoleToInstanceProfileRequest) fails { aws.Error }
 
     /// Adds the specified user to the specified group.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "AddUserToGroup")
     fn add_user_to_group(input: AddUserToGroupRequest) fails { aws.Error }
 
     /// Associates a delegation request with the current identity.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "AssociateDelegationRequest")
     fn associate_delegation_request(input: AssociateDelegationRequestRequest) fails { aws.Error }
 
     /// Attaches the specified managed policy to the specified IAM group.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `PolicyNotAttachableException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `PolicyNotAttachable`,
+    /// `ServiceFailure`.
     @aws.op(name: "AttachGroupPolicy")
     fn attach_group_policy(input: AttachGroupPolicyRequest) fails { aws.Error }
 
     /// Attaches the specified managed policy to the specified IAM role. When you attach a managed
     /// policy to a role, the managed policy becomes part of the role's permission (access) policy.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `PolicyNotAttachableException`, `ServiceFailureException`, `UnmodifiableEntityException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `PolicyNotAttachable`,
+    /// `ServiceFailure`, `UnmodifiableEntity`.
     @aws.op(name: "AttachRolePolicy")
     fn attach_role_policy(input: AttachRolePolicyRequest) fails { aws.Error }
 
     /// Attaches the specified managed policy to the specified user.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `PolicyNotAttachableException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `PolicyNotAttachable`,
+    /// `ServiceFailure`.
     @aws.op(name: "AttachUserPolicy")
     fn attach_user_policy(input: AttachUserPolicyRequest) fails { aws.Error }
 
@@ -89,16 +86,15 @@ pub shareable service Iam {
     /// the Amazon Web Services Management Console. The Amazon Web Services account root user
     /// password is not affected by this operation.
     ///
-    /// Errors: `EntityTemporarilyUnmodifiableException`, `InvalidUserTypeException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `PasswordPolicyViolationException`,
-    /// `ServiceFailureException`.
+    /// Errors: `EntityTemporarilyUnmodifiable`, `InvalidUserType`, `LimitExceeded`, `NoSuchEntity`,
+    /// `PasswordPolicyViolation`, `ServiceFailure`.
     @aws.op(name: "ChangePassword")
     fn change_password(input: ChangePasswordRequest) fails { aws.Error }
 
     /// Creates a new Amazon Web Services secret access key and corresponding Amazon Web Services
     /// access key ID for the specified user. The default status for new keys is Active.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "CreateAccessKey")
     fn create_access_key(input: CreateAccessKeyRequest) -> CreateAccessKeyResponse fails { aws.Error }
 
@@ -106,22 +102,20 @@ pub shareable service Iam {
     /// Web Services account alias, see Creating, deleting, and listing an Amazon Web Services
     /// account alias in the Amazon Web Services Sign-In User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `LimitExceededException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `LimitExceeded`, `ServiceFailure`.
     @aws.op(name: "CreateAccountAlias")
     fn create_account_alias(input: CreateAccountAliasRequest) fails { aws.Error }
 
     /// Creates an IAM delegation request for temporary access delegation.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `ServiceFailure`.
     @aws.op(name: "CreateDelegationRequest")
     fn create_delegation_request(input: CreateDelegationRequestRequest) -> CreateDelegationRequestResponse fails { aws.Error }
 
     /// Creates a new group.
     ///
-    /// Errors: `EntityAlreadyExistsException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `EntityAlreadyExists`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "CreateGroup")
     fn create_group(input: CreateGroupRequest) -> CreateGroupResponse fails { aws.Error }
 
@@ -129,33 +123,31 @@ pub shareable service Iam {
     /// applications on Amazon EC2 in the IAM User Guide, and Instance profiles in the Amazon EC2
     /// User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `ServiceFailure`.
     @aws.op(name: "CreateInstanceProfile")
     fn create_instance_profile(input: CreateInstanceProfileRequest) -> CreateInstanceProfileResponse fails { aws.Error }
 
     /// Creates a password for the specified IAM user. A password allows an IAM user to access
     /// Amazon Web Services services through the Amazon Web Services Management Console.
     ///
-    /// Errors: `EntityAlreadyExistsException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `PasswordPolicyViolationException`, `ServiceFailureException`.
+    /// Errors: `EntityAlreadyExists`, `LimitExceeded`, `NoSuchEntity`, `PasswordPolicyViolation`,
+    /// `ServiceFailure`.
     @aws.op(name: "CreateLoginProfile")
     fn create_login_profile(input: CreateLoginProfileRequest) -> CreateLoginProfileResponse fails { aws.Error }
 
     /// Creates an IAM entity to describe an identity provider (IdP) that supports OpenID Connect
     /// (OIDC).
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `OpenIdIdpCommunicationErrorException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `OpenIdIdpCommunicationError`, `ServiceFailure`.
     @aws.op(name: "CreateOpenIDConnectProvider")
     fn create_open_id_connect_provider(input: CreateOpenIDConnectProviderRequest) -> CreateOpenIDConnectProviderResponse fails { aws.Error }
 
     /// Creates a new managed policy for your Amazon Web Services account.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `MalformedPolicyDocument`, `ServiceFailure`.
     @aws.op(name: "CreatePolicy")
     fn create_policy(input: CreatePolicyRequest) -> CreatePolicyResponse fails { aws.Error }
 
@@ -164,23 +156,22 @@ pub shareable service Iam {
     /// has five versions, you must delete an existing version using DeletePolicyVersion before you
     /// create a new version.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`,
-    /// `MalformedPolicyDocumentException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `MalformedPolicyDocument`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "CreatePolicyVersion")
     fn create_policy_version(input: CreatePolicyVersionRequest) -> CreatePolicyVersionResponse fails { aws.Error }
 
     /// Creates a new role for your Amazon Web Services account.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `MalformedPolicyDocument`, `ServiceFailure`.
     @aws.op(name: "CreateRole")
     fn create_role(input: CreateRoleRequest) -> CreateRoleResponse fails { aws.Error }
 
     /// Creates an IAM resource that describes an identity provider (IdP) that supports SAML 2.0.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `ServiceFailure`.
     @aws.op(name: "CreateSAMLProvider")
     fn create_saml_provider(input: CreateSAMLProviderRequest) -> CreateSAMLProviderResponse fails { aws.Error }
 
@@ -191,8 +182,7 @@ pub shareable service Iam {
     /// role helps improve service stability and proper cleanup when a service and its role are no
     /// longer needed. For more information, see Using service-linked roles in the IAM User Guide.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "CreateServiceLinkedRole")
     fn create_service_linked_role(input: CreateServiceLinkedRoleRequest) -> CreateServiceLinkedRoleResponse fails { aws.Error }
 
@@ -200,15 +190,14 @@ pub shareable service Iam {
     /// access the service specified in the request. These credentials are generated by IAM, and can
     /// be used only for the specified service.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceNotSupportedException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `NotSupportedService`.
     @aws.op(name: "CreateServiceSpecificCredential")
     fn create_service_specific_credential(input: CreateServiceSpecificCredentialRequest) -> CreateServiceSpecificCredentialResponse fails { aws.Error }
 
     /// Creates a new IAM user for your Amazon Web Services account.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "CreateUser")
     fn create_user(input: CreateUserRequest) -> CreateUserResponse fails { aws.Error }
 
@@ -217,8 +206,8 @@ pub shareable service Iam {
     /// information about creating and working with virtual MFA devices, see Using a virtual MFA
     /// device in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `ServiceFailure`.
     @aws.op(name: "CreateVirtualMFADevice")
     fn create_virtual_mfa_device(input: CreateVirtualMFADeviceRequest) -> CreateVirtualMFADeviceResponse fails { aws.Error }
 
@@ -226,8 +215,8 @@ pub shareable service Iam {
     /// ResourceScope. A provider is the issuer and the trust boundary for every workload identifier
     /// minted under it.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `ServiceFailure`.
     @aws.op(name: "CreateWorkloadIdentityProvider")
     fn create_workload_identity_provider(input: CreateWorkloadIdentityProviderRequest) -> CreateWorkloadIdentityProviderResponse fails { aws.Error }
 
@@ -236,30 +225,29 @@ pub shareable service Iam {
     /// signing authority a provider uses to issue credentials of one format. It belongs to its
     /// provider and has no ARN of its own. IAM groups X.509 signers into slots by key algorithm.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "CreateWorkloadIdentityProviderOutboundSigner")
     fn create_workload_identity_provider_outbound_signer(input: CreateWorkloadIdentityProviderOutboundSignerRequest) -> CreateWorkloadIdentityProviderOutboundSignerResponse fails { aws.Error }
 
     /// Creates a workload identity template under a workload identity provider.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `LimitExceeded`,
+    /// `MalformedPolicyDocument`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "CreateWorkloadIdentityTemplate")
     fn create_workload_identity_template(input: CreateWorkloadIdentityTemplateRequest) -> CreateWorkloadIdentityTemplateResponse fails { aws.Error }
 
     /// Deactivates the specified MFA device and removes it from association with the user name for
     /// which it was originally enabled.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityTemporarilyUnmodifiableException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityTemporarilyUnmodifiable`, `LimitExceeded`,
+    /// `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeactivateMFADevice")
     fn deactivate_mfa_device(input: DeactivateMFADeviceRequest) fails { aws.Error }
 
     /// Deletes the access key pair associated with the specified IAM user.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteAccessKey")
     fn delete_access_key(input: DeleteAccessKeyRequest) fails { aws.Error }
 
@@ -267,44 +255,40 @@ pub shareable service Iam {
     /// Amazon Web Services account alias, see Creating, deleting, and listing an Amazon Web
     /// Services account alias in the Amazon Web Services Sign-In User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `LimitExceededException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteAccountAlias")
     fn delete_account_alias(input: DeleteAccountAliasRequest) fails { aws.Error }
 
     /// Deletes the password policy for the Amazon Web Services account. There are no parameters.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteAccountPasswordPolicy")
     fn delete_account_password_policy() fails { aws.Error }
 
     /// Deletes the specified IAM group. The group must not contain any users or have any attached
     /// policies.
     ///
-    /// Errors: `DeleteConflictException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `DeleteConflict`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteGroup")
     fn delete_group(input: DeleteGroupRequest) fails { aws.Error }
 
     /// Deletes the specified inline policy that is embedded in the specified IAM group.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteGroupPolicy")
     fn delete_group_policy(input: DeleteGroupPolicyRequest) fails { aws.Error }
 
     /// Deletes the specified instance profile. The instance profile must not have an associated
     /// role.
     ///
-    /// Errors: `DeleteConflictException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `DeleteConflict`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteInstanceProfile")
     fn delete_instance_profile(input: DeleteInstanceProfileRequest) fails { aws.Error }
 
     /// Deletes the password for the specified IAM user or root user, For more information, see
     /// Managing passwords for IAM users.
     ///
-    /// Errors: `EntityTemporarilyUnmodifiableException`, `LimitExceededException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `EntityTemporarilyUnmodifiable`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteLoginProfile")
     fn delete_login_profile(input: DeleteLoginProfileRequest) fails { aws.Error }
 
@@ -312,66 +296,59 @@ pub shareable service Iam {
     /// provider also deletes its trusted identity propagation context provider and removes any IAM
     /// Identity Center instance association.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteOpenIDConnectProvider")
     fn delete_open_id_connect_provider(input: DeleteOpenIDConnectProviderRequest) fails { aws.Error }
 
     /// Deletes the specified managed policy.
     ///
-    /// Errors: `DeleteConflictException`, `InvalidInputException`, `LimitExceededException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `DeleteConflict`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeletePolicy")
     fn delete_policy(input: DeletePolicyRequest) fails { aws.Error }
 
     /// Deletes the specified version from the specified managed policy.
     ///
-    /// Errors: `DeleteConflictException`, `InvalidInputException`, `LimitExceededException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `DeleteConflict`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeletePolicyVersion")
     fn delete_policy_version(input: DeletePolicyVersionRequest) fails { aws.Error }
 
     /// Deletes the specified role. Unlike the Amazon Web Services Management Console, when you
     /// delete a role programmatically, you must delete the items attached to the role manually, or
-    /// the deletion fails. For more information, see Deleting an IAM role. Before attempting to
-    /// delete a role, remove the following attached items:
+    /// the deletion fails. For more information, see Deleting an IAM role.
     ///
-    /// Errors: `ConcurrentModificationException`, `DeleteConflictException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`,
-    /// `UnmodifiableEntityException`.
+    /// Errors: `ConcurrentModification`, `DeleteConflict`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`, `UnmodifiableEntity`.
     @aws.op(name: "DeleteRole")
     fn delete_role(input: DeleteRoleRequest) fails { aws.Error }
 
     /// Deletes the permissions boundary for the specified IAM role.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`, `UnmodifiableEntityException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`, `UnmodifiableEntity`.
     @aws.op(name: "DeleteRolePermissionsBoundary")
     fn delete_role_permissions_boundary(input: DeleteRolePermissionsBoundaryRequest) fails { aws.Error }
 
     /// Deletes the specified inline policy that is embedded in the specified IAM role.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`,
-    /// `UnmodifiableEntityException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`, `UnmodifiableEntity`.
     @aws.op(name: "DeleteRolePolicy")
     fn delete_role_policy(input: DeleteRolePolicyRequest) fails { aws.Error }
 
     /// Deletes a SAML provider resource in IAM.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "DeleteSAMLProvider")
     fn delete_saml_provider(input: DeleteSAMLProviderRequest) fails { aws.Error }
 
     /// Deletes the specified SSH public key.
     ///
-    /// Errors: `NoSuchEntityException`.
+    /// Errors: `NoSuchEntity`.
     @aws.op(name: "DeleteSSHPublicKey")
     fn delete_ssh_public_key(input: DeleteSSHPublicKeyRequest) fails { aws.Error }
 
     /// Deletes the specified server certificate.
     ///
-    /// Errors: `DeleteConflictException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `DeleteConflict`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteServerCertificate")
     fn delete_server_certificate(input: DeleteServerCertificateRequest) fails { aws.Error }
 
@@ -382,56 +359,54 @@ pub shareable service Iam {
     /// an earlier deletion task is not complete, then the DeletionTaskId of the earlier request is
     /// returned.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteServiceLinkedRole")
     fn delete_service_linked_role(input: DeleteServiceLinkedRoleRequest) -> DeleteServiceLinkedRoleResponse fails { aws.Error }
 
     /// Deletes the specified service-specific credential.
     ///
-    /// Errors: `NoSuchEntityException`.
+    /// Errors: `NoSuchEntity`.
     @aws.op(name: "DeleteServiceSpecificCredential")
     fn delete_service_specific_credential(input: DeleteServiceSpecificCredentialRequest) fails { aws.Error }
 
     /// Deletes a signing certificate associated with the specified IAM user.
     ///
-    /// Errors: `ConcurrentModificationException`, `LimitExceededException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteSigningCertificate")
     fn delete_signing_certificate(input: DeleteSigningCertificateRequest) fails { aws.Error }
 
     /// Deletes the specified IAM user. Unlike the Amazon Web Services Management Console, when you
     /// delete a user programmatically, you must delete the items attached to the user manually, or
-    /// the deletion fails. For more information, see Deleting an IAM user. Before attempting to
-    /// delete a user, remove the following items:
+    /// the deletion fails. For more information, see Deleting an IAM user.
     ///
-    /// Errors: `ConcurrentModificationException`, `DeleteConflictException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `DeleteConflict`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "DeleteUser")
     fn delete_user(input: DeleteUserRequest) fails { aws.Error }
 
     /// Deletes the permissions boundary for the specified IAM user.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteUserPermissionsBoundary")
     fn delete_user_permissions_boundary(input: DeleteUserPermissionsBoundaryRequest) fails { aws.Error }
 
     /// Deletes the specified inline policy that is embedded in the specified IAM user.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteUserPolicy")
     fn delete_user_policy(input: DeleteUserPolicyRequest) fails { aws.Error }
 
     /// Deletes a virtual MFA device.
     ///
-    /// Errors: `ConcurrentModificationException`, `DeleteConflictException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `DeleteConflict`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "DeleteVirtualMFADevice")
     fn delete_virtual_mfa_device(input: DeleteVirtualMFADeviceRequest) fails { aws.Error }
 
     /// Deletes a workload identity provider.
     ///
-    /// Errors: `ConcurrentModificationException`, `DeleteConflictException`,
-    /// `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `DeleteConflict`, `InvalidInput`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "DeleteWorkloadIdentityProvider")
     fn delete_workload_identity_provider(input: DeleteWorkloadIdentityProviderRequest) -> DeleteWorkloadIdentityProviderResponse fails { aws.Error }
 
@@ -439,16 +414,14 @@ pub shareable service Iam {
     /// provider stops signing with that entry's certificate authority, and IAM stops publishing the
     /// entry's trust material. The certificate authority itself is not deleted.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteWorkloadIdentityProviderOutboundSigner")
     fn delete_workload_identity_provider_outbound_signer(input: DeleteWorkloadIdentityProviderOutboundSignerRequest) -> DeleteWorkloadIdentityProviderOutboundSignerResponse fails { aws.Error }
 
     /// Removes the resource policy from a workload identity provider and leaves the provider in
     /// place.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteWorkloadIdentityProviderResourcePolicy")
     fn delete_workload_identity_provider_resource_policy(input: DeleteWorkloadIdentityProviderResourcePolicyRequest) -> DeleteWorkloadIdentityProviderResourcePolicyResponse fails { aws.Error }
 
@@ -456,37 +429,33 @@ pub shareable service Iam {
     /// exist returns NoSuchEntityException rather than success, so a mis-addressed ARN cannot read
     /// as a completed delete.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteWorkloadIdentityTemplate")
     fn delete_workload_identity_template(input: DeleteWorkloadIdentityTemplateRequest) -> DeleteWorkloadIdentityTemplateResponse fails { aws.Error }
 
     /// Removes a workload identity template's attestation policy and leaves the template itself in
     /// place. The template admits nothing until a policy is set again.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DeleteWorkloadIdentityTemplateAttestationPolicy")
     fn delete_workload_identity_template_attestation_policy(input: DeleteWorkloadIdentityTemplateAttestationPolicyRequest) -> DeleteWorkloadIdentityTemplateAttestationPolicyResponse fails { aws.Error }
 
     /// Removes the specified managed policy from the specified IAM group.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DetachGroupPolicy")
     fn detach_group_policy(input: DetachGroupPolicyRequest) fails { aws.Error }
 
     /// Removes the specified managed policy from the specified role.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`, `UnmodifiableEntityException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`,
+    /// `UnmodifiableEntity`.
     @aws.op(name: "DetachRolePolicy")
     fn detach_role_policy(input: DetachRolePolicyRequest) fails { aws.Error }
 
     /// Removes the specified managed policy from the specified user.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DetachUserPolicy")
     fn detach_user_policy(input: DetachUserPolicyRequest) fails { aws.Error }
 
@@ -498,7 +467,7 @@ pub shareable service Iam {
     ///
     /// Errors: `CallerIsNotManagementAccountException`, `OrganizationLevelResourcesExistException`,
     /// `OrganizationNotFoundException`, `OrganizationNotInAllFeaturesModeException`,
-    /// `ServiceAccessNotEnabledException`, `ServiceFailureException`.
+    /// `ServiceAccessNotEnabledException`, `ServiceFailure`.
     @aws.op(name: "DisableOrganizationLevelResources")
     fn disable_organization_level_resources(input: DisableOrganizationLevelResourcesRequest) -> DisableOrganizationLevelResourcesResponse fails { aws.Error }
 
@@ -529,14 +498,13 @@ pub shareable service Iam {
     /// JSON Web Tokens (JWTs) for authentication with external services. This operation does not
     /// affect tokens that were issued before the feature was disabled.
     ///
-    /// Errors: `FeatureDisabledException`.
+    /// Errors: `FeatureDisabled`.
     @aws.op(name: "DisableOutboundWebIdentityFederation")
     fn disable_outbound_web_identity_federation() fails { aws.Error }
 
     /// Immediately stops a workload identity provider from issuing X.509 credentials.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "DisableWorkloadIdentityProviderOutboundSigner")
     fn disable_workload_identity_provider_outbound_signer(input: DisableWorkloadIdentityProviderOutboundSignerRequest) -> DisableWorkloadIdentityProviderOutboundSignerResponse fails { aws.Error }
 
@@ -544,9 +512,8 @@ pub shareable service Iam {
     /// enabled, the MFA device is required for every subsequent login by the IAM user associated
     /// with the device.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `EntityTemporarilyUnmodifiableException`, `InvalidAuthenticationCodeException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `EntityTemporarilyUnmodifiable`,
+    /// `InvalidAuthenticationCode`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "EnableMFADevice")
     fn enable_mfa_device(input: EnableMFADeviceRequest) fails { aws.Error }
 
@@ -556,7 +523,7 @@ pub shareable service Iam {
     ///
     /// Errors: `CallerIsNotManagementAccountException`, `OrganizationNotFoundException`,
     /// `OrganizationNotInAllFeaturesModeException`, `ServiceAccessNotEnabledException`,
-    /// `ServiceFailureException`.
+    /// `ServiceFailure`.
     @aws.op(name: "EnableOrganizationLevelResources")
     fn enable_organization_level_resources(input: EnableOrganizationLevelResourcesRequest) -> EnableOrganizationLevelResourcesResponse fails { aws.Error }
 
@@ -586,21 +553,20 @@ pub shareable service Iam {
     /// Web Tokens (JWTs) for secure authentication with external services. This operation also
     /// generates a unique issuer URL for your Amazon Web Services account.
     ///
-    /// Errors: `FeatureEnabledException`.
+    /// Errors: `FeatureEnabled`.
     @aws.op(name: "EnableOutboundWebIdentityFederation")
     fn enable_outbound_web_identity_federation() -> EnableOutboundWebIdentityFederationResponse fails { aws.Error }
 
     /// Resumes X.509 signing that was stopped with DisableWorkloadIdentityProviderOutboundSigner.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "EnableWorkloadIdentityProviderOutboundSigner")
     fn enable_workload_identity_provider_outbound_signer(input: EnableWorkloadIdentityProviderOutboundSignerRequest) -> EnableWorkloadIdentityProviderOutboundSignerResponse fails { aws.Error }
 
     /// Generates a credential report for the Amazon Web Services account. For more information
     /// about the credential report, see Getting credential reports in the IAM User Guide.
     ///
-    /// Errors: `LimitExceededException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `ServiceFailure`.
     @aws.op(name: "GenerateCredentialReport")
     fn generate_credential_report() -> GenerateCredentialReportResponse fails { aws.Error }
 
@@ -608,7 +574,7 @@ pub shareable service Iam {
     /// report for any entities (organization root, organizational unit, or account) or policies in
     /// your organization.
     ///
-    /// Errors: `ReportGenerationLimitExceededException`.
+    /// Errors: `ReportGenerationLimitExceeded`.
     @aws.op(name: "GenerateOrganizationsAccessReport")
     fn generate_organizations_access_report(input: GenerateOrganizationsAccessReportRequest) -> GenerateOrganizationsAccessReportResponse fails { aws.Error }
 
@@ -620,7 +586,7 @@ pub shareable service Iam {
     /// actions for which action last accessed information is displayed, see IAM action last
     /// accessed information services and actions.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`.
     @aws.op(name: "GenerateServiceLastAccessedDetails")
     fn generate_service_last_accessed_details(input: GenerateServiceLastAccessedDetailsRequest) -> GenerateServiceLastAccessedDetailsResponse fails { aws.Error }
 
@@ -635,7 +601,7 @@ pub shareable service Iam {
     /// a snapshot of the configuration of IAM permissions (users, groups, roles, and policies) in
     /// your account.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "GetAccountAuthorizationDetails")
     fn get_account_authorization_details(input: GetAccountAuthorizationDetailsRequest) -> GetAccountAuthorizationDetailsResponse fails { aws.Error }
 
@@ -644,7 +610,7 @@ pub shareable service Iam {
     /// account. For more information about using a password policy, see Managing an IAM password
     /// policy.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetAccountPasswordPolicy")
     fn get_account_password_policy() -> GetAccountPasswordPolicyResponse fails { aws.Error }
 
@@ -652,14 +618,14 @@ pub shareable service Iam {
     /// properties are configuration settings that control account-wide IAM features such as Role
     /// Manager.
     ///
-    /// Errors: `InvalidInputException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `ServiceFailure`.
     @aws.op(name: "GetAccountProperties")
     fn get_account_properties(input: GetAccountPropertiesRequest) -> GetAccountPropertiesResponse fails { aws.Error }
 
     /// Retrieves information about IAM entity usage and IAM quotas in the Amazon Web Services
     /// account.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "GetAccountSummary")
     fn get_account_summary() -> GetAccountSummaryResponse fails { aws.Error }
 
@@ -667,7 +633,7 @@ pub shareable service Iam {
     /// supplied as a list of one or more strings. To get the context keys from policies associated
     /// with an IAM user, group, or role, use GetContextKeysForPrincipalPolicy.
     ///
-    /// Errors: `InvalidInputException`.
+    /// Errors: `InvalidInput`.
     @aws.op(name: "GetContextKeysForCustomPolicy")
     fn get_context_keys_for_custom_policy(input: GetContextKeysForCustomPolicyRequest) -> GetContextKeysForPolicyResponse fails { aws.Error }
 
@@ -676,41 +642,40 @@ pub shareable service Iam {
     /// user, then the request also includes all of the policies attached to groups that the user is
     /// a member of.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`.
     @aws.op(name: "GetContextKeysForPrincipalPolicy")
     fn get_context_keys_for_principal_policy(input: GetContextKeysForPrincipalPolicyRequest) -> GetContextKeysForPolicyResponse fails { aws.Error }
 
     /// Retrieves a credential report for the Amazon Web Services account. For more information
     /// about the credential report, see Getting credential reports in the IAM User Guide.
     ///
-    /// Errors: `CredentialReportExpiredException`, `CredentialReportNotPresentException`,
-    /// `CredentialReportNotReadyException`, `ServiceFailureException`.
+    /// Errors: `ReportExpired`, `ReportNotPresent`, `ReportInProgress`, `ServiceFailure`.
     @aws.op(name: "GetCredentialReport")
     fn get_credential_report() -> GetCredentialReportResponse fails { aws.Error }
 
     /// Retrieves information about a specific delegation request.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetDelegationRequest")
     fn get_delegation_request(input: GetDelegationRequestRequest) -> GetDelegationRequestResponse fails { aws.Error }
 
     /// Returns a list of IAM users that are in the specified IAM group. You can paginate the
     /// results using the MaxItems and Marker parameters.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetGroup")
     fn get_group(input: GetGroupRequest) -> GetGroupResponse fails { aws.Error }
 
     /// Retrieves the specified inline policy document that is embedded in the specified IAM group.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetGroupPolicy")
     fn get_group_policy(input: GetGroupPolicyRequest) -> GetGroupPolicyResponse fails { aws.Error }
 
     /// Retrieves a human readable summary for a given entity. At this time, the only supported
     /// entity type is delegation-request
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetHumanReadableSummary")
     fn get_human_readable_summary(input: GetHumanReadableSummaryRequest) -> GetHumanReadableSummaryResponse fails { aws.Error }
 
@@ -718,7 +683,7 @@ pub shareable service Iam {
     /// path, GUID, ARN, and role. For more information about instance profiles, see Using instance
     /// profiles in the IAM User Guide.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetInstanceProfile")
     fn get_instance_profile(input: GetInstanceProfileRequest) -> GetInstanceProfileResponse fails { aws.Error }
 
@@ -727,20 +692,20 @@ pub shareable service Iam {
     /// user does not exist or does not have a password, the operation returns a 404 (NoSuchEntity)
     /// error.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetLoginProfile")
     fn get_login_profile(input: GetLoginProfileRequest) -> GetLoginProfileResponse fails { aws.Error }
 
     /// Retrieves information about an MFA device for a specified user.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetMFADevice")
     fn get_mfa_device(input: GetMFADeviceRequest) -> GetMFADeviceResponse fails { aws.Error }
 
     /// Returns information about the specified OpenID Connect (OIDC) provider resource object in
     /// IAM.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetOpenIDConnectProvider")
     fn get_open_id_connect_provider(input: GetOpenIDConnectProviderRequest) -> GetOpenIDConnectProviderResponse fails { aws.Error }
 
@@ -748,7 +713,7 @@ pub shareable service Iam {
     /// generated using the GenerateOrganizationsAccessReport operation. This operation retrieves
     /// the status of your report job and the report contents.
     ///
-    /// Errors: `NoSuchEntityException`.
+    /// Errors: `NoSuchEntity`.
     @aws.op(name: "GetOrganizationsAccessReport")
     fn get_organizations_access_report(input: GetOrganizationsAccessReportRequest) -> GetOrganizationsAccessReportResponse fails { aws.Error }
 
@@ -758,7 +723,7 @@ pub shareable service Iam {
     /// to obtain the issuer URL that you need to configure trust relationships with external
     /// services.
     ///
-    /// Errors: `FeatureDisabledException`.
+    /// Errors: `FeatureDisabled`.
     @aws.op(name: "GetOutboundWebIdentityFederationInfo")
     fn get_outbound_web_identity_federation_info() -> GetOutboundWebIdentityFederationInfoResponse fails { aws.Error }
 
@@ -769,14 +734,14 @@ pub shareable service Iam {
     /// retrieve the actual policy document for a specific version of the policy, use
     /// GetPolicyVersion.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetPolicy")
     fn get_policy(input: GetPolicyRequest) -> GetPolicyResponse fails { aws.Error }
 
     /// Retrieves information about the specified version of the specified managed policy, including
     /// the policy document.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetPolicyVersion")
     fn get_policy_version(input: GetPolicyVersionRequest) -> GetPolicyVersionResponse fails { aws.Error }
 
@@ -784,13 +749,13 @@ pub shareable service Iam {
     /// the role's trust policy that grants permission to assume the role. For more information
     /// about roles, see IAM roles in the IAM User Guide.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetRole")
     fn get_role(input: GetRoleRequest) -> GetRoleResponse fails { aws.Error }
 
     /// Retrieves the specified inline policy document that is embedded with the specified IAM role.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetRolePolicy")
     fn get_role_policy(input: GetRolePolicyRequest) -> GetRolePolicyResponse fails { aws.Error }
 
@@ -799,26 +764,26 @@ pub shareable service Iam {
     /// managed policies, permissions boundary, tags, and maximum session duration—that you use to
     /// create IAM roles with AcquireRole.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetRoleTemplateVersion")
     fn get_role_template_version(input: GetRoleTemplateVersionRequest) -> GetRoleTemplateVersionResponse fails { aws.Error }
 
     /// Returns the SAML provider metadocument that was uploaded when the IAM SAML provider resource
     /// object was created or updated.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetSAMLProvider")
     fn get_saml_provider(input: GetSAMLProviderRequest) -> GetSAMLProviderResponse fails { aws.Error }
 
     /// Retrieves the specified SSH public key, including metadata about the key.
     ///
-    /// Errors: `NoSuchEntityException`, `UnrecognizedPublicKeyEncodingException`.
+    /// Errors: `NoSuchEntity`, `UnrecognizedPublicKeyEncoding`.
     @aws.op(name: "GetSSHPublicKey")
     fn get_ssh_public_key(input: GetSSHPublicKeyRequest) -> GetSSHPublicKeyResponse fails { aws.Error }
 
     /// Retrieves information about the specified server certificate stored in IAM.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetServerCertificate")
     fn get_server_certificate(input: GetServerCertificateRequest) -> GetServerCertificateResponse fails { aws.Error }
 
@@ -828,7 +793,7 @@ pub shareable service Iam {
     /// complete, you can retrieve the generated report. The report includes a list of Amazon Web
     /// Services services that the resource (user, group, role, or managed policy) can access.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`.
     @aws.op(name: "GetServiceLastAccessedDetails")
     fn get_service_last_accessed_details(input: GetServiceLastAccessedDetailsRequest) -> GetServiceLastAccessedDetailsResponse fails { aws.Error }
 
@@ -837,7 +802,7 @@ pub shareable service Iam {
     /// This operation retrieves the status of your report job and a list of entities that could
     /// have used group or policy permissions to access the specified service.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`.
     @aws.op(name: "GetServiceLastAccessedDetailsWithEntities")
     fn get_service_last_accessed_details_with_entities(input: GetServiceLastAccessedDetailsWithEntitiesRequest) -> GetServiceLastAccessedDetailsWithEntitiesResponse fails { aws.Error }
 
@@ -847,59 +812,59 @@ pub shareable service Iam {
     /// deletion. If the deletion fails, this operation returns the reason that it failed, if that
     /// information is returned by the service.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetServiceLinkedRoleDeletionStatus")
     fn get_service_linked_role_deletion_status(input: GetServiceLinkedRoleDeletionStatusRequest) -> GetServiceLinkedRoleDeletionStatusResponse fails { aws.Error }
 
     /// Retrieves information about the specified IAM user, including the user's creation date,
     /// path, unique ID, and ARN.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetUser")
     fn get_user(input: GetUserRequest) -> GetUserResponse fails { aws.Error }
 
     /// Retrieves the specified inline policy document that is embedded in the specified IAM user.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetUserPolicy")
     fn get_user_policy(input: GetUserPolicyRequest) -> GetUserPolicyResponse fails { aws.Error }
 
     /// Retrieves a workload identity provider by ARN, including its tags and its outbound signers.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetWorkloadIdentityProvider")
     fn get_workload_identity_provider(input: GetWorkloadIdentityProviderRequest) -> GetWorkloadIdentityProviderResponse fails { aws.Error }
 
     /// Reads the status of the deletion whose identifier DeleteWorkloadIdentityProvider returned.
     /// Only the account that sent the delete can read it, and only until the identifier expires.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetWorkloadIdentityProviderDeletionStatus")
     fn get_workload_identity_provider_deletion_status(input: GetWorkloadIdentityProviderDeletionStatusRequest) -> GetWorkloadIdentityProviderDeletionStatusResponse fails { aws.Error }
 
     /// Reads the resource policy on a workload identity provider.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetWorkloadIdentityProviderResourcePolicy")
     fn get_workload_identity_provider_resource_policy(input: GetWorkloadIdentityProviderResourcePolicyRequest) -> GetWorkloadIdentityProviderResourcePolicyResponse fails { aws.Error }
 
     /// Retrieves a workload identity template, including its tags, addressed by its own ARN rather
     /// than by any name.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetWorkloadIdentityTemplate")
     fn get_workload_identity_template(input: GetWorkloadIdentityTemplateRequest) -> GetWorkloadIdentityTemplateResponse fails { aws.Error }
 
     /// Retrieves a workload identity template's attestation policy.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "GetWorkloadIdentityTemplateAttestationPolicy")
     fn get_workload_identity_template_attestation_policy(input: GetWorkloadIdentityTemplateAttestationPolicyRequest) -> GetWorkloadIdentityTemplateAttestationPolicyResponse fails { aws.Error }
 
     /// Returns information about the access key IDs associated with the specified IAM user. If
     /// there is none, the operation returns an empty list.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListAccessKeys")
     fn list_access_keys(input: ListAccessKeysRequest) -> ListAccessKeysResponse fails { aws.Error }
 
@@ -907,55 +872,55 @@ pub shareable service Iam {
     /// only one). For information about using an Amazon Web Services account alias, see Creating,
     /// deleting, and listing an Amazon Web Services account alias in the IAM User Guide.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListAccountAliases")
     fn list_account_aliases(input: ListAccountAliasesRequest) -> ListAccountAliasesResponse fails { aws.Error }
 
     /// Lists all managed policies that are attached to the specified IAM group.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListAttachedGroupPolicies")
     fn list_attached_group_policies(input: ListAttachedGroupPoliciesRequest) -> ListAttachedGroupPoliciesResponse fails { aws.Error }
 
     /// Lists all managed policies that are attached to the specified IAM role.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListAttachedRolePolicies")
     fn list_attached_role_policies(input: ListAttachedRolePoliciesRequest) -> ListAttachedRolePoliciesResponse fails { aws.Error }
 
     /// Lists all managed policies that are attached to the specified IAM user.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListAttachedUserPolicies")
     fn list_attached_user_policies(input: ListAttachedUserPoliciesRequest) -> ListAttachedUserPoliciesResponse fails { aws.Error }
 
     /// Lists delegation requests based on the specified criteria.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListDelegationRequests")
     fn list_delegation_requests(input: ListDelegationRequestsRequest) -> ListDelegationRequestsResponse fails { aws.Error }
 
     /// Lists all IAM users, groups, and roles that the specified managed policy is attached to.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListEntitiesForPolicy")
     fn list_entities_for_policy(input: ListEntitiesForPolicyRequest) -> ListEntitiesForPolicyResponse fails { aws.Error }
 
     /// Lists the names of the inline policies that are embedded in the specified IAM group.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListGroupPolicies")
     fn list_group_policies(input: ListGroupPoliciesRequest) -> ListGroupPoliciesResponse fails { aws.Error }
 
     /// Lists the IAM groups that have the specified path prefix.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListGroups")
     fn list_groups(input: ListGroupsRequest) -> ListGroupsResponse fails { aws.Error }
 
     /// Lists the IAM groups that the specified IAM user belongs to.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListGroupsForUser")
     fn list_groups_for_user(input: ListGroupsForUserRequest) -> ListGroupsForUserResponse fails { aws.Error }
 
@@ -963,7 +928,7 @@ pub shareable service Iam {
     /// tags is sorted by tag key. For more information about tagging, see Tagging IAM resources in
     /// the IAM User Guide.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListInstanceProfileTags")
     fn list_instance_profile_tags(input: ListInstanceProfileTagsRequest) -> ListInstanceProfileTagsResponse fails { aws.Error }
 
@@ -971,7 +936,7 @@ pub shareable service Iam {
     /// operation returns an empty list. For more information about instance profiles, see Using
     /// instance profiles in the IAM User Guide.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListInstanceProfiles")
     fn list_instance_profiles(input: ListInstanceProfilesRequest) -> ListInstanceProfilesResponse fails { aws.Error }
 
@@ -979,7 +944,7 @@ pub shareable service Iam {
     /// the operation returns an empty list. For more information about instance profiles, go to
     /// Using instance profiles in the IAM User Guide.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListInstanceProfilesForRole")
     fn list_instance_profiles_for_role(input: ListInstanceProfilesForRoleRequest) -> ListInstanceProfilesForRoleResponse fails { aws.Error }
 
@@ -987,7 +952,7 @@ pub shareable service Iam {
     /// (MFA) device. The returned list of tags is sorted by tag key. For more information about
     /// tagging, see Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListMFADeviceTags")
     fn list_mfa_device_tags(input: ListMFADeviceTagsRequest) -> ListMFADeviceTagsResponse fails { aws.Error }
 
@@ -996,7 +961,7 @@ pub shareable service Iam {
     /// specify a user name, IAM determines the user name implicitly based on the Amazon Web
     /// Services access key ID signing the request for this operation.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListMFADevices")
     fn list_mfa_devices(input: ListMFADevicesRequest) -> ListMFADevicesResponse fails { aws.Error }
 
@@ -1004,14 +969,14 @@ pub shareable service Iam {
     /// provider. The returned list of tags is sorted by tag key. For more information, see About
     /// web identity federation.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListOpenIDConnectProviderTags")
     fn list_open_id_connect_provider_tags(input: ListOpenIDConnectProviderTagsRequest) -> ListOpenIDConnectProviderTagsResponse fails { aws.Error }
 
     /// Lists information about the IAM OpenID Connect (OIDC) provider resource objects defined in
     /// the Amazon Web Services account.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListOpenIDConnectProviders")
     fn list_open_id_connect_providers(input: ListOpenIDConnectProvidersRequest) -> ListOpenIDConnectProvidersResponse fails { aws.Error }
 
@@ -1028,14 +993,14 @@ pub shareable service Iam {
     /// including your own customer-defined managed policies and all Amazon Web Services managed
     /// policies.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListPolicies")
     fn list_policies(input: ListPoliciesRequest) -> ListPoliciesResponse fails { aws.Error }
 
     /// Retrieves a list of policies that the IAM identity (user, group, or role) can use to access
     /// each specified service.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`.
     @aws.op(name: "ListPoliciesGrantingServiceAccess")
     fn list_policies_granting_service_access(input: ListPoliciesGrantingServiceAccessRequest) -> ListPoliciesGrantingServiceAccessResponse fails { aws.Error }
 
@@ -1043,20 +1008,20 @@ pub shareable service Iam {
     /// list of tags is sorted by tag key. For more information about tagging, see Tagging IAM
     /// resources in the IAM User Guide.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListPolicyTags")
     fn list_policy_tags(input: ListPolicyTagsRequest) -> ListPolicyTagsResponse fails { aws.Error }
 
     /// Lists information about the versions of the specified managed policy, including the version
     /// that is currently set as the policy's default version.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListPolicyVersions")
     fn list_policy_versions(input: ListPolicyVersionsRequest) -> ListPolicyVersionsResponse fails { aws.Error }
 
     /// Lists the names of the inline policies that are embedded in the specified IAM role.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListRolePolicies")
     fn list_role_policies(input: ListRolePoliciesRequest) -> ListRolePoliciesResponse fails { aws.Error }
 
@@ -1064,7 +1029,7 @@ pub shareable service Iam {
     /// by tag key. For more information about tagging, see Tagging IAM resources in the IAM User
     /// Guide.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListRoleTags")
     fn list_role_tags(input: ListRoleTagsRequest) -> ListRoleTagsResponse fails { aws.Error }
 
@@ -1072,7 +1037,7 @@ pub shareable service Iam {
     /// returns an empty list. For more information about roles, see IAM roles in the IAM User
     /// Guide.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListRoles")
     fn list_roles(input: ListRolesRequest) -> ListRolesResponse fails { aws.Error }
 
@@ -1080,7 +1045,7 @@ pub shareable service Iam {
     /// identity provider. The returned list of tags is sorted by tag key. For more information, see
     /// About SAML 2.0-based federation.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListSAMLProviderTags")
     fn list_saml_provider_tags(input: ListSAMLProviderTagsRequest) -> ListSAMLProviderTagsResponse fails { aws.Error }
 
@@ -1089,14 +1054,14 @@ pub shareable service Iam {
     /// operation does not return tags, even though they are an attribute of the returned object. To
     /// view all of the information for a SAML provider, see GetSAMLProvider.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListSAMLProviders")
     fn list_saml_providers(input: ListSAMLProvidersRequest) -> ListSAMLProvidersResponse fails { aws.Error }
 
     /// Returns information about the SSH public keys associated with the specified IAM user. If
     /// none exists, the operation returns an empty list.
     ///
-    /// Errors: `NoSuchEntityException`.
+    /// Errors: `NoSuchEntity`.
     @aws.op(name: "ListSSHPublicKeys")
     fn list_ssh_public_keys(input: ListSSHPublicKeysRequest) -> ListSSHPublicKeysResponse fails { aws.Error }
 
@@ -1104,37 +1069,36 @@ pub shareable service Iam {
     /// of tags is sorted by tag key. For more information about tagging, see Tagging IAM resources
     /// in the IAM User Guide.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListServerCertificateTags")
     fn list_server_certificate_tags(input: ListServerCertificateTagsRequest) -> ListServerCertificateTagsResponse fails { aws.Error }
 
     /// Lists the server certificates stored in IAM that have the specified path prefix. If none
     /// exist, the operation returns an empty list.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListServerCertificates")
     fn list_server_certificates(input: ListServerCertificatesRequest) -> ListServerCertificatesResponse fails { aws.Error }
 
     /// Returns information about the service-specific credentials associated with the specified IAM
     /// user. If none exists, the operation returns an empty list. The service-specific credentials
     /// returned by this operation are used only for authenticating the IAM user to a specific
-    /// service. For more information about using service-specific credentials to authenticate to an
-    /// Amazon Web Services service, refer to the following docs:
+    /// service.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceNotSupportedException`.
+    /// Errors: `NoSuchEntity`, `NotSupportedService`.
     @aws.op(name: "ListServiceSpecificCredentials")
     fn list_service_specific_credentials(input: ListServiceSpecificCredentialsRequest) -> ListServiceSpecificCredentialsResponse fails { aws.Error }
 
     /// Returns information about the signing certificates associated with the specified IAM user.
     /// If none exists, the operation returns an empty list.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListSigningCertificates")
     fn list_signing_certificates(input: ListSigningCertificatesRequest) -> ListSigningCertificatesResponse fails { aws.Error }
 
     /// Lists the names of the inline policies embedded in the specified IAM user.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListUserPolicies")
     fn list_user_policies(input: ListUserPoliciesRequest) -> ListUserPoliciesResponse fails { aws.Error }
 
@@ -1142,7 +1106,7 @@ pub shareable service Iam {
     /// sorted by tag key. For more information about tagging, see Tagging IAM resources in the IAM
     /// User Guide.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListUserTags")
     fn list_user_tags(input: ListUserTagsRequest) -> ListUserTagsResponse fails { aws.Error }
 
@@ -1150,7 +1114,7 @@ pub shareable service Iam {
     /// operation returns all users in the Amazon Web Services account. If there are none, the
     /// operation returns an empty list.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "ListUsers")
     fn list_users(input: ListUsersRequest) -> ListUsersResponse fails { aws.Error }
 
@@ -1163,7 +1127,7 @@ pub shareable service Iam {
     /// Lists every outbound signer of a workload identity provider: X.509 and JWT, in every status,
     /// including retired (INACTIVE) entries.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListWorkloadIdentityProviderOutboundSigners")
     fn list_workload_identity_provider_outbound_signers(input: ListWorkloadIdentityProviderOutboundSignersRequest) -> ListWorkloadIdentityProviderOutboundSignersResponse fails { aws.Error }
 
@@ -1171,14 +1135,14 @@ pub shareable service Iam {
     /// attached to the specified resource, the response contains an empty list. For more
     /// information about tagging, see Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListWorkloadIdentityProviderTags")
     fn list_workload_identity_provider_tags(input: ListWorkloadIdentityProviderTagsRequest) -> ListWorkloadIdentityProviderTagsResponse fails { aws.Error }
 
     /// Lists the workload identity providers in one collection. If there are none, the operation
     /// returns an empty list.
     ///
-    /// Errors: `InvalidInputException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `ServiceFailure`.
     @aws.op(name: "ListWorkloadIdentityProviders")
     fn list_workload_identity_providers(input: ListWorkloadIdentityProvidersRequest) -> ListWorkloadIdentityProvidersResponse fails { aws.Error }
 
@@ -1186,14 +1150,14 @@ pub shareable service Iam {
     /// attached to the specified resource, the response contains an empty list. For more
     /// information about tagging, see Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListWorkloadIdentityTemplateTags")
     fn list_workload_identity_template_tags(input: ListWorkloadIdentityTemplateTagsRequest) -> ListWorkloadIdentityTemplateTagsResponse fails { aws.Error }
 
     /// Lists the workload identity templates under a workload identity provider. If there are none,
     /// the operation returns an empty list.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ListWorkloadIdentityTemplates")
     fn list_workload_identity_templates(input: ListWorkloadIdentityTemplatesRequest) -> ListWorkloadIdentityTemplatesResponse fails { aws.Error }
 
@@ -1201,15 +1165,13 @@ pub shareable service Iam {
     /// properties are configuration settings that control account-wide IAM features such as Role
     /// Manager.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `ServiceFailure`.
     @aws.op(name: "PutAccountProperties")
     fn put_account_properties(input: PutAccountPropertiesRequest) -> PutAccountPropertiesResponse fails { aws.Error }
 
     /// Adds or updates an inline policy document that is embedded in the specified IAM group.
     ///
-    /// Errors: `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `MalformedPolicyDocument`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "PutGroupPolicy")
     fn put_group_policy(input: PutGroupPolicyRequest) fails { aws.Error }
 
@@ -1219,15 +1181,15 @@ pub shareable service Iam {
     /// Setting a permissions boundary is an advanced feature that can affect the permissions for
     /// the role.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `PolicyNotAttachableException`,
-    /// `ServiceFailureException`, `UnmodifiableEntityException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `PolicyNotAttachable`, `ServiceFailure`,
+    /// `UnmodifiableEntity`.
     @aws.op(name: "PutRolePermissionsBoundary")
     fn put_role_permissions_boundary(input: PutRolePermissionsBoundaryRequest) fails { aws.Error }
 
     /// Adds or updates an inline policy document that is embedded in the specified IAM role.
     ///
-    /// Errors: `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`, `UnmodifiableEntityException`.
+    /// Errors: `LimitExceeded`, `MalformedPolicyDocument`, `NoSuchEntity`, `ServiceFailure`,
+    /// `UnmodifiableEntity`.
     @aws.op(name: "PutRolePolicy")
     fn put_role_policy(input: PutRolePolicyRequest) fails { aws.Error }
 
@@ -1237,15 +1199,13 @@ pub shareable service Iam {
     /// Setting a permissions boundary is an advanced feature that can affect the permissions for
     /// the user.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `PolicyNotAttachableException`,
-    /// `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `PolicyNotAttachable`, `ServiceFailure`.
     @aws.op(name: "PutUserPermissionsBoundary")
     fn put_user_permissions_boundary(input: PutUserPermissionsBoundaryRequest) fails { aws.Error }
 
     /// Adds or updates an inline policy document that is embedded in the specified IAM user.
     ///
-    /// Errors: `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `MalformedPolicyDocument`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "PutUserPolicy")
     fn put_user_policy(input: PutUserPolicyRequest) fails { aws.Error }
 
@@ -1253,46 +1213,41 @@ pub shareable service Iam {
     /// provider carries at most one resource policy, and the policy is a property of the provider
     /// rather than a resource of its own.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `MalformedPolicyDocumentException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`,
+    /// `MalformedPolicyDocument`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "PutWorkloadIdentityProviderResourcePolicy")
     fn put_workload_identity_provider_resource_policy(input: PutWorkloadIdentityProviderResourcePolicyRequest) -> PutWorkloadIdentityProviderResourcePolicyResponse fails { aws.Error }
 
     /// Sets a workload identity template's attestation policy. The operation is an upsert, so any
     /// previous policy is superseded.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `MalformedPolicyDocumentException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`,
+    /// `MalformedPolicyDocument`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "PutWorkloadIdentityTemplateAttestationPolicy")
     fn put_workload_identity_template_attestation_policy(input: PutWorkloadIdentityTemplateAttestationPolicyRequest) -> PutWorkloadIdentityTemplateAttestationPolicyResponse fails { aws.Error }
 
     /// Rejects a delegation request, denying the requested temporary access.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "RejectDelegationRequest")
     fn reject_delegation_request(input: RejectDelegationRequestRequest) fails { aws.Error }
 
     /// Removes the specified client ID (also known as audience) from the list of client IDs
     /// registered for the specified IAM OpenID Connect (OIDC) provider resource object.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "RemoveClientIDFromOpenIDConnectProvider")
     fn remove_client_id_from_open_id_connect_provider(input: RemoveClientIDFromOpenIDConnectProviderRequest) fails { aws.Error }
 
     /// Removes the specified IAM role from the specified Amazon EC2 instance profile.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`,
-    /// `UnmodifiableEntityException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`, `UnmodifiableEntity`.
     @aws.op(name: "RemoveRoleFromInstanceProfile")
     fn remove_role_from_instance_profile(input: RemoveRoleFromInstanceProfileRequest) fails { aws.Error }
 
     /// Removes the specified user from the specified group.
     ///
-    /// Errors: `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "RemoveUserFromGroup")
     fn remove_user_from_group(input: RemoveUserFromGroupRequest) fails { aws.Error }
 
@@ -1301,37 +1256,35 @@ pub shareable service Iam {
     /// Resetting the password immediately invalidates the previous password associated with this
     /// user.
     ///
-    /// Errors: `NoSuchEntityException`.
+    /// Errors: `NoSuchEntity`.
     @aws.op(name: "ResetServiceSpecificCredential")
     fn reset_service_specific_credential(input: ResetServiceSpecificCredentialRequest) -> ResetServiceSpecificCredentialResponse fails { aws.Error }
 
     /// Synchronizes the specified MFA device with its IAM resource object on the Amazon Web
     /// Services servers.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidAuthenticationCodeException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidAuthenticationCode`, `LimitExceeded`,
+    /// `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "ResyncMFADevice")
     fn resync_mfa_device(input: ResyncMFADeviceRequest) fails { aws.Error }
 
     /// Sends the exchange token for an accepted delegation request.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "SendDelegationToken")
     fn send_delegation_token(input: SendDelegationTokenRequest) fails { aws.Error }
 
     /// Sets the specified version of the specified policy as the policy's default (operative)
     /// version.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "SetDefaultPolicyVersion")
     fn set_default_policy_version(input: SetDefaultPolicyVersionRequest) fails { aws.Error }
 
     /// Sets the specified version of the global endpoint token as the token version used for the
     /// Amazon Web Services account.
     ///
-    /// Errors: `ServiceFailureException`.
+    /// Errors: `ServiceFailure`.
     @aws.op(name: "SetSecurityTokenServicePreferences")
     fn set_security_token_service_preferences(input: SetSecurityTokenServicePreferencesRequest) fails { aws.Error }
 
@@ -1339,7 +1292,7 @@ pub shareable service Iam {
     /// of API operations and Amazon Web Services resources to determine the policies' effective
     /// permissions. The policies are provided as strings.
     ///
-    /// Errors: `InvalidInputException`, `PolicyEvaluationException`.
+    /// Errors: `InvalidInput`, `PolicyEvaluation`.
     @aws.op(name: "SimulateCustomPolicy")
     fn simulate_custom_policy(input: SimulateCustomPolicyRequest) -> SimulatePolicyResponse fails { aws.Error }
 
@@ -1349,23 +1302,23 @@ pub shareable service Iam {
     /// simulation also includes all of the policies that are attached to groups that the user
     /// belongs to. You can simulate resources that don't exist in your account.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `PolicyEvaluationException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `PolicyEvaluation`.
     @aws.op(name: "SimulatePrincipalPolicy")
     fn simulate_principal_policy(input: SimulatePrincipalPolicyRequest) -> SimulatePolicyResponse fails { aws.Error }
 
     /// Adds one or more tags to an IAM instance profile. If a tag with the same key name already
     /// exists, then that tag is overwritten with the new value.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagInstanceProfile")
     fn tag_instance_profile(input: TagInstanceProfileRequest) fails { aws.Error }
 
     /// Adds one or more tags to an IAM virtual multi-factor authentication (MFA) device. If a tag
     /// with the same key name already exists, then that tag is overwritten with the new value.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagMFADevice")
     fn tag_mfa_device(input: TagMFADeviceRequest) fails { aws.Error }
 
@@ -1373,16 +1326,16 @@ pub shareable service Iam {
     /// information about these providers, see About web identity federation. If a tag with the same
     /// key name already exists, then that tag is overwritten with the new value.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagOpenIDConnectProvider")
     fn tag_open_id_connect_provider(input: TagOpenIDConnectProviderRequest) fails { aws.Error }
 
     /// Adds one or more tags to an IAM customer managed policy. If a tag with the same key name
     /// already exists, then that tag is overwritten with the new value.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagPolicy")
     fn tag_policy(input: TagPolicyRequest) fails { aws.Error }
 
@@ -1390,8 +1343,8 @@ pub shareable service Iam {
     /// role. If a tag with the same key name already exists, then that tag is overwritten with the
     /// new value.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagRole")
     fn tag_role(input: TagRoleRequest) fails { aws.Error }
 
@@ -1399,24 +1352,24 @@ pub shareable service Iam {
     /// more information about these providers, see About SAML 2.0-based federation . If a tag with
     /// the same key name already exists, then that tag is overwritten with the new value.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagSAMLProvider")
     fn tag_saml_provider(input: TagSAMLProviderRequest) fails { aws.Error }
 
     /// Adds one or more tags to an IAM server certificate. If a tag with the same key name already
     /// exists, then that tag is overwritten with the new value.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagServerCertificate")
     fn tag_server_certificate(input: TagServerCertificateRequest) fails { aws.Error }
 
     /// Adds one or more tags to an IAM user. If a tag with the same key name already exists, then
     /// that tag is overwritten with the new value.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagUser")
     fn tag_user(input: TagUserRequest) fails { aws.Error }
 
@@ -1427,8 +1380,8 @@ pub shareable service Iam {
     /// already attached. For more information about tagging, see Tagging IAM resources in the IAM
     /// User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagWorkloadIdentityProvider")
     fn tag_workload_identity_provider(input: TagWorkloadIdentityProviderRequest) fails { aws.Error }
 
@@ -1439,24 +1392,22 @@ pub shareable service Iam {
     /// already attached. For more information about tagging, see Tagging IAM resources in the IAM
     /// User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "TagWorkloadIdentityTemplate")
     fn tag_workload_identity_template(input: TagWorkloadIdentityTemplateRequest) fails { aws.Error }
 
     /// Removes the specified tags from the IAM instance profile. For more information about
     /// tagging, see Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagInstanceProfile")
     fn untag_instance_profile(input: UntagInstanceProfileRequest) fails { aws.Error }
 
     /// Removes the specified tags from the IAM virtual multi-factor authentication (MFA) device.
     /// For more information about tagging, see Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagMFADevice")
     fn untag_mfa_device(input: UntagMFADeviceRequest) fails { aws.Error }
 
@@ -1465,24 +1416,21 @@ pub shareable service Iam {
     /// federation. For more information about tagging, see Tagging IAM resources in the IAM User
     /// Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagOpenIDConnectProvider")
     fn untag_open_id_connect_provider(input: UntagOpenIDConnectProviderRequest) fails { aws.Error }
 
     /// Removes the specified tags from the customer managed policy. For more information about
     /// tagging, see Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagPolicy")
     fn untag_policy(input: UntagPolicyRequest) fails { aws.Error }
 
     /// Removes the specified tags from the role. For more information about tagging, see Tagging
     /// IAM resources in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagRole")
     fn untag_role(input: UntagRoleRequest) fails { aws.Error }
 
@@ -1491,24 +1439,21 @@ pub shareable service Iam {
     /// federation. For more information about tagging, see Tagging IAM resources in the IAM User
     /// Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagSAMLProvider")
     fn untag_saml_provider(input: UntagSAMLProviderRequest) fails { aws.Error }
 
     /// Removes the specified tags from the IAM server certificate. For more information about
     /// tagging, see Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagServerCertificate")
     fn untag_server_certificate(input: UntagServerCertificateRequest) fails { aws.Error }
 
     /// Removes the specified tags from the user. For more information about tagging, see Tagging
     /// IAM resources in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagUser")
     fn untag_user(input: UntagUserRequest) fails { aws.Error }
 
@@ -1516,8 +1461,7 @@ pub shareable service Iam {
     /// ignores keys that are not attached to the resource. For more information about tagging, see
     /// Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagWorkloadIdentityProvider")
     fn untag_workload_identity_provider(input: UntagWorkloadIdentityProviderRequest) fails { aws.Error }
 
@@ -1525,23 +1469,20 @@ pub shareable service Iam {
     /// ignores keys that are not attached to the resource. For more information about tagging, see
     /// Tagging IAM resources in the IAM User Guide.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UntagWorkloadIdentityTemplate")
     fn untag_workload_identity_template(input: UntagWorkloadIdentityTemplateRequest) fails { aws.Error }
 
     /// Changes the status of the specified access key from Active to Inactive, or vice versa. This
     /// operation can be used to disable a user's key as part of a key rotation workflow.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateAccessKey")
     fn update_access_key(input: UpdateAccessKeyRequest) fails { aws.Error }
 
     /// Updates the password policy settings for the Amazon Web Services account.
     ///
-    /// Errors: `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `LimitExceeded`, `MalformedPolicyDocument`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateAccountPasswordPolicy")
     fn update_account_password_policy(input: UpdateAccountPasswordPolicyRequest) fails { aws.Error }
 
@@ -1549,23 +1490,21 @@ pub shareable service Iam {
     /// referred to as the "role trust policy". For more information about roles, see Using roles to
     /// delegate permissions and federate identities.
     ///
-    /// Errors: `LimitExceededException`, `MalformedPolicyDocumentException`,
-    /// `NoSuchEntityException`, `ServiceFailureException`, `UnmodifiableEntityException`.
+    /// Errors: `LimitExceeded`, `MalformedPolicyDocument`, `NoSuchEntity`, `ServiceFailure`,
+    /// `UnmodifiableEntity`.
     @aws.op(name: "UpdateAssumeRolePolicy")
     fn update_assume_role_policy(input: UpdateAssumeRolePolicyRequest) fails { aws.Error }
 
     /// Updates an existing delegation request with additional information. When the delegation
     /// request is updated, it reaches the PENDING_APPROVAL state.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateDelegationRequest")
     fn update_delegation_request(input: UpdateDelegationRequestRequest) fails { aws.Error }
 
     /// Updates the name and/or the path of the specified IAM group.
     ///
-    /// Errors: `EntityAlreadyExistsException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `EntityAlreadyExists`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateGroup")
     fn update_group(input: UpdateGroupRequest) fails { aws.Error }
 
@@ -1574,9 +1513,8 @@ pub shareable service Iam {
     /// the password for any IAM user. Use ChangePassword to change your own password in the My
     /// Security Credentials page in the Amazon Web Services Management Console.
     ///
-    /// Errors: `EntityTemporarilyUnmodifiableException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `PasswordPolicyViolationException`,
-    /// `ServiceFailureException`.
+    /// Errors: `EntityTemporarilyUnmodifiable`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `PasswordPolicyViolation`, `ServiceFailure`.
     @aws.op(name: "UpdateLoginProfile")
     fn update_login_profile(input: UpdateLoginProfileRequest) fails { aws.Error }
 
@@ -1585,30 +1523,27 @@ pub shareable service Iam {
     /// propagation context provider, and to associate or disassociate an IAM Identity Center
     /// instance with the provider.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateOpenIDConnectProvider")
     fn update_open_id_connect_provider(input: UpdateOpenIDConnectProviderRequest) fails { aws.Error }
 
     /// Replaces the existing list of server certificate thumbprints associated with an OpenID
     /// Connect (OIDC) provider resource object with a new list of thumbprints.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateOpenIDConnectProviderThumbprint")
     fn update_open_id_connect_provider_thumbprint(input: UpdateOpenIDConnectProviderThumbprintRequest) fails { aws.Error }
 
     /// Updates the description, maximum session duration, or maximum sign-in session duration of a
     /// role. You cannot change the maximum sign-in session duration of a service-linked role.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`, `ServiceFailureException`,
-    /// `UnmodifiableEntityException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`, `ServiceFailure`, `UnmodifiableEntity`.
     @aws.op(name: "UpdateRole")
     fn update_role(input: UpdateRoleRequest) -> UpdateRoleResponse fails { aws.Error }
 
     /// Use UpdateRole instead.
     ///
-    /// Errors: `NoSuchEntityException`, `ServiceFailureException`, `UnmodifiableEntityException`.
+    /// Errors: `NoSuchEntity`, `ServiceFailure`, `UnmodifiableEntity`.
     @aws.op(name: "UpdateRoleDescription")
     fn update_role_description(input: UpdateRoleDescriptionRequest) -> UpdateRoleDescriptionResponse fails { aws.Error }
 
@@ -1616,8 +1551,8 @@ pub shareable service Iam {
     /// SAML provider. To rotate private keys, add your new private key and then remove the old key
     /// in a separate request.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "UpdateSAMLProvider")
     fn update_saml_provider(input: UpdateSAMLProviderRequest) -> UpdateSAMLProviderResponse fails { aws.Error }
 
@@ -1625,14 +1560,13 @@ pub shareable service Iam {
     /// are inactive cannot be used for authentication. This operation can be used to disable a
     /// user's SSH public key as part of a key rotation work flow.
     ///
-    /// Errors: `InvalidInputException`, `NoSuchEntityException`.
+    /// Errors: `InvalidInput`, `NoSuchEntity`.
     @aws.op(name: "UpdateSSHPublicKey")
     fn update_ssh_public_key(input: UpdateSSHPublicKeyRequest) fails { aws.Error }
 
     /// Updates the name and/or the path of the specified server certificate stored in IAM.
     ///
-    /// Errors: `EntityAlreadyExistsException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `EntityAlreadyExists`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateServerCertificate")
     fn update_server_certificate(input: UpdateServerCertificateRequest) fails { aws.Error }
 
@@ -1641,7 +1575,7 @@ pub shareable service Iam {
     /// operation can be used to disable a user's service-specific credential as part of a
     /// credential rotation work flow.
     ///
-    /// Errors: `NoSuchEntityException`.
+    /// Errors: `NoSuchEntity`.
     @aws.op(name: "UpdateServiceSpecificCredential")
     fn update_service_specific_credential(input: UpdateServiceSpecificCredentialRequest) fails { aws.Error }
 
@@ -1649,16 +1583,14 @@ pub shareable service Iam {
     /// vice versa. This operation can be used to disable an IAM user's signing certificate as part
     /// of a certificate rotation work flow.
     ///
-    /// Errors: `InvalidInputException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `InvalidInput`, `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateSigningCertificate")
     fn update_signing_certificate(input: UpdateSigningCertificateRequest) fails { aws.Error }
 
     /// Updates the name and/or the path of the specified IAM user.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `EntityTemporarilyUnmodifiableException`, `LimitExceededException`, `NoSuchEntityException`,
-    /// `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `EntityTemporarilyUnmodifiable`,
+    /// `LimitExceeded`, `NoSuchEntity`, `ServiceFailure`.
     @aws.op(name: "UpdateUser")
     fn update_user(input: UpdateUserRequest) fails { aws.Error }
 
@@ -1666,15 +1598,15 @@ pub shareable service Iam {
     /// certificate authority with the same key algorithm. You can also use it to cancel or re-time
     /// a rotation that is already in progress.
     ///
-    /// Errors: `ConcurrentModificationException`, `InvalidInputException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `InvalidInput`, `LimitExceeded`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "UpdateWorkloadIdentityProviderOutboundSigner")
     fn update_workload_identity_provider_outbound_signer(input: UpdateWorkloadIdentityProviderOutboundSignerRequest) -> UpdateWorkloadIdentityProviderOutboundSignerResponse fails { aws.Error }
 
     /// Uploads an SSH public key and associates it with the specified IAM user.
     ///
-    /// Errors: `DuplicateSSHPublicKeyException`, `InvalidPublicKeyException`,
-    /// `LimitExceededException`, `NoSuchEntityException`, `UnrecognizedPublicKeyEncodingException`.
+    /// Errors: `DuplicateSSHPublicKey`, `InvalidPublicKey`, `LimitExceeded`, `NoSuchEntity`,
+    /// `UnrecognizedPublicKeyEncoding`.
     @aws.op(name: "UploadSSHPublicKey")
     fn upload_ssh_public_key(input: UploadSSHPublicKeyRequest) -> UploadSSHPublicKeyResponse fails { aws.Error }
 
@@ -1682,9 +1614,8 @@ pub shareable service Iam {
     /// certificate entity includes a public key certificate, a private key, and an optional
     /// certificate chain, which should all be PEM-encoded.
     ///
-    /// Errors: `ConcurrentModificationException`, `EntityAlreadyExistsException`,
-    /// `InvalidInputException`, `KeyPairMismatchException`, `LimitExceededException`,
-    /// `MalformedCertificateException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `EntityAlreadyExists`, `InvalidInput`, `KeyPairMismatch`,
+    /// `LimitExceeded`, `MalformedCertificate`, `ServiceFailure`.
     @aws.op(name: "UploadServerCertificate")
     fn upload_server_certificate(input: UploadServerCertificateRequest) -> UploadServerCertificateResponse fails { aws.Error }
 
@@ -1693,9 +1624,9 @@ pub shareable service Iam {
     /// signed with a corresponding private key. When you upload the certificate, its default status
     /// is Active.
     ///
-    /// Errors: `ConcurrentModificationException`, `DuplicateCertificateException`,
-    /// `EntityAlreadyExistsException`, `InvalidCertificateException`, `LimitExceededException`,
-    /// `MalformedCertificateException`, `NoSuchEntityException`, `ServiceFailureException`.
+    /// Errors: `ConcurrentModification`, `DuplicateCertificate`, `EntityAlreadyExists`,
+    /// `InvalidCertificate`, `LimitExceeded`, `MalformedCertificate`, `NoSuchEntity`,
+    /// `ServiceFailure`.
     @aws.op(name: "UploadSigningCertificate")
     fn upload_signing_certificate(input: UploadSigningCertificateRequest) -> UploadSigningCertificateResponse fails { aws.Error }
 }

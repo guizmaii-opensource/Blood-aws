@@ -18,7 +18,7 @@ pub struct AwsVpcConfiguration {
     /// Specifies whether the task's elastic network interface receives a public IP address. You can
     /// specify ENABLED only when LaunchType in EcsParameters is set to FARGATE.
     @std.Json(rename: "AssignPublicIp", omit_empty: true)
-    pub assign_public_ip: Option<str> = .None
+    pub assign_public_ip: Option<AssignPublicIp> = .None
 }
 
 /// The details of a capacity provider strategy.
@@ -91,7 +91,7 @@ pub struct CreateScheduleInput {
     pub schedule_expression_timezone: Option<str> = .None
     /// Specifies whether the schedule is enabled or disabled.
     @aws.Http(body: "State")
-    pub state: Option<str> = .None
+    pub state: Option<ScheduleState> = .None
     /// The Amazon Resource Name (ARN) for the customer managed KMS key that EventBridge Scheduler
     /// will use to encrypt and decrypt your data.
     @aws.Http(body: "KmsKeyArn")
@@ -111,7 +111,7 @@ pub struct CreateScheduleInput {
     /// Specifies the action that EventBridge Scheduler applies to the schedule after the schedule
     /// completes invoking the target.
     @aws.Http(body: "ActionAfterCompletion")
-    pub action_after_completion: Option<str> = .None
+    pub action_after_completion: Option<ActionAfterCompletion> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -182,7 +182,7 @@ pub struct EcsParameters {
     /// information, see Amazon Web Services Fargate on Amazon ECS in the Amazon ECS Developer
     /// Guide.
     @std.Json(rename: "LaunchType", omit_empty: true)
-    pub launch_type: Option<str> = .None
+    pub launch_type: Option<LaunchType> = .None
     /// This structure specifies the network configuration for an ECS task.
     @std.Json(rename: "NetworkConfiguration", omit_empty: true)
     pub network_configuration: Option<NetworkConfiguration> = .None
@@ -217,7 +217,7 @@ pub struct EcsParameters {
     /// creation. To add tags to a task after task creation, use Amazon ECS's TagResource API
     /// action.
     @std.Json(rename: "PropagateTags", omit_empty: true)
-    pub propagate_tags: Option<str> = .None
+    pub propagate_tags: Option<PropagateTags> = .None
     /// The reference ID to use for the task.
     @std.Json(rename: "ReferenceId", omit_empty: true)
     pub reference_id: Option<str> = .None
@@ -266,7 +266,7 @@ pub struct EventBridgePutRawEventsParameters {
 pub struct FlexibleTimeWindow {
     /// Determines whether the schedule is invoked within a flexible time window.
     @std.Json(rename: "Mode", default: true)
-    pub mode: str
+    pub mode: FlexibleTimeWindowMode
     /// The maximum time window during which a schedule can be invoked.
     @std.Json(rename: "MaximumWindowInMinutes", omit_empty: true)
     pub maximum_window_in_minutes: Option<i32> = .None
@@ -289,7 +289,7 @@ pub struct GetScheduleGroupOutput {
     pub name: Option<str> = .None
     /// Specifies the state of the schedule group.
     @aws.Http(body: "State")
-    pub state: Option<str> = .None
+    pub state: Option<ScheduleGroupState> = .None
     /// The time at which the schedule group was created.
     @aws.Http(body: "CreationDate")
     pub creation_date: Option<aws.Timestamp> = .None
@@ -341,7 +341,7 @@ pub struct GetScheduleOutput {
     pub schedule_expression_timezone: Option<str> = .None
     /// Specifies whether the schedule is enabled or disabled.
     @aws.Http(body: "State")
-    pub state: Option<str> = .None
+    pub state: Option<ScheduleState> = .None
     /// The time at which the schedule was created.
     @aws.Http(body: "CreationDate")
     pub creation_date: Option<aws.Timestamp> = .None
@@ -361,7 +361,7 @@ pub struct GetScheduleOutput {
     /// Indicates the action that EventBridge Scheduler applies to the schedule after the schedule
     /// completes invoking the target.
     @aws.Http(body: "ActionAfterCompletion")
-    pub action_after_completion: Option<str> = .None
+    pub action_after_completion: Option<ActionAfterCompletion> = .None
 }
 
 /// The templated target type for the Amazon Kinesis PutRecord API operation.
@@ -411,7 +411,7 @@ pub struct ListSchedulesInput {
     pub name_prefix: Option<str> = .None
     /// If specified, only lists the schedules whose current state matches the given filter.
     @aws.Http(query: "State")
-    pub state: Option<str> = .None
+    pub state: Option<ScheduleState> = .None
     /// The token returned by a previous call to retrieve the next set of results.
     @aws.Http(query: "NextToken")
     pub next_token: Option<str> = .None
@@ -464,7 +464,7 @@ pub struct PlacementConstraint {
     /// is running on a different container instance. Use memberOf to restrict the selection to a
     /// group of valid candidates.
     @std.Json(rename: "type", omit_empty: true)
-    pub r#type: Option<str> = .None
+    pub r#type: Option<PlacementConstraintType> = .None
     /// A cluster query language expression to apply to the constraint. You cannot specify an
     /// expression if the constraint type is distinctInstance. For more information, see Cluster
     /// query language in the Amazon ECS Developer Guide.
@@ -482,7 +482,7 @@ pub struct PlacementStrategy {
     /// with the field parameter. For example, if you binpack on memory, a task is placed on the
     /// instance with the least amount of remaining memory (but still enough to run the task).
     @std.Json(rename: "type", omit_empty: true)
-    pub r#type: Option<str> = .None
+    pub r#type: Option<PlacementStrategyType> = .None
     /// The field to apply the placement strategy against. For the spread placement strategy, valid
     /// values are instanceId (or instanceId, which has the same effect), or any platform or custom
     /// attribute that is applied to a container instance, such as attribute:ecs.availability-zone.
@@ -539,7 +539,7 @@ pub struct ScheduleGroupSummary {
     pub name: Option<str> = .None
     /// Specifies the state of the schedule group.
     @std.Json(rename: "State", omit_empty: true)
-    pub state: Option<str> = .None
+    pub state: Option<ScheduleGroupState> = .None
     /// The time at which the schedule group was created.
     @std.Json(rename: "CreationDate", omit_empty: true)
     pub creation_date: Option<aws.Timestamp> = .None
@@ -562,7 +562,7 @@ pub struct ScheduleSummary {
     pub group_name: Option<str> = .None
     /// Specifies whether the schedule is enabled or disabled.
     @std.Json(rename: "State", omit_empty: true)
-    pub state: Option<str> = .None
+    pub state: Option<ScheduleState> = .None
     /// The time at which the schedule was created.
     @std.Json(rename: "CreationDate", omit_empty: true)
     pub creation_date: Option<aws.Timestamp> = .None
@@ -717,7 +717,7 @@ pub struct UpdateScheduleInput {
     pub schedule_expression_timezone: Option<str> = .None
     /// Specifies whether the schedule is enabled or disabled.
     @aws.Http(body: "State")
-    pub state: Option<str> = .None
+    pub state: Option<ScheduleState> = .None
     /// The ARN for the customer managed KMS key that that you want EventBridge Scheduler to use to
     /// encrypt and decrypt your data.
     @aws.Http(body: "KmsKeyArn")
@@ -738,7 +738,7 @@ pub struct UpdateScheduleInput {
     /// Specifies the action that EventBridge Scheduler applies to the schedule after the schedule
     /// completes invoking the target.
     @aws.Http(body: "ActionAfterCompletion")
-    pub action_after_completion: Option<str> = .None
+    pub action_after_completion: Option<ActionAfterCompletion> = .None
 }
 
 @derive(aws.RestOutput, Default)

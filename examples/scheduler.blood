@@ -36,15 +36,18 @@ priv fn run(group_arn: str) needs { aws.scheduler.Scheduler, std.sys.Stdio } fai
         group_name: .Some(NAME),
         schedule_expression: "rate(1 hour)",
         description: .Some("made by examples.scheduler"),
-        state: .Some("DISABLED"),
+        state: .Some(aws.scheduler.ScheduleState.DISABLED),
         target: target(group_arn),
-        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: "OFF" },
+        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: aws.scheduler.FlexibleTimeWindowMode.OFF },
     })?
     examples.say("created ${created.schedule_arn}")
 
     // `group_name` is the query parameter `groupName` here: `GET /schedules/{Name}?groupName=`.
     let found = aws.scheduler.Scheduler.get_schedule(aws.scheduler.GetScheduleInput { name: SCHEDULE, group_name: .Some(NAME) })?
-    examples.say("it runs at ${found.schedule_expression ?? "?"}, is ${found.state ?? "?"} and sends ${(found.target ?? target(group_arn)).input ?? ""}")
+    // An enum of the model is an open string: `ScheduleState.DISABLED` is one of its constants,
+    // and a value the service adds later still arrives, in `value`.
+    let state = found.state ?? aws.scheduler.ScheduleState { value: "?" }
+    examples.say("it runs at ${found.schedule_expression ?? "?"}, is ${state.value} and sends ${(found.target ?? target(group_arn)).input ?? ""}")
     if found.creation_date is .Some(at) {
         examples.say("created at ${std.time.format_rfc3339(at.to_time())}")
     }
@@ -53,9 +56,9 @@ priv fn run(group_arn: str) needs { aws.scheduler.Scheduler, std.sys.Stdio } fai
         name: SCHEDULE,
         group_name: .Some(NAME),
         schedule_expression: "rate(2 hours)",
-        state: .Some("DISABLED"),
+        state: .Some(aws.scheduler.ScheduleState.DISABLED),
         target: target(group_arn),
-        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: "FLEXIBLE", maximum_window_in_minutes: .Some(15) },
+        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: aws.scheduler.FlexibleTimeWindowMode.FLEXIBLE, maximum_window_in_minutes: .Some(15) },
     })?
     let page = aws.scheduler.Scheduler.list_schedules(aws.scheduler.ListSchedulesInput { group_name: .Some(NAME), max_results: .Some(10) })?
     for schedule in page.schedules {

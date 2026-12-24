@@ -158,9 +158,7 @@ pub struct CreateTopicInput {
     /// The list of tags to add to a new topic.
     @aws.Query(name: "Tags")
     pub tags: Option<Vec<Tag>> = .None
-    /// Amazon SNS message data protection is no longer available to new customers. For more
-    /// information and guidance on alternatives, see Amazon SNS message data protection
-    /// availability change.
+    /// The body of the policy document you want to use for this topic.
     @aws.Query(name: "DataProtectionPolicy")
     pub data_protection_policy: Option<str> = .None
 }
@@ -301,7 +299,7 @@ pub struct GetSubscriptionAttributesInput {
 /// Response for GetSubscriptionAttributes action.
 @derive(aws.Xml, Default)
 pub struct GetSubscriptionAttributesResponse {
-    /// A map of the subscription's attributes. Attributes in this map include the following:
+    /// A map of the subscription's attributes.
     @aws.Xml(name: "Attributes")
     pub attributes: Option<Map<str, str>> = .None
 }
@@ -317,7 +315,7 @@ pub struct GetTopicAttributesInput {
 /// Response for GetTopicAttributes action.
 @derive(aws.Xml, Default)
 pub struct GetTopicAttributesResponse {
-    /// A map of the topic's attributes. Attributes in this map include the following:
+    /// A map of the topic's attributes.
     @aws.Xml(name: "Attributes")
     pub attributes: Option<Map<str, str>> = .None
 }
@@ -596,8 +594,7 @@ pub struct PublishBatchRequestEntry {
     pub subject: Option<str> = .None
     /// Set MessageStructure to json if you want to send a different message for each protocol. For
     /// example, using one publish action, you can send a short message to your SMS subscribers and
-    /// a longer message to your email subscribers. If you set MessageStructure to json, the value
-    /// of the Message parameter must:
+    /// a longer message to your email subscribers.
     @aws.Query(name: "MessageStructure")
     pub message_structure: Option<str> = .None
     /// Each message attribute consists of a Name, Type, and Value. For more information, see Amazon
@@ -666,8 +663,7 @@ pub struct PublishInput {
     pub subject: Option<str> = .None
     /// Set MessageStructure to json if you want to send a different message for each protocol. For
     /// example, using one publish action, you can send a short message to your SMS subscribers and
-    /// a longer message to your email subscribers. If you set MessageStructure to json, the value
-    /// of the Message parameter must:
+    /// a longer message to your email subscribers.
     @aws.Query(name: "MessageStructure")
     pub message_structure: Option<str> = .None
     /// Message attributes for Publish action.
@@ -733,7 +729,7 @@ pub struct SetEndpointAttributesInput {
     /// EndpointArn used for SetEndpointAttributes action.
     @aws.Query(name: "EndpointArn")
     pub endpoint_arn: str
-    /// A map of the endpoint attributes. Attributes in this map include the following:
+    /// A map of the endpoint attributes.
     @aws.Query(name: "Attributes")
     pub attributes: Map<str, str>
 }
@@ -744,7 +740,7 @@ pub struct SetPlatformApplicationAttributesInput {
     /// PlatformApplicationArn for SetPlatformApplicationAttributes action.
     @aws.Query(name: "PlatformApplicationArn")
     pub platform_application_arn: str
-    /// A map of the platform application attributes. Attributes in this map include the following:
+    /// A map of the platform application attributes.
     @aws.Query(name: "Attributes")
     pub attributes: Map<str, str>
 }
@@ -752,8 +748,7 @@ pub struct SetPlatformApplicationAttributesInput {
 /// The input for the SetSMSAttributes action.
 @derive(aws.Query, Default)
 pub struct SetSMSAttributesInput {
-    /// The default settings for sending SMS messages from your Amazon Web Services account. You can
-    /// set values for the following attribute names:
+    /// The default settings for sending SMS messages from your Amazon Web Services account.
     @aws.Query(name: "attributes")
     pub attributes: Map<str, str>
 }
@@ -796,10 +791,10 @@ pub struct SubscribeInput {
     /// The ARN of the topic you want to subscribe to.
     @aws.Query(name: "TopicArn")
     pub topic_arn: str
-    /// The protocol that you want to use. Supported protocols include:
+    /// The protocol that you want to use.
     @aws.Query(name: "Protocol")
     pub protocol: str
-    /// The endpoint that you want to receive notifications. Endpoints vary by protocol:
+    /// The endpoint that you want to receive notifications.
     @aws.Query(name: "Endpoint")
     pub endpoint: Option<str> = .None
     /// A map of attributes with their corresponding values.

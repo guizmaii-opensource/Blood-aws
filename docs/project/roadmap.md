@@ -37,10 +37,14 @@ left:
 - the account of the credentials as a parameter of the rules, for DynamoDB's endpoints per account;
 - `smithy.rules#operationContextParams`;
 - the Outposts ARNs of S3 Control;
+- endpoint discovery, for the {{ $n($t.discovered_operations) }} operations of
+  {{ $list($t.services_with_discovered) }} whose model requires it: ask `DescribeEndpoints`, keep
+  the answer for as long as it says, and send the call there;
 - a cache, so that a rule set is parsed once.
 
 Limits says what a caller sees of each today, under [signatures](/project/limits#sigv4),
-[Amazon S3](/project/limits#s3) and [endpoints](/project/limits#endpoints).
+[Amazon S3](/project/limits#s3), [endpoints](/project/limits#endpoints) and
+[endpoint discovery](/project/limits#discovery).
 
 ### Typed errors
 

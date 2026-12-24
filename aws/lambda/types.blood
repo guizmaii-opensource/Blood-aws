@@ -283,8 +283,7 @@ pub struct CallbackTimedOutDetails {
 
 @derive(aws.RestInput, Default)
 pub struct CancelDurableExecutionJobRequest {
-    /// The name or ARN of the Lambda durable function. You can specify the function in one of the
-    /// following formats:
+    /// The name or ARN of the Lambda durable function.
     @aws.Http(label: "FunctionName")
     pub function_name: str
     /// The ID of the job. StopDurableExecutionsByFunction returns this ID when it starts the job.
@@ -1929,7 +1928,7 @@ pub struct FunctionCode {
     /// For versioned objects, the version of the deployment package object to use.
     @std.Json(rename: "S3ObjectVersion", omit_empty: true)
     pub s3_object_version: Option<str> = .None
-    /// Specifies how the deployment package is stored. Valid values:
+    /// Specifies how the deployment package is stored.
     @std.Json(rename: "S3ObjectStorageMode", omit_empty: true)
     pub s3_object_storage_mode: Option<S3ObjectStorageMode> = .None
     /// URI of a container image in the Amazon ECR registry.
@@ -2359,8 +2358,7 @@ pub struct GetDurableExecutionHistoryResponse {
 
 @derive(aws.RestInput, Default)
 pub struct GetDurableExecutionJobRequest {
-    /// The name or ARN of the Lambda durable function. You can specify the function in one of the
-    /// following formats:
+    /// The name or ARN of the Lambda durable function.
     @aws.Http(label: "FunctionName")
     pub function_name: str
     /// The ID of the job. StopDurableExecutionsByFunction returns this ID when it starts the job.
@@ -3137,7 +3135,7 @@ pub struct LayerVersionContentInput {
     /// For versioned objects, the version of the layer archive object to use.
     @std.Json(rename: "S3ObjectVersion", omit_empty: true)
     pub s3_object_version: Option<str> = .None
-    /// Specifies how the layer archive is stored. Valid values:
+    /// Specifies how the layer archive is stored.
     @std.Json(rename: "S3ObjectStorageMode", omit_empty: true)
     pub s3_object_storage_mode: Option<S3ObjectStorageMode> = .None
     /// The base64-encoded contents of the layer archive. Amazon Web Services SDK and Amazon Web
@@ -3292,8 +3290,7 @@ pub struct ListCodeSigningConfigsResponse {
 
 @derive(aws.RestInput, Default)
 pub struct ListDurableExecutionJobsRequest {
-    /// The name or ARN of the Lambda durable function. You can specify the function in one of the
-    /// following formats:
+    /// The name or ARN of the Lambda durable function.
     @aws.Http(label: "FunctionName")
     pub function_name: str
     /// Return only the jobs that you started for this function version. Specify a version number or
@@ -3303,7 +3300,6 @@ pub struct ListDurableExecutionJobsRequest {
     @aws.Http(query: "Qualifier")
     pub qualifier: Option<str> = .None
     /// Return only the jobs that have one of these statuses. Each status can appear only once.
-    /// Specify any of the following values:
     @aws.Http(query: "JobStatuses")
     pub job_statuses: Option<Vec<DurableExecutionJobStatus>> = .None
     /// Return only the jobs of this type.
@@ -3346,7 +3342,7 @@ pub struct ListDurableExecutionsByFunctionRequest {
     /// Filter executions by name. Only executions with names that matches this string are returned.
     @aws.Http(query: "DurableExecutionName")
     pub durable_execution_name: Option<str> = .None
-    /// Filters the executions by status. Specify one of the following values:
+    /// Filters the executions by status.
     @aws.Http(query: "Statuses")
     pub statuses: Option<Vec<ExecutionStatus>> = .None
     /// Filter executions that started after this timestamp (ISO 8601 format).
@@ -3922,7 +3918,7 @@ pub struct PublishLayerVersionRequest {
     /// ListLayerVersions.
     @aws.Http(body: "CompatibleRuntimes")
     pub compatible_runtimes: Option<Vec<Runtime>> = .None
-    /// The layer's software license. It can be any of the following:
+    /// The layer's software license.
     @aws.Http(body: "LicenseInfo")
     pub license_info: Option<str> = .None
 }
@@ -4275,7 +4271,7 @@ pub struct RuntimeVersionError {
 @derive(std.Json, Default)
 pub struct S3FilesConfig {
     /// Specifies if a function reads from the file system for the lowest latency, or through Amazon
-    /// S3 Files feature "direct Amazon S3 bucket reads" for the highest throughput. Valid values:
+    /// S3 Files feature "direct Amazon S3 bucket reads" for the highest throughput.
     @std.Json(rename: "DirectS3Read", omit_empty: true)
     pub direct_s3_read: Option<DirectS3Read> = .None
 }
@@ -4311,7 +4307,6 @@ pub struct SelfManagedKafkaEventSourceConfig {
     @std.Json(rename: "SchemaRegistryConfig", omit_empty: true)
     pub schema_registry_config: Option<KafkaSchemaRegistryConfig> = .None
     /// The mode that Lambda uses to consume records from your self-managed Apache Kafka topic.
-    /// Valid values are the following:
     @std.Json(rename: "ConsumptionMode", omit_empty: true)
     pub consumption_mode: Option<KafkaEventSourceMappingConsumptionMode> = .None
 }
@@ -4497,8 +4492,7 @@ pub struct StopDurableExecutionsByFunctionDetails {
 
 @derive(aws.RestInput, Default)
 pub struct StopDurableExecutionsByFunctionRequest {
-    /// The name or ARN of the Lambda durable function. You can specify the function in one of the
-    /// following formats:
+    /// The name or ARN of the Lambda durable function.
     @aws.Http(label: "FunctionName")
     pub function_name: str
     /// The statuses of the executions to stop. Specify RUNNING, PAUSED, or both. Each status can
@@ -4807,7 +4801,7 @@ pub struct UpdateFunctionCodeRequest {
     /// For versioned objects, the version of the deployment package object to use.
     @aws.Http(body: "S3ObjectVersion")
     pub s3_object_version: Option<str> = .None
-    /// Specifies how the deployment package is stored. Valid values:
+    /// Specifies how the deployment package is stored.
     @aws.Http(body: "S3ObjectStorageMode")
     pub s3_object_storage_mode: Option<S3ObjectStorageMode> = .None
     /// URI of a container image in the Amazon ECR registry. Do not use for a function defined with

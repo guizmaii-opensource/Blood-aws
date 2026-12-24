@@ -282,9 +282,11 @@ test "an awsQuery error is known by the code the model gives it" {
     assert the_error(p, "ENTRY_EXISTS") == "EntryAlreadyExists"
     assert the_error(p, "LIMIT_EXCEEDED") == "LimitExceeded"
     assert the_error(p, "NO_SUCH_ENTRY") == "NoSuchEntity"
-    assert the_op(p, "PutEntry").errors == ["EntryExists", "LimitExceeded"]
+    // An operation's doc lists what `aws.Error.code` can hold, which is the code.
+    assert the_op(p, "PutEntry").errors == ["EntryAlreadyExists", "LimitExceeded"]
     // ec2Query has no such codes: an error is called as its shape is.
-    assert the_error(ec2_plan(), "ENTRY_EXISTS") == "EntryAlreadyExists"
+    assert the_error(ec2_plan(), "ENTRY_EXISTS") == "EntryExists"
+    assert the_op(ec2_plan(), "PutEntry").errors == ["EntryExists", "LimitExceeded"]
     // Nor has any other protocol.
     let json = plan_text(query_with("\"aws.protocols#awsQuery\": {}", "\"aws.protocols#awsJson1_1\": {}")).ok() ?? empty_plan()
     assert json.protocol == "awsJson1_1"
@@ -387,14 +389,14 @@ pub shareable service Registry {
     @aws.op(name: "Describe")
     fn describe() -> DescribeResult fails { aws.Error }
 
-    /// Errors: `NoSuchEntry`.
+    /// Errors: `NoSuchEntity`.
     @aws.op(name: "GetEntry")
     fn get_entry(input: EntryRef) -> GetEntryResult fails { aws.Error }
 
     @aws.op(name: "ListEntries", token: "Token")
     fn list_entries(input: ListEntriesRequest) -> ListEntriesResult fails { aws.Error }
 
-    /// Errors: `EntryExists`, `LimitExceeded`.
+    /// Errors: `EntryAlreadyExists`, `LimitExceeded`.
     @aws.op(name: "PutEntry", host_prefix: "write.", token: "clientToken")
     fn put_entry(input: PutEntryRequest) fails { aws.Error }
 
@@ -476,12 +478,12 @@ namespace aws.registry
 pub shareable service Registry {
     fn describe() -> DescribeResult fails { aws.Error }
 
-    /// Errors: `NoSuchEntry`.
+    /// Errors: `NoSuchEntity`.
     fn get_entry(input: EntryRef) -> GetEntryResult fails { aws.Error }
 
     fn list_entries(input: ListEntriesRequest) -> ListEntriesResult fails { aws.Error }
 
-    /// Errors: `EntryExists`, `LimitExceeded`.
+    /// Errors: `EntryAlreadyExists`, `LimitExceeded`.
     fn put_entry(input: PutEntryRequest) fails { aws.Error }
 
     fn reset() fails { aws.Error }

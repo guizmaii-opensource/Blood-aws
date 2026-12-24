@@ -121,6 +121,27 @@ function readModel(path) {
     endpointRules: 'smithy.rules#endpointRuleSet' in traits,
     paginated: withTrait('smithy.api#paginated'),
     waitable: withTrait('smithy.waiters#waitable'),
+    // The operations the regional endpoint does not handle: they go to an address the
+    // service's discovery operation gives, which the client does not look up.
+    discovered: operations.filter((id) => {
+      const trait = shapes[id] && shapes[id].traits && shapes[id].traits['aws.api#clientDiscoveredEndpoint']
+      return Boolean(trait && trait.required)
+    }).length,
+    // The members that are required and have a default other than the zero value of their
+    // type: the generated structure starts them at Blood's zero value all the same.
+    nonZeroDefaults: Object.values(shapes).reduce((count, shape) => {
+      if (shape.type !== 'structure') return count
+      for (const member of Object.values(shape.members || {})) {
+        const memberTraits = member.traits || {}
+        if (!('smithy.api#required' in memberTraits) || 'smithy.api#clientOptional' in memberTraits) continue
+        const value = memberTraits['smithy.api#default']
+        const zero =
+          value === undefined || value === null || value === 0 || value === false || value === '' ||
+          (typeof value === 'object' && Object.keys(value).length === 0)
+        if (!zero) count += 1
+      }
+      return count
+    }, 0),
     shapes,
     title: typeof traits['smithy.api#title'] === 'string' ? traits['smithy.api#title'] : '',
     sdkId: typeof api.sdkId === 'string' ? api.sdkId : '',
@@ -283,7 +304,7 @@ function main() {
 
   const services = []
   const workspace = dirname(reportPath)
-  const modelStats = { shapes: 0, paginated: 0, waitable: 0, bytes: 0, endpointTests: 0, endpointRules: 0 }
+  const modelStats = { shapes: 0, paginated: 0, waitable: 0, bytes: 0, endpointTests: 0, endpointRules: 0, discovered: 0, discoveredServices: [], nonZeroDefaults: 0, servicesWithDefaults: 0 }
   const written = { lines: 0, bytes: 0, rules: 0, endpointTests: 0 }
   // Byte order, as `LC_ALL=C sort` gives it: the same on every machine.
   const dirs = readdirSync(modelsDir)
@@ -299,6 +320,10 @@ function main() {
     modelStats.shapes += Object.keys(model.shapes).length
     modelStats.paginated += model.paginated
     modelStats.waitable += model.waitable
+    modelStats.discovered += model.discovered
+    if (model.discovered > 0) modelStats.discoveredServices.push(model.title || model.sdkId || dir)
+    modelStats.nonZeroDefaults += model.nonZeroDefaults
+    if (model.nonZeroDefaults > 0) modelStats.servicesWithDefaults += 1
     modelStats.bytes += model.bytes
     modelStats.endpointTests += model.endpointTests
     if (model.endpointRules) modelStats.endpointRules += 1
@@ -369,6 +394,12 @@ function main() {
     shapes: modelStats.shapes,
     paginated_operations: modelStats.paginated,
     waitable_operations: modelStats.waitable,
+    // What the limits page counts: operations that want a discovered endpoint, and required
+    // members whose default is not the zero value.
+    discovered_operations: modelStats.discovered,
+    services_with_discovered: modelStats.discoveredServices,
+    required_members_with_default: modelStats.nonZeroDefaults,
+    services_with_such_defaults: modelStats.servicesWithDefaults,
     // The size of the models read, and of what the generator wrote from them.
     model_bytes: modelStats.bytes,
     generated_lines: written.lines,

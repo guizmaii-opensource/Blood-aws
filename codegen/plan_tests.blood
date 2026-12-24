@@ -145,9 +145,9 @@ test "members take the type of the shape they target" {
     assert field_of(p, "PurgeRequest", "Numbers") == "numbers: Numbers"
     assert field_of(p, "Wrapper", "Value") == "value: Value"
     assert field_of(p, "SendThingRequest", "Type") == "?r#type: ThingType"
-    // An intEnum is a number, and a string with the old `enum` trait is a string.
+    // An intEnum is a number. A string with the old `enum` trait is the enum it lists.
     assert field_of(p, "SampleQueueShape", "Level") == "?level: i32"
-    assert field_of(p, "SampleQueueShape", "Legacy") == "?legacy: str"
+    assert field_of(p, "SampleQueueShape", "Legacy") == "?legacy: LegacyKind"
 }
 
 priv fn timestamp_type_text(format: str, rest: bool) -> str {
@@ -197,6 +197,28 @@ test "a timestamp takes the format its member or its shape asks for" {
         return
     }
     assert field_of(overridden, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
+
+    // A format on the member of a list, and on the value of a map.
+    let tags = "\"member\": {\"target\": \"smithy.api#String\"},\n            \"traits\": {\"smithy.api#sparse\": {}}"
+    let listed = sample_with(tags, "\"member\": {\"target\": \"smithy.api#Timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"date-time\"}},\n            \"traits\": {\"smithy.api#sparse\": {}}")
+    let .Ok(in_list) = plan_text(listed) else {
+        assert false
+        return
+    }
+    assert field_of(in_list, "SendThingRequest", "Tags") == "?tags: Vec<Option<aws.DateTime>>"
+    let values = "\"key\": {\"target\": \"smithy.api#String\"},\n            \"value\": {\"target\": \"com.example#Value\"}"
+    let mapped = sample_with(values, "\"key\": {\"target\": \"smithy.api#String\"},\n            \"value\": {\"target\": \"com.example#Date\", \"traits\": {\"smithy.api#timestampFormat\": \"http-date\"}}")
+    let .Ok(in_map) = plan_text(mapped) else {
+        assert false
+        return
+    }
+    assert field_of(in_map, "SendThingRequest", "Attributes") == "?attributes: Map<str, aws.HttpDate>"
+    // On anything but a timestamp the trait says nothing.
+    let .Ok(not_a_date) = plan_text(sample_with(tags, "\"member\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#timestampFormat\": \"date-time\"}},\n            \"traits\": {\"smithy.api#sparse\": {}}")) else {
+        assert false
+        return
+    }
+    assert field_of(not_a_date, "SendThingRequest", "Tags") == "?tags: Vec<Option<str>>"
 
     // A format the runtime cannot write is refused, not guessed at.
     let unknown = sample_with(member, "\"ATimestamp\": {\"target\": \"smithy.api#Timestamp\", \"traits\": {\"smithy.api#timestampFormat\": \"week-date\"}}")
@@ -318,7 +340,7 @@ test "type names stay clear of reserved names, of the service and of each other"
         enums.push(e.name.clone())
     }
     // `KeyKind` is only ever a map key; it is generated for its constants.
-    assert enums == ["DupShape", "KeyKind", "ThingType"]
+    assert enums == ["DupShape", "KeyKind", "LegacyKind", "ThingType"]
 }
 
 test "a shape called Unit keeps its name unless the generated Unit needs it" {
@@ -351,7 +373,7 @@ test "a shape called Unit keeps its name unless the generated Unit needs it" {
 
 test "enum constants are UPPER_SNAKE, unique, and stand for their value" {
     let p = sample_plan()
-    let kind = p.enums[2]
+    let kind = p.enums[3]
     assert kind.name == "ThingType"
     assert kind.doc == "<p>What kind of thing it is.</p>"
     let seen: Vec<str> = []

@@ -28,8 +28,11 @@ workspace [could not depend on the package](/guide/your-project#capabilities) ot
 
 ## `service.blood`
 
-One `service`, with one function for each operation the generator supports. The documentation of the
-model becomes the doc comment, followed by the errors the model names for the operation.
+One `service`, with one function for each operation the generator supports. The first paragraph of
+the model's documentation becomes the doc comment, followed by the errors the model names for the
+operation, each by the code that `aws.Error.code` holds when it arrives. That code is the name of the
+error's shape, except in an awsQuery service that calls it something else: IAM's
+`NoSuchEntityException` arrives as `NoSuchEntity`.
 
 For a JSON service:
 

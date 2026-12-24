@@ -6,7 +6,8 @@
 #
 # Shard K/N is every Nth package in name order, starting at the Kth, type-checked together
 # with the runtime. CI checks the shards in parallel jobs. The script rewrites
-# OUT_DIR/workspace.blood to name the packages it checks.
+# OUT_DIR/workspace.blood to name the packages it checks. A workspace or a shard without a
+# package is an error: nothing would have been checked.
 set -eu
 
 usage() {
@@ -17,6 +18,10 @@ usage() {
 [ "$#" -eq 1 ] || [ "$#" -eq 2 ] || usage
 out=$1
 shard=${2:-1/1}
+case $shard in
+    */*) ;;
+    *) usage ;;
+esac
 k=${shard%/*}
 n=${shard#*/}
 case "$k$n" in
@@ -42,5 +47,9 @@ for dir in "$out"/aws/*/; do
 done
 printf 'Workspace { members: [%s] }\n' "$members" > "$out/workspace.blood"
 
+if [ "$picked" -eq 0 ]; then
+    echo "check-clients.sh: shard $k/$n of the $seen packages in $out holds none" >&2
+    exit 1
+fi
 echo "== type-checking $picked of $seen packages in $out (shard $k/$n)"
 (cd "$out" && blood check)

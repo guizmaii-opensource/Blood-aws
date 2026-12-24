@@ -349,8 +349,9 @@ test "a service that speaks another protocol too keeps the client it had" {
     assert field_of(p, "PutEntryRequest", "Created") == "?created: aws.DateTime"
     assert field_of(p, "PutEntryRequest", "Stamped") == "?stamped: aws.HttpDate"
 
-    // Whichever of them the model names first: here awsQuery, which finds in this model
-    // what its XML cannot carry.
+    // Whatever order the model names them in: rpcv2Cbor is the last of `PROTOCOLS`, so a
+    // service that also speaks another one gets that one. Here it is awsQuery, which finds
+    // in this model what its XML cannot carry.
     assert plan_error(cbor_with("\"smithy.protocols#rpcv2Cbor\": {}", "\"smithy.protocols#rpcv2Cbor\": {}, \"aws.protocols#awsQuery\": {}")) == "`com.example#PutEntryRequest$$Gaps` is a sparse list or map, which is not supported in an XML body"
 }
 
