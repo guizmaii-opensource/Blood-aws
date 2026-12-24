@@ -111,6 +111,20 @@ jobs:
             sed -n '/^== generated/,$p' "$RUNNER_TEMP/generate.out"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # The models carry their own endpoint tests. They are run on the rule set of every
+      # model and again on the rule set every generated package carries, and every generated
+      # operation is asked where it goes the way `aws.Call.Live` asks.
+      - name: Run the models' endpoint tests on the models and on the generated packages
+        run: |
+          blood build aws.conformance.main --release -o "$RUNNER_TEMP/conformance"
+          "$RUNNER_TEMP/conformance" "$RUNNER_TEMP/api-models-aws/models" "$RUNNER_TEMP/clients" | tee "$RUNNER_TEMP/conformance.out"
+          {
+            echo '### Endpoint rules'
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/conformance.out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Pack the generated workspace
         run: tar -C "$RUNNER_TEMP/clients" -czf "$RUNNER_TEMP/clients.tar.gz" .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

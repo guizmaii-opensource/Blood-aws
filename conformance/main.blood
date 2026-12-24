@@ -1,0 +1,502 @@
+namespace aws.conformance
+
+priv const USAGE: str = "usage: aws.conformance MODELS_DIR [GENERATED_DIR]\n\nMODELS_DIR is the `models` directory of a checkout of github.com/aws/api-models-aws.\nEvaluates every endpoint test of every model with `aws.rules.resolve` and compares the\nendpoint or the error with the one the test expects.\n\nGENERATED_DIR is what `scripts/generate.sh --all` wrote. With it the tests of a model run\na second time on the rule set its generated package carries, and every operation of every\ngenerated service is asked where it goes, the way `aws.Call.Live` asks: what reaches no\nendpoint is listed."
+
+/// How many differences are printed before the rest is only counted.
+priv const SHOWN: u64 = 40
+
+/// The services with operations a generated client is known not to reach, and why. Any other
+/// service with such an operation fails the run.
+///
+/// - `cloudfront-keyvaluestore`: every endpoint of its rules is signed with SigV4A, the
+///   signature for more than one region, and the clients sign with SigV4 only.
+priv const KNOWN_UNREACHED: [str; 1] = ["cloudfront-keyvaluestore"]
+
+/// A JSON value as a value of the rules language.
+priv fn value_of(node: std.json.DocNode) -> aws.rules.Value {
+    if node.is_str() { return aws.rules.Value.Text { value: node.as_str() ?? "" } }
+    if node.is_bool() { return aws.rules.Value.Flag { value: node.as_bool() ?? false } }
+    if node.is_number() { return aws.rules.Value.Number { value: node.as_i64() ?? 0 } }
+    if node.is_array() {
+        let items: Vec<aws.rules.Value> = []
+        let it = node.elems()
+        while it.next(node) is .Some(item) {
+            items.push(value_of(item))
+        }
+        return aws.rules.Value.List { items }
+    }
+    if node.is_object() {
+        let keys: Vec<str> = []
+        let values: Vec<aws.rules.Value> = []
+        let it = node.fields()
+        while it.next(node) is .Some(field) {
+            keys.push(field.key_str())
+            values.push(value_of(field.value))
+        }
+        return aws.rules.Value.Record { keys, values }
+    }
+    aws.rules.Value.Unset
+}
+
+/// Whether two values are the same, the members of a record in any order.
+priv fn same(a: aws.rules.Value, b: aws.rules.Value) -> bool {
+    match a {
+        aws.rules.Value.Unset => b is .Unset,
+        aws.rules.Value.Text { value } => (b.as_text() ?? "\u{0}") == value,
+        aws.rules.Value.Flag { value } => match b {
+            aws.rules.Value.Flag { value: other } => other == value,
+            _ => false,
+        },
+        aws.rules.Value.Number { value } => match b {
+            aws.rules.Value.Number { value: other } => other == value,
+            _ => false,
+        },
+        aws.rules.Value.List { items } => match b {
+            aws.rules.Value.List { items: others } => {
+                if items.len() != others.len() { return false }
+                for i in 0..items.len() {
+                    if !same(items[i], others[i]) { return false }
+                }
+                true
+            },
+            _ => false,
+        },
+        aws.rules.Value.Record { keys, values } => match b {
+            aws.rules.Value.Record { keys: other_keys, .. } => {
+                if keys.len() != other_keys.len() { return false }
+                for i in 0..keys.len() {
+                    let other = b.member(keys[i])
+                    if other is .Unset { return false }
+                    if !same(values[i], other) { return false }
+                }
+                true
+            },
+            _ => false,
+        },
+    }
+}
+
+/// A value on one line, for a report.
+priv fn shown(v: aws.rules.Value) -> str {
+    match v {
+        aws.rules.Value.Unset => "unset",
+        aws.rules.Value.Text { value } => "\"${value}\"",
+        aws.rules.Value.Flag { value } => if value { "true" } else { "false" },
+        aws.rules.Value.Number { value } => "${value}",
+        aws.rules.Value.List { items } => {
+            let out = "["
+            for i in 0..items.len() {
+                if i > 0 { out.push(", ") }
+                out.push(shown(items[i]))
+            }
+            out.push("]")
+            out
+        },
+        aws.rules.Value.Record { keys, values } => {
+            let out = "{"
+            for i in 0..keys.len() {
+                if i > 0 { out.push(", ") }
+                out.push("${keys[i]}: ${shown(values[i])}")
+            }
+            out.push("}")
+            out
+        },
+    }
+}
+
+priv struct Tally {
+    models: u64 = 0
+    cases: u64 = 0
+    failed: u64 = 0
+    /// What differed, one line a case; the first `SHOWN` only.
+    lines: Vec<str> = []
+    /// The generated packages whose rule sets were tested, and the cases run on them.
+    packages: u64 = 0
+    package_cases: u64 = 0
+    /// The operations of the generated clients that say their names (`@aws.op`).
+    operations: u64 = 0
+    /// The generated services that reach every operation, and the operations of the others
+    /// that reach none: `service: operations: why`.
+    reached: u64 = 0
+    unreached: Vec<str> = []
+    /// The services with operations that reach an endpoint only with the members of their
+    /// input the rules ask for, and how many: `s3-control (92)`.
+    with_input: Vec<str> = []
+    /// The services with unreached operations that are not in `KNOWN_UNREACHED`.
+    unexpected: u64 = 0
+}
+
+priv fn Tally.differs(mut tally: Tally, service: str, case: str, why: str) {
+    tally.failed += 1
+    if tally.lines.len() < SHOWN { tally.lines.push("${service}: ${case}: ${why}") }
+}
+
+/// The headers a test expects, `{name: [values]}`, one header a value.
+priv fn expected_headers(node: Option<std.json.DocNode>) -> Vec<aws.Header> {
+    let out: Vec<aws.Header> = []
+    let .Some(written) = node else { return out }
+    let it = written.fields()
+    while it.next(written) is .Some(field) {
+        let values = field.value.elems()
+        while values.next(field.value) is .Some(value) {
+            out.push(aws.Header { name: field.key_str(), value: value.as_str() ?? "" })
+        }
+    }
+    out
+}
+
+priv fn same_headers(a: Vec<aws.Header>, b: Vec<aws.Header>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].name != b[i].name || a[i].value != b[i].value { return false }
+    }
+    true
+}
+
+/// Runs one test case and says what differs from what it expects; nothing when it passes.
+priv fn run_case(rules: str, case: std.json.DocNode) -> Option<str> {
+    let params: Vec<aws.rules.Param> = []
+    if case.get("params") is .Some(written) {
+        let it = written.fields()
+        while it.next(written) is .Some(field) {
+            params.push(aws.rules.Param { name: field.key_str(), value: value_of(field.value) })
+        }
+    }
+    let .Some(expect) = case.get("expect") else { return .Some("the case expects nothing") }
+    let outcome = try aws.rules.resolve(rules, "", params, [])
+    if expect.get("error") is .Some(wanted) {
+        let message = wanted.as_str() ?? ""
+        return match outcome {
+            .Ok(endpoint) => .Some("expected the error `${message}`, got ${endpoint.url}"),
+            .Err(e) => {
+                if e.code == aws.rules.NO_ENDPOINT && e.message == message { .None } else { .Some("expected the error `${message}`, got ${e.code}: ${e.message}") }
+            },
+        }
+    }
+    let .Some(wanted) = expect.get("endpoint") else { return .Some("the case expects neither an endpoint nor an error") }
+    let url = match wanted.get("url") {
+        .Some(written) => written.as_str() ?? "",
+        .None => "",
+    }
+    match outcome {
+        .Err(e) => .Some("expected ${url}, got ${e.code}: ${e.message}"),
+        .Ok(endpoint) => {
+            if endpoint.url != url { return .Some("expected ${url}, got ${endpoint.url}") }
+            let properties = match wanted.get("properties") {
+                .Some(written) => value_of(written),
+                .None => aws.rules.Value.Record { keys: [], values: [] },
+            }
+            if !same(properties, endpoint.properties) {
+                return .Some("at ${url} expected the properties ${shown(properties)}, got ${shown(endpoint.properties)}")
+            }
+            let headers = expected_headers(wanted.get("headers"))
+            if !same_headers(headers, endpoint.headers) { return .Some("at ${url} the headers differ") }
+            .None
+        },
+    }
+}
+
+/// What a generated package says of where its service lives.
+priv struct Package {
+    /// The rule set its `endpoint_rules.blood` returns.
+    rules: str
+    /// The operations of the client, by their names in the model. Empty for a client the
+    /// generator wrote out: its operations carry no `@aws.op`.
+    operations: Vec<str> = []
+    /// The operations that hand the rules members of their input, and for each the
+    /// parameters it hands them.
+    bound: Vec<str> = []
+    bound_params: Vec<Vec<str>> = []
+}
+
+/// The text between the first `open` of `text` at or after `from` and the `close` after it.
+priv fn between(text: str, from: u64, open: str, close: str) -> Option<str> {
+    let .Some(start) = (try std.text.find_from(text, open, from)).ok() else { return .None }
+    let .Some(stop) = (try std.text.find_from(text, close, start + open.len())).ok() else { return .None }
+    .Some(text[start + open.len()..stop].clone())
+}
+
+/// Reads the generated package `package` of `generated`. Nothing when the service was not
+/// generated, or carries no rule set.
+priv fn generated_package(generated: str, package: str) -> Option<Package> needs { std.sys.Fs } {
+    let dir = std.path.join(std.path.join(generated, "aws"), package)
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "endpoint_rules.blood"))? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let .Some(start) = (try text.find("r#\"")).ok() else { return .None }
+    let .Some(stop) = (try text.rfind("\"#")).ok() else { return .None }
+    if stop < start + 3 { return .None }
+    let out = Package { rules: text[start + 3..stop].clone() }
+
+    // Behind the rule set: one function for every operation that reads its input.
+    let behind: str = text[stop..].clone()
+    for line in std.text.split(behind, "\n") {
+        if line.starts_with("/// What `") {
+            if between(line, 0, "`", "`") is .Some(operation) {
+                out.bound.push(operation)
+                out.bound_params.push([])
+            }
+        } else if std.text.contains(line, "aws.internal.endpoint_param") && !out.bound.is_empty() {
+            if between(line, 0, "\"", "\"") is .Some(param) { out.bound_params[out.bound.len() - 1].push(param) }
+        }
+    }
+
+    let service = try { std.sys.Fs.read_text(std.path.join(dir, "service.blood"))? } catch {
+        std.sys.IoError { .. } => return .Some(out),
+        std.Malformed { .. } => return .Some(out),
+    }
+    let mark = "@aws.op(name: \""
+    let at: u64 = 0
+    loop {
+        let .Some(found) = (try std.text.find_from(service, mark, at)).ok() else { break }
+        let .Some(end) = (try std.text.find_from(service, "\"", found + mark.len())).ok() else { break }
+        out.operations.push(service[found + mark.len()..end].clone())
+        at = end
+    }
+    .Some(out)
+}
+
+/// Why the operation `operation` of a service with the rule set `rules` cannot be sent in
+/// `region_name` with the parameters `params` from its input; nothing when it can. This is
+/// what `aws.Call.Live` does before it signs.
+priv fn unreached(rules: str, operation: str, region_name: str, params: Vec<aws.rules.Param>) -> Option<str> {
+    let api = aws.Api {
+        sdk_id: "survey",
+        endpoint_prefix: "survey",
+        signing_name: "survey",
+        protocol: "awsJson1_0",
+        version: "1",
+        endpoint_rules: rules.clone(),
+        endpoint_params: params.clone(),
+    }
+    let req = aws.Request { api, operation: operation.clone(), method: "POST", path: "/", headers: [], body: [] }
+    let target = try aws.Config { region_name: region_name.clone() }.target(req)
+    match target {
+        .Ok(_) => .None,
+        .Err(e) => .Some("${e.code}: ${e.message}"),
+    }
+}
+
+/// Asks again for an operation that hands the rules the parameters `wanted` from its input,
+/// with the values the model's own endpoint tests use for them: every case that expects an
+/// endpoint and sets one of them is tried, in the case's region. Nothing when one of them
+/// reaches an endpoint; else why the first of them did not, or `nothing_tried` when the
+/// model has no such case.
+priv fn unreached_with_input(rules: str, operation: str, wanted: Vec<str>, cases: Option<std.json.DocNode>, nothing_tried: str) -> Option<str> {
+    let .Some(all) = cases else { return .Some(nothing_tried.clone()) }
+    let first: Option<str> = .None
+    let each = all.elems()
+    while each.next(all) is .Some(case) {
+        let .Some(written) = case.get("params") else { continue }
+        let .Some(expect) = case.get("expect") else { continue }
+        if expect.get("endpoint") is .None { continue }
+        let params: Vec<aws.rules.Param> = []
+        for name in wanted {
+            if written.get(name) is .Some(value) {
+                if value.is_str() { params.push(aws.rules.Param { name: name.clone(), value: value_of(value) }) }
+            }
+        }
+        if params.is_empty() { continue }
+        let region_name = match written.get("Region") {
+            .Some(value) => value.as_str() ?? "us-east-1",
+            .None => "us-east-1",
+        }
+        let .Some(why) = unreached(rules, operation, region_name, params) else { return .None }
+        if first is .None { first = .Some("with its input, ${why}") }
+    }
+    .Some(first ?? nothing_tried)
+}
+
+/// Asks the generated package where every operation goes for a client that knows its region
+/// and nothing else, as `aws.Call.Live` would; an operation that goes nowhere that way and
+/// hands the rules members of its input is asked again with the values the model's own tests
+/// use for them.
+priv fn survey(service: str, package: Package, cases: Option<std.json.DocNode>, mut tally: Tally) {
+    let names = package.operations.clone()
+    if names.is_empty() {
+        // A client that is written out: the operations the model fixes parameters for, and
+        // one that stands for all the others.
+        names.push("")
+        let parsed = try std.json.Doc.parse(package.rules)
+        if parsed is .Ok(doc) {
+            let root = doc.root()
+            if root.get(aws.rules.OPERATION_PARAMS) is .Some(fixed) {
+                let it = fixed.fields()
+                while it.next(fixed) is .Some(field) {
+                    names.push(field.key_str())
+                }
+            }
+        }
+    } else {
+        tally.operations += names.len()
+    }
+    // Operations that fail for the same reason share a line.
+    let reasons: Vec<str> = []
+    let operations: Vec<str> = []
+    let counts: Vec<u64> = []
+    let with_input: u64 = 0
+    for name in names {
+        let .Some(alone) = unreached(package.rules, name, "us-east-1", []) else { continue }
+        let wanted: Vec<str> = []
+        for i in 0..package.bound.len() {
+            if package.bound[i] == name { wanted = package.bound_params[i].clone() }
+        }
+        let why = alone.clone()
+        if !wanted.is_empty() {
+            let .Some(still) = unreached_with_input(package.rules, name, wanted, cases, alone) else {
+                with_input += 1
+                continue
+            }
+            why = still
+        }
+        let shown_name = if name.is_empty() { "every operation the model fixes nothing for" } else { name.clone() }
+        let at = reasons.len()
+        for i in 0..reasons.len() {
+            if reasons[i] == why { at = i }
+        }
+        if at == reasons.len() {
+            reasons.push(why)
+            operations.push(shown_name)
+            counts.push(1)
+        } else {
+            counts[at] += 1
+            if counts[at] <= 3 { operations[at] = "${operations[at]}, ${shown_name}" }
+        }
+    }
+    if with_input > 0 { tally.with_input.push("${service} (${with_input})") }
+    if reasons.is_empty() {
+        tally.reached += 1
+        return
+    }
+    let known = false
+    for expected in KNOWN_UNREACHED {
+        if expected == service { known = true }
+    }
+    if !known { tally.unexpected += 1 }
+    for i in 0..reasons.len() {
+        let more = if counts[i] > 3 { " and ${counts[i] - 3} more" } else { "" }
+        tally.unreached.push("${service}: ${operations[i]}${more}: ${reasons[i]}")
+    }
+}
+
+/// Runs the endpoint tests of the model at `path`; with `generated`, a second time on the
+/// rule set of its generated package, which is then surveyed.
+priv fn run_model(service: str, path: str, generated: str, mut tally: Tally) needs { std.sys.Fs } fails { aws.Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail aws.Error { kind: .Config, code: "Unreadable", message: "${path}: ${kind.message()}" },
+        std.Malformed { .. } => fail aws.Error { kind: .Config, code: "Unreadable", message: "${path} is not UTF-8 text" },
+    }
+    let doc = try { std.json.Doc.parse(text)? } catch {
+        std.json.Bad { at, .. } => fail aws.Error { kind: .Config, code: "Unreadable", message: "${path} is not JSON at byte ${at}" },
+    }
+    let root = doc.root()
+    let .Some(shapes) = root.get("shapes") else { return }
+    let it = shapes.fields()
+    while it.next(shapes) is .Some(field) {
+        let .Some(kind) = field.value.get("type") else { continue }
+        if (kind.as_str() ?? "") != "service" { continue }
+        let .Some(traits) = field.value.get("traits") else { continue }
+        let .Some(rule_set) = traits.get("smithy.rules#endpointRuleSet") else {
+            tally.differs(service, "the model", "it has no endpoint rule set")
+            continue
+        }
+        let rules = rule_set.encode()
+        tally.models += 1
+        // `scripts/generate.sh --all` names a package after the model's directory.
+        let package: Option<Package> = if generated.is_empty() { .None } else { generated_package(generated, std.text.replace(service, "-", "")) }
+        let carried: Option<str> = match package {
+            .Some(read) => .Some(read.rules.clone()),
+            .None => .None,
+        }
+        let known_cases: Option<std.json.DocNode> = match traits.get("smithy.rules#endpointTests") {
+            .Some(tests) => tests.get("testCases"),
+            .None => .None,
+        }
+        if package is .Some(read) {
+            tally.packages += 1
+            survey(service, read, known_cases, mut tally)
+        }
+        let .Some(cases) = known_cases else { continue }
+        let each = cases.elems()
+        while each.next(cases) is .Some(case) {
+            let title = match case.get("documentation") {
+                .Some(written) => written.as_str() ?? "",
+                .None => "",
+            }
+            tally.cases += 1
+            if run_case(rules, case) is .Some(why) { tally.differs(service, title, why) }
+            if carried is .Some(text) {
+                tally.package_cases += 1
+                if run_case(text, case) is .Some(why) { tally.differs("${service} as generated", title, why) }
+            }
+        }
+    }
+}
+
+/// The model files under `models`: `<service>/service/<version>/<file>.json`.
+priv fn run_all(models: str, generated: str, mut tally: Tally) needs { std.sys.Fs } fails { aws.Error } {
+    let services = try { std.sys.Fs.list(models)? } catch {
+        std.sys.IoError { kind, .. } => fail aws.Error { kind: .Config, code: "Unreadable", message: "${models}: ${kind.message()}" },
+    }
+    let names: Vec<str> = []
+    for entry in services {
+        if entry.kind == .Dir { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    for name in names {
+        let versions_dir = std.path.join(std.path.join(models, name), "service")
+        let versions = try { std.sys.Fs.list(versions_dir)? } catch {
+            std.sys.IoError { .. } => continue,
+        }
+        for version in versions {
+            if version.kind != .Dir { continue }
+            let dir = std.path.join(versions_dir, version.name)
+            let files = try { std.sys.Fs.list(dir)? } catch {
+                std.sys.IoError { .. } => continue,
+            }
+            for file in files {
+                if file.name.ends_with(".json") { run_model(name, std.path.join(dir, file.name), generated, mut tally)? }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 && args.len() != 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let generated = if args.len() == 2 { args[1].clone() } else { "" }
+    let tally = Tally {}
+    let outcome = try run_all(args[0], generated, mut tally)
+    if outcome is .Err(e) {
+        std.sys.Stdio.eprintln("aws.conformance: ${e.message}")
+        return 1
+    }
+    for line in tally.lines {
+        std.sys.Stdio.eprintln(line)
+    }
+    if tally.failed > tally.lines.len() { std.sys.Stdio.eprintln("... and ${tally.failed - tally.lines.len()} more") }
+    let report = "endpoint tests: ${tally.cases + tally.package_cases - tally.failed} of ${tally.cases + tally.package_cases} pass: ${tally.cases} on the rule sets of ${tally.models} models"
+    if !generated.is_empty() {
+        report.push(", ${tally.package_cases} on those of ${tally.packages} generated packages\n")
+        report.push("${tally.reached} of ${tally.packages} generated services reach an endpoint for every operation (${tally.operations} operations asked by name)")
+        if !tally.with_input.is_empty() {
+            report.push("\nwith the members of their input the rules ask for, and not without:")
+            for line in tally.with_input {
+                report.push(" ${line}")
+            }
+        }
+        if !tally.unreached.is_empty() { report.push("\nnot reached (${tally.unexpected} of these services are not known for it):") }
+        for line in tally.unreached {
+            report.push("\n  ${line}")
+        }
+    }
+    report.push("\n")
+    let printed = try std.sys.Stdio.write_out(report)
+    // A generated directory without one package in it is a wrong directory.
+    let found = tally.models > 0 && (generated.is_empty() || tally.packages > 0)
+    if tally.failed == 0 && tally.unexpected == 0 && found && printed.is_ok() { 0 } else { 1 }
+}
