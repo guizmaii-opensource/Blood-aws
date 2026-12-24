@@ -1248,9 +1248,14 @@ static void s_check_proxies(struct server *server) {
             !x.ok && x.code == -1 && strstr(x.err, "IP version 6") != NULL,
             "an address of IP version 6, through the proxy: code %d: %s%s", x.code, x.err, x.body);
     }
+    /* The proxy counts a connection when it takes it off its queue, and that can be after the
+     * CRT had it: nothing was asked on that one. A third endpoint is answered over a connection
+     * of its own, made later, so by then the proxy has counted every one before it. */
+    x = s_request(rt, "GET", "http://blood-aws-check-2.invalid:8080/settled", echo, 5000);
     CHECK(
-        s_server_accepted(server) == before + 1, "connections to the proxy for a URL it is never asked for: %d",
-        s_server_accepted(server) - before);
+        x.ok && s_server_accepted(server) == before + 2,
+        "connections to the proxy for a URL it is never asked for: %d (code %d: %s)",
+        s_server_accepted(server) - before - 1, x.code, x.err);
     blood_aws_runtime_free(rt);
     unsetenv("HTTP_PROXY");
 
