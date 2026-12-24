@@ -44,6 +44,10 @@ jobs:
           for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2; do
             blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
           done
+      - name: Install the CRT where a fetched package finds it
+        run: sudo scripts/install-crt.sh
+      - name: A program outside the workspace depends on the packages from Git
+        run: scripts/check-consumer.sh
 
   shim:
     name: C shim under sanitizers

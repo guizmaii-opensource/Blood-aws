@@ -1,14 +1,24 @@
+/// The binding to the AWS Common Runtime: `shim.c` and the C libraries it links.
+///
+/// The libraries are looked for in two places, in this order. `vendor/`, inside this package,
+/// is where `scripts/build-crt.sh` puts them for work on this workspace. A program that depends
+/// on this package from Git gets a copy that holds only what the repository holds, so
+/// `scripts/install-crt.sh` copies them to `/usr/local/include/blood-aws-crt` and
+/// `/usr/local/lib/blood-aws-crt`: Blood lets a package name directories outside itself only
+/// under a few system trees, and these two are of their own so that the headers of AWS-LC,
+/// which are named like OpenSSL's, stay out of every other build on the machine.
 Package {
     name: "aws.crt"
     version: "0.1.0"
-    deps: [Dep { name: "aws" }]
+    caps: [.Clock, .Env, .Random]
+    test_caps: [.Net, .Scheduler]
+    deps: [Dep { name: "aws", caps: [.Clock, .Env, .Random] }]
     ffi: Ffi {
         symbols: ["blood_aws_*"]
         linux: Link {
             c_sources: ["shim.c"]
-            include_dirs: ["vendor/include"]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"]
-            lib_dirs: ["vendor/lib"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ivendor/include", "-I/usr/local/include/blood-aws-crt"]
+            ld_flags: ["-Lvendor/lib", "-L/usr/local/lib/blood-aws-crt"]
             libs: ["aws-c-auth", "aws-c-http", "aws-c-sdkutils", "aws-c-io", "s2n", "aws-c-compression", "aws-c-cal", "crypto", "aws-c-common", "dl", "m", "pthread"]
         }
     }

@@ -25,13 +25,20 @@ priv fn header(p: Plan) -> str {
     "${GENERATED_MARK}${one_line(p.source)}. Do not edit.\n"
 }
 
+/// The capabilities `aws/package.blood` declares: the clock for signing and retries, the
+/// environment for the region and the credentials, randomness for idempotency tokens. A
+/// package that depends on the runtime has to be allowed them and to hand them on, or a
+/// program outside this workspace cannot depend on it.
+priv const RUNTIME_CAPS: str = "[.Clock, .Env, .Random]"
+
 priv fn render_package(p: Plan) -> str {
     let out = header(p)
     out.push(doc_lines("${one_line(p.title)} (`${one_line(p.sdk_id)}`, API version ${one_line(p.version)}), generated from its Smithy model.", ""))
     out.push("Package {\n")
     out.push("    name: ${string_literal(p.package)}\n")
     out.push("    version: \"0.1.0\"\n")
-    out.push("    deps: [Dep { name: \"aws\" }]\n")
+    out.push("    caps: ${RUNTIME_CAPS}\n")
+    out.push("    deps: [Dep { name: \"aws\", caps: ${RUNTIME_CAPS} }]\n")
     out.push("}\n")
     out
 }

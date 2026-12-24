@@ -1,0 +1,118 @@
+#!/bin/sh
+# Checks that a program outside this workspace can depend on the packages the way a user
+# would: `blood pkg add` of a Git tag, then check, build and run.
+#
+#   scripts/build-crt.sh && sudo scripts/install-crt.sh   # once
+#   scripts/check-consumer.sh
+#
+# The repository the program depends on is a copy of this checkout's tracked files,
+# committed and tagged in a scratch directory and named by a file:// URL. From there on
+# everything goes the way it goes for a repository on a server: the fetch, the lock file,
+# the capabilities each package asks for, the C code of aws.crt. The copy is a SHA-1
+# repository whatever this checkout is: Blood 0.0.19 reads commit ids of 40 hexadecimal
+# digits and finds no revision in a SHA-256 repository.
+#
+# The program lists SQS queues. It runs with made-up credentials against a local port
+# nothing listens on, so it gets as far as a signed request and a refused connection.
+set -eu
+
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+PATH="$HOME/.blood/bin:$PATH"
+export PATH
+CAPS=Clock,Env,Random
+
+if [ ! -f /usr/local/lib/blood-aws-crt/libaws-c-auth.a ]; then
+  echo "check-consumer.sh: no CRT under /usr/local/lib/blood-aws-crt:" \
+    "run scripts/build-crt.sh, then scripts/install-crt.sh as root" >&2
+  exit 1
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/aws-consumer.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+
+say() { printf '== %s\n' "$*"; }
+
+say "a repository with one tag, from the tracked files of $ROOT"
+mkdir "$work/repo"
+(cd "$ROOT" && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$work/repo"
+git -C "$work/repo" init -q --object-format=sha1 -b main
+git -C "$work/repo" add -A
+git -C "$work/repo" -c user.name=check -c user.email=check@example.invalid \
+  commit -q -m "The checkout"
+git -C "$work/repo" tag v0.0.0
+url="file://$work/repo"
+
+say "a program of its own"
+(cd "$work" && blood new app >/dev/null)
+cd "$work/app"
+
+# The packages of one repository depend on each other, and only a direct dependency may
+# be a local URL unless Blood is told otherwise. An https:// URL needs no such thing.
+BLOOD_PKG_ALLOW_LOCAL=1
+export BLOOD_PKG_ALLOW_LOCAL
+
+# Asked for plainly, a package is not added: Blood names the capabilities it wants first.
+if blood pkg add "$url" --tag v0.0.0 --path aws >"$work/asked.out" 2>&1; then
+  echo "check-consumer.sh: aws was added without its capabilities being asked for" >&2
+  exit 1
+fi
+if ! grep -q -e "--caps $CAPS" "$work/asked.out"; then
+  echo "check-consumer.sh: blood pkg add did not ask for --caps $CAPS:" >&2
+  cat "$work/asked.out" >&2
+  exit 1
+fi
+
+say "blood pkg add: the runtime, the binding to the CRT, one generated client"
+blood pkg add "$url" --tag v0.0.0 --path aws --caps "$CAPS"
+blood pkg add "$url" --tag v0.0.0 --path aws/crt --name aws.crt --caps "$CAPS" --allow-ffi
+blood pkg add "$url" --tag v0.0.0 --path aws/sqs --name aws.sqs --caps "$CAPS"
+
+cat >main.blood <<'BLOOD'
+namespace app
+
+priv fn queues() -> u64 needs { aws.sqs.Sqs } fails { aws.Error } {
+    let page = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})?
+    (page.queue_urls ?? []).len()
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.sqs.Sqs.Live,
+        } {
+            let count = queues()?
+            std.sys.Stdio.write_out("${count} queues\n") ?? ()
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+BLOOD
+
+say "blood check"
+blood check
+say "blood build"
+blood build app.main -o "$work/app.bin"
+
+say "run: a signed request to a port nothing listens on"
+set +e
+out=$(AWS_REGION=us-east-1 AWS_ENDPOINT_URL=http://127.0.0.1:1 \
+  AWS_ACCESS_KEY_ID=AKIDCONSUMERCHECK AWS_SECRET_ACCESS_KEY=not-a-secret \
+  "$work/app.bin" 2>&1)
+code=$?
+set -e
+printf '%s\n' "$out"
+if [ "$code" -ne 1 ] || ! printf '%s' "$out" | grep -q "ConnectionError"; then
+  echo "check-consumer.sh: expected exit 1 with a ConnectionError, got exit $code" >&2
+  exit 1
+fi
+say "ok: a program outside the workspace fetches, checks, builds and runs"

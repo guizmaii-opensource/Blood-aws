@@ -1,8 +1,10 @@
 #!/bin/sh
 # Builds the AWS Common Runtime (CRT) C libraries that the Blood package aws.crt
 # binds to, as static libraries, into aws/crt/vendor (headers in include/,
-# archives in lib/). Blood only links C code that lives inside the package that
-# declares it, which is why the prefix sits there; it is not checked in.
+# archives in lib/). Blood lets a package name directories inside itself and under
+# a few system trees, and nothing else: this is the one inside; it is not checked
+# in. scripts/install-crt.sh copies the build under /usr/local, for a program that
+# depends on aws.crt from another repository.
 #
 #   scripts/build-crt.sh            # fetch pinned tags, build, install
 #   CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
