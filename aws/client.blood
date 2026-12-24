@@ -4,6 +4,11 @@ namespace aws
 /// `@aws.api(sdk_id: "SQS", endpoint_prefix: "sqs", signing_name: "sqs", protocol: "awsJson1_0",
 /// target_prefix: "AmazonSQS", version: "2012-11-05")`. Only an awsJson service has a
 /// `target_prefix`; a restXml service may add the `xml_namespace` of its request bodies.
+///
+/// `endpoint_rules` names a function that returns the endpoint rule set of the service, a
+/// JSON document: `endpoint_rules: aws.sqs.endpoint_rules`. With it `aws.Call.Live` asks the
+/// rules where each call goes (see `aws.Api.endpoint_rules`); without it the service is taken
+/// to live at `https://{endpoint_prefix}.{region}.{partition suffix}`.
 pub trait api {}
 
 /// Operation attribute. `name` is the operation's name in the model, and all an operation
@@ -14,6 +19,12 @@ pub trait api {}
 /// Optional: `host_prefix` goes in front of the endpoint's host name, `bucket` names the
 /// label that is an S3 bucket, and `checksum: true` says the service wants a checksum of the
 /// request body.
+///
+/// `endpoint_params` names a function from the operation's input to the parameters it gives
+/// the endpoint rules, `fn(Input) -> Vec<aws.rules.Param>`:
+/// `@aws.op(name: "GetAccessPoint", ..., endpoint_params: aws.s3control.endpoint.get_access_point)`.
+/// The generator writes one for an operation whose input has members the model binds to a
+/// rule parameter.
 ///
 /// An operation with an idempotency token names the member's key, in the JSON body of an
 /// awsJson service or in the form of an awsQuery or ec2Query one:
@@ -42,7 +53,7 @@ pub trait op {}
     aws.internal.derive_client,
     outputs: ["fn {T}.api", "layer {T}.Live"],
     uses: [
-        aws.api, aws.op, aws.Api, aws.Call, aws.RestOp,
+        aws.api, aws.op, aws.Api, aws.Call, aws.RestOp, aws.internal.addressed,
         aws.internal.call_json, aws.internal.call_json_unit,
         aws.internal.call_json_empty, aws.internal.call_json_bare,
         aws.internal.call_rest, aws.internal.call_rest_unit,
@@ -80,6 +91,11 @@ priv const API_KEYS: [str; 5] = ["sdk_id", "endpoint_prefix", "signing_name", "p
 /// `target_prefix`, a restXml service may give `xml_namespace`.
 priv const API_OPTIONAL_KEYS: [str; 2] = ["target_prefix", "xml_namespace"]
 
+/// The `@aws.api(...)` key that names the function returning the endpoint rule set of the
+/// service: `endpoint_rules: aws.sqs.endpoint_rules`. What it returns becomes
+/// `Api.endpoint_rules`.
+priv const API_RULES_KEY: str = "endpoint_rules"
+
 priv fn is_api_key(key: str) -> bool {
     for known in API_KEYS {
         if known == key { return true }
@@ -110,6 +126,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let api_def = std.meta.declared_use(s, "aws.Api")?
     let call_svc = std.meta.declared_use(s, "aws.Call")?
     let rest_op = std.meta.declared_use(s, "aws.RestOp")?
+    let addressed = std.meta.declared_use(s, "aws.internal.addressed")?
     let call_json = std.meta.declared_use(s, "aws.internal.call_json")?
     let call_json_unit = std.meta.declared_use(s, "aws.internal.call_json_unit")?
     let call_json_empty = std.meta.declared_use(s, "aws.internal.call_json_empty")?
@@ -125,11 +142,19 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
 
     // The service description, from `@aws.api(...)`.
     let values: Map<str, str> = []
+    let rules: Option<std.meta.Def> = .None
     let described = false
     for a in attrs {
         if a.by.id != api_attr.id { continue }
         described = true
         for arg in a.args {
+            if arg.key == API_RULES_KEY {
+                match arg.value {
+                    std.meta.AttrValue.Fn { def } => { rules = .Some(def) },
+                    _ => fail refused(name, "`endpoint_rules` must name a function that returns the rule set, without quotes"),
+                }
+                continue
+            }
             if !is_api_key(arg.key) { fail refused(name, "unknown `@aws.api` key `${arg.key}`") }
             values.insert(arg.key.clone(), attr_text(name, arg)?)
         }
@@ -158,6 +183,9 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     for key in API_OPTIONAL_KEYS {
         inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.str_lit(mut b, values.get_cloned(key) ?? "") })
     }
+    if rules is .Some(written) {
+        inits.push(std.meta.FieldInit { name: API_RULES_KEY, value: std.meta.fn_call(mut b, written, []) })
+    }
     let api_body: std.meta.Expr = quote { $api_def { ..$inits } }
     let api_fn = std.meta.emitted_def(0)
 
@@ -168,10 +196,16 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         let texts: Map<str, str> = []
         let checksum = false
         let token = ""
+        let params_fn: Option<std.meta.Def> = .None
         for a in op.attrs {
             if a.by.id != op_attr.id { continue }
             for arg in a.args {
-                if arg.key == "checksum" {
+                if arg.key == "endpoint_params" {
+                    match arg.value {
+                        std.meta.AttrValue.Fn { def } => { params_fn = .Some(def) },
+                        _ => fail refused(op_name, "`endpoint_params` must name a function from the input to the parameters, without quotes"),
+                    }
+                } else if arg.key == "checksum" {
                     checksum = attr_flag(op_name, arg)?
                 } else if arg.key == "token" {
                     token = attr_text(op_name, arg)?
@@ -187,6 +221,14 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         if op.sig.params.len() > 1 { fail refused(op_name, "an operation takes one input structure or nothing") }
 
         let api_call = std.meta.fn_call(mut b, api_fn, [])
+        if params_fn is .Some(written) {
+            if op.sig.params.len() != 1 {
+                fail refused(op_name, "`endpoint_params` reads the input, and the operation has none")
+            }
+            let read = std.meta.param(mut b, 0)
+            let params = std.meta.fn_call(mut b, written, [std.meta.CallArg { convention: .Read, value: read }])
+            api_call = quote { $addressed($api_call, $params) }
+        }
         let out_ty = op.sig.return_type
         let returns_unit = std.meta.ty_node(s, out_ty) is std.meta.TyNode.Unit
         let body: std.meta.Expr = if rest {

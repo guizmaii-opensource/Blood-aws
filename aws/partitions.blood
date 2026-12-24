@@ -1,0 +1,123 @@
+namespace aws.rules
+
+/// What a partition says about its endpoints: the answer of the rules function `aws.partition`.
+pub struct Partition {
+    /// `aws`, `aws-cn`, `aws-us-gov`.
+    pub name: str
+    pub dns_suffix: str
+    /// The suffix of the endpoints that answer over IPv4 and IPv6.
+    pub dual_stack_dns_suffix: str
+    pub supports_fips: bool = true
+    pub supports_dual_stack: bool = true
+    /// The region a service with one endpoint for the whole partition signs for.
+    pub implicit_global_region: str
+}
+
+// The partitions, from version 1.1 of the `partitions.json` that Smithy ships in
+// `smithy-aws-endpoints`: the same data every AWS SDK carries.
+
+priv fn commercial() -> Partition {
+    Partition { name: "aws", dns_suffix: "amazonaws.com", dual_stack_dns_suffix: "api.aws", implicit_global_region: "us-east-1" }
+}
+
+priv fn china() -> Partition {
+    Partition {
+        name: "aws-cn",
+        dns_suffix: "amazonaws.com.cn",
+        dual_stack_dns_suffix: "api.amazonwebservices.com.cn",
+        implicit_global_region: "cn-northwest-1",
+    }
+}
+
+priv fn us_gov() -> Partition {
+    Partition { name: "aws-us-gov", dns_suffix: "amazonaws.com", dual_stack_dns_suffix: "api.aws", implicit_global_region: "us-gov-west-1" }
+}
+
+priv fn iso() -> Partition {
+    Partition { name: "aws-iso", dns_suffix: "c2s.ic.gov", dual_stack_dns_suffix: "api.aws.ic.gov", implicit_global_region: "us-iso-east-1" }
+}
+
+priv fn iso_b() -> Partition {
+    Partition { name: "aws-iso-b", dns_suffix: "sc2s.sgov.gov", dual_stack_dns_suffix: "api.aws.scloud", implicit_global_region: "us-isob-east-1" }
+}
+
+priv fn iso_e() -> Partition {
+    Partition {
+        name: "aws-iso-e",
+        dns_suffix: "cloud.adc-e.uk",
+        dual_stack_dns_suffix: "api.cloud-aws.adc-e.uk",
+        implicit_global_region: "eu-isoe-west-1",
+    }
+}
+
+priv fn iso_f() -> Partition {
+    Partition {
+        name: "aws-iso-f",
+        dns_suffix: "csp.hci.ic.gov",
+        dual_stack_dns_suffix: "api.aws.hci.ic.gov",
+        implicit_global_region: "us-isof-south-1",
+    }
+}
+
+priv fn eusc() -> Partition {
+    Partition {
+        name: "aws-eusc",
+        dns_suffix: "amazonaws.eu",
+        dual_stack_dns_suffix: "api.amazonwebservices.eu",
+        implicit_global_region: "eusc-de-east-1",
+    }
+}
+
+/// `\w+`: letters, digits and `_`, at least one.
+priv fn is_word(part: str) -> bool {
+    if part.is_empty() { return false }
+    for i in 0..part.len() {
+        let c = part.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// `\d+`.
+priv fn is_number(part: str) -> bool {
+    if part.is_empty() { return false }
+    for i in 0..part.len() {
+        let c = part.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+priv const COMMERCIAL_AREAS: [str; 9] = ["us", "eu", "ap", "sa", "ca", "me", "af", "il", "mx"]
+
+/// The partition `region_name` belongs to.
+///
+/// As the SDKs do it: the names every partition lists for the whole of itself (`aws-global`),
+/// then the pattern of each partition's region names, and `aws` for a name that fits none.
+pub fn partition_of(region_name: str) -> Partition {
+    if region_name == "aws-global" { return commercial() }
+    if region_name == "aws-cn-global" { return china() }
+    if region_name == "aws-us-gov-global" { return us_gov() }
+    if region_name == "aws-iso-global" { return iso() }
+    if region_name == "aws-iso-b-global" { return iso_b() }
+    if region_name == "aws-iso-f-global" { return iso_f() }
+
+    let parts = std.text.split(region_name, "-")
+    if parts.len() == 3 && is_word(parts[1]) && is_number(parts[2]) {
+        // `^(us|eu|ap|sa|ca|me|af|il|mx)\-\w+\-\d+$` and `^cn\-\w+\-\d+$`
+        if parts[0] == "cn" { return china() }
+        for area in COMMERCIAL_AREAS {
+            if parts[0] == area { return commercial() }
+        }
+    }
+    if parts.len() == 4 && is_word(parts[2]) && is_number(parts[3]) {
+        if parts[0] == "us" && parts[1] == "gov" { return us_gov() }
+        if parts[0] == "us" && parts[1] == "iso" { return iso() }
+        if parts[0] == "us" && parts[1] == "isob" { return iso_b() }
+        if parts[0] == "eu" && parts[1] == "isoe" { return iso_e() }
+        if parts[0] == "us" && parts[1] == "isof" { return iso_f() }
+        if parts[0] == "eusc" && parts[1] == "de" { return eusc() }
+    }
+    commercial()
+}

@@ -1,0 +1,676 @@
+namespace aws.rules
+
+// An interpreter of Smithy's endpoint rules, version 1.0 and the functions of 1.1.
+//
+// Every AWS model carries a rule set (`smithy.rules#endpointRuleSet`): a tree of conditions
+// over a few parameters (the region, FIPS, dual stack, a custom endpoint, and for some
+// services more) that ends in an endpoint or in an error. Evaluating it is how an SDK learns
+// that IAM lives at `iam.amazonaws.com` and signs for `us-east-1`, or that a service has no
+// FIPS endpoint. The generator writes each rule set next to its client; `Call.Live` evaluates
+// it with the settings of `aws.Config`.
+
+/// A value of the rules language.
+pub enum Value {
+    /// No value: a parameter nobody gave, or a function that found nothing.
+    Unset
+    Text { value: str }
+    Flag { value: bool }
+    Number { value: i64 }
+    List { items: Vec<Value> }
+    /// Named members, in the order they were written: the answer of `aws.partition`, `parseURL`
+    /// and `aws.parseArn`, and the properties of an endpoint.
+    Record { keys: Vec<str>, values: Vec<Value> }
+}
+
+/// The member `key` of a record. `.Unset` when there is none, or when `v` is not a record.
+pub fn Value.member(v: Value, key: str) -> Value {
+    match v {
+        Value.Record { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == key { return values[i].clone() }
+            }
+            Value.Unset
+        },
+        _ => Value.Unset,
+    }
+}
+
+/// The element `index` of a list, counted from the end when negative. `.Unset` when there is
+/// none, or when `v` is not a list.
+pub fn Value.item(v: Value, index: i64) -> Value {
+    match v {
+        Value.List { items } => {
+            let n = items.len().to_i64()
+            let at = if index < 0 { n + index } else { index }
+            if at < 0 || at >= n { return Value.Unset }
+            items[at.to_u64()].clone()
+        },
+        _ => Value.Unset,
+    }
+}
+
+/// The text of a `.Text`, else nothing.
+pub fn Value.as_text(v: Value) -> Option<str> {
+    match v {
+        Value.Text { value } => .Some(value.clone()),
+        _ => .None,
+    }
+}
+
+/// The value of a `.Flag`, else nothing.
+pub fn Value.as_flag(v: Value) -> Option<bool> {
+    match v {
+        Value.Flag { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+/// A parameter of a rule set, or a built-in a client can supply.
+pub struct Param {
+    /// The parameter's name (`Region`), or the built-in's (`AWS::Region`).
+    pub name: str
+    pub value: Value
+}
+
+/// What a rule set resolved to.
+pub struct Endpoint {
+    pub url: str
+    /// The properties of the endpoint, a `.Record`: `authSchemes` and what else the service
+    /// says about it.
+    pub properties: Value
+    /// Headers every request to this endpoint carries.
+    pub headers: Vec<aws.Header> = []
+}
+
+/// The code of the error a rule set ends in: no endpoint exists for these parameters.
+pub const NO_ENDPOINT: str = "NoEndpoint"
+
+/// The code of the error of a rule set this interpreter cannot evaluate.
+pub const INVALID_RULES: str = "InvalidEndpointRules"
+
+priv fn broken(why: str) -> aws.Error {
+    aws.Error { kind: .Config, code: INVALID_RULES, message: "the endpoint rules cannot be evaluated: ${why}" }
+}
+
+// --- the functions of the standard library ----------------------------------------------------
+
+priv fn is_alphanumeric(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+/// One DNS label of RFC 1123, in `text[from..to]`.
+priv fn is_label(text: str, from: u64, to: u64) -> bool {
+    if to <= from || to - from > 63 { return false }
+    if !is_alphanumeric(text.byte(from)) { return false }
+    for i in from + 1..to {
+        let c = text.byte(i)
+        if !is_alphanumeric(c) && c != '-' { return false }
+    }
+    true
+}
+
+/// `isValidHostLabel`: whether `text` can be a label of a host name, or with `allow_dots`
+/// several of them.
+pub fn is_valid_host_label(text: str, allow_dots: bool) -> bool {
+    let n = text.len()
+    if n == 0 { return false }
+    if !allow_dots { return is_label(text, 0, n) }
+    let start: u64 = 0
+    for i in 0..n + 1 {
+        if i == n || text.byte(i) == '.' {
+            if !is_label(text, start, i) { return false }
+            start = i + 1
+        }
+    }
+    true
+}
+
+/// Whether `host` reads as an IPv4 address or is an IPv6 address in brackets. A heuristic, as
+/// in the SDKs: four groups of one to three digits, none with a leading zero.
+priv fn is_ip(host: str) -> bool {
+    let n = host.len()
+    if n < 2 { return false }
+    if host.byte(0) == '[' && host.byte(n - 1) == ']' { return true }
+    let groups = std.text.split(host, ".")
+    if groups.len() != 4 { return false }
+    for group in groups {
+        let size = group.len()
+        if size < 1 || size > 3 { return false }
+        for i in 0..size {
+            if !is_digit(group.byte(i)) { return false }
+        }
+        if size > 1 && group.byte(0) == '0' { return false }
+    }
+    true
+}
+
+priv fn record(keys: Vec<str>, values: Vec<Value>) -> Value {
+    Value.Record { keys: keys.clone(), values: values.clone() }
+}
+
+priv fn text(value: str) -> Value {
+    Value.Text { value: value.clone() }
+}
+
+/// `parseURL`: the parts of an `http` or `https` URL without a query, else nothing.
+pub fn parse_url(url: str) -> Value {
+    let .Some(colon) = (try std.text.find(url, "://")).ok() else { return Value.Unset }
+    let written: str = url[0..colon].clone()
+    let scheme = std.text.ascii_lower_str(written)
+    if scheme != "http" && scheme != "https" { return Value.Unset }
+    let rest: str = url[colon + 3..].clone()
+    if std.text.contains(rest, "?") { return Value.Unset }
+    if (try std.text.find(rest, "#")).ok() is .Some(hash) {
+        let before: str = rest[0..hash].clone()
+        rest = before
+    }
+    let authority = rest.clone()
+    let path = ""
+    if (try std.text.find(rest, "/")).ok() is .Some(slash) {
+        authority = rest[0..slash].clone()
+        path = rest[slash..].clone()
+    }
+    if authority.is_empty() || std.text.contains(authority, "@") { return Value.Unset }
+
+    // The host, and a port that has to be a number.
+    let host = authority.clone()
+    let bracket = (try std.text.rfind(authority, "]")).ok()
+    let last_colon = (try std.text.rfind(authority, ":")).ok()
+    if last_colon is .Some(at) {
+        let after_host = match bracket {
+            .Some(close) => at > close,
+            .None => true,
+        }
+        if after_host {
+            host = authority[0..at].clone()
+            let port: str = authority[at + 1..].clone()
+            for i in 0..port.len() {
+                if !is_digit(port.byte(i)) { return Value.Unset }
+            }
+        }
+    }
+    if host.is_empty() { return Value.Unset }
+
+    let normalized = path.clone()
+    if !normalized.starts_with("/") { normalized = "/${normalized}" }
+    if !normalized.ends_with("/") { normalized.push("/") }
+    record(
+        ["scheme", "authority", "path", "normalizedPath", "isIp"],
+        [text(scheme), text(authority), text(path), text(normalized), Value.Flag { value: is_ip(host) }],
+    )
+}
+
+/// `substring`: the bytes `start..stop` of an ASCII string, counted from the end with
+/// `reverse`. Nothing when the string is too short or is not ASCII.
+pub fn substring(input: str, start: i64, stop: i64, reverse: bool) -> Value {
+    let n = input.len().to_i64()
+    if start < 0 || start >= stop || n < stop { return Value.Unset }
+    for i in 0..input.len() {
+        if input.byte(i) > 127 { return Value.Unset }
+    }
+    let from = if reverse { n - stop } else { start }
+    let to = if reverse { n - start } else { stop }
+    Value.Text { value: input[from.to_u64()..to.to_u64()].clone() }
+}
+
+/// `uriEncode`: every byte but letters, digits and `-_.~` percent-encoded.
+pub fn uri_encode(input: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, input)
+    out
+}
+
+/// `split`: the parts of `input` between occurrences of `delimiter`; at most `limit` of them
+/// when `limit` is not 0.
+pub fn split(input: str, delimiter: str, limit: i64) -> Value {
+    let parts = if limit <= 0 { std.text.split(input, delimiter) } else { std.text.splitn(input, delimiter, limit.to_u64()) }
+    let items: Vec<Value> = []
+    for part in parts {
+        items.push(text(part))
+    }
+    Value.List { items }
+}
+
+/// `aws.partition`: the partition of a region, as a record.
+pub fn partition(region_name: str) -> Value {
+    let p = partition_of(region_name)
+    record(
+        ["name", "dnsSuffix", "dualStackDnsSuffix", "supportsFIPS", "supportsDualStack", "implicitGlobalRegion"],
+        [
+            text(p.name),
+            text(p.dns_suffix),
+            text(p.dual_stack_dns_suffix),
+            Value.Flag { value: p.supports_fips },
+            Value.Flag { value: p.supports_dual_stack },
+            text(p.implicit_global_region),
+        ],
+    )
+}
+
+/// `aws.parseArn`: the parts of `arn:partition:service:region:account:resource`, the resource
+/// split at every `:` and `/`. Nothing when it is not an ARN.
+pub fn parse_arn(arn: str) -> Value {
+    if !arn.starts_with("arn:") { return Value.Unset }
+    let parts = std.text.splitn(arn, ":", 6)
+    if parts.len() != 6 { return Value.Unset }
+    if parts[1].is_empty() || parts[2].is_empty() || parts[5].is_empty() { return Value.Unset }
+    let resource: Vec<Value> = []
+    let from: u64 = 0
+    let whole = parts[5].clone()
+    for i in 0..whole.len() {
+        let c = whole.byte(i)
+        if c == ':' || c == '/' {
+            resource.push(Value.Text { value: whole[from..i].clone() })
+            from = i + 1
+        }
+    }
+    resource.push(Value.Text { value: whole[from..].clone() })
+    record(
+        ["partition", "service", "region", "accountId", "resourceId"],
+        [text(parts[1]), text(parts[2]), text(parts[3]), text(parts[4]), Value.List { items: resource }],
+    )
+}
+
+priv fn is_bucket_char(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || is_digit(c)
+}
+
+/// `aws.isVirtualHostableS3Bucket`: whether a bucket name can go in front of S3's host name.
+pub fn is_virtual_hostable_s3_bucket(bucket: str, allow_dots: bool) -> bool {
+    let n = bucket.len()
+    if n < 3 || n > 63 { return false }
+    if !is_bucket_char(bucket.byte(0)) || !is_bucket_char(bucket.byte(n - 1)) { return false }
+    if !allow_dots {
+        for i in 1..n - 1 {
+            let c = bucket.byte(i)
+            if !is_bucket_char(c) && c != '-' { return false }
+        }
+        return true
+    }
+    let last = bucket.byte(0)
+    for i in 1..n {
+        let c = bucket.byte(i)
+        if c == '.' {
+            if last == '.' || last == '-' { return false }
+        } else if c == '-' {
+            if last == '.' { return false }
+        } else if !is_bucket_char(c) {
+            return false
+        }
+        last = c
+    }
+    !is_ip(bucket)
+}
+
+/// `getAttr`: follows `path` into records and lists: `dnsSuffix`, `resourceId[1]`, `a.b[0]`.
+pub fn get_attr(v: Value, path: str) -> Value fails { aws.Error } {
+    let at = v.clone()
+    for part in std.text.split(path, ".") {
+        let key = part.clone()
+        let index: Option<i64> = .None
+        if (try std.text.find(part, "[")).ok() is .Some(open) {
+            if !part.ends_with("]") { fail broken("`${path}` is not a path") }
+            let digits: str = part[open + 1..part.len() - 1].clone()
+            let parsed = (try std.text.parse_i64(digits)).ok()
+            if parsed is .None { fail broken("`${path}` is not a path") }
+            index = parsed
+            key = part[0..open].clone()
+        }
+        if !key.is_empty() { at = at.member(key) }
+        if index is .Some(i) { at = at.item(i) }
+    }
+    at
+}
+
+// --- expressions ------------------------------------------------------------------------------
+
+/// The parameters and the values conditions assigned, innermost last.
+priv struct Scope {
+    names: Vec<str> = []
+    values: Vec<Value> = []
+}
+
+priv fn Scope.get(scope: Scope, name: str) -> Value {
+    let i = scope.names.len()
+    while i > 0 {
+        i -= 1
+        if scope.names[i] == name { return scope.values[i].clone() }
+    }
+    Value.Unset
+}
+
+priv fn Scope.bind(mut scope: Scope, name: str, value: Value) {
+    scope.names.push(name.clone())
+    scope.values.push(value.clone())
+}
+
+/// `name` or `name#path`, as templates write a value.
+priv fn shorthand(name: str, scope: Scope) -> Value fails { aws.Error } {
+    let .Some(hash) = (try std.text.find(name, "#")).ok() else { return scope.get(name) }
+    let base: str = name[0..hash].clone()
+    let path: str = name[hash + 1..].clone()
+    get_attr(scope.get(base), path)?
+}
+
+/// The text of a template: `{name}` and `{name#path}` stand for the string they name, `{{`
+/// and `}}` for one brace.
+priv fn template(source: str, scope: Scope) -> str fails { aws.Error } {
+    if !std.text.contains(source, "{") && !std.text.contains(source, "}") { return source.clone() }
+    let out = ""
+    let n = source.len()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = source.byte(i)
+        if c != '{' && c != '}' {
+            i += 1
+            continue
+        }
+        out.push(source[from..i])
+        if i + 1 < n && source.byte(i + 1) == c {
+            out.push(if c == '{' { "{" } else { "}" })
+            i += 2
+            from = i
+            continue
+        }
+        if c == '}' { fail broken("the template `${source}` closes a brace it never opened") }
+        let .Some(close) = (try std.text.find_from(source, "}", i + 1)).ok() else {
+            fail broken("the template `${source}` never closes a brace")
+        }
+        let name: str = source[i + 1..close].clone()
+        let .Some(piece) = shorthand(name, scope)?.as_text() else {
+            fail broken("`${name}` in the template `${source}` is not a string")
+        }
+        out.push(piece)
+        i = close + 1
+        from = i
+    }
+    out.push(source[from..n])
+    out
+}
+
+priv fn need_text(fun: str, args: Vec<Value>, at: u64) -> str fails { aws.Error } {
+    if at < args.len() {
+        if args[at].as_text() is .Some(value) { return value }
+    }
+    fail broken("argument ${at + 1} of `${fun}` is not a string")
+}
+
+priv fn need_flag(fun: str, args: Vec<Value>, at: u64) -> bool fails { aws.Error } {
+    if at < args.len() {
+        if args[at].as_flag() is .Some(value) { return value }
+    }
+    fail broken("argument ${at + 1} of `${fun}` is not a boolean")
+}
+
+priv fn need_number(fun: str, args: Vec<Value>, at: u64) -> i64 fails { aws.Error } {
+    if at < args.len() {
+        match args[at] {
+            Value.Number { value } => return value,
+            _ => {},
+        }
+    }
+    fail broken("argument ${at + 1} of `${fun}` is not a number")
+}
+
+priv fn flag(value: bool) -> Value {
+    Value.Flag { value }
+}
+
+priv fn call(fun: str, args: Vec<Value>) -> Value fails { aws.Error } {
+    if fun == "isSet" {
+        if args.len() != 1 { fail broken("`isSet` takes one argument") }
+        return flag(!(args[0] is .Unset))
+    }
+    if fun == "not" { return flag(!need_flag(fun, args, 0)?) }
+    if fun == "booleanEquals" { return flag(need_flag(fun, args, 0)? == need_flag(fun, args, 1)?) }
+    if fun == "stringEquals" { return flag(need_text(fun, args, 0)? == need_text(fun, args, 1)?) }
+    if fun == "getAttr" {
+        if args.len() != 2 { fail broken("`getAttr` takes two arguments") }
+        return get_attr(args[0], need_text(fun, args, 1)?)?
+    }
+    if fun == "aws.partition" { return partition(need_text(fun, args, 0)?) }
+    if fun == "parseURL" { return parse_url(need_text(fun, args, 0)?) }
+    if fun == "isValidHostLabel" { return flag(is_valid_host_label(need_text(fun, args, 0)?, need_flag(fun, args, 1)?)) }
+    if fun == "substring" {
+        return substring(need_text(fun, args, 0)?, need_number(fun, args, 1)?, need_number(fun, args, 2)?, need_flag(fun, args, 3)?)
+    }
+    if fun == "uriEncode" { return text(uri_encode(need_text(fun, args, 0)?)) }
+    if fun == "aws.parseArn" { return parse_arn(need_text(fun, args, 0)?) }
+    if fun == "aws.isVirtualHostableS3Bucket" {
+        return flag(is_virtual_hostable_s3_bucket(need_text(fun, args, 0)?, need_flag(fun, args, 1)?))
+    }
+    if fun == "coalesce" {
+        if args.is_empty() { fail broken("`coalesce` takes arguments") }
+        for arg in args {
+            if !(arg is .Unset) { return arg.clone() }
+        }
+        return Value.Unset
+    }
+    if fun == "ite" {
+        if args.len() != 3 { fail broken("`ite` takes three arguments") }
+        return if need_flag(fun, args, 0)? { args[1].clone() } else { args[2].clone() }
+    }
+    if fun == "split" {
+        let delimiter = need_text(fun, args, 1)?
+        let limit = need_number(fun, args, 2)?
+        if delimiter.is_empty() || limit < 0 { fail broken("`split` needs a delimiter and a limit of 0 or more") }
+        return split(need_text(fun, args, 0)?, delimiter, limit)
+    }
+    fail broken("the function `${fun}` is not known")
+}
+
+/// The value of an expression: a template, a literal, a reference or a function call.
+priv fn eval(node: std.json.DocNode, scope: Scope) -> Value fails { aws.Error } {
+    if node.is_str() { return Value.Text { value: template(node.as_str() ?? "", scope)? } }
+    if node.is_bool() { return flag(node.as_bool() ?? false) }
+    if node.is_number() { return Value.Number { value: node.as_i64() ?? 0 } }
+    if !node.is_object() { fail broken("an expression is an array or null") }
+    if node.get("ref") is .Some(name) { return scope.get(name.as_str() ?? "") }
+    let .Some(fun) = node.get("fn") else { fail broken("an expression is neither a reference nor a function") }
+    let args: Vec<Value> = []
+    if node.get("argv") is .Some(argv) {
+        let it = argv.elems()
+        while it.next(argv) is .Some(arg) {
+            args.push(eval(arg, scope)?)
+        }
+    }
+    call(fun.as_str() ?? "", args)?
+}
+
+/// The value of a property of an endpoint: strings are templates, arrays and objects are
+/// taken member by member.
+priv fn literal(node: std.json.DocNode, scope: Scope) -> Value fails { aws.Error } {
+    if node.is_str() { return Value.Text { value: template(node.as_str() ?? "", scope)? } }
+    if node.is_bool() { return flag(node.as_bool() ?? false) }
+    if node.is_number() { return Value.Number { value: node.as_i64() ?? 0 } }
+    if node.is_array() {
+        let items: Vec<Value> = []
+        let it = node.elems()
+        while it.next(node) is .Some(item) {
+            items.push(literal(item, scope)?)
+        }
+        return Value.List { items }
+    }
+    if node.is_object() {
+        let keys: Vec<str> = []
+        let values: Vec<Value> = []
+        let it = node.fields()
+        while it.next(node) is .Some(field) {
+            keys.push(field.key_str())
+            values.push(literal(field.value, scope)?)
+        }
+        return Value.Record { keys, values }
+    }
+    Value.Unset
+}
+
+// --- rules ------------------------------------------------------------------------------------
+
+priv enum Outcome {
+    NoMatch
+    Found { endpoint: Endpoint }
+    Refused { message: str }
+}
+
+priv fn kind_of(rule: std.json.DocNode) -> str {
+    let .Some(kind) = rule.get("type") else { return "" }
+    kind.as_str() ?? ""
+}
+
+priv fn endpoint_of(node: std.json.DocNode, scope: Scope) -> Endpoint fails { aws.Error } {
+    let .Some(url) = node.get("url") else { fail broken("an endpoint has no url") }
+    let .Some(resolved) = eval(url, scope)?.as_text() else { fail broken("the url of an endpoint is not a string") }
+    let properties = Value.Record { keys: [], values: [] }
+    if node.get("properties") is .Some(written) { properties = literal(written, scope)? }
+    let headers: Vec<aws.Header> = []
+    if node.get("headers") is .Some(written) {
+        let it = written.fields()
+        while it.next(written) is .Some(field) {
+            let values = field.value.elems()
+            while values.next(field.value) is .Some(value) {
+                let .Some(one) = eval(value, scope)?.as_text() else { fail broken("a header of an endpoint is not a string") }
+                headers.push(aws.Header { name: field.key_str(), value: one })
+            }
+        }
+    }
+    Endpoint { url: resolved, properties, headers }
+}
+
+/// One rule: its conditions in order, each seeing what the ones before it assigned, then what
+/// the rule is.
+priv fn apply(rule: std.json.DocNode, mut scope: Scope) -> Outcome fails { aws.Error } {
+    if rule.get("conditions") is .Some(conditions) {
+        let it = conditions.elems()
+        while it.next(conditions) is .Some(condition) {
+            let value = eval(condition, scope)?
+            if value is .Unset { return Outcome.NoMatch }
+            if condition.get("assign") is .Some(name) { scope.bind(name.as_str() ?? "", value) }
+            if value.as_flag() is .Some(holds) {
+                if !holds { return Outcome.NoMatch }
+            }
+        }
+    }
+    let kind = kind_of(rule)
+    if kind == "endpoint" {
+        let .Some(written) = rule.get("endpoint") else { fail broken("an endpoint rule has no endpoint") }
+        return Outcome.Found { endpoint: endpoint_of(written, scope)? }
+    }
+    if kind == "error" {
+        let .Some(written) = rule.get("error") else { fail broken("an error rule has no error") }
+        let .Some(message) = eval(written, scope)?.as_text() else { fail broken("the error of a rule is not a string") }
+        return Outcome.Refused { message }
+    }
+    if kind == "tree" {
+        let .Some(rules) = rule.get("rules") else { fail broken("a tree rule has no rules") }
+        let outcome = first(rules, mut scope)?
+        if outcome is .NoMatch { fail broken("no rule of a tree matched") }
+        return outcome
+    }
+    fail broken("a rule is of the type `${kind}`")
+}
+
+/// The outcome of the first rule that matches. What a rule assigned is gone after it.
+priv fn first(rules: std.json.DocNode, mut scope: Scope) -> Outcome fails { aws.Error } {
+    let it = rules.elems()
+    while it.next(rules) is .Some(rule) {
+        let mark = scope.names.len()
+        let outcome = apply(rule, mut scope)?
+        scope.names.truncate(mark)
+        scope.values.truncate(mark)
+        if !(outcome is .NoMatch) { return outcome }
+    }
+    Outcome.NoMatch
+}
+
+priv fn given(params: Vec<Param>, name: str) -> Value {
+    for p in params {
+        if p.name == name { return p.value.clone() }
+    }
+    Value.Unset
+}
+
+/// A parameter's value as its declaration wants it: text for `string`, a flag for `boolean`,
+/// a list of texts for `stringArray`.
+priv fn fits(value: Value, kind: str) -> bool {
+    let wanted = std.text.ascii_lower_str(kind)
+    match value {
+        Value.Unset => true,
+        Value.Text { .. } => wanted == "string",
+        Value.Flag { .. } => wanted == "boolean",
+        Value.List { .. } => wanted == "stringarray",
+        _ => false,
+    }
+}
+
+/// The member of a rule set document that holds, operation by operation, the parameters the
+/// model fixes for it (`smithy.rules#staticContextParams`). The generator adds it to the rule
+/// set it writes next to a client; a rule set as the model has it carries none.
+pub const OPERATION_PARAMS: str = "operationParams"
+
+/// Evaluates the rule set `rules`, a JSON document, to the endpoint it gives the operation
+/// `operation` for `params`.
+///
+/// A parameter of the rule set takes its value from `params` by its name; when it is not
+/// there, from what the document fixes for `operation` (`OPERATION_PARAMS`); then from
+/// `built_ins` by the name of the built-in the rule set binds it to (`AWS::Region`,
+/// `SDK::Endpoint`); else it has its default, or none.
+///
+/// Fails with the code `NO_ENDPOINT` and the rule set's own message when the rules end in an
+/// error (`Invalid Configuration: Missing Region`), and with `INVALID_RULES` when the rule
+/// set cannot be evaluated.
+pub fn resolve(rules: str, operation: str, params: Vec<Param>, built_ins: Vec<Param>) -> Endpoint fails { aws.Error } {
+    let doc = try { std.json.Doc.parse(rules)? } catch {
+        std.json.Bad { at, expected, .. } => fail broken("they are not JSON: expected ${expected} at byte ${at}"),
+    }
+    let root = doc.root()
+    let fixed: Option<std.json.DocNode> = match root.get(OPERATION_PARAMS) {
+        .Some(table) => table.get(operation),
+        .None => .None,
+    }
+    let scope = Scope {}
+    if root.get("parameters") is .Some(declared) {
+        let it = declared.fields()
+        while it.next(declared) is .Some(field) {
+            let name = field.key_str()
+            let value = given(params, name)
+            if value is .Unset {
+                if fixed is .Some(table) {
+                    if table.get(name) is .Some(written) { value = literal(written, scope)? }
+                }
+            }
+            if value is .Unset {
+                if field.value.get("builtIn") is .Some(built_in) { value = given(built_ins, built_in.as_str() ?? "") }
+            }
+            let kind = match field.value.get("type") {
+                .Some(written) => written.as_str() ?? "",
+                .None => "",
+            }
+            if !fits(value, kind) { fail broken("the parameter `${name}` is not a ${kind}") }
+            if value is .Unset {
+                if field.value.get("default") is .Some(default) { value = literal(default, scope)? }
+            }
+            if value is .Unset {
+                let required = match field.value.get("required") {
+                    .Some(written) => written.as_bool() ?? false,
+                    .None => false,
+                }
+                if required {
+                    fail aws.Error { kind: .Config, code: NO_ENDPOINT, message: "the endpoint rules need a value for `${name}`" }
+                }
+                continue
+            }
+            scope.bind(name, value)
+        }
+    }
+    let .Some(top) = root.get("rules") else { fail broken("they have no rules") }
+    match first(top, mut scope)? {
+        Outcome.Found { endpoint } => endpoint,
+        Outcome.Refused { message } => fail aws.Error { kind: .Config, code: NO_ENDPOINT, message },
+        Outcome.NoMatch => fail broken("no rule matched"),
+    }
+}

@@ -17,6 +17,17 @@ pub struct Api {
     pub target_prefix: str = ""
     /// The XML namespace of a restXml service's request bodies.
     pub xml_namespace: str = ""
+    /// The endpoint rule set of the service, a JSON document: the model's
+    /// `smithy.rules#endpointRuleSet`, to which the generator adds the parameters the model
+    /// fixes for single operations. `Call.Live` evaluates it with `aws.rules.resolve` to learn
+    /// where a call goes and what it is signed for. Without one the service is taken to live
+    /// at `https://{endpoint_prefix}.{region}.{partition suffix}`.
+    pub endpoint_rules: str = ""
+    /// What one call adds to the parameters of the endpoint rules: the members of its input
+    /// that the model binds to one (`smithy.rules#contextParam`), such as the account of an
+    /// S3 Control call or the ARN of a Kinesis stream. `{Service}.api()` leaves it empty; a
+    /// generated client fills it for the calls that have such members.
+    pub endpoint_params: Vec<aws.rules.Param> = []
 }
 
 /// One operation call, before endpoint resolution and signing.
@@ -78,9 +89,18 @@ priv fn fits_host(bucket: str) -> bool {
     bucket.byte(0) != '-' && bucket.byte(bucket.len() - 1) != '-'
 }
 
-/// The URL the call `req` goes to: the service's endpoint, the request's host prefix and
-/// bucket, its path and query.
-pub fn Config.url(config: Config, req: Request) -> str fails { Error } {
+/// Puts `in_front` before the host name of `url`.
+priv fn with_host_prefix(url: str, in_front: str) -> str fails { Error } {
+    if in_front.is_empty() { return url.clone() }
+    let .Some(scheme) = (try url.find("://")).ok() else {
+        fail Error { kind: .Config, code: "InvalidEndpoint", message: "`${url}` is not a URL" }
+    }
+    "${url[0..scheme + 3]}${in_front}${url[scheme + 3..]}"
+}
+
+/// The URL of a call to a service without endpoint rules: the regional endpoint, the
+/// request's host prefix and bucket, its path and query.
+priv fn patterned(config: Config, req: Request) -> str fails { Error } {
     let base = config.endpoint(req.api.endpoint_prefix)?
     let custom = !config.endpoint_url.is_empty()
     let path = req.path.clone()
@@ -95,23 +115,131 @@ pub fn Config.url(config: Config, req: Request) -> str fails { Error } {
             path = if path == "/" { first } else if path.starts_with("/?") { "${first}${path[1..]}" } else { "${first}${path}" }
         }
     }
-    if in_front.is_empty() { return "${base}${path}" }
-    let .Some(scheme) = (try base.find("://")).ok() else {
-        fail Error { kind: .Config, code: "InvalidEndpoint", message: "`${base}` is not a URL" }
+    with_host_prefix("${base}${path}", in_front)?
+}
+
+/// Where a call goes and what it is signed for.
+pub struct Target {
+    /// The whole URL: endpoint, path and query.
+    pub url: str
+    pub signing_region: str
+    pub signing_name: str
+    /// Headers the endpoint asks every request to carry.
+    pub headers: Vec<Header> = []
+}
+
+priv fn text_param(name: str, value: str) -> aws.rules.Param {
+    aws.rules.Param { name: name.clone(), value: aws.rules.Value.Text { value: value.clone() } }
+}
+
+priv fn flag_param(name: str, value: bool) -> aws.rules.Param {
+    aws.rules.Param { name: name.clone(), value: aws.rules.Value.Flag { value } }
+}
+
+/// What the endpoint rules of the service give this call, with the settings of `config` as
+/// the built-ins the SDKs supply.
+priv fn ruled(config: Config, req: Request) -> aws.rules.Endpoint fails { Error } {
+    let built_ins: Vec<aws.rules.Param> = []
+    if !config.region_name.is_empty() { built_ins.push(text_param("AWS::Region", config.region_name)) }
+    built_ins.push(flag_param("AWS::UseFIPS", config.use_fips))
+    built_ins.push(flag_param("AWS::UseDualStack", config.use_dual_stack))
+    if !config.endpoint_url.is_empty() {
+        built_ins.push(text_param("SDK::Endpoint", config.endpoint_url))
+        // An emulator or a proxy seldom answers under `bucket.its-host`, so S3 is told to put
+        // the bucket in the path.
+        built_ins.push(flag_param("AWS::S3::ForcePathStyle", true))
     }
-    "${base[0..scheme + 3]}${in_front}${base[scheme + 3..]}${path}"
+    let params = req.api.endpoint_params.clone()
+    if !req.bucket.is_empty() { params.push(text_param("Bucket", req.bucket)) }
+    aws.rules.resolve(req.api.endpoint_rules, req.operation, params, built_ins)?
+}
+
+/// Whether `url` has a path of its own behind the host name.
+priv fn has_path(url: str) -> bool {
+    let .Some(scheme) = (try url.find("://")).ok() else { return false }
+    std.text.contains(url[scheme + 3..], "/")
+}
+
+/// Where the call `req` goes and what it is signed for.
+///
+/// With endpoint rules (`Api.endpoint_rules`) they decide: the URL, the region and the name
+/// to sign for when the endpoint names them, the headers it wants. `Config.region_name`,
+/// `endpoint_url`, `use_fips` and `use_dual_stack` are their built-in parameters, the bucket
+/// of an S3 call is their `Bucket`, and `Api.endpoint_params` are the parameters the call
+/// takes from its input. Without rules it is the regional pattern of `Config.endpoint`. A
+/// host prefix goes in front of the host either way, except with `endpoint_url`.
+pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
+    if req.api.endpoint_rules.is_empty() {
+        return Target { url: patterned(config, req)?, signing_region: config.region_name.clone(), signing_name: req.api.signing_name.clone() }
+    }
+    let custom = !config.endpoint_url.is_empty()
+    if !custom && !config.region_name.is_empty() && !region_ok(config.region_name) {
+        fail Error { kind: .Config, code: "InvalidRegion", message: "`${config.region_name}` is not a region name" }
+    }
+    let endpoint = ruled(config, req)?
+    let base = std.text.trim_matches(endpoint.url, "/")
+    // S3 in path style: the rules end the URL with the bucket, and an operation on the bucket
+    // itself adds no slash to it.
+    let on_bucket = !req.bucket.is_empty() && has_path(base)
+    let url = if on_bucket && req.path == "/" {
+        base.clone()
+    } else if on_bucket && req.path.starts_with("/?") {
+        "${base}${req.path[1..]}"
+    } else {
+        "${base}${req.path}"
+    }
+    let target = Target {
+        url: if custom { url } else { with_host_prefix(url, req.host_prefix)? },
+        signing_region: config.region_name.clone(),
+        signing_name: req.api.signing_name.clone(),
+        headers: endpoint.headers.clone(),
+    }
+
+    // The first way of signing this client knows: Signature Version 4.
+    let schemes = endpoint.properties.member("authSchemes")
+    let offered = ""
+    let i: i64 = 0
+    loop {
+        let scheme = schemes.item(i)
+        if scheme is .Unset { break }
+        let name = scheme.member("name").as_text() ?? ""
+        if name == "sigv4" {
+            if scheme.member("signingRegion").as_text() is .Some(signed_for) { target.signing_region = signed_for }
+            if scheme.member("signingName").as_text() is .Some(signed_as) { target.signing_name = signed_as }
+            return target
+        }
+        if !offered.is_empty() { offered.push(", ") }
+        offered.push(name)
+        i += 1
+    }
+    if !offered.is_empty() {
+        fail Error {
+            kind: .Config,
+            code: "UnsupportedAuth",
+            message: "${target.url} is signed with ${offered}, and this client signs with sigv4 only",
+        }
+    }
+    target
+}
+
+/// The URL the call `req` goes to: `Config.target` without the signing.
+pub fn Config.url(config: Config, req: Request) -> str fails { Error } {
+    config.target(req)?.url
 }
 
 /// Resolves the endpoint, signs and sends. Its idempotency tokens are version 4 UUIDs made
 /// from `std.sys.Random`.
 pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Random } {
     fn send(req: Request) -> HttpResponse fails { Error } {
-        let url = config.url(req)?
+        let target = config.target(req)?
         let headers = req.headers.clone()
-        headers.push(Header { name: "host", value: host_of(url)? })
+        for wanted in target.headers {
+            headers.push(Header { name: wanted.name.clone(), value: wanted.value.clone() })
+        }
+        headers.push(Header { name: "host", value: host_of(target.url)? })
         headers.push(Header { name: "user-agent", value: user_agent(config) })
-        let http = HttpRequest { method: req.method.clone(), url, headers, body: req.body.clone() }
-        let signed = Signer.sign(http, config.region_name, req.api.signing_name)?
+        let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone() }
+        let signed = Signer.sign(http, target.signing_region, target.signing_name)?
         let resp = Transport.send(signed)?
         if resp.status >= 200 && resp.status < 300 { return resp }
         fail aws.internal.error_of(req.api.protocol, resp)
@@ -183,4 +311,23 @@ pub layer Call.Logged: Call needs { Call, std.Log, std.sys.Clock } {
         }
     }
     ..
+}
+
+namespace aws.internal
+
+/// `api` for one call: with the parameters the call's input gives the endpoint rules.
+pub fn addressed(api: aws.Api, params: Vec<aws.rules.Param>) -> aws.Api {
+    let out = api.clone()
+    out.endpoint_params = params.clone()
+    out
+}
+
+/// Adds the member `value` of an input as the parameter `name` of the endpoint rules.
+pub fn endpoint_param(mut params: Vec<aws.rules.Param>, name: str, value: str) {
+    params.push(aws.rules.Param { name: name.clone(), value: aws.rules.Value.Text { value: value.clone() } })
+}
+
+/// `endpoint_param` for an optional member: one the caller left unset is no parameter.
+pub fn endpoint_param_opt(mut params: Vec<aws.rules.Param>, name: str, value: Option<str>) {
+    if value is .Some(text) { endpoint_param(mut params, name, text) }
 }
