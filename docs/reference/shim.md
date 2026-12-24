@@ -56,7 +56,8 @@ So the binding does not wait for a response inside C:
 1. `http_start` copies the request, takes a connection from the pool and returns. The exchange goes on
    on the CRT's event loop threads.
 2. The task waits with `std.sys.Poll` on the descriptor of the call, for as long as `http_left_ns` says.
-   The shim writes to that descriptor once, when the response is whole or the exchange has failed.
+   The shim writes to that descriptor once, when the response is whole or the exchange has failed, and
+   only after the connection has gone back to the pool: a task that asks again at once finds it there.
 3. `http_take` hands over the response. If the exchange is still going, it closes the connection and
    reports a `Timeout` when the time of the call is up, and `Cancelled` when it is not: the task was
    cancelled, or a `with_timeout` around the call ran out.
@@ -244,6 +245,7 @@ It covers:
 - the steps of a request taken apart: many exchanges waited for by one thread on their descriptors, a
   call asked for its outcome early, a response taken twice, and calls dropped at every moment of an
   exchange;
+- three hundred requests one after the other on one processor, which take one connection;
 - that no descriptor is left open at the end;
 - a pool whose only connection is busy: four thousand callers that leave, on CRT threads with a small
   stack, one that waits longer than the pool lets a wait last, and what all of them cost, which is one

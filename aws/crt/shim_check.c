@@ -21,7 +21,8 @@
  *   - calls abandoned at their deadline, each with the runtime stopped right after: waiting for
  *     a connection, for a response, for credentials, for a signature;
  *   - a busy pool: a long row of callers that left before the connection came free, a caller
- *     that waits longer than the pool lets one wait, and that the waits of callers that left end.
+ *     that waits longer than the pool lets one wait, and that the waits of callers that left end;
+ *   - a caller that asks again as soon as it has its answer, on one processor: one connection;
  *   - the steps of a request taken apart: many exchanges waited for by one thread on their
  *     descriptors, a call asked for its outcome early, one taken twice, calls dropped at every
  *     moment of an exchange, and one dropped after its connection went on to the next call;
@@ -46,6 +47,9 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -1928,6 +1932,65 @@ static void s_check_busy_pool(struct server *server) {
 }
 
 /*
+ * One caller, one request after the other: one connection. That holds only if a caller is told
+ * that its exchange is over once the connection is back in the pool. Told before, a caller
+ * that asks again at once finds the pool without it, and the pool opens another.
+ *
+ * Whether a caller gets to ask that early is a matter of which thread runs first, so this runs
+ * on one processor: there the thread that was woken is often the one that goes on, ahead of the
+ * thread that woke it. The runtime is started under the same restriction, which its threads keep.
+ */
+static void s_check_one_connection_in_a_row(struct server *server) {
+#ifdef __linux__
+    enum { ROUNDS = 300 };
+    cpu_set_t usual;
+    cpu_set_t one;
+    CPU_ZERO(&usual);
+    CPU_ZERO(&one);
+    if (sched_getaffinity(0, sizeof(usual), &usual) != 0) {
+        printf("shim_check: left out: \"one connection in a row\" (the processors of this program cannot be read)\n");
+        return;
+    }
+    int cpu = 0;
+    while (cpu < CPU_SETSIZE - 1 && !CPU_ISSET(cpu, &usual)) {
+        ++cpu;
+    }
+    CPU_SET(cpu, &one);
+    if (sched_setaffinity(0, sizeof(one), &one) != 0) {
+        printf("shim_check: left out: \"one connection in a row\" (this program may not choose its processor)\n");
+        return;
+    }
+
+    void *rt = s_runtime_with(0, 2000, 8);
+    char url[64];
+    char bad[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)server->port);
+    snprintf(bad, sizeof(bad), "http://127.0.0.1:%u/a b", (unsigned)server->port);
+    int before = s_server_accepted(server);
+    int answered = 0;
+    int refused = 0;
+    for (int i = 0; i < ROUNDS; ++i) {
+        struct exchange x = s_request(rt, "GET", url, NULL, 5000);
+        answered += x.ok && x.status == 200 ? 1 : 0;
+        /* A request the CRT will not write hands its connection back too. */
+        if (i % 3 == 0) {
+            x = s_request(rt, "GET", bad, NULL, 5000);
+            refused += !x.ok && x.code == -1 ? 1 : 0;
+        }
+    }
+    CHECK(answered == ROUNDS && refused == ROUNDS / 3, "requests one after the other: %d answered, %d refused", answered, refused);
+    CHECK(
+        s_server_accepted(server) == before + 1, "connections for %d requests one after the other: %d", ROUNDS,
+        s_server_accepted(server) - before);
+    blood_aws_runtime_free(rt);
+    CHECK(s_crt_threads_settled() == 0, "threads left after the requests in a row: %d", s_crt_threads());
+    sched_setaffinity(0, sizeof(usual), &usual);
+#else
+    (void)server;
+#endif
+}
+
+/*
  * A call that gives up while it still waits for a connection, and the runtime stopped right after.
  * The server is a listener that accepts nothing and whose queue of finished handshakes is full:
  * the kernel then drops what else arrives, so a connection attempt stays under way until its own
@@ -2051,6 +2114,7 @@ int main(void) {
     s_check_no_local_port();
     s_check_credential_chain(&answering);
     s_check_busy_pool(&answering);
+    s_check_one_connection_in_a_row(&answering);
     s_check_abandoned_acquisition();
 
     /* A runtime stopped while a call it abandoned at its deadline is still unwinding. */

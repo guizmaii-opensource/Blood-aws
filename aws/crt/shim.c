@@ -1277,12 +1277,19 @@ static void s_call_fail_locked(struct ba_http_call *call, int32_t code, const ch
     call->code = code;
 }
 
-/* The outcome is final: whoever waits is told, on the condition variable and on the descriptor.
- * The lock is held, which is what keeps the descriptor open under this write (blood_aws_http_drop). */
-static void s_call_over_locked(struct ba_http_call *call) {
-    call->over = true;
+/* Whoever waits is told that the outcome is there, on the condition variable and on the
+ * descriptor. The lock is held, which is what keeps the descriptor open under this write
+ * (blood_aws_http_drop). */
+static void s_call_tell_locked(struct ba_http_call *call) {
     aws_condition_variable_notify_all(&call->cv);
     s_wake_signal(&call->wake);
+}
+
+/* The outcome is final, and whoever waits is told: the end of a call that has no connection to
+ * give back. One that has gives it back between the two (s_on_stream_complete). */
+static void s_call_over_locked(struct ba_http_call *call) {
+    call->over = true;
+    s_call_tell_locked(call);
 }
 
 /*
@@ -1365,7 +1372,8 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
     aws_mutex_lock(&call->lock);
     struct aws_http_connection *connection = call->connection;
     call->connection = NULL; /* about to go back to the pool: no longer this call's to close */
-    if (!call->given_up) {
+    bool wanted = !call->given_up;
+    if (wanted) {
         if (call->too_large == BA_TOO_LARGE_BODY) {
             s_call_fail_locked(call, BA_ERR_TOO_LARGE, "the response body is larger than %zu bytes", BA_MAX_BODY);
         } else if (call->too_large == BA_TOO_LARGE_HEADERS) {
@@ -1378,13 +1386,23 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
             s_call_fail_locked(
                 call, BA_ERR_IO, "exchange: %s: %s", aws_error_name(error_code), aws_error_str(error_code));
         }
-        s_call_over_locked(call);
+        call->over = true;
     }
     aws_mutex_unlock(&call->lock);
 
     /* As the CRT's own clients do it: the stream first, then its connection. */
     aws_http_stream_release(stream);
     aws_http_connection_manager_release_connection(call->manager, connection);
+
+    /*
+     * The caller is told last. Told before the connection is back, one that asks again at once
+     * finds the pool without it, and the pool opens another: a handshake for nothing.
+     */
+    if (wanted) {
+        aws_mutex_lock(&call->lock);
+        s_call_tell_locked(call);
+        aws_mutex_unlock(&call->lock);
+    }
     s_http_call_release(call);
 }
 
@@ -1556,7 +1574,8 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
         }
         aws_mutex_lock(&call->lock);
         call->connection = NULL;
-        if (!call->given_up) {
+        bool wanted = !call->given_up;
+        if (wanted) {
             s_call_fail_locked(
                 call,
                 refused ? BA_ERR_INVALID_ARG : BA_ERR_IO,
@@ -1567,13 +1586,19 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
                     ? " (the CRT could not write this URL for a proxy: a host that is an address of IP version 6 is "
                       "one it cannot)"
                     : "");
-            s_call_over_locked(call);
+            call->over = true;
         }
         aws_mutex_unlock(&call->lock);
         if (!refused) {
             aws_http_connection_close(connection);
         }
         aws_http_connection_manager_release_connection(call->manager, connection);
+        /* Told last, as in s_on_stream_complete: the connection is back by then. */
+        if (wanted) {
+            aws_mutex_lock(&call->lock);
+            s_call_tell_locked(call);
+            aws_mutex_unlock(&call->lock);
+        }
         s_http_call_release(call); /* the completion callback's */
     }
     s_http_call_release(call); /* this callback's */
