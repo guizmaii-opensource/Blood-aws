@@ -298,14 +298,17 @@ in most cases and not in all:
   that request, and nothing tells the two apart.
 
 A connection is used again only if its response ended after the CRT had noted the request as written.
-Otherwise nobody knows what the CRT has read behind the response, and such a connection can end the
-process when it goes down: [the C shim](/reference/shim#answered-early) has why. Over a network that
-costs next to nothing. Against a server on the same machine that answers at once, with several callers
-at once, about half of the requests open a connection of their own.
+Otherwise nobody knows what the CRT has read behind the response: the next request on that connection
+may never get its answer, and aws-c-http as it is released can end the process when such a connection
+goes down. [The C shim](/reference/shim#answered-early) has why. Over a network that costs next to
+nothing. Against a server on the same machine that answers at once, with several callers at once,
+about half of the requests open a connection of their own.
 
-One way to end the process is left to a peer: a status line behind its response while the request is
-still being written, and the end of the connection in the very moment the CRT notes the request as
-written. The check that is missing is in aws-c-http.
+A peer has one more way to that end, which the shim cannot close: a status line behind its response
+while the request is still being written, and the end of the connection in the very moment the CRT
+notes the request as written. The check that is missing is in aws-c-http, and `scripts/build-crt.sh`
+builds it with that check: one line, kept as a patch. A CRT that is built another way does not have
+it.
 
 ## TLS {#tls}
 

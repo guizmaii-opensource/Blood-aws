@@ -134,7 +134,7 @@ jobs:
           path: |
             ~/.cache/blood-aws/sanitized/crt-asan
             ~/.cache/blood-aws/sanitized/crt-tsan
-          key: crt-sanitized-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/check-shim.sh') }}
+          key: crt-sanitized-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/check-shim.sh', 'aws/crt/patches/**') }}
       - name: Run shim_check plain, under ASan + UBSan, and under TSan
         run: CC=clang-18 scripts/check-shim.sh
 

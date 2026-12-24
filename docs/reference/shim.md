@@ -233,8 +233,8 @@ Three second responses are not seen, each with the status of the first:
 What the CRT reads behind a response can stay with the connection. After a status line that no header
 follows, it waits for a body that ends when the connection does, and it would take the answer to the
 next request on that connection for that body. aws-c-http
-{{ $facts.crt.find((l) => l.name === 'aws-c-http').tag }} also reads through a null pointer when such
-a connection goes down while no request waits on it, which ends the process.
+{{ $facts.crt.find((l) => l.name === 'aws-c-http').tag }} as it is released also reads through a null
+pointer when such a connection goes down while no request waits on it, which ends the process.
 
 So a connection is used again only if the CRT had noted the request as written before the response
 ended. The CRT keeps both times for every exchange, and the shim reads them. In that order the CRT has
@@ -257,11 +257,20 @@ Over a network, where an answer takes several milliseconds or more, that is next
 server on the same machine that answers at once, with several callers at once, about half of the
 requests open a connection of their own.
 
-One way to that null pointer is left, and it is the peer's. It sends a status line behind its response
-while the request is still being written, and it ends the connection in the very turn of the event loop
-in which the CRT notes the request as written. The CRT then takes the connection down before it gets to
-the shim's closing. The check that is missing there is aws-c-http's: that a request waits before the
-body it is reading is ended.
+The shim's closing does not always come first. A peer can send a status line behind its response
+while the request is still being written, and end the connection in the very turn of the event loop in
+which the CRT notes the request as written. The CRT then takes the connection down before it gets to
+the shim's closing, and reads through that null pointer. The check that is missing there is
+aws-c-http's: that a request waits before the body it is reading is ended.
+
+So the CRT is built with that check.
+<SourceLink path="aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch" /> is one line, and
+[`build-crt.sh`](/reference/scripts#build-crt) applies it to the pinned sources of aws-c-http before
+it builds them. Measured with a C program on Linux x86-64 with four processors, against a peer on the
+same machine that does the above a thousand times in a run: 5 of 60 runs ended in that crash without
+the line, and none of 60 with it. <SourceLink path="aws/crt/crt_check.c" /> drives the CRT alone,
+without the shim and so with nothing that closes the connection first, through such an exchange: a CRT
+that was built without the line ends it in a crash.
 
 [Limits](/project/limits#http) has what else HTTP/1.1 leaves open.
 
@@ -329,7 +338,9 @@ Signing and resolving credentials do, for as long as each takes: see [Roadmap](/
 {{ $n($facts.lines.shim_check) }} lines that drives the shim directly, without Blood, so that it can run
 under sanitizers. `scripts/check-shim.sh` runs it three times: plain, under AddressSanitizer with
 UndefinedBehaviorSanitizer, and under ThreadSanitizer. The sanitizer runs link copies of the CRT built
-with the same sanitizer, so the checks reach into the CRT.
+with the same sanitizer, so the checks reach into the CRT. Each of the three starts with
+<SourceLink path="aws/crt/crt_check.c" />, which drives that copy of the CRT alone through what
+[its patch](#answered-early) is there for.
 
 It covers:
 

@@ -59,9 +59,16 @@ tag, the script compares the commit it got with the pinned one, and builds nothi
 differs. To move to another release, change the tag and the commit together; the comment above the
 table in the script shows the `git ls-remote` that prints the commit of a tag.
 
-A second run builds only what is out of date. A library is built again, from nothing, when its pin or
-its options, those of a library built before it, the compiler `CC` names, `CRT_CFLAGS` or
-`CRT_BUILD_TYPE` are no longer what its installed copy was built from.
+The sources are built as they are released, but for the patches in `aws/crt/patches`. Those in the
+directory of a library's name are applied to its sources, in the order of their names, after the
+commit was compared; a patch that does not apply stops the build. Each says in its head why it is
+there and when to drop it. There is one,
+<SourceLink path="aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch" />: a line without
+which a peer can end the process, as [The C shim](/reference/shim#answered-early) tells.
+
+A second run builds only what is out of date. A library is built again, from nothing, when its pin,
+its patches or its options, those of a library built before it, the compiler `CC` names, `CRT_CFLAGS`
+or `CRT_BUILD_TYPE` are no longer what its installed copy was built from.
 
 `CRT_PREFIX` and `CRT_CFLAGS` build a second copy elsewhere, for example one that ThreadSanitizer can
 see into:
@@ -221,6 +228,8 @@ scripts/check-shim.sh
 
 Runs <SourceLink path="aws/crt/shim_check.c" />, a C program that drives the shim directly, three
 times: plain, under AddressSanitizer with UndefinedBehaviorSanitizer, and under ThreadSanitizer.
+Before each, <SourceLink path="aws/crt/crt_check.c" /> drives that copy of the CRT alone through what
+the patches in `aws/crt/patches` are there for: a CRT built without them ends it in a crash.
 
 The sanitizer runs link their own copies of the CRT, built with the same sanitizer, so that the checks
 reach into the CRT. Those copies are built on first use, a minute or two each, into `SHIM_CHECK_CACHE`,

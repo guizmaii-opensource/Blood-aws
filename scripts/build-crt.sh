@@ -18,9 +18,12 @@
 #
 #   CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt.sh
 #
-# A library is built again when its pin or its options, those of a library built before
-# it, the compiler CC names, the flags or the build type are no longer what its installed
-# copy was built from.
+# A library is built again when its pin, its patches or its options, those of a library
+# built before it, the compiler CC names, the flags or the build type are no longer what its
+# installed copy was built from.
+#
+# aws/crt/patches/NAME/*.patch are applied to the pinned sources of NAME, in the order of
+# their names. Each says in its head why it is there and when to drop it.
 #
 # Nothing here is specific to Blood: this is the same dependency chain that
 # aws-crt-python, aws-crt-java, aws-crt-swift, ... build before they add their
@@ -30,6 +33,7 @@ set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PREFIX=${CRT_PREFIX:-$ROOT/aws/crt/vendor}
 WORK=${CRT_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood-aws/crt}
+PATCHES=$ROOT/aws/crt/patches
 
 # On Windows this runs in Git Bash, and CMake is a Windows program: it gets paths it can read.
 case $(uname -s) in
@@ -38,6 +42,7 @@ case $(uname -s) in
     mkdir -p "$PREFIX" "$WORK"
     PREFIX=$(cygpath -m "$PREFIX")
     WORK=$(cygpath -m "$WORK")
+    PATCHES=$(cygpath -m "$PATCHES")
     ;;
   *) WINDOWS=no ;;
 esac
@@ -78,19 +83,30 @@ fi
 
 say() { printf '== %s\n' "$*"; }
 
-# fetch NAME URL TAG COMMIT. A checkout is kept only if it finished and holds the pinned
-# commit: the pin file is written last, so an interrupted clone, a pin changed above or a
-# checkout from before the commits were pinned is fetched again.
+# patch_sum NAME: a checksum of the patches of NAME, or nothing if it has none.
+patch_sum() {
+  set -- "$PATCHES/$1"/*.patch
+  [ -f "$1" ] || return 0
+  cat "$@" | cksum | tr ' ' '-'
+}
+
+# fetch NAME URL TAG COMMIT. A checkout is kept only if it finished, holds the pinned commit
+# and has the patches of today applied: the pin file is written last, so an interrupted
+# clone, a pin changed above, a patch added, changed or removed, or a checkout from before
+# the commits were pinned is fetched again.
 fetch() {
   name=$1 url=$2 tag=$3 commit=$4
   src="$WORK/src/$name"
-  if [ "$(cat "$src/.blood-aws-pin" 2>/dev/null)" = "$tag $commit" ]; then
+  patched=$(patch_sum "$name")
+  pin="$tag $commit${patched:+ patched $patched}"
+  if [ "$(cat "$src/.blood-aws-pin" 2>/dev/null)" = "$pin" ]; then
     return 0
   fi
   say "fetch $name $tag"
   mkdir -p "$WORK/src"
   rm -rf "$src"
-  git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "$url" "$src"
+  # Line ends as the repository has them, on Windows too: the patches are written for those.
+  git -c advice.detachedHead=false -c core.autocrlf=false clone -q --depth 1 --branch "$tag" "$url" "$src"
   got=$(git -C "$src" rev-parse HEAD)
   if [ "$got" != "$commit" ]; then
     rm -rf "$src"
@@ -98,7 +114,16 @@ fetch() {
     echo "  the tag was moved, or the pin is wrong. Nothing was built from it." >&2
     exit 1
   fi
-  printf '%s %s\n' "$tag" "$commit" >"$src/.blood-aws-pin"
+  for patch in "$PATCHES/$name"/*.patch; do
+    [ -f "$patch" ] || continue
+    say "patch $name: ${patch##*/}"
+    if ! git -C "$src" -c core.autocrlf=false apply --whitespace=nowarn "$patch"; then
+      rm -rf "$src"
+      echo "build-crt.sh: $patch does not apply to $name $tag. Nothing was built from it." >&2
+      exit 1
+    fi
+  done
+  printf '%s\n' "$pin" >"$src/.blood-aws-pin"
 }
 
 # What was built so far in this run, with which options: build() adds to it.
@@ -115,9 +140,11 @@ build() {
   src="$WORK/src/$name"
   bld="$BUILD_ROOT/$name"
   stamp="$PREFIX/.built-$name"
-  # What an installed copy was built from: this library and its options, and those of every
-  # library built before it, because it is compiled against their headers; then how.
-  CHAIN="$CHAIN|$name $tag $commit $*"
+  # What an installed copy was built from: this library, its patches and its options, and
+  # those of every library built before it, because it is compiled against their headers;
+  # then how.
+  patched=$(patch_sum "$name")
+  CHAIN="$CHAIN|$name $tag $commit $*${patched:+ patched $patched}"
   want="$tag $commit $(printf '%s' "$CHAIN|$BUILD_TYPE|$EXTRA_CFLAGS|${CC:-cc}" | cksum | tr ' ' '-')"
   if [ "$(cat "$stamp" 2>/dev/null)" = "$want" ]; then
     say "$name $tag: up to date"
