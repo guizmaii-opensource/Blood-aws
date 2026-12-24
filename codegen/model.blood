@@ -149,6 +149,8 @@ priv struct Shape {
     /// `smithy.rules#staticContextParams` gives the operation `UseObjectLambdaEndpoint`: it
     /// is sent to S3 Object Lambda, whose host is not the service's.
     priv object_lambda: bool = false
+    /// An operation's `smithy.rules#staticContextParams`, as `static_params_text` writes them.
+    priv static_params: str = ""
     /// `smithy.api#xmlName` on a structure, and on the `member` of a list or the `value` of a map.
     priv xml_name: str = ""
     priv element_xml_name: str = ""
@@ -173,6 +175,9 @@ priv struct ServiceTraits {
     priv protocols: Vec<str> = []
     /// The `uri` of `smithy.api#xmlNamespace` on the service.
     priv xml_namespace: str = ""
+    /// `smithy.rules#endpointRuleSet` as `rule_set_text` writes it; empty when the model has
+    /// none.
+    priv endpoint_rules: str = ""
 }
 
 priv struct Model {
@@ -240,6 +245,106 @@ priv fn trait_flag(traits: Option<std.json.DocNode>, name: str, key: str) -> boo
 }
 
 /// Whether `smithy.rules#staticContextParams` gives the operation the endpoint parameter `name`.
+/// Writes `node` as JSON without white space and without the `documentation` members, which
+/// say nothing to the program that evaluates the rules.
+priv fn write_compact(node: std.json.DocNode, mut out: str) {
+    if node.is_object() {
+        out.push("{")
+        let first = true
+        let it = node.fields()
+        while it.next(node) is .Some(field) {
+            if field.key_eq("documentation") { continue }
+            if !first { out.push(",") }
+            first = false
+            out.push(std.json.encode(field.key_str()))
+            out.push(":")
+            write_compact(field.value, mut out)
+        }
+        out.push("}")
+    } else if node.is_array() {
+        out.push("[")
+        let first = true
+        let it = node.elems()
+        while it.next(node) is .Some(item) {
+            if !first { out.push(",") }
+            first = false
+            write_compact(item, mut out)
+        }
+        out.push("]")
+    } else {
+        out.push(node.encode())
+    }
+}
+
+/// The members of the object or the elements of the array `node`, one a line.
+priv fn write_lines(node: std.json.DocNode, mut out: str) {
+    let first = true
+    if node.is_object() {
+        out.push("{\n")
+        let it = node.fields()
+        while it.next(node) is .Some(field) {
+            if !first { out.push(",\n") }
+            first = false
+            out.push(std.json.encode(field.key_str()))
+            out.push(":")
+            write_compact(field.value, mut out)
+        }
+        out.push("}")
+    } else if node.is_array() {
+        out.push("[\n")
+        let it = node.elems()
+        while it.next(node) is .Some(item) {
+            if !first { out.push(",\n") }
+            first = false
+            write_compact(item, mut out)
+        }
+        out.push("]")
+    } else {
+        write_compact(node, mut out)
+    }
+}
+
+/// An endpoint rule set as the JSON document a client carries: without the documentation,
+/// each parameter and each top-level rule on a line of its own.
+priv fn rule_set_text(rule_set: std.json.DocNode) -> str {
+    let out = "{"
+    let first = true
+    let it = rule_set.fields()
+    while it.next(rule_set) is .Some(field) {
+        if field.key_eq("documentation") { continue }
+        if !first { out.push(",\n") }
+        first = false
+        out.push(std.json.encode(field.key_str()))
+        out.push(":")
+        if field.key_eq("parameters") || field.key_eq("rules") {
+            write_lines(field.value, mut out)
+        } else {
+            write_compact(field.value, mut out)
+        }
+    }
+    out.push("}")
+    out
+}
+
+/// What `smithy.rules#staticContextParams` fixes for an operation, as a JSON object of
+/// parameter name to value: `{"ApiType":"DataPlane"}`. Empty when it fixes nothing.
+priv fn static_params_text(traits: Option<std.json.DocNode>) -> str {
+    let .Some(node) = traits else { return "" }
+    let .Some(params) = node.get("smithy.rules#staticContextParams") else { return "" }
+    let out = "{"
+    let it = params.fields()
+    while it.next(params) is .Some(field) {
+        let .Some(value) = field.value.get("value") else { continue }
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(field.key_str()))
+        out.push(":")
+        write_compact(value, mut out)
+    }
+    if out.len() == 1 { return "" }
+    out.push("}")
+    out
+}
+
 priv fn has_endpoint_param(traits: Option<std.json.DocNode>, name: str) -> bool {
     let .Some(node) = traits else { return false }
     let .Some(params) = node.get("smithy.rules#staticContextParams") else { return false }
@@ -337,6 +442,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.checksum_required = has_trait(traits, "smithy.api#httpChecksumRequired") || trait_flag(traits, "aws.protocols#httpChecksum", "requestChecksumRequired")
         shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
         shape.object_lambda = has_endpoint_param(traits, "UseObjectLambdaEndpoint")
+        shape.static_params = static_params_text(traits)
     } else if kind == .Service || kind == .Resource {
         targets_at(node, "operations", mut shape.operations)
         targets_at(node, "collectionOperations", mut shape.operations)
@@ -364,6 +470,9 @@ priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
     }
     if traits.get("smithy.api#xmlNamespace") is .Some(declared) {
         out.xml_namespace = text_at(declared, "uri")
+    }
+    if traits.get("smithy.rules#endpointRuleSet") is .Some(rule_set) {
+        if rule_set.is_object() { out.endpoint_rules = rule_set_text(rule_set) }
     }
     let it = traits.fields()
     while it.next(traits) is .Some(field) {

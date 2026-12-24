@@ -6,7 +6,7 @@ namespace aws.dynamodb
 /// operating and scaling a distributed database, so that you don't have to worry about hardware
 /// provisioning, setup and configuration, replication, software patching, or cluster scaling.
 @derive(aws.Client)
-@aws.api(sdk_id: "DynamoDB", endpoint_prefix: "dynamodb", signing_name: "dynamodb", protocol: "awsJson1_0", target_prefix: "DynamoDB_20120810", version: "2012-08-10")
+@aws.api(sdk_id: "DynamoDB", endpoint_prefix: "dynamodb", signing_name: "dynamodb", protocol: "awsJson1_0", target_prefix: "DynamoDB_20120810", version: "2012-08-10", endpoint_rules: aws.dynamodb.endpoint_rules)
 pub shareable service DynamoDb {
     /// This operation allows you to perform batch reads or writes on data stored in DynamoDB, using
     /// PartiQL. Each read statement in a BatchExecuteStatement must specify an equality condition
@@ -45,7 +45,7 @@ pub shareable service DynamoDb {
     /// it reaches a terminal status.
     ///
     /// Errors: `InvalidEndpointException`, `ResourceNotFoundException`.
-    @aws.op(name: "CancelBulkOperation")
+    @aws.op(name: "CancelBulkOperation", endpoint_params: aws.dynamodb.endpoint.cancel_bulk_operation)
     fn cancel_bulk_operation(input: CancelBulkOperationInput) -> CancelBulkOperationOutput fails { aws.Error }
 
     /// Creates a backup for an existing table.
@@ -53,7 +53,7 @@ pub shareable service DynamoDb {
     /// Errors: `BackupInUseException`, `ContinuousBackupsUnavailableException`,
     /// `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `TableInUseException`, `TableNotFoundException`.
-    @aws.op(name: "CreateBackup")
+    @aws.op(name: "CreateBackup", endpoint_params: aws.dynamodb.endpoint.create_backup)
     fn create_backup(input: CreateBackupInput) -> CreateBackupOutput fails { aws.Error }
 
     /// Creates a global table from an existing table. A global table creates a replication
@@ -62,7 +62,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `GlobalTableAlreadyExistsException`, `InternalServerError`,
     /// `InvalidEndpointException`, `LimitExceededException`, `TableNotFoundException`.
-    @aws.op(name: "CreateGlobalTable")
+    @aws.op(name: "CreateGlobalTable", endpoint_params: aws.dynamodb.endpoint.create_global_table)
     fn create_global_table(input: CreateGlobalTableInput) -> CreateGlobalTableOutput fails { aws.Error }
 
     /// The CreateTable operation adds a new table to your account. In an Amazon Web Services
@@ -71,14 +71,14 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`.
-    @aws.op(name: "CreateTable")
+    @aws.op(name: "CreateTable", endpoint_params: aws.dynamodb.endpoint.create_table)
     fn create_table(input: CreateTableInput) -> CreateTableOutput fails { aws.Error }
 
     /// Deletes an existing backup of a table.
     ///
     /// Errors: `BackupInUseException`, `BackupNotFoundException`, `InternalServerError`,
     /// `InvalidEndpointException`, `LimitExceededException`.
-    @aws.op(name: "DeleteBackup")
+    @aws.op(name: "DeleteBackup", endpoint_params: aws.dynamodb.endpoint.delete_backup)
     fn delete_backup(input: DeleteBackupInput) -> DeleteBackupOutput fails { aws.Error }
 
     /// Deletes a single item in a table by primary key. You can perform a conditional delete
@@ -89,14 +89,14 @@ pub shareable service DynamoDb {
     /// `ProvisionedThroughputExceededException`, `ReplicatedWriteConflictException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionConflictException`.
-    @aws.op(name: "DeleteItem")
+    @aws.op(name: "DeleteItem", endpoint_params: aws.dynamodb.endpoint.delete_item)
     fn delete_item(input: DeleteItemInput) -> DeleteItemOutput fails { aws.Error }
 
     /// Deletes the resource-based policy attached to the resource, which can be a table or stream.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `PolicyNotFoundException`, `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "DeleteResourcePolicy")
+    @aws.op(name: "DeleteResourcePolicy", endpoint_params: aws.dynamodb.endpoint.delete_resource_policy)
     fn delete_resource_policy(input: DeleteResourcePolicyInput) -> DeleteResourcePolicyOutput fails { aws.Error }
 
     /// The DeleteTable operation deletes a table and all of its items. After a DeleteTable request,
@@ -108,19 +108,19 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "DeleteTable")
+    @aws.op(name: "DeleteTable", endpoint_params: aws.dynamodb.endpoint.delete_table)
     fn delete_table(input: DeleteTableInput) -> DeleteTableOutput fails { aws.Error }
 
     /// Describes an existing backup of a table.
     ///
     /// Errors: `BackupNotFoundException`, `InternalServerError`, `InvalidEndpointException`.
-    @aws.op(name: "DescribeBackup")
+    @aws.op(name: "DescribeBackup", endpoint_params: aws.dynamodb.endpoint.describe_backup)
     fn describe_backup(input: DescribeBackupInput) -> DescribeBackupOutput fails { aws.Error }
 
     /// Describes the specified bulk operation.
     ///
     /// Errors: `InvalidEndpointException`, `ResourceNotFoundException`.
-    @aws.op(name: "DescribeBulkOperation")
+    @aws.op(name: "DescribeBulkOperation", endpoint_params: aws.dynamodb.endpoint.describe_bulk_operation)
     fn describe_bulk_operation(input: DescribeBulkOperationInput) -> DescribeBulkOperationOutput fails { aws.Error }
 
     /// Checks the status of continuous backups and point in time recovery on the specified table.
@@ -128,13 +128,13 @@ pub shareable service DynamoDb {
     /// enabled, PointInTimeRecoveryStatus will be set to ENABLED.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `TableNotFoundException`.
-    @aws.op(name: "DescribeContinuousBackups")
+    @aws.op(name: "DescribeContinuousBackups", endpoint_params: aws.dynamodb.endpoint.describe_continuous_backups)
     fn describe_continuous_backups(input: DescribeContinuousBackupsInput) -> DescribeContinuousBackupsOutput fails { aws.Error }
 
     /// Returns information about contributor insights for a given table or global secondary index.
     ///
     /// Errors: `InternalServerError`, `ResourceNotFoundException`.
-    @aws.op(name: "DescribeContributorInsights")
+    @aws.op(name: "DescribeContributorInsights", endpoint_params: aws.dynamodb.endpoint.describe_contributor_insights)
     fn describe_contributor_insights(input: DescribeContributorInsightsInput) -> DescribeContributorInsightsOutput fails { aws.Error }
 
     /// Returns the regional endpoint information. For more information on policy permissions,
@@ -145,31 +145,31 @@ pub shareable service DynamoDb {
     /// Describes an existing table export.
     ///
     /// Errors: `ExportNotFoundException`, `InternalServerError`, `LimitExceededException`.
-    @aws.op(name: "DescribeExport")
+    @aws.op(name: "DescribeExport", endpoint_params: aws.dynamodb.endpoint.describe_export)
     fn describe_export(input: DescribeExportInput) -> DescribeExportOutput fails { aws.Error }
 
     /// Returns information about the specified global table.
     ///
     /// Errors: `GlobalTableNotFoundException`, `InternalServerError`, `InvalidEndpointException`.
-    @aws.op(name: "DescribeGlobalTable")
+    @aws.op(name: "DescribeGlobalTable", endpoint_params: aws.dynamodb.endpoint.describe_global_table)
     fn describe_global_table(input: DescribeGlobalTableInput) -> DescribeGlobalTableOutput fails { aws.Error }
 
     /// Describes Region-specific settings for a global table.
     ///
     /// Errors: `GlobalTableNotFoundException`, `InternalServerError`, `InvalidEndpointException`.
-    @aws.op(name: "DescribeGlobalTableSettings")
+    @aws.op(name: "DescribeGlobalTableSettings", endpoint_params: aws.dynamodb.endpoint.describe_global_table_settings)
     fn describe_global_table_settings(input: DescribeGlobalTableSettingsInput) -> DescribeGlobalTableSettingsOutput fails { aws.Error }
 
     /// Represents the properties of the import.
     ///
     /// Errors: `ImportNotFoundException`.
-    @aws.op(name: "DescribeImport")
+    @aws.op(name: "DescribeImport", endpoint_params: aws.dynamodb.endpoint.describe_import)
     fn describe_import(input: DescribeImportInput) -> DescribeImportOutput fails { aws.Error }
 
     /// Returns information about the status of Kinesis streaming.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `ResourceNotFoundException`.
-    @aws.op(name: "DescribeKinesisStreamingDestination")
+    @aws.op(name: "DescribeKinesisStreamingDestination", endpoint_params: aws.dynamodb.endpoint.describe_kinesis_streaming_destination)
     fn describe_kinesis_streaming_destination(input: DescribeKinesisStreamingDestinationInput) -> DescribeKinesisStreamingDestinationOutput fails { aws.Error }
 
     /// Returns the current provisioned-capacity quotas for your Amazon Web Services account in a
@@ -183,19 +183,19 @@ pub shareable service DynamoDb {
     /// created, the primary key schema, and any indexes on the table.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `ResourceNotFoundException`.
-    @aws.op(name: "DescribeTable")
+    @aws.op(name: "DescribeTable", endpoint_params: aws.dynamodb.endpoint.describe_table)
     fn describe_table(input: DescribeTableInput) -> DescribeTableOutput fails { aws.Error }
 
     /// Describes auto scaling settings across replicas of the global table at once.
     ///
     /// Errors: `InternalServerError`, `ResourceNotFoundException`.
-    @aws.op(name: "DescribeTableReplicaAutoScaling")
+    @aws.op(name: "DescribeTableReplicaAutoScaling", endpoint_params: aws.dynamodb.endpoint.describe_table_replica_auto_scaling)
     fn describe_table_replica_auto_scaling(input: DescribeTableReplicaAutoScalingInput) -> DescribeTableReplicaAutoScalingOutput fails { aws.Error }
 
     /// Gives a description of the Time to Live (TTL) status on the specified table.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `ResourceNotFoundException`.
-    @aws.op(name: "DescribeTimeToLive")
+    @aws.op(name: "DescribeTimeToLive", endpoint_params: aws.dynamodb.endpoint.describe_time_to_live)
     fn describe_time_to_live(input: DescribeTimeToLiveInput) -> DescribeTimeToLiveOutput fails { aws.Error }
 
     /// Stops replication from the DynamoDB table to the Kinesis data stream. This is done without
@@ -203,7 +203,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "DisableKinesisStreamingDestination")
+    @aws.op(name: "DisableKinesisStreamingDestination", endpoint_params: aws.dynamodb.endpoint.disable_kinesis_streaming_destination)
     fn disable_kinesis_streaming_destination(input: KinesisStreamingDestinationInput) -> KinesisStreamingDestinationOutput fails { aws.Error }
 
     /// Starts table data replication to the specified Kinesis data stream at a timestamp chosen
@@ -213,7 +213,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "EnableKinesisStreamingDestination")
+    @aws.op(name: "EnableKinesisStreamingDestination", endpoint_params: aws.dynamodb.endpoint.enable_kinesis_streaming_destination)
     fn enable_kinesis_streaming_destination(input: KinesisStreamingDestinationInput) -> KinesisStreamingDestinationOutput fails { aws.Error }
 
     /// This operation allows you to perform reads and singleton writes on data stored in DynamoDB,
@@ -242,7 +242,7 @@ pub shareable service DynamoDb {
     /// Errors: `ExportConflictException`, `InternalServerError`, `InvalidExportTimeException`,
     /// `LimitExceededException`, `PointInTimeRecoveryUnavailableException`,
     /// `TableNotFoundException`.
-    @aws.op(name: "ExportTableToPointInTime", token: "ClientToken")
+    @aws.op(name: "ExportTableToPointInTime", token: "ClientToken", endpoint_params: aws.dynamodb.endpoint.export_table_to_point_in_time)
     fn export_table_to_point_in_time(input: ExportTableToPointInTimeInput) -> ExportTableToPointInTimeOutput fails { aws.Error }
 
     /// The GetItem operation returns a set of attributes for the item with the given primary key.
@@ -252,7 +252,7 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`.
-    @aws.op(name: "GetItem")
+    @aws.op(name: "GetItem", endpoint_params: aws.dynamodb.endpoint.get_item)
     fn get_item(input: GetItemInput) -> GetItemOutput fails { aws.Error }
 
     /// Returns the resource-based policy document attached to the resource, which can be a table or
@@ -260,7 +260,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `PolicyNotFoundException`,
     /// `ResourceNotFoundException`.
-    @aws.op(name: "GetResourcePolicy")
+    @aws.op(name: "GetResourcePolicy", endpoint_params: aws.dynamodb.endpoint.get_resource_policy)
     fn get_resource_policy(input: GetResourcePolicyInput) -> GetResourcePolicyOutput fails { aws.Error }
 
     /// Imports table data from an S3 bucket.
@@ -275,7 +275,7 @@ pub shareable service DynamoDb {
     /// in a page. You can also specify a maximum number of entries to be returned in a page.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`.
-    @aws.op(name: "ListBackups")
+    @aws.op(name: "ListBackups", endpoint_params: aws.dynamodb.endpoint.list_backups)
     fn list_backups(input: ListBackupsInput) -> ListBackupsOutput fails { aws.Error }
 
     /// Lists bulk operations that started within the past 90 days for the current Amazon Web
@@ -290,13 +290,13 @@ pub shareable service DynamoDb {
     /// indexes.
     ///
     /// Errors: `InternalServerError`, `ResourceNotFoundException`.
-    @aws.op(name: "ListContributorInsights")
+    @aws.op(name: "ListContributorInsights", endpoint_params: aws.dynamodb.endpoint.list_contributor_insights)
     fn list_contributor_insights(input: ListContributorInsightsInput) -> ListContributorInsightsOutput fails { aws.Error }
 
     /// Lists completed exports within the past 90 days, in reverse alphanumeric order of ExportArn.
     ///
     /// Errors: `InternalServerError`, `LimitExceededException`.
-    @aws.op(name: "ListExports")
+    @aws.op(name: "ListExports", endpoint_params: aws.dynamodb.endpoint.list_exports)
     fn list_exports(input: ListExportsInput) -> ListExportsOutput fails { aws.Error }
 
     /// Lists all global tables that have a replica in the specified Region.
@@ -308,7 +308,7 @@ pub shareable service DynamoDb {
     /// Lists completed imports within the past 90 days.
     ///
     /// Errors: `LimitExceededException`.
-    @aws.op(name: "ListImports")
+    @aws.op(name: "ListImports", endpoint_params: aws.dynamodb.endpoint.list_imports)
     fn list_imports(input: ListImportsInput) -> ListImportsOutput fails { aws.Error }
 
     /// Returns an array of table names associated with the current account and endpoint. The output
@@ -322,7 +322,7 @@ pub shareable service DynamoDb {
     /// per second, per account.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `ResourceNotFoundException`.
-    @aws.op(name: "ListTagsOfResource")
+    @aws.op(name: "ListTagsOfResource", endpoint_params: aws.dynamodb.endpoint.list_tags_of_resource)
     fn list_tags_of_resource(input: ListTagsOfResourceInput) -> ListTagsOfResourceOutput fails { aws.Error }
 
     /// Creates a new item, or replaces an old item with a new item. If an item that has the same
@@ -337,7 +337,7 @@ pub shareable service DynamoDb {
     /// `ProvisionedThroughputExceededException`, `ReplicatedWriteConflictException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionConflictException`.
-    @aws.op(name: "PutItem")
+    @aws.op(name: "PutItem", endpoint_params: aws.dynamodb.endpoint.put_item)
     fn put_item(input: PutItemInput) -> PutItemOutput fails { aws.Error }
 
     /// Attaches a resource-based policy document to the resource, which can be a table or stream.
@@ -346,7 +346,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `PolicyNotFoundException`, `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "PutResourcePolicy")
+    @aws.op(name: "PutResourcePolicy", endpoint_params: aws.dynamodb.endpoint.put_resource_policy)
     fn put_resource_policy(input: PutResourcePolicyInput) -> PutResourcePolicyOutput fails { aws.Error }
 
     /// You must provide the name of the partition key attribute and a single value for that
@@ -356,7 +356,7 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`.
-    @aws.op(name: "Query")
+    @aws.op(name: "Query", endpoint_params: aws.dynamodb.endpoint.query)
     fn query(input: QueryInput) -> QueryOutput fails { aws.Error }
 
     /// Creates a new table from an existing backup. Any number of users can execute up to 50
@@ -365,7 +365,7 @@ pub shareable service DynamoDb {
     /// Errors: `BackupInUseException`, `BackupNotFoundException`, `InternalServerError`,
     /// `InvalidEndpointException`, `LimitExceededException`, `TableAlreadyExistsException`,
     /// `TableInUseException`.
-    @aws.op(name: "RestoreTableFromBackup")
+    @aws.op(name: "RestoreTableFromBackup", endpoint_params: aws.dynamodb.endpoint.restore_table_from_backup)
     fn restore_table_from_backup(input: RestoreTableFromBackupInput) -> RestoreTableFromBackupOutput fails { aws.Error }
 
     /// Restores the specified table to the specified point in time within
@@ -377,7 +377,7 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `InvalidRestoreTimeException`,
     /// `LimitExceededException`, `PointInTimeRecoveryUnavailableException`,
     /// `TableAlreadyExistsException`, `TableInUseException`, `TableNotFoundException`.
-    @aws.op(name: "RestoreTableToPointInTime")
+    @aws.op(name: "RestoreTableToPointInTime", endpoint_params: aws.dynamodb.endpoint.restore_table_to_point_in_time)
     fn restore_table_to_point_in_time(input: RestoreTableToPointInTimeInput) -> RestoreTableToPointInTimeOutput fails { aws.Error }
 
     /// The Scan operation returns one or more items and item attributes by accessing every item in
@@ -387,7 +387,7 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`.
-    @aws.op(name: "Scan")
+    @aws.op(name: "Scan", endpoint_params: aws.dynamodb.endpoint.scan)
     fn scan(input: ScanInput) -> ScanOutput fails { aws.Error }
 
     /// Performs a vector similarity search on a vector index associated with an Amazon DynamoDB
@@ -396,7 +396,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `RequestLimitExceeded`, `ResourceNotFoundException`,
     /// `ThrottlingException`.
-    @aws.op(name: "SearchVectors")
+    @aws.op(name: "SearchVectors", endpoint_params: aws.dynamodb.endpoint.search_vectors)
     fn search_vectors(input: SearchVectorsInput) -> SearchVectorsOutput fails { aws.Error }
 
     /// Starts an asynchronous bulk operation that reads items from Amazon S3 and writes them to an
@@ -404,7 +404,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `IdempotentParameterMismatchException`, `InvalidEndpointException`,
     /// `LimitExceededException`, `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "StartBulkPutItems", token: "ClientToken")
+    @aws.op(name: "StartBulkPutItems", token: "ClientToken", endpoint_params: aws.dynamodb.endpoint.start_bulk_put_items)
     fn start_bulk_put_items(input: StartBulkPutItemsInput) -> StartBulkPutItemsOutput fails { aws.Error }
 
     /// Associate a set of tags with an Amazon DynamoDB resource. You can then activate these
@@ -413,7 +413,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "TagResource")
+    @aws.op(name: "TagResource", endpoint_params: aws.dynamodb.endpoint.tag_resource)
     fn tag_resource(input: TagResourceInput) fails { aws.Error }
 
     /// TransactGetItems is a synchronous operation that atomically retrieves multiple items from
@@ -447,7 +447,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "UntagResource")
+    @aws.op(name: "UntagResource", endpoint_params: aws.dynamodb.endpoint.untag_resource)
     fn untag_resource(input: UntagResourceInput) fails { aws.Error }
 
     /// UpdateContinuousBackups enables or disables point in time recovery for the specified table.
@@ -457,7 +457,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `ContinuousBackupsUnavailableException`, `InternalServerError`,
     /// `InvalidEndpointException`, `TableNotFoundException`.
-    @aws.op(name: "UpdateContinuousBackups")
+    @aws.op(name: "UpdateContinuousBackups", endpoint_params: aws.dynamodb.endpoint.update_continuous_backups)
     fn update_continuous_backups(input: UpdateContinuousBackupsInput) -> UpdateContinuousBackupsOutput fails { aws.Error }
 
     /// Updates the status for contributor insights for a specific table or index. CloudWatch
@@ -468,7 +468,7 @@ pub shareable service DynamoDb {
     /// key, you should not enable CloudWatch Contributor Insights for DynamoDB for this table.
     ///
     /// Errors: `InternalServerError`, `ResourceNotFoundException`.
-    @aws.op(name: "UpdateContributorInsights")
+    @aws.op(name: "UpdateContributorInsights", endpoint_params: aws.dynamodb.endpoint.update_contributor_insights)
     fn update_contributor_insights(input: UpdateContributorInsightsInput) -> UpdateContributorInsightsOutput fails { aws.Error }
 
     /// Adds or removes replicas in the specified global table. The global table must already exist
@@ -478,7 +478,7 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `GlobalTableNotFoundException`, `InternalServerError`, `InvalidEndpointException`,
     /// `ReplicaAlreadyExistsException`, `ReplicaNotFoundException`, `TableNotFoundException`.
-    @aws.op(name: "UpdateGlobalTable")
+    @aws.op(name: "UpdateGlobalTable", endpoint_params: aws.dynamodb.endpoint.update_global_table)
     fn update_global_table(input: UpdateGlobalTableInput) -> UpdateGlobalTableOutput fails { aws.Error }
 
     /// Updates settings for a global table.
@@ -486,7 +486,7 @@ pub shareable service DynamoDb {
     /// Errors: `GlobalTableNotFoundException`, `IndexNotFoundException`, `InternalServerError`,
     /// `InvalidEndpointException`, `LimitExceededException`, `ReplicaNotFoundException`,
     /// `ResourceInUseException`.
-    @aws.op(name: "UpdateGlobalTableSettings")
+    @aws.op(name: "UpdateGlobalTableSettings", endpoint_params: aws.dynamodb.endpoint.update_global_table_settings)
     fn update_global_table_settings(input: UpdateGlobalTableSettingsInput) -> UpdateGlobalTableSettingsOutput fails { aws.Error }
 
     /// Edits an existing item's attributes, or adds a new item to the table if it does not already
@@ -499,14 +499,14 @@ pub shareable service DynamoDb {
     /// `ProvisionedThroughputExceededException`, `ReplicatedWriteConflictException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionConflictException`.
-    @aws.op(name: "UpdateItem")
+    @aws.op(name: "UpdateItem", endpoint_params: aws.dynamodb.endpoint.update_item)
     fn update_item(input: UpdateItemInput) -> UpdateItemOutput fails { aws.Error }
 
     /// The command to update the Kinesis stream destination.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "UpdateKinesisStreamingDestination")
+    @aws.op(name: "UpdateKinesisStreamingDestination", endpoint_params: aws.dynamodb.endpoint.update_kinesis_streaming_destination)
     fn update_kinesis_streaming_destination(input: UpdateKinesisStreamingDestinationInput) -> UpdateKinesisStreamingDestinationOutput fails { aws.Error }
 
     /// Modifies the provisioned throughput settings, global secondary indexes, DynamoDB Streams
@@ -514,14 +514,14 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "UpdateTable")
+    @aws.op(name: "UpdateTable", endpoint_params: aws.dynamodb.endpoint.update_table)
     fn update_table(input: UpdateTableInput) -> UpdateTableOutput fails { aws.Error }
 
     /// Updates auto scaling settings on your global tables at once.
     ///
     /// Errors: `InternalServerError`, `LimitExceededException`, `ResourceInUseException`,
     /// `ResourceNotFoundException`.
-    @aws.op(name: "UpdateTableReplicaAutoScaling")
+    @aws.op(name: "UpdateTableReplicaAutoScaling", endpoint_params: aws.dynamodb.endpoint.update_table_replica_auto_scaling)
     fn update_table_replica_auto_scaling(input: UpdateTableReplicaAutoScalingInput) -> UpdateTableReplicaAutoScalingOutput fails { aws.Error }
 
     /// The UpdateTimeToLive method enables or disables Time to Live (TTL) for the specified table.
@@ -531,6 +531,6 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
-    @aws.op(name: "UpdateTimeToLive")
+    @aws.op(name: "UpdateTimeToLive", endpoint_params: aws.dynamodb.endpoint.update_time_to_live)
     fn update_time_to_live(input: UpdateTimeToLiveInput) -> UpdateTimeToLiveOutput fails { aws.Error }
 }

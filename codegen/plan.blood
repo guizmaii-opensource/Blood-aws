@@ -25,6 +25,9 @@ priv struct Field {
     priv place_name: str = ""
     /// The label of the operation's host prefix the member also fills.
     priv host_label: str = ""
+    /// The parameter of the endpoint rules the model binds the member to
+    /// (`smithy.rules#contextParam`): `AccountId`.
+    priv rule_param: str = ""
     /// The member is the idempotency token of the REST operation its structure is the input
     /// of: the client makes the token a caller leaves unset.
     priv token: bool = false
@@ -92,6 +95,15 @@ priv struct EnumDef {
     priv xml: bool = false
 }
 
+/// A member of an operation's input that the endpoint rules take as a parameter.
+priv struct RuleParam {
+    /// The parameter: `AccountId`.
+    priv name: str
+    /// The field of the input structure: `account_id`.
+    priv field: str
+    priv required: bool
+}
+
 priv struct OpDef {
     /// The function as written: `send_message`.
     priv name: str
@@ -119,6 +131,10 @@ priv struct OpDef {
     /// The key of the idempotency token in the input of an awsJson, awsQuery or ec2Query
     /// operation. A REST input marks the member instead.
     priv token: str = ""
+    /// What the endpoint rules take from the input, and the function that reads it there:
+    /// `aws.s3control.endpoint.get_access_point`. Empty when they take nothing.
+    priv rule_params: Vec<RuleParam> = []
+    priv params_fn: str = ""
 }
 
 priv struct Plan {
@@ -140,6 +156,10 @@ priv struct Plan {
     priv version: str
     /// The XML namespace of a restXml service's bodies.
     priv xml_namespace: str = ""
+    /// The endpoint rule set of the model, a JSON document, with the parameters the model
+    /// fixes for single operations added under `operationParams`. Empty when the model has
+    /// no rule set.
+    priv endpoint_rules: str = ""
     /// Sorted by operation name, the skipped ones included.
     priv ops: Vec<OpDef>
     /// Structures and unions, sorted by type name.
@@ -750,6 +770,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
             place: m.http_place.clone(),
             place_name,
             host_label: if m.host_label { m.name.clone() } else { "" },
+            rule_param: m.context_param.clone(),
             token: token && role.is_input && token_place && !m.host_label,
             media_type,
             xml_list,
@@ -794,6 +815,47 @@ priv fn token_member(model: Model, input: str, protocol: str) -> str {
         }
     }
     ""
+}
+
+/// Whether the endpoint rule set `rules`, as `rule_set_text` writes it, looks at its
+/// parameter `name`: in a reference or in a template.
+priv fn rules_use(rules: str, name: str) -> bool {
+    std.text.contains(rules, "{\"ref\":\"${name}\"}") || std.text.contains(rules, "{${name}}") || std.text.contains(rules, "{${name}#")
+}
+
+/// What the endpoint rules take from the input structure `input` of an operation: its string
+/// members the model binds to a parameter the rules look at. The S3 bucket named by the
+/// label `bucket` is not among them: it travels apart (`aws.Request.bucket`).
+priv fn bound_params(structs: Vec<StructDef>, input: str, rules: str, bucket: str) -> Vec<RuleParam> {
+    let out: Vec<RuleParam> = []
+    if rules.is_empty() || input.is_empty() { return out }
+    for d in structs {
+        if d.name != input { continue }
+        for f in d.fields {
+            if f.rule_param.is_empty() || f.ty != "str" || !rules_use(rules, f.rule_param) { continue }
+            if !bucket.is_empty() && f.place == "label" && f.place_name == bucket { continue }
+            out.push(RuleParam { name: f.rule_param.clone(), field: f.name.clone(), required: f.required })
+        }
+    }
+    out
+}
+
+/// Whether the host prefix `prefix` of an operation repeats what its endpoint rules already
+/// do: one of its labels is a member the rules take as a parameter. S3 Control's
+/// `{AccountId}.` is the case: its rules put the account in front of the host themselves, so
+/// a client that also applied the prefix would send to `account.account.s3-control...`.
+priv fn rules_place_prefix(structs: Vec<StructDef>, input: str, prefix: str, params: Vec<RuleParam>) -> bool {
+    if prefix.is_empty() || params.is_empty() { return false }
+    for d in structs {
+        if d.name != input { continue }
+        for f in d.fields {
+            if f.host_label.is_empty() || !std.text.contains(prefix, "{${f.host_label}}") { continue }
+            for p in params {
+                if p.field == f.name { return true }
+            }
+        }
+    }
+    false
 }
 
 /// The label of the path pattern `uri` that names the S3 bucket of the operation whose input
@@ -991,6 +1053,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
 
     // Operations and the errors of the generated ones.
     let ops: Vec<OpDef> = []
+    // What the model fixes for the endpoint of single operations, by operation name.
+    let fixed = ""
     let fn_names: Set<str> = []
     // `@derive(aws.Client)` writes `fn {T}.api`.
     let _ = fn_names.insert("api")
@@ -1005,8 +1069,17 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             note_errors(model, op.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
             note_errors(model, service_shape.errors, op.id, mut error_names, mut error_ids, mut error_ats)?
         }
+        if reasons[k].is_empty() && !op.static_params.is_empty() {
+            if !fixed.is_empty() { fixed.push(",\n") }
+            fixed.push("${std.json.encode(op.name)}:${op.static_params}")
+        }
         let input = if reasons[k].is_empty() && op.input != UNIT { type_ref(model, names, rest || query, op.input, op.id, 0)? } else { "" }
         let output = if reasons[k].is_empty() && op.output != UNIT { type_ref(model, names, rest || query, op.output, op.id, 0)? } else { "" }
+        // Only S3 has buckets, and only its endpoints take one in the host name.
+        let bucket = if rest && traits.sdk_id == "S3" { bucket_label(model, op.input, op.http_uri) } else { "" }
+        let rule_params = bound_params(structs, input, traits.endpoint_rules, bucket)
+        let params_fn = if rule_params.is_empty() { "" } else { "${package_name(traits.sdk_id)}.endpoint.${name}" }
+        let host_prefix = if rules_place_prefix(structs, input, op.host_prefix, rule_params) { "" } else { op.host_prefix.clone() }
         ops.push(OpDef {
             name,
             wire: op.name.clone(),
@@ -1017,9 +1090,10 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             skipped: reasons[k].clone(),
             method: if rest { op.http_method.clone() } else { "" },
             uri: if rest { op.http_uri.clone() } else { "" },
-            host_prefix: op.host_prefix.clone(),
-            // Only S3 has buckets, and only its endpoints take one in the host name.
-            bucket: if rest && traits.sdk_id == "S3" { bucket_label(model, op.input, op.http_uri) } else { "" },
+            host_prefix,
+            bucket,
+            rule_params,
+            params_fn,
             checksum: rest && op.checksum_required,
             token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
         })
@@ -1037,9 +1111,16 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         errors.push(ConstDef { name, value: code, doc: shape.doc.clone() })
     }
 
+    // The rule set ends in `}`: the table goes in as its last member.
+    let endpoint_rules = traits.endpoint_rules.clone()
+    if !endpoint_rules.is_empty() && !fixed.is_empty() {
+        endpoint_rules = "${endpoint_rules[0..endpoint_rules.len() - 1]},\n\"operationParams\":{\n${fixed}}}"
+    }
+
     Plan {
         source: source.clone(),
         package: package_name(traits.sdk_id),
+        endpoint_rules,
         service,
         title: if traits.title.is_empty() { traits.sdk_id.clone() } else { traits.title.clone() },
         doc: service_shape.doc.clone(),
