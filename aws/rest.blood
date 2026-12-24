@@ -63,6 +63,9 @@ pub struct HttpAttrs {
     pub query_map: bool = false
     /// The header the member is.
     pub header: str = ""
+    /// With `header`: the text of the member is a document of its own, JSON say, and travels
+    /// in base64. The member, a `str` or an `Option<str>`, holds the document itself.
+    pub base64: bool = false
     /// A map whose entries are headers named `prefix` and then the key.
     pub prefix_headers: bool = false
     pub prefix: str = ""
@@ -110,6 +113,7 @@ pub trait Http {}
         aws.internal.or_token,
         aws.internal.put_label, aws.internal.put_host_label, aws.internal.put_query,
         aws.internal.put_query_map, aws.internal.put_header, aws.internal.put_prefix_headers,
+        aws.internal.put_header_base64, aws.internal.put_header_base64_opt,
         aws.internal.begin_json, aws.internal.put_json, aws.internal.end_json,
         aws.internal.put_payload_raw, aws.internal.put_payload_json,
         aws.internal.begin_xml, aws.internal.end_xml, aws.internal.put_payload_xml,
@@ -128,6 +132,7 @@ pub trait RestInput {
     attr_owner: aws.Http,
     uses: [
         aws.internal.absent, aws.internal.get_header, aws.internal.get_prefix_headers,
+        aws.internal.get_header_base64, aws.internal.get_header_base64_opt,
         aws.internal.get_status, aws.internal.get_json, aws.internal.get_payload_raw,
         aws.internal.get_payload_json, aws.xml.Node, aws.internal.xml_body,
         aws.internal.get_payload_xml, aws.internal.get_payload_xml_opt, aws.internal.get_xml,
@@ -259,6 +264,16 @@ pub fn put_header<T: aws.HttpValue>(mut parts: aws.HttpParts, name: str, value: 
     put_pairs(mut parts.headers, name, value, .Header)
 }
 
+/// A header whose text is a document of its own: Smithy has a string with a media type
+/// travel in a header as the base64 of its text.
+pub fn put_header_base64(mut parts: aws.HttpParts, name: str, value: str) {
+    parts.headers.push(aws.Header { name: name.clone(), value: std.enc.base64_str(std.bytes.of_str(value), .Standard) })
+}
+
+pub fn put_header_base64_opt(mut parts: aws.HttpParts, name: str, value: Option<str>) {
+    if value is .Some(text) { put_header_base64(mut parts, name, text) }
+}
+
 pub fn put_prefix_headers<M: aws.HttpMap>(mut parts: aws.HttpParts, prefix: str, value: M) {
     let pairs: Vec<aws.Header> = []
     M.to_pairs(value, .Header, mut pairs)
@@ -362,6 +377,23 @@ pub fn get_header<T: aws.HttpValue>(resp: aws.HttpResponse, name: str) -> T fail
     try { T.from_http(texts, .Header)? } catch {
         aws.Error { message, .. } => fail misread("header `${name}`", aws.Error { kind: .Serialization, code: "", message }),
     }
+}
+
+/// The document a header carries in base64, or `.None` for a response without the header.
+pub fn get_header_base64_opt(resp: aws.HttpResponse, name: str) -> Option<str> fails { aws.Error } {
+    for h in resp.headers {
+        if !std.text.eq_ignore_ascii_case(h.name, name) { continue }
+        let sent = h.value.trim()
+        let text = try { std.bytes.to_str(std.enc.base64_decode_vec(std.bytes.of_str(sent), .Standard)?)? } catch {
+            std.Malformed { .. } => fail misread("header `${name}`", unreadable(sent, "the base64 of a text")),
+        }
+        return .Some(text)
+    }
+    .None
+}
+
+pub fn get_header_base64(resp: aws.HttpResponse, name: str) -> str fails { aws.Error } {
+    get_header_base64_opt(resp, name)? ?? ""
 }
 
 pub fn get_prefix_headers<M: aws.HttpMap>(resp: aws.HttpResponse, prefix: str) -> M fails { aws.Error } {

@@ -301,8 +301,9 @@ test "the XML traits of a model are read" {
 
     assert sample_shape(model, "com.example#GetPlace").unwrapped_output
     assert !sample_shape(model, "com.example#GetRules").unwrapped_output
-    assert sample_shape(model, "com.example#Transform").object_lambda
-    assert !sample_shape(model, "com.example#GetPlace").object_lambda
+    // What the model fixes for the endpoint rules of one operation travels with them.
+    assert sample_shape(model, "com.example#Transform").static_params == "{\"UseObjectLambdaEndpoint\":true}"
+    assert sample_shape(model, "com.example#GetPlace").static_params == ""
     // `aws.protocols#httpChecksum` asks for a checksum only when it says it is required.
     assert sample_shape(model, "com.example#PutRules").checksum_required
     assert !sample_shape(model, "com.example#PutCrate").checksum_required
@@ -314,8 +315,12 @@ test "a restXml service is planned with the names its XML has" {
     assert p.protocol == "restXml"
     assert p.xml_namespace == "https://depot.example.com/doc/2022-02-02/"
     assert p.target_prefix == ""
-    assert generated_ops(p) == 6
+    assert generated_ops(p) == 7
     assert the_op(p, "PutRules").checksum && !the_op(p, "PutCrate").checksum
+    // An operation that the model sends to a host of its own is generated like any other:
+    // where it goes is the business of the endpoint rules, which its fixed parameters reach.
+    assert the_op(p, "Transform").skipped == ""
+    assert the_op(p, "Transform").method == "POST" && the_op(p, "Transform").uri == "/{Depot}?transform"
 
     // A payload that is a document is named after its member, or else after its structure.
     let sent = the_field(p, "PutRulesRequest", "RuleConfiguration")
@@ -359,7 +364,6 @@ test "a restXml service is planned with the names its XML has" {
 test "an operation whose XML cannot be written is skipped, and says why" {
     let p = xml_plan()
     assert the_op(p, "Watch").skipped == "its output member `Events` is an event stream (`Events`)"
-    assert the_op(p, "Transform").skipped == "it is sent to S3 Object Lambda, whose host is not the service's"
     assert the_op(p, "PutMark").skipped == "its input member `Mark` is an attribute of the body's root element"
     assert the_op(p, "PutIndex").skipped == "its input member `Index` is a map in the body's root element whose entries have names of their own"
     let names = struct_names(p)
@@ -409,7 +413,8 @@ pub shareable service Depot {
     @aws.op(name: "PutRules", method: "PUT", uri: "/{Depot}?rules", checksum: true)
     fn put_rules(input: PutRulesRequest) fails { aws.Error }
 
-    // skipped: Transform: it is sent to S3 Object Lambda, whose host is not the service's
+    @aws.op(name: "Transform", method: "POST", uri: "/{Depot}?transform")
+    fn transform(input: DepotRef) fails { aws.Error }
 
     // skipped: Watch: its output member `Events` is an event stream (`Events`)
 }
@@ -601,5 +606,5 @@ pub const Status.DISABLED: Status = Status { value: "Disabled" }
 }
 
 test "the summary of a restXml service names its protocol" {
-    assert summary(xml_plan()) == "aws.depot: service Depot (Depot 2022-02-02), protocol restXml, 6 operations, 15 structures, 2 enums, 0 errors, 4 skipped (PutIndex, PutMark, Transform, Watch)"
+    assert summary(xml_plan()) == "aws.depot: service Depot (Depot 2022-02-02), protocol restXml, 7 operations, 15 structures, 2 enums, 0 errors, 3 skipped (PutIndex, PutMark, Watch)"
 }

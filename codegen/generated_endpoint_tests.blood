@@ -286,10 +286,39 @@ test "S3 reaches an access point by its ARN and signs for the region of the ARN"
     }
 }
 
+priv fn s3_write_response(config: aws.Config, route: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.s3.S3.Live } {
+        failure_of<()>(try aws.s3.S3.write_get_object_response(aws.s3.WriteGetObjectResponseRequest {
+            request_route: route.clone(),
+            request_token: "token-of-the-request",
+            body: .Some(aws.Blob.from_text("transformed")),
+        }))
+    }
+    went(net_sent(w), failure)
+}
+
+test "S3 answers an Object Lambda request at the route of that request" {
+    provide { std.sys.Random.Fixed } {
+        // The model fixes `UseObjectLambdaEndpoint` for the operation, and its rules then give
+        // the host of S3 Object Lambda and the name to sign for. The route of the request,
+        // which the model makes a label of the host prefix, goes in front.
+        assert s3_write_response(in_region("us-west-2"), "route-1") == "POST https://route-1.s3-object-lambda.us-west-2.amazonaws.com/WriteGetObjectResponse for us-west-2/s3-object-lambda"
+        assert s3_write_response(in_region("us-east-1"), "io-use1-001") == "POST https://io-use1-001.s3-object-lambda.us-east-1.amazonaws.com/WriteGetObjectResponse for us-east-1/s3-object-lambda"
+        assert s3_write_response(aws.Config { region_name: "us-east-1", use_fips: true }, "route-1") == "POST https://route-1.s3-object-lambda-fips.us-east-1.amazonaws.com/WriteGetObjectResponse for us-east-1/s3-object-lambda"
+        assert s3_write_response(aws.Config { region_name: "us-east-1", use_dual_stack: true }, "route-1") == "NoEndpoint: S3 Object Lambda does not support Dual-stack"
+        // A route that is no host label is refused before anything is sent.
+        assert s3_write_response(in_region("us-west-2"), "evil.example.com/") == "InvalidInput: WriteGetObjectResponse: `RequestRoute` is part of the host name and cannot hold `evil.example.com/`"
+        // A custom endpoint keeps its host name, as for every other operation.
+        assert s3_write_response(aws.Config { region_name: "us-west-2", endpoint_url: "https://my-endpoint.com" }, "route-1") == "POST https://my-endpoint.com/WriteGetObjectResponse for us-west-2/s3-object-lambda"
+    }
+}
+
 test "every generated service carries the rule set of its model" {
     let apis: Vec<aws.Api> = [
         aws.sqs.Sqs.api(), aws.dynamodb.DynamoDb.api(), aws.scheduler.Scheduler.api(), aws.lambda.Lambda.api(), aws.s3.S3.api(),
-        aws.sts.Sts.api(), aws.iam.Iam.api(), aws.sns.Sns.api(), aws.ec2.Ec2.api(),
+        aws.sts.Sts.api(), aws.iam.Iam.api(), aws.sns.Sns.api(), aws.ec2.Ec2.api(), aws.eventbridgev2.EventBridgeV2.api(),
     ]
     for api in apis {
         assert api.endpoint_rules.starts_with("{\"version\":\"1.")

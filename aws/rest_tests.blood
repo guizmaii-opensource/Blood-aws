@@ -121,6 +121,15 @@ pub struct ConfigDocument {
     pub owner: Option<RestTag> = .None
 }
 
+/// What Smithy's `MediaTypeHeader` takes and gives: a JSON document in a header.
+@derive(aws.RestInput, aws.RestOutput, Default)
+pub struct MediaHeaders {
+    @aws.Http(header: "X-Json", base64: true)
+    pub json: Option<str> = .None
+    @aws.Http(header: "x-always-json", base64: true)
+    pub always: str
+}
+
 /// An idempotency token in each place one travels: the body, the query, a header, the path.
 @derive(aws.RestInput, Default)
 pub struct OrderInput {
@@ -200,6 +209,9 @@ pub shareable service Shelves {
 
     @aws.op(name: "Stop", method: "DELETE", uri: "/runs/{Id}")
     fn stop(input: StopInput) fails { Error }
+
+    @aws.op(name: "MediaTypeHeader", method: "GET", uri: "/MediaTypeHeader")
+    fn media_type_header(input: MediaHeaders) -> MediaHeaders fails { Error }
 }
 
 priv shareable service RestSeen {
@@ -461,6 +473,40 @@ test "a header or a body that is not what the model says fails the call" {
         }
         assert e.code == "MalformedResponse"
         assert e.message.starts_with("member `plain` of the response body is not the JSON the model describes")
+    }
+}
+
+test "a header that carries a document travels in base64" {
+    // Smithy's MediaTypeHeaderInputBase64 and MediaTypeHeaderOutputBase64: `true` is
+    // `dHJ1ZQ==` in the header `X-Json`.
+    let answer = HttpResponse { status: 200, headers: [Header { name: "x-json", value: "dHJ1ZQ==" }, Header { name: "X-Always-Json", value: " eyJhIjpbMSwyXX0= " }] }
+    provide { Answering(answer), Shelves.Live } {
+        let out = Shelves.media_type_header(MediaHeaders { json: .Some("true"), always: "{\"k\":\"é\"}" })?
+        let sent = RestSeen.last()
+        assert sent.method == "GET" && sent.path == "/MediaTypeHeader" && sent.body.is_empty()
+        assert pairs(sent.headers) == "X-Json: dHJ1ZQ== | x-always-json: eyJrIjoiw6kifQ=="
+        // The member holds the document, not what the header looks like.
+        assert out.json == .Some("true")
+        assert out.always == "{\"a\":[1,2]}"
+    }
+    // An unset member is no header, and a header that is not there is an unset member.
+    provide { Answering(ok()), Shelves.Live } {
+        let out = Shelves.media_type_header(MediaHeaders { always: "" })?
+        assert pairs(RestSeen.last().headers) == "x-always-json: "
+        assert out.json is .None && out.always == ""
+    }
+    // What is not base64, or is the base64 of bytes that are no text, is not read as anything.
+    for sent in ["{\"a\":1}", "/w=="] {
+        let bad = HttpResponse { status: 200, headers: [Header { name: "X-Json", value: sent.clone() }] }
+        provide { Answering(bad), Shelves.Live } {
+            let .Err(e) = try Shelves.media_type_header(MediaHeaders { always: "1" }) else {
+                assert false
+                return
+            }
+            assert e.kind == .Serialization
+            assert e.code == "MalformedResponse"
+            assert e.message == "header `X-Json`: `${sent}` is not the base64 of a text"
+        }
     }
 }
 

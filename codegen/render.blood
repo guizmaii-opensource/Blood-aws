@@ -196,6 +196,8 @@ priv fn http_attr(f: Field, xml: bool) -> str {
         "query: ${string_literal(f.place_name)}"
     } else if f.place == "query_map" {
         "query_map: true"
+    } else if f.place == "header" && f.base64 {
+        "header: ${string_literal(f.place_name)}, base64: true"
     } else if f.place == "header" {
         "header: ${string_literal(f.place_name)}"
     } else if f.place == "prefix_headers" {

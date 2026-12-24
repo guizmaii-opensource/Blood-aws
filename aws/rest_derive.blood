@@ -17,6 +17,8 @@ priv struct Binding {
     priv host_label: str
     /// The member is the idempotency token.
     priv token: bool
+    /// The header carries the member in base64.
+    priv base64: bool = false
 }
 
 priv fn binding_of(f: std.meta.Field) -> Binding fails { std.meta.Refused } {
@@ -30,6 +32,7 @@ priv fn binding_of(f: std.meta.Field) -> Binding fails { std.meta.Refused } {
     let status = std.meta.attr_bool(f.attrs, "status")?
     let host_label = std.meta.attr_str(f.attrs, "host_label", "")?
     let token = std.meta.attr_bool(f.attrs, "token")?
+    let base64 = std.meta.attr_bool(f.attrs, "base64")?
 
     if !payload.is_empty() && payload != "blob" && payload != "text" && payload != "data" {
         fail refused(f.name, "`payload` is `blob`, `text` or `data`, not `${payload}`")
@@ -66,7 +69,10 @@ priv fn binding_of(f: std.meta.Field) -> Binding fails { std.meta.Refused } {
         names.push(payload)
     }
     if places.len() > 1 { fail refused(f.name, "`@aws.Http` gives the member more than one place: `${places[0]}` and `${places[1]}`") }
-    if places.len() == 1 { return Binding { place: places[0].clone(), name: names[0].clone(), host_label, token } }
+    if base64 && !(places.len() == 1 && places[0] == "header") {
+        fail refused(f.name, "`base64` is for a header: `@aws.Http(header: \"...\", base64: true)`")
+    }
+    if places.len() == 1 { return Binding { place: places[0].clone(), name: names[0].clone(), host_label, token, base64 } }
     // A member that names no place is in the body, under its own name unless `body` says another.
     Binding { place: "body", name: if body.is_empty() { f.name.clone() } else { body }, host_label, token }
 }
@@ -100,6 +106,14 @@ priv fn bindings_of(fields: Vec<std.meta.Field>, output: bool) -> Vec<Binding> f
         fail refused(whole, "`${whole}` is the whole body, so `${shared}` cannot be a member of it: give `${shared}` a place with `@aws.Http(...)`")
     }
     out
+}
+
+/// Whether the member a header carries in base64 is an `Option<str>`; a `str` otherwise, and
+/// nothing else.
+priv fn base64_optional(s: std.meta.Schema, f: std.meta.Field) -> bool fails { std.meta.Refused } {
+    if std.meta.ty_node(s, f.ty) is std.meta.TyNode.Str { return false }
+    if std.meta.instance_item(s, f.ty, "std.Option") is .Some(inner) && std.meta.ty_node(s, inner) is std.meta.TyNode.Str { return true }
+    fail refused(f.name, "a header in base64 carries a text: a `str` or an `Option<str>`")
 }
 
 priv fn has_shared_body(bindings: Vec<Binding>) -> bool {
@@ -143,6 +157,8 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
     let put_query = std.meta.declared_use(s, "aws.internal.put_query")?
     let put_query_map = std.meta.declared_use(s, "aws.internal.put_query_map")?
     let put_header = std.meta.declared_use(s, "aws.internal.put_header")?
+    let put_header_base64 = std.meta.declared_use(s, "aws.internal.put_header_base64")?
+    let put_header_base64_opt = std.meta.declared_use(s, "aws.internal.put_header_base64_opt")?
     let put_prefix_headers = std.meta.declared_use(s, "aws.internal.put_prefix_headers")?
     let begin_json = std.meta.declared_use(s, "aws.internal.begin_json")?
     let put_json = std.meta.declared_use(s, "aws.internal.put_json")?
@@ -192,6 +208,12 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
             quote { $put_query::<$(ty)>(mut $parts, $name, $value) }
         } else if bound.place == "query_map" {
             quote { $put_query_map::<$(ty)>(mut $parts, $value) }
+        } else if bound.place == "header" && bound.base64 {
+            if base64_optional(s, f)? {
+                quote { $put_header_base64_opt(mut $parts, $name, $value) }
+            } else {
+                quote { $put_header_base64(mut $parts, $name, $value) }
+            }
         } else if bound.place == "header" {
             quote { $put_header::<$(ty)>(mut $parts, $name, $value) }
         } else if bound.place == "prefix_headers" {
@@ -251,6 +273,8 @@ pub fn derive_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan {
 priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let absent = std.meta.declared_use(s, "aws.internal.absent")?
     let get_header = std.meta.declared_use(s, "aws.internal.get_header")?
+    let get_header_base64 = std.meta.declared_use(s, "aws.internal.get_header_base64")?
+    let get_header_base64_opt = std.meta.declared_use(s, "aws.internal.get_header_base64_opt")?
     let get_prefix_headers = std.meta.declared_use(s, "aws.internal.get_prefix_headers")?
     let get_status = std.meta.declared_use(s, "aws.internal.get_status")?
     let get_json = std.meta.declared_use(s, "aws.internal.get_json")?
@@ -275,7 +299,13 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
         let bound = bindings[i]
         let ty = f.ty
         let name = std.meta.str_lit(mut b, bound.name)
-        let value: std.meta.Expr = if bound.place == "header" {
+        let value: std.meta.Expr = if bound.place == "header" && bound.base64 {
+            if base64_optional(s, f)? {
+                quote { $get_header_base64_opt($resp, $name)? }
+            } else {
+                quote { $get_header_base64($resp, $name)? }
+            }
+        } else if bound.place == "header" {
             quote { $get_header::<$(ty)>($resp, $name)? }
         } else if bound.place == "prefix_headers" {
             quote { $get_prefix_headers::<$(ty)>($resp, $name)? }

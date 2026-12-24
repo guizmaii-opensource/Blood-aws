@@ -600,5 +600,7 @@ pub shareable service S3 {
     @aws.op(name: "UploadPartCopy", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPartCopy", bucket: "Bucket")
     fn upload_part_copy(input: UploadPartCopyRequest) -> UploadPartCopyOutput fails { aws.Error }
 
-    // skipped: WriteGetObjectResponse: it is sent to S3 Object Lambda, whose host is not the service's
+    /// This operation is not supported for directory buckets.
+    @aws.op(name: "WriteGetObjectResponse", method: "POST", uri: "/WriteGetObjectResponse", host_prefix: "{RequestRoute}.")
+    fn write_get_object_response(input: WriteGetObjectResponseRequest) fails { aws.Error }
 }

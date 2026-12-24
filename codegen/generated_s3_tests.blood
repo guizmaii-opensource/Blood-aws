@@ -520,6 +520,34 @@ test "S3 refuses a call without the bucket or the key its address needs" {
     assert rest_sent(w).is_empty()
 }
 
+test "S3 write_get_object_response forwards the transformed object and what S3 is to answer" {
+    let w = rest_wire(200, [], "")
+    defer rest_hang_up(move w)
+    let meta: Map<str, str> = []
+    let _ = meta.insert("redacted", "yes")
+    provide { RestFake(w), aws.s3.S3.Live } {
+        aws.s3.S3.write_get_object_response(aws.s3.WriteGetObjectResponseRequest {
+            request_route: "io-use1-001",
+            request_token: "AQIDBAUGBwgJ",
+            body: .Some(aws.Blob.from_text("the object, transformed")),
+            status_code: .Some(200),
+            content_type: .Some("text/plain"),
+            e_tag: .Some("\"1b2cf535f27731c974343645a3985328\""),
+            last_modified: .Some(aws.Timestamp.from_epoch_seconds(1_255_369_800)),
+            metadata: .Some(meta),
+            storage_class: .Some(aws.s3.StorageClass.STANDARD),
+        })?
+    }
+    // The route of the request is a header and the first label of the host; there is no
+    // bucket. What the caller of the original `GetObject` is to see travels in `x-amz-fwd-`
+    // headers, a date among them in the form a header has, and the content type of that
+    // answer is not the content type of this request.
+    assert rest_sent(w).len() == 1
+    assert rest_sent(w)[0] == std.text.trim(r#"
+        POST /WriteGetObjectResponse [x-amz-request-route: io-use1-001] [x-amz-request-token: AQIDBAUGBwgJ] [x-amz-fwd-status: 200] [x-amz-fwd-header-Content-Type: text/plain] [x-amz-fwd-header-ETag: "1b2cf535f27731c974343645a3985328"] [x-amz-fwd-header-Last-Modified: Mon, 12 Oct 2009 17:50:00 GMT] [x-amz-meta-redacted: yes] [x-amz-fwd-header-x-amz-storage-class: STANDARD] [content-type: application/octet-stream] (host io-use1-001.) the object, transformed
+    "#)
+}
+
 test "the generated S3 service describes itself" {
     let api = aws.s3.S3.api()
     assert api.sdk_id == "S3"

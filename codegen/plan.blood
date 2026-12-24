@@ -33,6 +33,9 @@ priv struct Field {
     priv token: bool = false
     /// The content type of a payload whose shape names one (`smithy.api#mediaType`).
     priv media_type: str = ""
+    /// A header whose string is a document of its own (`smithy.api#mediaType`): it travels in
+    /// base64.
+    priv base64: bool = false
     /// In an XML body, a list inside the member's element: the element of each of its items.
     priv xml_list: str = ""
     /// In an XML body, a list or a map without an element around its items or entries.
@@ -529,7 +532,11 @@ priv fn binding_reason(model: Model, m: Member, role: str, xml: bool) -> str {
     } else if m.http_place == "header" {
         if !is_text_or_list(model, m.target) { return "${what} is a header, but neither a simple value nor a list of them" }
         if target is .Some(shape) {
-            if !shape.media_type.is_empty() { return "${what} is a header that carries a document (`${shape.media_type}`)" }
+            // One document in a header is its base64. Smithy does not say what a list of
+            // them is.
+            if shape.kind == .List && shape_at(model, shape.element) is .Some(item) && !item.media_type.is_empty() {
+                return "${what} is a header that lists documents (`${item.media_type}`)"
+            }
             // An HTTP date has a comma of its own, so a list of them cannot be told apart.
             if shape.kind == .List && kind_at(model, shape.element) is .Some(.Timestamp) { return "${what} is a header that lists timestamps" }
         }
@@ -571,7 +578,6 @@ priv fn rest_role_reason(model: Model, id: str, role: str, xml: bool) -> str {
 /// Why the operation of a REST service cannot be generated; empty when it can.
 priv fn rest_skip_reason(model: Model, op: Shape, xml: bool) -> str {
     if op.http_method.is_empty() || op.http_uri.is_empty() { return "it has no `smithy.api#http` trait: no method and no path" }
-    if op.object_lambda { return "it is sent to S3 Object Lambda, whose host is not the service's" }
     let reason = rest_role_reason(model, op.input, "input", xml)
     if !reason.is_empty() { return reason }
     rest_role_reason(model, op.output, "output", xml)
@@ -806,6 +812,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
         }
         let media_type = ""
         if m.http_place == "payload" && shape_at(model, m.target) is .Some(target) { media_type = target.media_type.clone() }
+        let base64 = m.http_place == "header" && shape_at(model, m.target) is .Some(target) && target.kind == .String && !target.media_type.is_empty()
         let wire = if role.xml && m.http_place == "payload" && payload_kind(model, m.target) == "data" {
             payload_root(model, m)
         } else if role.xml && !m.xml_name.is_empty() {
@@ -847,6 +854,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role:
             rule_param: m.context_param.clone(),
             token: token && role.is_input && token_place && !m.host_label,
             media_type,
+            base64,
             xml_list,
             xml_flattened: role.xml && m.xml_flattened,
             xml_attribute: role.xml && m.xml_attribute,
