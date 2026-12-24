@@ -6,7 +6,7 @@ the language. And if so, which AWS native library to wrap: the C one, or the Rus
 
 Short answers:
 
-- **Yes.** The proof of concept in this repository calls S3, EC2, IAM, STS, SQS, SNS,
+- **Yes.** The library in this repository calls S3, EC2, IAM, STS, SQS, SNS,
   DynamoDB, Lambda, EventBridge Scheduler and EventBridgeV2 from Blood through clients
   generated from AWS's Smithy models, and KMS through a client declared by hand. The same
   generator writes a client for every one of AWS's 459 services, with 99.8% of all
@@ -616,7 +616,7 @@ Hard:
   hexadecimal digits and answers `Git revision ... not found`. The same files in a SHA-1
   repository are fetched without complaint.
 
-## From proof of concept to SDK
+## What is left
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
 ec2Query, rpcv2Cbor, idempotency tokens, endpoint rules, bearer tokens and operations

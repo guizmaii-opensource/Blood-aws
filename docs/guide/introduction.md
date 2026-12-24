@@ -5,7 +5,7 @@ description: What blood-aws is, what is in it, and how far it goes.
 
 # Introduction
 
-blood-aws is a proof of concept of a native AWS SDK for [Blood](https://github.com/anomalyco/blood),
+blood-aws is a native AWS SDK for [Blood](https://github.com/anomalyco/blood),
 in the spirit of [zio-aws](https://github.com/zio/zio-aws): one client for each AWS service, generated
 from AWS's own service models, provided as a layer, on top of AWS's C runtime.
 
@@ -60,7 +60,7 @@ The full write-up is on the [Research](/research) page. In brief:
 
 ## What it is not
 
-It is a proof of concept, on a language that is early pre-alpha:
+It is young, and the language under it is early pre-alpha:
 
 - Blood makes no compatibility promise before 1.0. This was written against Blood
   {{ $facts.blood_version }}, and a later Blood may not compile it.

@@ -7,7 +7,7 @@ description: Short answers - is it official, can I use it in production, why C, 
 
 ## Is this an official AWS or Anomaly project?
 
-No. It is an independent proof of concept. It is not affiliated with, endorsed by or sponsored by
+No. It is an independent project. It is not affiliated with, endorsed by or sponsored by
 Amazon Web Services or Anomaly. It uses AWS's public API models and AWS's open-source C libraries.
 
 ## Can I use it in production?

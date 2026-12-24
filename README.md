@@ -1,6 +1,6 @@
 # blood-aws
 
-A proof of concept of a native AWS SDK for [Blood](https://github.com/anomalyco/blood), in the
+A native AWS SDK for [Blood](https://github.com/anomalyco/blood), in the
 spirit of [zio-aws](https://github.com/zio/zio-aws): one generated client per AWS service,
 provided as a layer, on top of AWS's own C runtime.
 
@@ -44,7 +44,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
 Clients for **S3, EC2, IAM, STS, SQS, SNS, DynamoDB, Lambda, EventBridge Scheduler and
 EventBridgeV2** are checked in, and the generator writes one for **every one of AWS's 459
-services**. It is a proof of concept: see [Limits](#limits).
+services**. It is young: see [Limits](#limits).
 
 The guide and the reference are a website, in [`docs/`](docs/): see [Documentation](#documentation).
 

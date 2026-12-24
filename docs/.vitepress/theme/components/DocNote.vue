@@ -4,7 +4,7 @@
 
 <template>
   <p class="doc-note">
-    blood-aws is an unofficial proof of concept. It is not affiliated with, endorsed by or sponsored by Amazon Web Services or
+    blood-aws is an unofficial project. It is not affiliated with, endorsed by or sponsored by Amazon Web Services or
     Anomaly. Released under the Apache License 2.0.
   </p>
 </template>

@@ -144,6 +144,6 @@ not AWS's logo or Anomaly's, and neither appears anywhere on the site.
 
 ## Unofficial
 
-This is an independent proof of concept. It is not affiliated with, endorsed by or sponsored by Amazon
+This is an independent project. It is not affiliated with, endorsed by or sponsored by Amazon
 Web Services or Anomaly. AWS and the names of its services are trademarks of Amazon.com, Inc. or its
 affiliates. The site's own content is released under the Apache License 2.0, like the code.

@@ -1,12 +1,12 @@
 ---
 title: Roadmap
-description: What it would take to turn this proof of concept into an SDK, in rough order of value.
+description: What is still missing for production use, in rough order of value.
 ---
 
 # Roadmap
 
-Nothing here is scheduled. This is the list of what separates the proof of concept from an SDK, in
-rough order of value, as the [research write-up](/research#from-proof-of-concept-to-sdk) has it.
+Nothing here is scheduled. This is the list of what separates blood-aws from an SDK you would run in
+production, in rough order of value, as the [research write-up](/research#what-is-left) has it.
 
 ## Done so far
 

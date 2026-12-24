@@ -5,9 +5,8 @@ description: What blood-aws does not do - a protocol that has met no service, si
 
 # Limits
 
-This is a proof of concept. It is complete enough to call most of AWS's APIs and to be judged, and it
-is not an SDK. This page lists what is missing, most important first. [Roadmap](/project/roadmap) says
-what each would take.
+blood-aws is complete enough to call most of AWS's APIs, and it is not finished. This page lists what
+is missing, most important first. [Roadmap](/project/roadmap) says what each would take.
 
 ## Not verified against AWS itself {#not-verified}
 

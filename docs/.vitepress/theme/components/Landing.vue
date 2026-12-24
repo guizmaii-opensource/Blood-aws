@@ -138,9 +138,9 @@ const mapping = [
         <div class="hero-copy">
           <p class="eyebrow">
             <span class="pulse" aria-hidden="true"></span>
-            Proof of concept · Blood {{ facts.blood_version }} · Apache 2.0
+            v{{ facts.library_version }} · Blood {{ facts.blood_version }} · Apache 2.0
           </p>
-          <h1><span class="grad">AWS, native</span> in Blood.</h1>
+          <h1><span class="line"><span class="aws">AWS</span>, native</span> in <span class="blood">Blood</span>.</h1>
           <p class="tagline">
             One client for each AWS service, generated from AWS's Smithy models and provided as a layer, on top of the AWS Common
             Runtime. In the spirit of <span class="nowrap">zio-aws</span>.
@@ -329,7 +329,7 @@ const mapping = [
         <div class="honest">
           <div>
             <p class="kicker">Read this first</p>
-            <h2>A proof of concept, on a pre-alpha language.</h2>
+            <h2>Early days, on a pre-alpha language.</h2>
           </div>
           <ul>
             <li>
@@ -352,7 +352,7 @@ const mapping = [
           </ul>
           <p class="honest-links">
             <a class="text-link" :href="withBase('/project/limits')">Every limit <span aria-hidden="true">→</span></a>
-            <a class="text-link" :href="withBase('/project/roadmap')">What it would take to make it an SDK <span aria-hidden="true">→</span></a>
+            <a class="text-link" :href="withBase('/project/roadmap')">What comes next <span aria-hidden="true">→</span></a>
           </p>
         </div>
       </div>
@@ -468,13 +468,17 @@ h1 {
   line-height: 1.04;
 }
 
-.grad {
+/* The two names in their own colours: AWS's orange, and the red of Blood's logo. */
+h1 .line {
   display: block;
-  background: var(--ba-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
+}
+
+h1 .aws {
+  color: var(--ba-title-aws);
+}
+
+h1 .blood {
+  color: var(--ba-blood);
 }
 
 .tagline {

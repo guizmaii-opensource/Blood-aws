@@ -230,8 +230,11 @@ export default defineConfig({
     externalLinkIcon: true,
     footer: {
       message:
-        'An unofficial proof of concept. Not affiliated with, endorsed by or sponsored by Amazon Web Services or Anomaly. AWS and Amazon service names are trademarks of Amazon.com, Inc. or its affiliates.',
-      copyright: 'Released under the Apache License 2.0.',
+        'An unofficial project. Not affiliated with, endorsed by or sponsored by Amazon Web Services or Anomaly. AWS and Amazon service names are trademarks of Amazon.com, Inc. or its affiliates.',
+      // The footer only shows on pages without a sidebar, which is the landing page alone.
+      copyright:
+        'Released under the Apache License 2.0.' +
+        '<span class="made-with">Made with 🩸 by <a href="https://github.com/guizmaii" target="_blank" rel="noreferrer">Jules Ivanic</a></span>',
     },
   },
 })
