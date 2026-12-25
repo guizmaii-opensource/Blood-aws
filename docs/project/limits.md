@@ -310,12 +310,14 @@ On the branch of 0.6.0, in no release, both are generated from those marks:
 {{ $n($t.generated_waiters) }} in {{ $t.services_with_waiters }} packages. They take the
 generated lines from 1,833,222 to {{ $n($t.generated_lines) }}. What is left:
 
-- **Nothing of it has met AWS or the emulator.** The tests call the pages of six operations and
+- **Nothing of it has met AWS or the emulator.** The tests call the pages of seven operations and
   ten waiters, of DynamoDB, S3, IAM and EC2, against a fake `aws.Call`. Every other function
   is type-checked and nothing more.
 - **A page is a whole answer.** No function gives the items of all pages one at a time.
-- **Only the token ends the pages.** A member such as S3's `IsTruncated` is not read. A service
-  that says there is no more and hands a token over all the same is asked again.
+- **The token ends the pages, and a false `IsTruncated` beside it.** 53 operations have that
+  flag: 39 of IAM, 9 of CloudFront, 3 of Route 53 and 2 of S3. No other member is read: KMS's
+  `Truncated` and Data Pipeline's `hasMoreResults` are not. A service that says in such a
+  member that there is no more and hands a token over all the same is asked again.
 - **The waiters pause as the model says**, 20 seconds at least for DynamoDB `TableExists`.
   `aws.WaitOptions` takes other delays. Against an emulator a loop by hand is quicker, and two
   of the examples keep theirs.
@@ -326,6 +328,11 @@ generated lines from 1,833,222 to {{ $n($t.generated_lines) }}. What is left:
   `length` and `contains`. It refuses an index, a slice, a hash, an expression reference and
   every other function. The generator writes no waiter for a model that uses one of those, and
   says so in its summary; no model does today. It is not a JMESPath library for other uses.
+- **A JMESPath expression is at most 64 deep**, in what is open at once (parentheses, brackets,
+  arguments, `!`) and in operators one after the other. A deeper one is refused. The deepest
+  waiter of the models is 4 deep and has 10 operators.
+- **A wait is at most 1,000,000,000 seconds**, some thirty years. A longer `max_wait_s` or delay
+  is taken as that.
 - **A waiter the generator cannot write is left out**, with the reason in the generator's
   summary line: an acceptor that matches on the input as well as the output, a comparator
   other than the four of Smithy's strings and booleans, a path that leads to a timestamp. So is
@@ -561,8 +568,13 @@ left:
 - The numbers of the retry quota and of the backoff are those of `aws-c-io`, read in its source. The
   constants of the adaptive rate limiter were written from memory of how the SDKs behave and were
   not checked against the source of an SDK.
-- Whether an error is retried comes from tables of statuses and codes in the runtime. The generator
-  does not read the `@retryable` trait of the models.
+- Whether an error is retried comes from tables of statuses and codes in the runtime, and from
+  the trait `smithy.api#retryable` of the models, which the generator reads: 276 errors in 125
+  services, 81 of them as throttling.
+  [What a model marks retryable](/guide/retries-logging#model-marks) has the rules. An
+  [error after a 200](/guide/retries-logging#late-errors) is retried by the tables alone.
+- `max_delay_ms` bounds each sleep of the adaptive rate limiter, not how long a try waits for its
+  token in all. That wait has no bound while a service throttles.
 - The quota and the rate limit are kept for each service under one `provide` of the layer. Nothing
   shares them between two `provide`s, and nothing keeps them apart for two regions or two accounts
   of one service.

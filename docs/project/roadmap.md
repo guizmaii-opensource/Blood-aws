@@ -100,13 +100,31 @@ generated from the marks in the models: {{ $n($t.paginated_operations) }} pagina
 {{ $n($t.waitable_operations) }} to wait for. In 0.4.0 there is one retry policy and none of the
 helpers. Limits says what a caller sees today, under [retries](/project/limits#retries).
 
-The four parts are done on the branch of 0.6.0, and are in no release. What is left before a
+The five parts are done on the branch of 0.6.0, and are in no release. What is left before a
 release can say that they work:
 
 - nothing of 0.6.0 has met AWS, and the pages and the waiters have not met the emulator either;
-- the generator does not read the `@retryable` trait of the models, so whether an error is sent
-  again still comes from the tables of the runtime;
-- an independent review of the branch is under way, and its outcome is not known.
+- the constants of the adaptive limiter were written from memory, and were not checked against
+  the source of an SDK;
+- of {{ $n($t.generated_pages) }} page functions and {{ $n($t.generated_waiters) }} waiters, only
+  those named in the tests ran: the pages of seven operations and ten waiters, against a fake.
+  The others are type-checked.
+
+An independent review of the branch was made, and what it found was fixed:
+
+- the pages of an operation whose answer has `IsTruncated` went on past a page that said false.
+  S3 `ListParts` names a marker on its last page too, and its pages never ended. They now end
+  there, for 53 operations of IAM, CloudFront, Route 53 and S3;
+- the adaptive limiter took a token that was not there, and slept in one piece for a time worked
+  out once. It now takes a token only when one is there, and sleeps in slices of at most
+  `max_delay_ms`. Each sleep is bounded, the wait in all is not;
+- a waiter trapped on a wait too long to count in milliseconds. A wait is now taken as at most
+  1,000,000,000 seconds, some thirty years, and the pause is worked out safely for any input;
+- a JMESPath expression nested deep enough overflowed the stack. One deeper than 64 is refused;
+- the SDK retry layers copied the request for every try and added their two `amz-sdk-*` headers
+  to those it had. They copy it once, and set the two headers by name;
+- an error document after a 200 was missed behind a byte-order mark or a comment. Both are
+  passed over now, like the XML declaration.
 
 The parts:
 
@@ -115,6 +133,11 @@ The parts:
   retry quota of 500 tokens for each service. `aws.Call.Retry.Adaptive` adds a limit on the rate of
   sending to a service that throttles. Left: nothing of it has met AWS, and the constants of the
   adaptive limiter were written from memory, not checked against the source of an SDK;
+- **Done:** [what a model marks retryable](/guide/retries-logging#model-marks). The generator
+  reads the trait `smithy.api#retryable`: 276 errors in 125 services, 81 of them as throttling.
+  An error with such a code is retried whatever its status, and one marked as throttling slows
+  `aws.Call.Retry.Adaptive` down. 27 errors in 21 services were not retried before. Left: no
+  test has seen a service send one;
 - **Done:** [an error S3 sends after answering 200](/guide/retries-logging#late-errors) is sent
   again by every retry layer, `aws.Call.Retry` included, when its code is a retryable one. Left:
   no test has seen S3 itself answer so;
@@ -122,7 +145,7 @@ The parts:
   generated package has a function for each paginated operation of its model, which gives the
   next page or nothing after the last: {{ $n($t.generated_pages) }} of
   {{ $n($t.paginated_operations) }} operations, in {{ $t.services_with_pages }} packages. Left:
-  no function gives the items of all pages one at a time, and only the functions of six
+  no function gives the items of all pages one at a time, and only the functions of seven
   operations are called by a test, against a fake. The others are type-checked;
 - **Done:** [waiters](/guide/pagination-concurrency#waiters). Each generated package has a
   function for each waiter of its model, which calls the operation until an acceptor of the model

@@ -61,6 +61,9 @@ This is the client the runtime's tests declare for it:
 
 <!--@include: @/.vitepress/excerpts/keys-api.md-->
 
+`retryable` and `throttling` are on the branch of 0.6.0, in no release. Both may be left out:
+[What a model marks retryable](/guide/retries-logging#model-marks).
+
 <<< @/.vitepress/excerpts/api.blood
 
 ### `@aws.op(...)` on an operation {#op}

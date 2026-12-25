@@ -427,7 +427,7 @@ only reads, with real credentials would close that gap.
 - **No pagination helpers or waiters in 0.4.0.** On the branch of 0.6.0, in no release, each
   generated package has a function that gives the next page for each paginated operation of
   its model, and a function for each waiter: 4,088 and 443 on today's models. Ten waiters and
-  the pages of six operations are called by tests, against a fake; none has met AWS or the
+  the pages of seven operations are called by tests, against a fake; none has met AWS or the
   emulator.
 - **Unions.** A union is a structure of optional members in 0.4.0; on the branch of 0.5.0, in
   no release, it is an `enum` with a variant for each member.

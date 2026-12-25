@@ -58,6 +58,12 @@ For a CBOR service, where `target_prefix` is the name the path of every operatio
 
 <<< @/.vitepress/excerpts/generated-service-cbor.blood
 
+On the branch of 0.6.0, in no release, `retryable` lists the codes of the errors the model marks
+with `smithy.api#retryable`, and `throttling` those of them it marks as throttling. A service
+whose model marks none has neither key.
+[What a model marks retryable](/guide/retries-logging#model-marks) says what the runtime does
+with them.
+
 ### Operations that answer as they arrive {#streams}
 
 An operation whose output holds a stream of bytes is declared twice, with the same attributes: once
@@ -265,6 +271,18 @@ the two differ: Bedrock Runtime sends `throttlingException` for its `ThrottlingE
 of the service and 400 for one of the caller where the model names none. An error in a stream
 travels without a status, and `aws.Events` goes by this one to say whether it is
 [retryable](/guide/errors#in-a-stream).
+
+On the branch of 0.6.0, in no release, a union says a third thing where the model marks one of
+those errors as retryable (`smithy.api#retryable`): `error_retryable`, which is true for the
+names of the marked errors. Such an error is retryable whatever its status. A union with no
+marked error does not write the function, and the default of `aws.EventUnion` answers false.
+The union above has none. This is the function as the generator's test has it:
+
+```blood
+    fn error_retryable(name: str) -> bool {
+        name == "sessionTimeout" || name == "Throttled"
+    }
+```
 
 ## `enums.blood`
 

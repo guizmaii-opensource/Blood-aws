@@ -24,8 +24,10 @@ failed call and nothing else, and its comment names no other layer.
 
 - **What is retried.** Errors whose `retryable` is `true`: throttling, a 5xx answer, a connection that
   failed or timed out. [Errors](/guide/errors#retryable-errors) has the list. A refusal such as a
-  validation error is not sent again. On the branch of 0.6.0, in no release, an error Amazon S3
-  sends [after it answered 200](#late-errors) is retried by the same rule. In 0.4.0 it is not.
+  validation error is not sent again. On the branch of 0.6.0, in no release, an error
+  [the model of the service marks as retryable](#model-marks) is `retryable` too, whatever its
+  status, and an error Amazon S3 sends [after it answered 200](#late-errors) is retried when its
+  code is in the list. In 0.4.0 neither is.
 - **Each try is a new request.** The layers underneath sign it afresh, so its signature carries the
   time of the try.
 - **The idempotency token stays the same.** A client asks for the token once, before the first try, so
@@ -115,7 +117,11 @@ What they add:
 - **A retry quota**, described below.
 - **Two headers on every try.** `amz-sdk-invocation-id` is a version 4 UUID, the same for every try
   of a call. `amz-sdk-request` is `attempt=N; max=M`, the number of the try and `max_attempts`.
-  They are added before the request is signed, so they are signed like any other header. An
+  They are set before the request is signed, so they are signed like any other header. They are
+  set by name: a header of that name the request already has is replaced where it stands,
+  whatever its case, so a try carries each of the two once. With one of these layers above
+  another, what is sent is what the layer next to the wire says. The layer copies the request
+  once for all the tries of a call, body included, and the caller's request is not touched. An
   upload and a call that goes both ways carry neither.
 
 ### The strategy
@@ -175,15 +181,50 @@ service that throttles.
 
 - The limit is off until the first throttling error of a service. A service that never throttles
   is sent to at once.
-- From then on every try takes a token from a bucket and sleeps until it has one. That includes the
-  first try of a call, so a call can wait before it is sent at all, without having failed.
+- From then on every try takes a token from a bucket, and waits while the bucket has none. That
+  includes the first try of a call, so a call can wait before it is sent at all, without having
+  failed.
+- A token is taken only when one is there. A try that finds none takes nothing, sleeps for the
+  time the rest of one token takes to come at the rate of that moment, and asks again. So the
+  bucket is never in debt, and a rate that has grown back shortens the wait.
+- No sleep is longer than `max_delay_ms`: a longer wait is slept in slices. That bounds each
+  sleep, not their sum. How long a try waits for its token in all is not bounded: while a
+  service throttles, tries go out at the rate the limit allows, and the tries of the tasks
+  that wait at once go out one after the other.
+- In a scope that is cancelled the wait ends at once, with no token taken.
+- A clock that steps back fills nothing and takes nothing away.
 - A throttling error cuts the rate the bucket fills at to 0.7 of the rate calls were sent at
   lately, or of the bucket's own rate when that is lower. While no throttling error comes, the rate grows back along a cubic curve. It is never above
   twice the measured rate of sending, and never under one token in two seconds.
 - The limit is shared like the quota: by the calls to one service under one `provide` of the
   layer.
+- A throttling error is one with status 429, one whose code the runtime knows for throttling, and
+  one [the model marks as throttling](#model-marks).
 
 In the test above the first try is throttled, so the second waits two seconds, the lowest rate.
+With `max_delay_ms: 300`, another test of the runtime sees the same two seconds slept in seven
+sleeps, none longer than 300 ms.
+
+### What a model marks retryable {#model-marks}
+
+*On the branch of 0.6.0, in no release.* A model can mark an error as one another try can get
+past, with the trait `smithy.api#retryable`, and say of it that it is throttling. The generator
+reads the trait. On today's models 276 errors in 125 services carry it, 81 of them as throttling.
+
+- The codes of the marked errors of a service are in its `@aws.api(...)`, under `retryable` and
+  `throttling`, with a space between them. The client carries them in `aws.Api`, in the fields
+  of the same names. DynamoDB has `retryable: "ReplicatedWriteConflictException"`.
+- An error whose code is in `retryable` has `retryable: true`, whatever its status. So all three
+  retry layers send its call again.
+- An error whose code is in `throttling` counts as throttling for `aws.Call.Retry.Adaptive`.
+- The statuses and codes the runtime knows count as before. A mark adds to them and takes
+  nothing away.
+- 27 errors in 21 services were not retried before, because neither their status nor their code
+  said so. DynamoDB's `ReplicatedWriteConflictException`, a 400, is one of them.
+- An error that ends [a stream of events](/guide/errors#in-a-stream) is marked through the union
+  of the events: `aws.EventUnion.error_retryable`.
+- [An error after a 200](#late-errors) is retried by the codes the runtime knows. The mark
+  `retryable` is not read there.
 
 ### An error after a 200 {#late-errors}
 
@@ -193,7 +234,8 @@ client fails such a call when it reads the output, in 0.4.0 too. On the
 branch all three retry layers count such an answer as a failed try:
 
 - The answer is whole, its status is a success, and its body is an XML document whose root is
-  `<Error>` with a `<Code>`.
+  `<Error>` with a `<Code>`. A byte-order mark, an XML declaration and comments may stand before
+  the root.
 - The call is marked `late_errors` in its [`aws.Request`](#your-own-layer). A client of a
   restXml service sets the mark for an operation whose output is read from an XML document. A call that is not marked is left
   alone, whatever its answer holds: an object in S3 can be such a document.
@@ -220,9 +262,14 @@ document:
   this code does with them, not that an SDK does the same.
 - **The numbers of the quota and of the backoff were read in `aws-c-io`.** That an AWS SDK built on
   other code uses the same ones was not checked.
-- **Which errors are retried comes from tables of statuses and codes** in the runtime. The
-  generator does not read the `@retryable` trait of the models, so an error a model marks
-  retryable is retried only if its status or its code is in those tables.
+- **Which errors are retried comes from tables of statuses and codes** in the runtime, and from
+  [the marks of the models](#model-marks). No test has seen a service send a marked error. The
+  tests of the generator answer a call with DynamoDB's `ReplicatedWriteConflictException` from
+  a fake.
+- **How long the adaptive limiter makes a try wait in all is not bounded**, as
+  [Adaptive](#adaptive) says. `max_delay_ms` bounds one sleep.
+- **An independent review of the branch was made**, and what it found was fixed.
+  [The roadmap](/project/roadmap#retries-pagination-and-waiters) names the findings.
 
 ### From 0.4.0 to the branch {#upgrading}
 
@@ -232,6 +279,8 @@ document:
 - **A layer that builds an `aws.Request` field by field** should copy `late_errors` from the
   request it was given. One that changes a clone of the request, as the layers of this page do,
   keeps it.
+- **An error a model marks as retryable is now `retryable`**, so `aws.Call.Retry` sends its call
+  again where 0.4.0 returned the error at once: see [What a model marks retryable](#model-marks).
 - **`Adaptive` can sleep before a first try**, once a service has throttled.
 - **The quota and the limit belong to one `provide` of the layer.** A program that provides the
   layer in two places has two quotas. Under one `provide` they are kept for each service.

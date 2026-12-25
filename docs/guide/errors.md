@@ -134,6 +134,10 @@ error document. Quote it when you ask AWS about a failed call.
   a `with_timeout` around it or by the cancellation of its task, fails as `Cancelled`, which is not
   retryable. Neither is one that was made when its scope was cancelled already, and was not sent.
 
+On the branch of 0.6.0, in no release, it is also `true` for an error the model of the service
+marks as one another try can get past (`smithy.api#retryable`), whatever its status: see
+[What a model marks retryable](/guide/retries-logging#model-marks).
+
 Nothing is retried unless [`aws.Call.Retry`](/guide/retries-logging) is in the stack. It reads this
 field and nothing else. On the branch of 0.6.0, in no release, there are
 [two more retry layers](/guide/retries-logging#sdk-strategies), which go by the same field, and
@@ -157,7 +161,9 @@ failure is then that of the read, `next()` or `read()`, and it is an `aws.Error`
 `retryable` says whether making the call again can succeed, as for any error. An error the service
 sends in a stream comes without a status, so the client goes by the one the model gives that error:
 Bedrock's `internalServerException`, a 500 in the model, is as retryable in a stream as it is in the
-answer of a call. `aws.Call.Retry` does not make the call again: it sends one again only until its
+answer of a call. On the branch of 0.6.0, in no release, an error the model marks as retryable is
+retryable in a stream whatever that status is: the union of the events says so in
+`error_retryable`. `aws.Call.Retry` does not make the call again: it sends one again only until its
 response has begun.
 
 ## Your own failures

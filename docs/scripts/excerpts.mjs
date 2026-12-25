@@ -211,7 +211,7 @@ export const SOURCES = {
   // The pages and the waiters, on the branch of 0.6.0.
   'pages.blood': [decl('aws/pages.blood', 'struct', 'Pages'), decl('aws/pages.blood', 'fn', 'Pages.of')],
   'pages-example.blood': [comment('examples/list.blood'), decl('examples/list.blood', 'fn', 'queue_urls'), decl('examples/list.blood', 'fn', 'table_names')],
-  'test-pages-s3.blood': [test('codegen/generated_pages_tests.blood', 'S3 list_objects_v2 pages follow the continuation token, whatever IsTruncated says')],
+  'test-pages-s3.blood': [test('codegen/generated_pages_tests.blood', 'S3 list_objects_v2 pages follow the continuation token until IsTruncated is false')],
   'test-pages-again.blood': [test('aws/waiter_tests.blood', 'a page that fails can be asked for again, and the pages can be left early')],
   'wait-options.blood': [decl('aws/waiter.blood', 'struct', 'WaitOptions')],
   'waiter.blood': [

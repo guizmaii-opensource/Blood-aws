@@ -47,16 +47,18 @@ function documentedFunctions(text) {
 
 /**
  * The functions of a generated pages.blood, by name: which member of an answer is the token
- * of the next request, as the comment the generator writes says it.
+ * of the next request, and whether a false `IsTruncated` ends the pages too, as the comment
+ * the generator writes says it.
  */
 function pagesOf(dir) {
   const path = `aws/${dir}/pages.blood`
   const out = new Map()
   if (!exists(path)) return out
   for (const f of documentedFunctions(read(path))) {
-    const m = /`([^`]+)` of an answer is `([^`]+)` of the next request\.$/.exec(f.doc)
+    // The second sentence is there where the answer has an `IsTruncated` beside its token.
+    const m = /`([^`]+)` of an answer is `([^`]+)` of the next request\.( An answer whose `IsTruncated` is false is the last page, whatever token it names\.)?$/.exec(f.doc)
     if (!m) throw new Error(`${path}: the comment of ${f.fn} does not name its tokens`)
-    out.set(f.fn, { fn: f.fn, output: m[1], input: m[2] })
+    out.set(f.fn, { fn: f.fn, output: m[1], input: m[2], truncated: m[3] !== undefined })
   }
   return out
 }
@@ -481,7 +483,7 @@ function clientPage(client) {
     const paged = pages.get(op.fn)
     if (paged) {
       out.push(
-        `<dt>Pages</dt><dd><code>${escapeHtml(`${pkg}.pages.${paged.fn}`)}</code>: <code>${escapeHtml(paged.output)}</code> of an answer is <code>${escapeHtml(paged.input)}</code> of the next request</dd>`,
+        `<dt>Pages</dt><dd><code>${escapeHtml(`${pkg}.pages.${paged.fn}`)}</code>: <code>${escapeHtml(paged.output)}</code> of an answer is <code>${escapeHtml(paged.input)}</code> of the next request${paged.truncated ? '. An answer whose <code>IsTruncated</code> is false is the last page' : ''}</dd>`,
       )
     }
     const waited = waiters.get(op.fn)

@@ -48,9 +48,16 @@ against a real account or the emulator.
   `max_results`, `limit`, `max_keys`.
 - **The pages end** with an answer that has no token, with one whose token is empty, and with one
   that hands back the token it was asked with, which would be the same page for ever.
-- **Only the token is read.** Where a service also says in another member that more follows, as
-  S3 does with `IsTruncated`, the model names the token all the same, and the function follows
-  the token.
+- **A false `IsTruncated` ends them too.** Where the structure that holds the token also has a
+  boolean member `IsTruncated`, an answer in which it is false is the last page, whatever token
+  it names. S3 `ListParts` names a marker on every page, the last included, so the token alone
+  would never end its pages. 53 operations have the flag: 39 of IAM, 9 of CloudFront, 3 of
+  Route 53, and S3 `ListObjectsV2` and `ListParts`. An answer that leaves the flag out ends by
+  its token alone. The request is not moved on by such a last page: `pages.input` keeps the
+  token it was asked with.
+- **No other flag is read.** The member has to be called `IsTruncated`, be a boolean, and stand
+  beside the token. KMS says the same in `Truncated` and Data Pipeline in `hasMoreResults`:
+  neither is read, and their pages end by the token alone.
 - **To stop early, leave the loop.** Nothing is held open, and nothing has to be closed.
 - **A call that fails leaves the value as it was.** The next call asks for the same page again.
   `pages.input` is the request of the next page, and can be kept to go on from later.
@@ -59,16 +66,18 @@ against a real account or the emulator.
 - **The call goes through the service**, so the layers under it apply as they do to any call,
   the retry layer among them, and a [fake of the service](/guide/testing) answers it.
 
-This test follows S3's continuation token through three answers, the second of which says
-`IsTruncated` is false and hands over a token:
+This test follows S3's continuation token through three answers. The second has a token and no
+`IsTruncated`, so the token decides and a third page is asked for. The third says `IsTruncated`
+is false and hands over a token all the same: it is the last, and the fourth answer of the fake
+is never asked for.
 
 ::: details The test
 <<< @/.vitepress/excerpts/test-pages-s3.blood
 :::
 
 No function was called against AWS or the emulator. The tests call the functions of DynamoDB
-`ListTables`, `Scan` and `Query`, S3 `ListObjectsV2`, IAM `ListUsers` and EC2 `DescribeInstances`
-against a fake `aws.Call`. The others are type-checked and nothing more.
+`ListTables`, `Scan` and `Query`, S3 `ListObjectsV2` and `ListParts`, IAM `ListUsers` and EC2
+`DescribeInstances` against a fake `aws.Call`. The others are type-checked and nothing more.
 
 ## Waiting for a resource
 
@@ -113,6 +122,9 @@ to the longest. The waiter then pauses for a time between the shortest delay and
 the reading of the clock. The delays are the model's, or 2 and 120 seconds where the model gives
 none, or those of the options. The last pause is cut so that the last try comes one shortest delay
 before `max_wait_s` is over. No call is cut short for the deadline.
+
+A wait or a delay of more than 1,000,000,000 seconds, some thirty years, is taken as that many, so
+that no number of seconds is too large to count in milliseconds.
 
 The model's delays are long: 20 seconds at least for DynamoDB `TableExists`, 5 for S3
 `BucketExists`. The client pages say them for each waiter. That is why
