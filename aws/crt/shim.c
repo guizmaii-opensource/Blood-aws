@@ -13,6 +13,11 @@
  * is a wait its scheduler knows about: a C call holds the worker it runs on for as long as it
  * lasts, and a wait on a descriptor does not.
  *
+ * A response is handed over whole, or, where the request asked for that and the response is a
+ * success, as a stream: its head first (blood_aws_http_open), then its body piece by piece as the
+ * caller asks for it (blood_aws_stream_read). What the caller has not asked for stays on the
+ * wire: no more than BA_STREAM_WINDOW bytes of a streamed body wait in this file.
+ *
  * Conventions:
  *   - (ptr, len) pairs are byte slices; they are never NUL-terminated and may be (NULL, 0).
  *   - Header lists cross as one blob of "name\nvalue\n" pairs.
@@ -21,7 +26,8 @@
  *   - A context shared with a CRT callback is reference counted, so a caller that gives up at
  *     its deadline never frees memory a late callback still writes to.
  *   - A runtime is named by a number, never by its address: a call that comes after
- *     blood_aws_runtime_free is refused with BA_ERR_CLOSED and touches nothing.
+ *     blood_aws_runtime_free is refused with BA_ERR_CLOSED and touches nothing. An open stream
+ *     is named by a number for the same reason.
  */
 
 /* eventfd, write and ssize_t: glibc hides them under -std=c11 unless it is asked. Before the
@@ -87,14 +93,26 @@
 #define BA_ERR_CANCELLED (-8)
 #define BA_ERR_CLOSED (-9)
 
+/* Two answers that are neither a success nor a failure. */
+#define BA_NOT_A_STREAM 1 /* blood_aws_http_open: there is no stream to open; blood_aws_http_take says what there is */
+#define BA_PENDING 2      /* blood_aws_stream_read: nothing came since the last piece; wait, and ask again */
+
 /*
- * Four limits. scripts/check-shim.sh builds the shim and its check program with smaller ones, so
+ * Five limits. scripts/check-shim.sh builds the shim and its check program with smaller ones, so
  * that going past them takes kilobytes, a handful of servers and a fraction of a second.
  */
 
-/* A response larger than this is refused instead of buffered: this client holds bodies in memory. */
+/* A response that is handed over whole and is larger than this is refused instead of buffered. A
+ * streamed one has no such limit: it is never held whole. */
 #ifndef BA_MAX_BODY
 #define BA_MAX_BODY ((size_t)1 << 30)
+#endif
+
+/* How much of a streamed body waits here for its caller. The peer is not read from beyond that
+ * (and beyond what the CRT holds for the connection, which is as much again at most), so a caller
+ * that reads slowly slows the peer down instead of filling memory. */
+#ifndef BA_STREAM_WINDOW
+#define BA_STREAM_WINDOW ((size_t)256 * 1024)
 #endif
 
 /* The headers of one response, all together: the CRT's HTTP/1 decoder sets no limit of its own. */
@@ -332,7 +350,7 @@ void blood_aws_result_free(void *result) {
 /* ------------------------------------------------------------------------------------------ */
 
 struct ba_pool {
-    struct aws_string *key; /* "https://host:443" */
+    struct aws_string *key; /* "https://host:443", or "https://host:443 streamed" */
     struct aws_http_connection_manager *manager;
     uint64_t used; /* when a call last asked for it: a reading of ba_runtime.pool_uses */
     struct ba_pool *next;
@@ -560,6 +578,9 @@ static void s_runtime_destroy(struct ba_runtime *rt) {
     aws_mutex_unlock(&s_init_lock);
 }
 
+/* Ends every stream that is open on a runtime (below, with the streams). */
+static void s_streams_end_all(uint64_t runtime);
+
 /*
  * Closes a runtime: every pooled connection goes, and the CRT's threads are waited for
  * (BA_STOP_WAIT_NS). A number that names no open runtime, one that was closed before included,
@@ -568,7 +589,8 @@ static void s_runtime_destroy(struct ba_runtime *rt) {
  * A call that holds the runtime at this moment (one that is signing, resolving credentials or
  * starting a request on another thread) is waited for first, for as long as its own deadline
  * lets it run. An exchange that was started and is not over needs the runtime no more: it goes
- * on to its own end.
+ * on to its own end. A stream that is still open is ended: nothing bounds how long its reader
+ * would hold it, and with it a connection and the threads of this runtime.
  */
 void blood_aws_runtime_free(uint64_t runtime) {
     aws_mutex_lock(&s_open_lock);
@@ -590,6 +612,10 @@ void blood_aws_runtime_free(uint64_t runtime) {
     }
     *link = entry->next;
     aws_mutex_unlock(&s_open_lock);
+
+    /* Nobody can open a stream on this runtime any more (blood_aws_http_open holds it while it
+     * does), so these are all there will ever be. */
+    s_streams_end_all(runtime);
 
     struct ba_runtime *rt = entry->rt;
     aws_mem_release(rt->alloc, entry);
@@ -787,17 +813,31 @@ static struct ba_pool *s_take_oldest_pool(struct ba_runtime *rt) {
  * once it has returned its connection: a runtime keeps at most BA_MAX_POOLS pools, and gives up
  * the one that was asked for longest ago to make room. That pool's idle connections close; a call
  * that still uses it keeps it alive through its reference.
+ *
+ * `streamed` asks for the pool of the calls that may take their response as a stream, which is
+ * another one for the same endpoint: the CRT decides for a whole connection, when it opens it,
+ * whether what it reads waits for its taker. On such a connection it reads a body only as far as
+ * the window of the exchange is open: BA_STREAM_WINDOW at first, and then by what was taken
+ * (blood_aws_stream_read), or by what came where a response is handed over whole after all
+ * (s_on_response_body).
  */
-static struct aws_http_connection_manager *s_pool_for(struct ba_runtime *rt, const struct aws_uri *uri, bool tls, uint32_t port) {
-    char key_buf[320];
+static struct aws_http_connection_manager *s_pool_for(
+    struct ba_runtime *rt,
+    const struct aws_uri *uri,
+    bool tls,
+    uint32_t port,
+    bool streamed) {
+
+    char key_buf[336];
     int key_len = snprintf(
         key_buf,
         sizeof(key_buf),
-        "%s://%.*s:%u",
+        "%s://%.*s:%u%s",
         tls ? "https" : "http",
         (int)uri->host_name.len,
         (const char *)uri->host_name.ptr,
-        port);
+        port,
+        streamed ? " streamed" : "");
     if (key_len <= 0 || (size_t)key_len >= sizeof(key_buf)) {
         aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
         return NULL;
@@ -847,7 +887,8 @@ static struct aws_http_connection_manager *s_pool_for(struct ba_runtime *rt, con
         struct aws_http_connection_manager_options options;
         AWS_ZERO_STRUCT(options);
         options.bootstrap = rt->bootstrap;
-        options.initial_window_size = SIZE_MAX;
+        options.initial_window_size = streamed ? BA_STREAM_WINDOW : SIZE_MAX;
+        options.enable_read_back_pressure = streamed;
         options.socket_options = &socket_options;
         options.tls_connection_options = tls ? &tls_connection : NULL;
         options.host = uri->host_name;
@@ -1258,18 +1299,23 @@ static uint32_t s_port_of(const struct aws_uri *uri, bool tls) {
 /* ------------------------------------------------------------------------------------------ */
 
 /*
- * A descriptor that becomes readable, and stays so, once s_wake_signal was called: what a caller
- * hands to epoll or kqueue instead of waiting inside a C call. On Linux it is an eventfd. On
- * macOS it is a pipe, and `write_fd` is the end that is written to.
+ * A descriptor that becomes readable once s_wake_signal was called, and stays so until
+ * s_wake_drain: what a caller hands to epoll or kqueue instead of waiting inside a C call. On
+ * Linux it is an eventfd. On macOS it is a pipe, and `write_fd` is the end that is written to.
+ *
+ * Whoever owns one calls the three functions under one lock. That lock is what makes "nothing
+ * new, and the descriptor is quiet" one step: news that comes after it is signalled again.
  */
 struct ba_wake {
-    int read_fd;  /* -1 when there is none */
-    int write_fd; /* on Linux the same descriptor */
+    int read_fd;    /* -1 when there is none */
+    int write_fd;   /* on Linux the same descriptor */
+    bool signalled; /* written to, and not drained since */
 };
 
 static void s_wake_none(struct ba_wake *wake) {
     wake->read_fd = -1;
     wake->write_fd = -1;
+    wake->signalled = false;
 }
 
 #if defined(_WIN32)
@@ -1281,7 +1327,11 @@ static bool s_wake_open(struct ba_wake *wake) {
     return false;
 }
 
-static void s_wake_signal(const struct ba_wake *wake) {
+static void s_wake_signal(struct ba_wake *wake) {
+    (void)wake;
+}
+
+static void s_wake_drain(struct ba_wake *wake) {
     (void)wake;
 }
 
@@ -1321,9 +1371,9 @@ static bool s_wake_open(struct ba_wake *wake) {
 #endif
 }
 
-/* A call signals once at most, so the write finds room and cannot block. */
-static void s_wake_signal(const struct ba_wake *wake) {
-    if (wake->write_fd < 0) {
+/* One signal at most is in the descriptor at any time, so the write finds room and cannot block. */
+static void s_wake_signal(struct ba_wake *wake) {
+    if (wake->write_fd < 0 || wake->signalled) {
         return;
     }
 #if defined(__linux__)
@@ -1338,6 +1388,21 @@ static void s_wake_signal(const struct ba_wake *wake) {
     do {
         n = write(wake->write_fd, data, len);
     } while (n < 0 && errno == EINTR);
+    wake->signalled = true;
+}
+
+/* Takes the signal out again: the descriptor is quiet until the next one. Both ends were opened
+ * so that a read never blocks. */
+static void s_wake_drain(struct ba_wake *wake) {
+    if (wake->read_fd < 0 || !wake->signalled) {
+        return;
+    }
+    uint64_t taken = 0; /* an eventfd hands over its count, eight bytes; a pipe the one byte it holds */
+    ssize_t n;
+    do {
+        n = read(wake->read_fd, &taken, sizeof(taken));
+    } while (n < 0 && errno == EINTR);
+    wake->signalled = false;
 }
 
 static void s_wake_close(struct ba_wake *wake) {
@@ -1363,9 +1428,20 @@ static void s_wake_close(struct ba_wake *wake) {
  * (`wake`), which costs it no worker and ends when its task is cancelled; the check program, and
  * Blood where there is no descriptor, wait in blood_aws_http_wait.
  *
+ * A call that was started as `streamed` can become a stream: when the head of its response comes
+ * with a status of success (200 to 299), the caller is told then, takes the head
+ * (blood_aws_http_open) and from there on asks for the body in pieces, by the number the stream
+ * got. Any other response of such a call, and every failure before the head, ends as it does for
+ * a call that was not streamed: over, and handed over whole (blood_aws_http_take). The CRT says
+ * that a head is whole when it reads the first byte behind it (s_on_response_head_done), so that
+ * is the moment a stream begins: with the first byte of its body, or as a response without one
+ * ends.
+ *
  * References: the caller's, from blood_aws_http_start to blood_aws_http_drop; the acquisition
  * callback's, until it has run; the completion callback's, from the moment a request is made
- * until that callback has run, or until it is known that it never will.
+ * until that callback has run, or until it is known that it never will; for a stream, the one of
+ * its number, from blood_aws_http_open until the stream is closed, and one for whoever is reading
+ * from it at the moment (blood_aws_stream_enter).
  */
 struct ba_http_call {
     struct aws_allocator *alloc;
@@ -1377,6 +1453,8 @@ struct ba_http_call {
     char host_text[BA_HOST_TEXT];
     bool proxy_from_env;
     uint64_t deadline; /* a reading of s_now_ns */
+    uint64_t runtime;  /* the number of the runtime it was started under */
+    bool streamed;     /* a response that is a success is wanted as a stream */
 
     /* Written by the response callbacks only, which all run on one event loop thread. */
     int too_large;      /* BA_TOO_LARGE_*: the limit the response went past, if any */
@@ -1389,13 +1467,27 @@ struct ba_http_call {
     bool trailers;      /* the chunks are over: a trailer came */
     bool second;        /* and then another response began (s_second_response) */
     bool early;         /* the response was whole before the request was noted as written (s_on_stream_metrics) */
+    bool streaming;     /* the response is a stream: the call is `streamed`, and the status is a success */
 
     struct aws_mutex lock; /* guards what follows */
     struct aws_condition_variable cv;
     bool over;     /* the outcome below is final: no callback writes to it again */
+    bool settled;  /* ...and the caller was told so: what the exchange held is given back (s_call_tell_locked) */
     bool given_up; /* the caller left before the end: nobody reads the outcome */
     bool taken;    /* the caller has the response */
+    bool head_ready; /* the head of a stream is in `result`, and no callback writes to that again */
+    bool opened;     /* the caller has that head, and the stream its number (blood_aws_http_open) */
+    bool shut;       /* the stream was closed by its number, or with its runtime (s_stream_end) */
     struct aws_http_connection *connection; /* this call's own, from the pool until its stream completes */
+    /* The CRT's side of the exchange, which it calls a stream, from the request to the moment the
+     * exchange completes: what the window of a streamed body is opened through. */
+    struct aws_http_stream *crt_stream;
+    /* The part of a stream's body that came and was not taken yet: a ring of `held_cap` bytes,
+     * of which `held_len` are in use, the oldest at `held_at`. */
+    uint8_t *held;
+    size_t held_cap;
+    size_t held_at;
+    size_t held_len;
     int32_t code;
     char err[BA_MESSAGE_CAP];
     size_t err_len;
@@ -1421,6 +1513,10 @@ static void s_http_call_release(struct ba_http_call *call) {
         struct aws_http_connection_manager *manager = call->manager;
         s_result_destroy(call->result);
         s_request_clean_up(&call->req);
+        if (call->held != NULL) {
+            aws_secure_zero(call->held, call->held_cap); /* a body can be a secret, like any other */
+            aws_mem_release(call->alloc, call->held);
+        }
         s_wake_close(&call->wake);
         aws_mutex_clean_up(&call->lock);
         aws_condition_variable_clean_up(&call->cv);
@@ -1441,10 +1537,20 @@ static void s_call_fail_locked(struct ba_http_call *call, int32_t code, const ch
     call->code = code;
 }
 
-/* Whoever waits is told that the outcome is there, on the condition variable and on the
- * descriptor. The lock is held, which is what keeps the descriptor open under this write
- * (blood_aws_http_drop). */
+/*
+ * Whoever waits is told that there is news, on the condition variable and on the descriptor: the
+ * outcome, the head of a stream, or more of its body. The lock is held, which is what keeps the
+ * descriptor open under this write (blood_aws_http_drop).
+ *
+ * The outcome is told when its connection is back in the pool, which is a moment after it is
+ * final (s_exchange_let_go). Whoever reads a stream is shown its end from that moment on and not
+ * before (blood_aws_stream_read): told earlier, a reader that asks for the next object at once
+ * finds the pool without the connection, and the pool opens another.
+ */
 static void s_call_tell_locked(struct ba_http_call *call) {
+    if (call->over) {
+        call->settled = true;
+    }
     aws_condition_variable_notify_all(&call->cv);
     s_wake_signal(&call->wake);
 }
@@ -1605,6 +1711,11 @@ static int s_on_response_headers(
             return s_second_response(call);
         }
         call->trailers = true;
+        if (call->streaming) {
+            /* The head is the caller's by now, or about to be: the trailers of a streamed
+             * response are read, as the end of its chunks, and not kept. */
+            return AWS_OP_SUCCESS;
+        }
     }
     for (size_t i = 0; i < count; ++i) {
         if (!call->head_done && aws_byte_cursor_eq_c_str_ignore_case(&headers[i].name, "transfer-encoding") &&
@@ -1627,29 +1738,147 @@ static int s_on_response_headers(
     return AWS_OP_SUCCESS;
 }
 
-/* The end of the headers of the response: the CRT says it once for an exchange. */
+/*
+ * The end of the headers of the response: the CRT says it once for an exchange. Over HTTP/1.1 it
+ * says so as it hands over the first piece of the body, or as a response without a body ends, and
+ * not as it reads the empty line behind the headers: a response that stops right there is, to
+ * this file, a response that has not come.
+ *
+ * This is where a streamed call becomes a stream, or does not: a status of success, and the
+ * caller is told that the head is there; any other, and the response is gathered whole, as an
+ * error document is wanted. A caller that has left is told nothing, and its connection is
+ * closing: what still comes of the body is dropped (s_on_response_body).
+ */
 static int s_on_response_head_done(struct aws_http_stream *stream, enum aws_http_header_block block, void *user_data) {
     struct ba_http_call *call = user_data;
     if (block == AWS_HTTP_HEADER_BLOCK_MAIN && !call->head_done) {
         call->head_done = true;
         aws_http_stream_get_incoming_response_status(stream, &call->head_status);
+        if (call->streamed && call->head_status >= 200 && call->head_status <= 299) {
+            call->streaming = true;
+            aws_mutex_lock(&call->lock);
+            if (!call->given_up) {
+                call->result->status = (uint32_t)call->head_status;
+                call->head_ready = true;
+                s_call_tell_locked(call);
+            }
+            aws_mutex_unlock(&call->lock);
+        }
     }
     return AWS_OP_SUCCESS;
 }
 
+/*
+ * Keeps a piece of a stream's body until it is taken. The lock is held.
+ *
+ * The CRT hands over no more than the window of the exchange is open, and that window is opened
+ * by what was taken and by nothing else (blood_aws_stream_read): what is held and what the
+ * window still lets through add up to BA_STREAM_WINDOW. A piece that does not fit is one the CRT
+ * should not have read, and ends the exchange.
+ */
+static int s_held_add_locked(struct ba_http_call *call, const struct aws_byte_cursor *data) {
+    if (data->len == 0) {
+        return AWS_OP_SUCCESS;
+    }
+    if (data->len > BA_STREAM_WINDOW - call->held_len) {
+        return aws_raise_error(AWS_ERROR_INVALID_STATE);
+    }
+    size_t needed = call->held_len + data->len;
+    if (needed > call->held_cap) {
+        /* A larger ring, twice the size while that is enough: most streams never fill a window. */
+        size_t cap = call->held_cap == 0 ? 4096 : call->held_cap * 2;
+        if (cap < needed) {
+            cap = needed;
+        }
+        if (cap > BA_STREAM_WINDOW) {
+            cap = BA_STREAM_WINDOW;
+        }
+        uint8_t *ring = aws_mem_acquire(call->alloc, cap);
+        if (ring == NULL) {
+            return AWS_OP_ERR;
+        }
+        if (call->held_len > 0) {
+            size_t first = call->held_cap - call->held_at;
+            if (first > call->held_len) {
+                first = call->held_len;
+            }
+            memcpy(ring, call->held + call->held_at, first);
+            if (call->held_len > first) {
+                memcpy(ring + first, call->held, call->held_len - first);
+            }
+        }
+        if (call->held != NULL) {
+            aws_secure_zero(call->held, call->held_cap);
+            aws_mem_release(call->alloc, call->held);
+        }
+        call->held = ring;
+        call->held_cap = cap;
+        call->held_at = 0;
+    }
+    size_t end = (call->held_at + call->held_len) % call->held_cap;
+    size_t first = call->held_cap - end;
+    if (first > data->len) {
+        first = data->len;
+    }
+    memcpy(call->held + end, data->ptr, first);
+    if (data->len > first) {
+        memcpy(call->held, data->ptr + first, data->len - first);
+    }
+    call->held_len += data->len;
+    return AWS_OP_SUCCESS;
+}
+
+/* Hands over the oldest bytes that are held, at most `out_cap` of them, and says how many. There
+ * is at least one, and room for at least one. The lock is held. */
+static size_t s_held_take_locked(struct ba_http_call *call, uint8_t *out, size_t out_cap) {
+    size_t n = call->held_len < out_cap ? call->held_len : out_cap;
+    size_t first = call->held_cap - call->held_at;
+    if (first > n) {
+        first = n;
+    }
+    memcpy(out, call->held + call->held_at, first);
+    if (n > first) {
+        memcpy(out + first, call->held, n - first);
+    }
+    call->held_len -= n;
+    call->held_at = call->held_len == 0 ? 0 : (call->held_at + n) % call->held_cap;
+    return n;
+}
+
 static int s_on_response_body(struct aws_http_stream *stream, const struct aws_byte_cursor *data, void *user_data) {
-    (void)stream;
     struct ba_http_call *call = user_data;
     /* More than the headers announced, or anything after the trailers: that is another response's. */
     if (call->trailers || (call->length_known && !call->chunked && data->len > call->length - call->body_seen)) {
         return s_second_response(call);
     }
     call->body_seen += data->len;
+    if (call->streaming) {
+        int kept = AWS_OP_SUCCESS;
+        aws_mutex_lock(&call->lock);
+        /* Nobody takes anything from a call whose caller has left, or from a stream that was
+         * closed: the connection is closing, and what still comes is dropped. */
+        if (!call->given_up) {
+            kept = s_held_add_locked(call, data);
+            if (kept == AWS_OP_SUCCESS) {
+                s_call_tell_locked(call);
+            }
+        }
+        aws_mutex_unlock(&call->lock);
+        return kept;
+    }
     if (data->len > BA_MAX_BODY || call->result->body.len > BA_MAX_BODY - data->len) {
         call->too_large = BA_TOO_LARGE_BODY; /* read once the stream completes */
         return aws_raise_error(AWS_ERROR_INVALID_BUFFER_SIZE);
     }
-    return aws_byte_buf_append_dynamic_secure(&call->result->body, data);
+    if (aws_byte_buf_append_dynamic_secure(&call->result->body, data)) {
+        return AWS_OP_ERR;
+    }
+    if (call->streamed) {
+        /* A response that is handed over whole, on a connection that reads no further than its
+         * window is open: this piece is taken here and now, and the window opens by as much. */
+        aws_http_stream_update_window(stream, data->len);
+    }
+    return AWS_OP_SUCCESS;
 }
 
 /*
@@ -1668,8 +1897,14 @@ static void s_exchange_let_go(
     if (!call->given_up) {
         s_call_tell_locked(call);
     }
+    /* Nothing of this call needs its pool from here on. It is let go of now and not with the
+     * call: whoever is reading from a stream holds the call a moment longer, and would hold the
+     * pool, and with it the event loops of a runtime that is closing. */
+    struct aws_http_connection_manager *manager = call->manager;
+    call->manager = NULL;
     aws_mutex_unlock(&call->lock);
     s_http_call_release(call);
+    aws_http_connection_manager_release(manager); /* last, as in s_http_call_release */
 }
 
 /* The same, from a task behind the closing of the connection (s_on_stream_complete). */
@@ -1699,6 +1934,7 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
     aws_mutex_lock(&call->lock);
     struct aws_http_connection *connection = call->connection;
     call->connection = NULL; /* about to go back to the pool: no longer this call's to close */
+    call->crt_stream = NULL; /* about to be released: no window is opened through it again */
     bool wanted = !call->given_up;
     if (wanted) {
         if (call->too_large == BA_TOO_LARGE_BODY) {
@@ -1711,7 +1947,9 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
         } else if (no_status) {
             s_call_fail_locked(call, BA_ERR_IO, "exchange: the peer sent a response without a status line");
         } else if (error_code == 0) {
-            call->result->status = (uint32_t)status;
+            if (!call->streaming) {
+                call->result->status = (uint32_t)status; /* a stream got its status with its head */
+            }
             call->code = BA_OK;
         } else {
             s_call_fail_locked(
@@ -1891,8 +2129,14 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
     int request_error = 0;
     if (stream == NULL) {
         request_error = aws_last_error();
-    } else if (aws_http_stream_activate(stream) != AWS_OP_SUCCESS) {
-        request_error = aws_last_error();
+    } else {
+        /* Before the first callback can run: the completion callback takes it out again. */
+        aws_mutex_lock(&call->lock);
+        call->crt_stream = stream;
+        aws_mutex_unlock(&call->lock);
+        if (aws_http_stream_activate(stream) != AWS_OP_SUCCESS) {
+            request_error = aws_last_error();
+        }
     }
     if (request_error != 0) {
         /*
@@ -1902,11 +2146,9 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
          * closed. Either way no stream was started, so the completion callback never runs.
          */
         bool refused = s_is_refused_request(request_error);
-        if (stream != NULL) {
-            aws_http_stream_release(stream);
-        }
         aws_mutex_lock(&call->lock);
         call->connection = NULL;
+        call->crt_stream = NULL;
         if (!call->given_up) {
             s_call_fail_locked(
                 call,
@@ -1921,6 +2163,9 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
             call->over = true;
         }
         aws_mutex_unlock(&call->lock);
+        if (stream != NULL) {
+            aws_http_stream_release(stream);
+        }
         if (!refused) {
             aws_http_connection_close(connection);
         }
@@ -1936,8 +2181,10 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
     s_http_call_release(call); /* this callback's */
 }
 
-static bool s_call_is_over(void *user_data) {
-    return ((struct ba_http_call *)user_data)->over;
+/* What ends the wait of a caller: the exchange is over, or the head of a stream is there. */
+static bool s_call_has_news(void *user_data) {
+    struct ba_http_call *call = user_data;
+    return call->over || call->head_ready;
 }
 
 /*
@@ -1945,17 +2192,23 @@ static bool s_call_is_over(void *user_data) {
  * cannot be sent at all. Everything the CRT needs of the request is copied, so the caller's
  * slices are its own again when this returns.
  *
- * `timeout_ms` bounds the exchange from taking a connection to the last byte of the body; 0
- * means 60 seconds. Nothing here enforces it: the caller waits until the exchange is over or
- * that time has passed (blood_aws_http_left_ns), then asks for the outcome (blood_aws_http_take),
+ * `timeout_ms` bounds the exchange from taking a connection to the last byte of the body, or,
+ * for a response that becomes a stream, to the first byte of the body; 0 means 60 seconds.
+ * Nothing here enforces it: the caller waits until there is news or that time has passed
+ * (blood_aws_http_left_ns), then asks for the outcome (blood_aws_http_open, blood_aws_http_take),
  * and that ends an exchange that is still going.
  *
- * With `with_descriptor`, *out_fd is a descriptor that becomes readable when the exchange is
- * over, for a caller that waits with epoll or kqueue, or -1 where there is none to be had. It is
- * the call's: blood_aws_http_drop closes it. A caller without one waits in blood_aws_http_wait.
+ * With `with_descriptor`, *out_fd is a descriptor that becomes readable when there is news, for
+ * a caller that waits with epoll or kqueue, or -1 where there is none to be had. It is the
+ * call's: blood_aws_http_drop closes it, or, for a call that became a stream, the end of that
+ * stream does. A caller without one waits in blood_aws_http_wait.
+ *
+ * With `streamed`, a response whose status is a success is not gathered: its head is handed over
+ * as its body begins, and that body is left on the wire for blood_aws_stream_read.
  */
 static void *s_http_start(
     struct ba_runtime *rt,
+    uint64_t runtime,
     const uint8_t *method,
     size_t method_len,
     const uint8_t *url,
@@ -1966,6 +2219,7 @@ static void *s_http_start(
     size_t body_len,
     uint64_t timeout_ms,
     uint32_t with_descriptor,
+    uint32_t streamed,
     int32_t *out_fd,
     int32_t *out_code,
     uint8_t *err_buf,
@@ -1981,6 +2235,8 @@ static void *s_http_start(
     call->alloc = rt->alloc;
     call->proxy_from_env = rt->proxy_from_env != 0;
     call->deadline = s_now_ns() + s_timeout_ns(timeout_ms, 60000);
+    call->runtime = runtime;
+    call->streamed = streamed != 0;
     s_wake_none(&call->wake);
     aws_mutex_init(&call->lock);
     aws_condition_variable_init(&call->cv);
@@ -2061,7 +2317,7 @@ static void *s_http_start(
         code = BA_ERR_INTERNAL;
         goto fail;
     }
-    call->manager = s_pool_for(rt, &call->req.uri, tls == 1, port);
+    call->manager = s_pool_for(rt, &call->req.uri, tls == 1, port, call->streamed);
     if (call->manager == NULL) {
         s_set_crt_err(err_buf, err_cap, err_len, "connection pool", aws_last_error());
         code = BA_ERR_INTERNAL;
@@ -2094,6 +2350,7 @@ void *blood_aws_http_start(
     size_t body_len,
     uint64_t timeout_ms,
     uint32_t with_descriptor,
+    uint32_t streamed,
     int32_t *out_fd,
     int32_t *out_code,
     uint8_t *err_buf,
@@ -2116,6 +2373,7 @@ void *blood_aws_http_start(
     /* The call that comes back needs the runtime no more: it holds its pool itself. */
     void *call = s_http_start(
         open->rt,
+        runtime,
         method,
         method_len,
         url,
@@ -2126,6 +2384,7 @@ void *blood_aws_http_start(
         body_len,
         timeout_ms,
         with_descriptor,
+        streamed,
         out_fd,
         out_code,
         err_buf,
@@ -2146,10 +2405,10 @@ uint64_t blood_aws_http_left_ns(const void *handle) {
 }
 
 /*
- * The wait of a caller that has no descriptor to wait on: blocks until the exchange is over or
- * its deadline has passed, and returns 1. With `slice_ms`, it also comes back when that time
- * has gone by, with 0: a caller that can be cancelled looks whether it was, and waits again. A
- * `slice_ms` of 0 waits to the end.
+ * The wait of a caller that has no descriptor to wait on: blocks until the exchange is over, the
+ * head of a stream is there or the deadline has passed, and returns 1. With `slice_ms`, it also
+ * comes back when that time has gone by, with 0: a caller that can be cancelled looks whether it
+ * was, and waits again. A `slice_ms` of 0 waits to the end.
  */
 uint32_t blood_aws_http_wait(void *handle, uint64_t slice_ms) {
     struct ba_http_call *call = handle;
@@ -2164,14 +2423,15 @@ uint32_t blood_aws_http_wait(void *handle, uint64_t slice_ms) {
         }
     }
     aws_mutex_lock(&call->lock);
-    bool over = s_wait_until(&call->cv, &call->lock, until, s_call_is_over, call);
+    bool news = s_wait_until(&call->cv, &call->lock, until, s_call_has_news, call);
     aws_mutex_unlock(&call->lock);
-    return over || s_left_ns(call->deadline) <= 0 ? 1 : 0;
+    return news || s_left_ns(call->deadline) <= 0 ? 1 : 0;
 }
 
 /*
  * The outcome of a call: its whole response, for blood_aws_result_free to release, or NULL with
- * *out_code set.
+ * *out_code set. A response that is a stream is not taken: its head is had from
+ * blood_aws_http_open, and asking for it here is refused, before or after that.
  *
  * An exchange that is not over ends here: the connection is closed, and nothing waits for the
  * CRT to have noticed. When the caller's time is up the code is BA_ERR_TIMEOUT. When it is not,
@@ -2191,7 +2451,11 @@ void *blood_aws_http_take(void *handle, int32_t *out_code, uint8_t *err_buf, siz
 
     struct ba_result *out = NULL;
     aws_mutex_lock(&call->lock);
-    if (!call->over) {
+    if (call->opened) {
+        /* Its exchange is the stream's by now: asking here does not end it. */
+        s_set_err(err_buf, err_cap, err_len, "the response of this call is an open stream: it is read, not taken");
+        *out_code = BA_ERR_INVALID_ARG;
+    } else if (!call->over) {
         bool connecting = call->connection == NULL;
         bool late = s_left_ns(call->deadline) <= 0;
         s_call_give_up_locked(call);
@@ -2212,6 +2476,10 @@ void *blood_aws_http_take(void *handle, int32_t *out_code, uint8_t *err_buf, siz
     } else if (call->code != BA_OK) {
         s_set_err(err_buf, err_cap, err_len, "%.*s", (int)call->err_len, call->err);
         *out_code = call->code;
+    } else if (call->head_ready) {
+        /* Its body is not in the response: it went, or goes, to whoever reads the stream. */
+        s_set_err(err_buf, err_cap, err_len, "the response of this call is a stream: it is opened, not taken");
+        *out_code = BA_ERR_INVALID_ARG;
     } else if (call->taken) {
         s_set_err(err_buf, err_cap, err_len, "the response of this call was taken before");
         *out_code = BA_ERR_INVALID_ARG;
@@ -2228,6 +2496,9 @@ void *blood_aws_http_take(void *handle, int32_t *out_code, uint8_t *err_buf, siz
 /*
  * The end of a call, whatever became of it: an exchange that is still going is ended, the
  * descriptor is closed and the caller's reference is gone. The handle is not to be used again.
+ *
+ * A call that became a stream lives on under its number: its exchange and its descriptor are the
+ * stream's from blood_aws_http_open on, and end with it.
  */
 void blood_aws_http_drop(void *handle) {
     struct ba_http_call *call = handle;
@@ -2235,12 +2506,349 @@ void blood_aws_http_drop(void *handle) {
         return;
     }
     aws_mutex_lock(&call->lock);
-    s_call_give_up_locked(call);
-    /* Under the lock: no callback writes to a descriptor that was closed, or to whatever the
-     * process opened next under its number. */
-    s_wake_close(&call->wake);
+    if (!call->opened) {
+        s_call_give_up_locked(call);
+        /* Under the lock: no callback writes to a descriptor that was closed, or to whatever the
+         * process opened next under its number. */
+        s_wake_close(&call->wake);
+    }
     aws_mutex_unlock(&call->lock);
     s_http_call_release(call);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Streams: a response whose body is taken as it arrives                                       */
+/* ------------------------------------------------------------------------------------------ */
+
+/*
+ * A caller names an open stream by a number, and each number is given out once in the life of
+ * the process, for the reasons a runtime has one (struct ba_open): the number travels through
+ * Blood code as a plain value, so it can be used after the stream was closed, from another task
+ * while the stream is being closed, or on another runtime than its own. Each of those is refused
+ * here and touches nothing.
+ *
+ * An entry holds a reference to its call. Whoever reads takes one more for as long as it reads
+ * or waits (blood_aws_stream_enter), so a stream that is closed under a reader stays whole until
+ * that reader has looked again, and so does the descriptor the reader waits on: it is closed
+ * with the last reference, never under a wait.
+ */
+struct ba_stream {
+    uint64_t id;
+    uint64_t runtime; /* the number of the runtime it belongs to */
+    struct ba_http_call *call;
+    struct ba_stream *next;
+};
+
+static struct aws_mutex s_streams_lock = AWS_MUTEX_INIT;
+static struct ba_stream *s_streams = NULL;
+static uint64_t s_last_stream = 0;
+
+#define BA_STREAM_CLOSED_TEXT                                                                                          \
+    "this response is not open: it was closed, its transport was closed, or the number is not one this transport "  \
+    "gave out"
+
+/* Ends a stream whose entry was taken out of the list: its exchange, if that is still going, and
+ * the wait of whoever reads from it at this moment. */
+static void s_stream_end(struct ba_http_call *call) {
+    aws_mutex_lock(&call->lock);
+    call->shut = true;
+    /* Before the end of the body this closes the connection: the rest of the response is on it,
+     * and nobody will read it. After the end the connection went back to its pool long ago. */
+    s_call_give_up_locked(call);
+    s_call_tell_locked(call);
+    aws_mutex_unlock(&call->lock);
+    s_http_call_release(call); /* the entry's */
+}
+
+/* Ends every open stream of a runtime that is being closed: their connections would keep its
+ * event loops running for as long as someone held on to a stream. */
+static void s_streams_end_all(uint64_t runtime) {
+    struct ba_stream *ended = NULL;
+    aws_mutex_lock(&s_streams_lock);
+    struct ba_stream **link = &s_streams;
+    while (*link != NULL) {
+        struct ba_stream *entry = *link;
+        if (entry->runtime == runtime) {
+            *link = entry->next;
+            entry->next = ended;
+            ended = entry;
+        } else {
+            link = &entry->next;
+        }
+    }
+    aws_mutex_unlock(&s_streams_lock);
+    while (ended != NULL) {
+        struct ba_stream *next = ended->next;
+        struct ba_http_call *call = ended->call;
+        aws_mem_release(call->alloc, ended);
+        s_stream_end(call);
+        ended = next;
+    }
+}
+
+/* How many streams are open right now, in every runtime together: for the shim's own checks. */
+size_t blood_aws_streams_open(void) {
+    size_t count = 0;
+    aws_mutex_lock(&s_streams_lock);
+    for (struct ba_stream *entry = s_streams; entry != NULL; entry = entry->next) {
+        ++count;
+    }
+    aws_mutex_unlock(&s_streams_lock);
+    return count;
+}
+
+/*
+ * Opens the stream of a call whose response is one: returns its head (a status and headers, for
+ * blood_aws_result_free to release) and writes the number of the stream to *out_stream. The
+ * body is read with that number from here on, and the stream is closed with it
+ * (blood_aws_stream_close); the call itself is dropped as every call is.
+ *
+ * NULL with *out_code set otherwise. BA_NOT_A_STREAM is no failure: the call was not started as
+ * streamed, its response is not a success, nothing has come yet, or the stream was opened
+ * before. blood_aws_http_take says which, and hands over what there is. BA_ERR_CLOSED: the head
+ * is there, and the runtime of the call was closed meanwhile.
+ */
+void *blood_aws_http_open(
+    void *handle,
+    uint64_t *out_stream,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    struct ba_http_call *call = handle;
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (out_stream != NULL) {
+        *out_stream = 0;
+    }
+    if (call == NULL || out_stream == NULL || out_code == NULL) {
+        if (out_code != NULL) {
+            *out_code = BA_ERR_INVALID_ARG;
+        }
+        return NULL;
+    }
+
+    aws_mutex_lock(&call->lock);
+    bool ready = call->head_ready && !call->opened && !call->given_up;
+    aws_mutex_unlock(&call->lock);
+    if (!ready) {
+        *out_code = BA_NOT_A_STREAM;
+        return NULL;
+    }
+
+    /*
+     * The runtime is held while the stream gets its number. A runtime that is being closed ends
+     * the streams it finds once nobody holds it (blood_aws_runtime_free): one that got its number
+     * a moment later would be missed, and would keep the event loops of that runtime running.
+     */
+    struct ba_open *open = s_enter(call->runtime);
+    if (open == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_CLOSED_TEXT);
+        *out_code = BA_ERR_CLOSED;
+        return NULL;
+    }
+    struct ba_stream *entry = aws_mem_calloc(call->alloc, 1, sizeof(struct ba_stream));
+    if (entry == NULL) {
+        s_leave(open);
+        s_set_err(err_buf, err_cap, err_len, "out of memory");
+        *out_code = BA_ERR_INTERNAL;
+        return NULL;
+    }
+
+    struct ba_result *head = NULL;
+    aws_mutex_lock(&call->lock);
+    if (call->head_ready && !call->opened && !call->given_up) {
+        head = call->result;
+        call->result = NULL;
+        call->opened = true;
+        aws_atomic_fetch_add(&call->refs, 1); /* the entry's */
+    }
+    aws_mutex_unlock(&call->lock);
+    if (head == NULL) {
+        /* Another thread opened it, or gave the call up, since the look above. */
+        aws_mem_release(call->alloc, entry);
+        s_leave(open);
+        *out_code = BA_NOT_A_STREAM;
+        return NULL;
+    }
+
+    entry->runtime = call->runtime;
+    entry->call = call;
+    aws_mutex_lock(&s_streams_lock);
+    entry->id = ++s_last_stream;
+    entry->next = s_streams;
+    s_streams = entry;
+    uint64_t id = entry->id;
+    aws_mutex_unlock(&s_streams_lock);
+    s_leave(open);
+
+    *out_stream = id;
+    *out_code = BA_OK;
+    return head;
+}
+
+/*
+ * Begins a read from the stream `stream` of the runtime `runtime`: returns what
+ * blood_aws_stream_read, blood_aws_stream_wait and blood_aws_stream_leave take, or NULL when no
+ * such stream is open. *out_fd is the descriptor to wait on, which becomes readable when there
+ * is something to read, the end of the body included, or -1 where the call was started without
+ * one.
+ *
+ * Everything that is returned here stays valid until blood_aws_stream_leave, whoever closes the
+ * stream meanwhile: the descriptor too, so a poller can wait on it without ever finding, under
+ * its number, a descriptor the process opened since.
+ */
+void *blood_aws_stream_enter(uint64_t runtime, uint64_t stream, int32_t *out_fd) {
+    if (out_fd != NULL) {
+        *out_fd = -1;
+    }
+    struct ba_http_call *call = NULL;
+    aws_mutex_lock(&s_streams_lock);
+    for (struct ba_stream *entry = s_streams; entry != NULL; entry = entry->next) {
+        if (entry->id == stream) {
+            if (entry->runtime == runtime) {
+                call = entry->call;
+                aws_atomic_fetch_add(&call->refs, 1); /* the reader's */
+            }
+            break;
+        }
+    }
+    aws_mutex_unlock(&s_streams_lock);
+    if (call != NULL && out_fd != NULL) {
+        /* Not written to after the call was started, and open for as long as the call lives. */
+        *out_fd = (int32_t)call->wake.read_fd;
+    }
+    return call;
+}
+
+/* The end of a read that blood_aws_stream_enter began. */
+void blood_aws_stream_leave(void *entered) {
+    if (entered != NULL) {
+        s_http_call_release(entered);
+    }
+}
+
+/*
+ * Copies the next bytes of the body into `out`, at most `out_cap` of them, which is at least 1.
+ *   BA_OK with *out_len > 0: that many bytes. The peer is let send as many more.
+ *   BA_OK with *out_len == 0: the body is over, and it is whole.
+ *   BA_PENDING: nothing came since the last piece. The descriptor is quiet from this moment
+ *     until something does: the caller waits on it, or in blood_aws_stream_wait, and asks again.
+ *   BA_ERR_CLOSED: the stream was closed while it was being read.
+ *   another BA_ERR_*, with a message: the exchange failed before the end of the body. What came
+ *     before the failure was handed over first.
+ * It never waits. How long a caller waits between two pieces is the caller's to decide.
+ */
+int32_t blood_aws_stream_read(
+    void *entered,
+    uint8_t *out,
+    size_t out_cap,
+    size_t *out_len,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    struct ba_http_call *call = entered;
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    if (call == NULL || out == NULL || out_cap == 0 || out_len == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "a read needs an open response and room for at least one byte");
+        return BA_ERR_INVALID_ARG;
+    }
+
+    int32_t code = BA_OK;
+    aws_mutex_lock(&call->lock);
+    if (call->shut) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_STREAM_CLOSED_TEXT);
+        code = BA_ERR_CLOSED;
+    } else if (call->held_len > 0) {
+        size_t n = s_held_take_locked(call, out, out_cap);
+        if (call->held_len == 0 && !call->settled) {
+            s_wake_drain(&call->wake); /* after the end the descriptor stays readable */
+        }
+        if (call->crt_stream != NULL) {
+            /* What was taken makes room for as much: the CRT reads on, from its own thread. */
+            aws_http_stream_update_window(call->crt_stream, n);
+        }
+        *out_len = n;
+    } else if (!call->settled) {
+        s_wake_drain(&call->wake);
+        code = BA_PENDING;
+    } else if (call->code != BA_OK) {
+        s_set_err(err_buf, err_cap, err_len, "%.*s", (int)call->err_len, call->err);
+        code = call->code;
+    }
+    aws_mutex_unlock(&call->lock);
+    return code;
+}
+
+static bool s_stream_has_news(void *user_data) {
+    struct ba_http_call *call = user_data;
+    return call->shut || call->settled || call->held_len > 0;
+}
+
+/*
+ * The wait of a reader that has no descriptor to wait on: blocks until blood_aws_stream_read has
+ * something to say (bytes, the end, a failure, or that the stream was closed) and returns 1, or
+ * until `slice_ms` has gone by, and returns 0. A `slice_ms` of 0 is a day.
+ */
+uint32_t blood_aws_stream_wait(void *entered, uint64_t slice_ms) {
+    struct ba_http_call *call = entered;
+    if (call == NULL) {
+        return 1;
+    }
+    uint64_t until = s_now_ns() + s_timeout_ns(slice_ms, BA_MAX_TIMEOUT_MS);
+    aws_mutex_lock(&call->lock);
+    bool news = s_wait_until(&call->cv, &call->lock, until, s_stream_has_news, call);
+    aws_mutex_unlock(&call->lock);
+    return news ? 1 : 0;
+}
+
+/* How many bytes of the body wait to be taken: for the shim's own checks. */
+size_t blood_aws_stream_held(void *entered) {
+    struct ba_http_call *call = entered;
+    if (call == NULL) {
+        return 0;
+    }
+    aws_mutex_lock(&call->lock);
+    size_t held = call->held_len;
+    aws_mutex_unlock(&call->lock);
+    return held;
+}
+
+/*
+ * Closes the stream `stream` of the runtime `runtime`. Before the end of its body that ends the
+ * exchange and costs the connection, which is closed; after it, the connection went back to its
+ * pool when the last byte came. Whoever reads from the stream at this moment is told that it is
+ * closed. A number that names no open stream of that runtime does nothing.
+ */
+void blood_aws_stream_close(uint64_t runtime, uint64_t stream) {
+    struct ba_stream *found = NULL;
+    aws_mutex_lock(&s_streams_lock);
+    for (struct ba_stream **link = &s_streams; *link != NULL; link = &(*link)->next) {
+        if ((*link)->id == stream) {
+            if ((*link)->runtime == runtime) {
+                found = *link;
+                *link = found->next;
+            }
+            break;
+        }
+    }
+    aws_mutex_unlock(&s_streams_lock);
+    if (found == NULL) {
+        return;
+    }
+    struct ba_http_call *call = found->call;
+    aws_mem_release(call->alloc, found);
+    s_stream_end(call);
+}
+
+/* The clock every deadline in this file is read from, in nanoseconds: for a caller that bounds
+ * its own wait between two pieces of a stream. It never goes back. */
+uint64_t blood_aws_clock_ns(void) {
+    return s_now_ns();
 }
 
 /* ------------------------------------------------------------------------------------------ */

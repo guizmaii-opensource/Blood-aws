@@ -14,6 +14,13 @@
  *     body's, an address the machine cannot reach, a response past the limits;
  *   - a response that comes after an interim one, and one in chunks that ends in a trailer;
  *   - a peer that answers one request with two responses: never one answer made of both;
+ *   - responses read as streams: the head, then the body in pieces of every size, waited for on
+ *     a descriptor and inside the shim; with a length, in chunks with a trailer, and ending with
+ *     the connection; megabytes sent to a reader that takes nothing (a window's worth is held,
+ *     and the server is held up); a response that is not a success, which comes whole; streams
+ *     closed early, unread, twice, under a reader on another thread, through another runtime
+ *     and with their own; a body that is cut short; a response that stops after its head; two
+ *     responses to one streamed call; many streams at once from many threads;
  *   - a caller that leaves at the moment its exchange ends, with a status line behind the
  *     response: the connection is let go of behind its closing;
  *   - the pools: more servers than a runtime keeps pools for, from one thread and from many;
@@ -74,8 +81,9 @@
  * The limits of shim.c, which this program goes past: both files are built with the same small
  * ones, so that it takes kilobytes, a handful of servers and a fraction of a second.
  */
-#if !defined(BA_MAX_BODY) || !defined(BA_MAX_HEADERS) || !defined(BA_MAX_POOLS) || !defined(BA_ACQUIRE_WAIT_MS)
-#error "build as scripts/check-shim.sh does: with -DBA_MAX_BODY=..., -DBA_MAX_HEADERS=..., -DBA_MAX_POOLS=... and -DBA_ACQUIRE_WAIT_MS=..."
+#if !defined(BA_MAX_BODY) || !defined(BA_MAX_HEADERS) || !defined(BA_MAX_POOLS) || !defined(BA_ACQUIRE_WAIT_MS) ||     \
+    !defined(BA_STREAM_WINDOW)
+#error "build as scripts/check-shim.sh does: with -DBA_MAX_BODY=..., -DBA_MAX_HEADERS=..., -DBA_MAX_POOLS=..., -DBA_ACQUIRE_WAIT_MS=... and -DBA_STREAM_WINDOW=..."
 #endif
 
 uint64_t blood_aws_runtime_new(const uint8_t *, size_t, uint32_t, uint32_t, uint32_t, uint8_t *, size_t, size_t *);
@@ -84,11 +92,20 @@ size_t blood_aws_runtime_pool_count(uint64_t);
 size_t blood_aws_requests_held(void);
 void *blood_aws_http_start(
     uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
-    uint64_t, uint32_t, int32_t *, int32_t *, uint8_t *, size_t, size_t *);
+    uint64_t, uint32_t, uint32_t, int32_t *, int32_t *, uint8_t *, size_t, size_t *);
 uint64_t blood_aws_http_left_ns(const void *);
 uint32_t blood_aws_http_wait(void *, uint64_t);
 void *blood_aws_http_take(void *, int32_t *, uint8_t *, size_t, size_t *);
 void blood_aws_http_drop(void *);
+void *blood_aws_http_open(void *, uint64_t *, int32_t *, uint8_t *, size_t, size_t *);
+void *blood_aws_stream_enter(uint64_t, uint64_t, int32_t *);
+void blood_aws_stream_leave(void *);
+int32_t blood_aws_stream_read(void *, uint8_t *, size_t, size_t *, uint8_t *, size_t, size_t *);
+uint32_t blood_aws_stream_wait(void *, uint64_t);
+size_t blood_aws_stream_held(void *);
+void blood_aws_stream_close(uint64_t, uint64_t);
+size_t blood_aws_streams_open(void);
+uint64_t blood_aws_clock_ns(void);
 void *blood_aws_sign(
     uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
     const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t,
@@ -255,6 +272,95 @@ static bool s_reply_headers_of(int fd, size_t total) {
 /* While this is set, a request that asks to be held (x-check-hold) is not answered. */
 static atomic_int s_holding;
 
+/* The byte at place `i` of every body that s_reply_stream sends: a reader that got a piece twice,
+ * lost one or got two the wrong way round finds another byte than this one. */
+static uint8_t s_pattern(size_t i) {
+    return (uint8_t)(i % 251);
+}
+
+/* How much of its body the stream that was asked for last has sent so far. */
+static atomic_size_t s_stream_sent;
+
+/*
+ * A response for a caller that reads it as a stream: `kind` is a word, a comma and the length of
+ * the body, and `status` the status to answer with.
+ *   length: the body with its length announced;
+ *   chunks: the same body in chunks, with a trailer (x-trailer) behind them;
+ *   close: the same body with neither: it ends where the connection does;
+ *   slow: as length, a few kilobytes at a time with a pause between them;
+ *   cut: the length announced, half of the body sent, and then the end of the connection;
+ *   stall: the length announced, the first ten bytes sent, and nothing more until the client goes;
+ *   headonly: the length announced, and not a byte of the body until the client goes.
+ * The socket is told to keep little that is not sent yet, so that a client that does not read
+ * holds this up after kilobytes and not after megabytes.
+ */
+static bool s_reply_stream(int fd, const char *kind, int status) {
+    const char *comma = strchr(kind, ',');
+    size_t total = comma == NULL ? 0 : (size_t)strtoul(comma + 1, NULL, 10);
+    bool chunks = s_starts(kind, "chunks");
+    bool to_the_end = s_starts(kind, "close");
+    bool cut = s_starts(kind, "cut");
+    bool slow = s_starts(kind, "slow");
+    bool stall = s_starts(kind, "stall");
+    int kept = 64 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &kept, sizeof(kept));
+
+    char head[256];
+    if (chunks) {
+        snprintf(
+            head, sizeof(head), "HTTP/1.1 %d Check\r\ntransfer-encoding: chunked\r\nx-amzn-requestid: stream\r\n\r\n",
+            status);
+    } else if (to_the_end) {
+        snprintf(head, sizeof(head), "HTTP/1.1 %d Check\r\nx-amzn-requestid: stream\r\n\r\n", status);
+    } else {
+        snprintf(
+            head, sizeof(head), "HTTP/1.1 %d Check\r\ncontent-length: %zu\r\nx-amzn-requestid: stream\r\n\r\n", status,
+            total);
+    }
+    atomic_store(&s_stream_sent, 0);
+    if (!s_send_all(fd, head, strlen(head))) {
+        return false;
+    }
+    if (s_starts(kind, "headonly")) {
+        char byte;
+        while (recv(fd, &byte, 1, 0) > 0) {
+        }
+        return false;
+    }
+
+    size_t to_send = cut ? total / 2 : stall ? (total < 10 ? total : 10) : total;
+    char block[4096];
+    size_t at = 0;
+    while (at < to_send) {
+        size_t n = to_send - at < sizeof(block) ? to_send - at : sizeof(block);
+        for (size_t i = 0; i < n; ++i) {
+            block[i] = (char)s_pattern(at + i);
+        }
+        char size_line[32];
+        snprintf(size_line, sizeof(size_line), "%zx\r\n", n);
+        if ((chunks && !s_send_all(fd, size_line, strlen(size_line))) || !s_send_all(fd, block, n) ||
+            (chunks && !s_send_all(fd, "\r\n", 2))) {
+            return false;
+        }
+        at += n;
+        atomic_fetch_add(&s_stream_sent, n);
+        if (slow) {
+            s_pause_ms(2);
+        }
+    }
+    if (stall) {
+        char byte;
+        while (recv(fd, &byte, 1, 0) > 0) {
+        }
+        return false;
+    }
+    if (cut || to_the_end) {
+        return false; /* the connection ends inside the body, or is the end of it */
+    }
+    static const char last[] = "0\r\nx-trailer: last\r\n\r\n";
+    return !chunks || s_send_all(fd, last, sizeof(last) - 1);
+}
+
 /*
  * A request header for an answer that is surely not there before the CRT has noted the request
  * as written. A connection whose response is that early is not used again, and on one machine
@@ -274,7 +380,9 @@ static atomic_int s_holding;
  *   x-check-headers: full or over: the same for the headers;
  *   x-check-chunked: a body in two chunks, with a trailer (x-trailer) after them; "mixed" says
  *     so in capital and small letters, "coded" names another coding before the chunks;
- *   x-check-twice: answered already, when its head came (s_reply_twice).
+ *   x-check-twice: answered already, when its head came (s_reply_twice);
+ *   x-check-stream: a body that is made to be read as a stream (s_reply_stream), with the status
+ *     that x-check-status names, or 200.
  * A request for /creds gets credentials, as the container endpoint gives them. Anything else gets
  * a short JSON document.
  */
@@ -299,6 +407,10 @@ static bool s_reply(int fd, const char *head, size_t head_len) {
     }
     if (s_head_value(lower, "x-check-twice:") != NULL) {
         return true;
+    }
+    if ((value = s_head_value(lower, "x-check-stream:")) != NULL) {
+        const char *status = s_head_value(lower, "x-check-status:");
+        return s_reply_stream(fd, value, status == NULL ? 200 : (int)strtol(status, NULL, 10));
     }
     if ((value = s_head_value(lower, "x-check-chunked:")) != NULL) {
         const char *announced = "transfer-encoding: chunked";
@@ -709,7 +821,7 @@ static void *s_http_send(
     int32_t fd = -2;
     void *call = blood_aws_http_start(
         rt, method, method_len, url, url_len, headers, headers_len, body, body_len, timeout_ms, on_descriptor ? 1 : 0,
-        &fd, out_code, err_buf, err_cap, err_len);
+        0, &fd, out_code, err_buf, err_cap, err_len);
     if (call == NULL) {
         CHECK(fd == -1, "a call that did not start left a descriptor: %d", fd);
         return NULL;
@@ -1128,7 +1240,7 @@ static void *s_start(uint64_t rt, const char *url, uint64_t timeout_ms, bool wit
     size_t err_len = 0;
     int32_t code = 1;
     void *call = blood_aws_http_start(
-        rt, B("GET"), (const uint8_t *)url, strlen(url), NULL, 0, NULL, 0, timeout_ms, with_descriptor ? 1 : 0, fd,
+        rt, B("GET"), (const uint8_t *)url, strlen(url), NULL, 0, NULL, 0, timeout_ms, with_descriptor ? 1 : 0, 0, fd,
         &code, err, sizeof(err), &err_len);
     CHECK(call != NULL && code == 0, "start %s: code %d: %.*s", url, code, (int)err_len, err);
     return call;
@@ -1273,8 +1385,8 @@ static void s_check_connection_handed_on(uint16_t port) {
     blood_aws_result_free(r);
 
     void *second = blood_aws_http_start(
-        rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-delay\n300\n"), NULL, 0, 10000, 1, &fd, &code, err,
-        sizeof(err), &err_len);
+        rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-delay\n300\n"), NULL, 0, 10000, 1, 0, &fd, &code,
+        err, sizeof(err), &err_len);
     CHECK(second != NULL && fd >= 0, "the second call: code %d: %.*s", code, (int)err_len, err);
     s_pause_ms(100); /* it has the connection now, and waits for its answer */
     blood_aws_http_drop(first);
@@ -2297,7 +2409,8 @@ static void s_check_refused_as_closed(uint64_t rt, const char *what) {
     size_t ak_len = 0, sk_len = 0, tok_len = 0;
 
     void *call = blood_aws_http_start(
-        rt, B("GET"), B("http://127.0.0.1:1/"), NULL, 0, NULL, 0, 1000, 1, &fd, &code, err, sizeof(err) - 1, &err_len);
+        rt, B("GET"), B("http://127.0.0.1:1/"), NULL, 0, NULL, 0, 1000, 1, 0, &fd, &code, err, sizeof(err) - 1,
+        &err_len);
     err[err_len] = '\0';
     CHECK(
         call == NULL && code == -9 && fd == -1 && strstr((char *)err, "this runtime is closed") != NULL,
@@ -2618,8 +2731,8 @@ static void s_check_leaving_as_the_exchange_ends(struct server *server) {
         int32_t code = 1;
         int32_t fd = -1;
         void *call = blood_aws_http_start(
-            rt, B("PUT"), (const uint8_t *)url, strlen(url), B("x-check-twice\nempty\n"), body, BODY, 20000, 0, &fd, &code,
-            err, sizeof(err), &err_len);
+            rt, B("PUT"), (const uint8_t *)url, strlen(url), B("x-check-twice\nempty\n"), body, BODY, 20000, 0, 0, &fd,
+            &code, err, sizeof(err), &err_len);
         started += call != NULL ? 1 : 0;
         dice = dice * 1103515245u + 12345u;
         uint64_t until = s_now_us() + (dice >> 8) % (longest_us + 1);
@@ -2716,6 +2829,668 @@ static void s_check_refused_in_a_row(struct server *server) {
     CHECK(s_crt_threads_settled() == 0, "threads left after the row: %d", s_crt_threads());
 }
 
+/* ---- responses read as streams ---- */
+
+/* The two answers of the shim that are neither a success nor a failure. */
+#define NOT_A_STREAM 1
+#define PENDING 2
+
+/* A response that is handed over whole must be able to be larger than the window of a stream:
+ * that is what shows that such a response opens the window itself. */
+_Static_assert(BA_STREAM_WINDOW < 60000 && 60000 <= BA_MAX_BODY, "the window of a stream must be smaller than 60000 bytes here");
+
+struct opened {
+    bool is_stream;
+    uint64_t id;        /* the number of the stream */
+    uint32_t status;    /* of its head */
+    char headers[1024]; /* of its head, with a NUL after them */
+    size_t headers_len;
+    void *whole;        /* where there is no stream: what blood_aws_http_take gave */
+    int32_t code;       /* of the opening, or of the taking */
+    char err[512];      /* the message, with a NUL after it */
+};
+
+/*
+ * Starts a request that asks for a stream, waits for news of it as Blood does (on the descriptor,
+ * or inside the shim) and asks for the stream: there is one, or there is what the call ended with
+ * instead. The call is dropped either way, as Blood drops it.
+ */
+static struct opened s_open_stream(
+    uint64_t rt,
+    const char *method,
+    const char *url,
+    const char *headers,
+    const uint8_t *body,
+    size_t body_len,
+    uint64_t timeout_ms,
+    bool with_descriptor) {
+
+    struct opened o;
+    memset(&o, 0, sizeof(o));
+    o.code = 1;
+    size_t err_len = 0;
+    int32_t fd = -2;
+    void *call = blood_aws_http_start(
+        rt, (const uint8_t *)method, strlen(method), (const uint8_t *)url, strlen(url), (const uint8_t *)headers,
+        headers == NULL ? 0 : strlen(headers), body, body_len, timeout_ms, with_descriptor ? 1 : 0, 1, &fd, &o.code,
+        (uint8_t *)o.err, sizeof(o.err) - 1, &err_len);
+    o.err[err_len] = '\0';
+    if (call == NULL) {
+        return o;
+    }
+    CHECK(with_descriptor ? fd >= 0 : fd == -1, "the descriptor of a streamed call: %d", fd);
+    if (fd >= 0) {
+        s_wait_on_descriptor(call, fd);
+    } else {
+        blood_aws_http_wait(call, 0);
+    }
+    void *head = blood_aws_http_open(call, &o.id, &o.code, (uint8_t *)o.err, sizeof(o.err) - 1, &err_len);
+    o.err[err_len] = '\0';
+    if (head != NULL) {
+        o.is_stream = true;
+        o.status = blood_aws_result_status(head);
+        o.headers_len = blood_aws_result_copy_headers(head, (uint8_t *)o.headers, sizeof(o.headers) - 1);
+        o.headers[o.headers_len] = '\0';
+        CHECK(blood_aws_result_body_len(head) == 0, "the head of a stream holds %zu bytes of its body", blood_aws_result_body_len(head));
+        blood_aws_result_free(head);
+    } else if (o.code == NOT_A_STREAM) {
+        o.whole = blood_aws_http_take(call, &o.code, (uint8_t *)o.err, sizeof(o.err) - 1, &err_len);
+        o.err[err_len] = '\0';
+    }
+    blood_aws_http_drop(call);
+    return o;
+}
+
+struct drained {
+    size_t total;   /* the bytes that were handed over */
+    bool in_order;  /* each of them the one s_pattern puts at its place */
+    int32_t code;   /* 0: the end of the body. 1: the reading stopped before it. Or the failure. */
+    char err[512];  /* the message, with a NUL after it */
+    char first[64]; /* the first bytes, with a NUL after them */
+};
+
+/*
+ * Reads from a stream until its body ends, a read fails or `at_most` bytes are there, with room
+ * for `piece` bytes at a time, and waits between two pieces as Blood does: on the descriptor
+ * where the stream has one, inside the shim where it has none. The first byte it gets is the
+ * one at place `from` of the body.
+ */
+static struct drained s_drain(uint64_t rt, uint64_t id, size_t from, size_t piece, size_t at_most) {
+    struct drained d;
+    memset(&d, 0, sizeof(d));
+    d.in_order = true;
+    d.code = 1;
+    uint8_t *buf = malloc(piece);
+    if (buf == NULL) {
+        CHECK(false, "no memory to read a stream into");
+        return d;
+    }
+    while (d.total < at_most) {
+        int32_t fd = -2;
+        void *in = blood_aws_stream_enter(rt, id, &fd);
+        if (in == NULL) {
+            d.code = -9;
+            snprintf(d.err, sizeof(d.err), "no stream is open under this number");
+            break;
+        }
+        size_t n = 0;
+        size_t err_len = 0;
+        size_t room = at_most - d.total < piece ? at_most - d.total : piece;
+        int32_t code = blood_aws_stream_read(in, buf, room, &n, (uint8_t *)d.err, sizeof(d.err) - 1, &err_len);
+        d.err[err_len] = '\0';
+        if (code == PENDING) {
+            bool news;
+            if (fd >= 0) {
+                struct pollfd waiting = {.fd = fd, .events = POLLIN, .revents = 0};
+                news = poll(&waiting, 1, 20000) == 1;
+            } else {
+                news = blood_aws_stream_wait(in, 20000) == 1;
+            }
+            blood_aws_stream_leave(in);
+            if (!news) {
+                d.code = -2;
+                snprintf(d.err, sizeof(d.err), "nothing came of the stream for twenty seconds");
+                break;
+            }
+            continue;
+        }
+        blood_aws_stream_leave(in);
+        if (code != 0 || n == 0) {
+            d.code = code;
+            break;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (buf[i] != s_pattern(from + d.total + i)) {
+                d.in_order = false;
+            }
+            if (d.total + i < sizeof(d.first) - 1) {
+                d.first[d.total + i] = (char)buf[i];
+            }
+        }
+        d.total += n;
+    }
+    free(buf);
+    return d;
+}
+
+/* Reads a stream of `len` patterned bytes to its end and closes it; says whether all was right. */
+static bool s_stream_whole(uint64_t rt, struct opened o, size_t len, size_t piece, const char *what) {
+    CHECK(o.is_stream && o.status == 200, "%s: no stream: code %d, status %u: %s", what, o.code, o.status, o.err);
+    if (!o.is_stream) {
+        blood_aws_result_free(o.whole);
+        return false;
+    }
+    struct drained d = s_drain(rt, o.id, 0, piece, SIZE_MAX);
+    blood_aws_stream_close(rt, o.id);
+    bool right = d.code == 0 && d.total == len && d.in_order;
+    CHECK(right, "%s: read %zu of %zu bytes, %s, and then code %d: %s", what, d.total, len, d.in_order ? "in order" : "out of order", d.code, d.err);
+    return right;
+}
+
+struct stream_reader {
+    uint64_t rt;
+    uint64_t id;
+    bool on_descriptor;
+    atomic_int waiting; /* set once the reader found nothing and waits */
+    int32_t first;      /* what its first read said */
+    int32_t second;     /* and the one after its wait */
+    uint64_t waited_ms;
+};
+
+/* A reader that finds nothing, waits, and reads again when the wait ends. */
+static void *s_stream_reader(void *arg) {
+    struct stream_reader *r = arg;
+    uint8_t buf[256];
+    uint8_t err[256];
+    size_t n = 0;
+    size_t err_len = 0;
+    int32_t fd = -2;
+    void *in = blood_aws_stream_enter(r->rt, r->id, &fd);
+    r->first = blood_aws_stream_read(in, buf, sizeof(buf), &n, err, sizeof(err), &err_len);
+    uint64_t began = s_now_ms();
+    atomic_store(&r->waiting, 1);
+    if (r->on_descriptor && fd >= 0) {
+        struct pollfd waiting = {.fd = fd, .events = POLLIN, .revents = 0};
+        poll(&waiting, 1, 20000);
+    } else {
+        blood_aws_stream_wait(in, 20000);
+    }
+    r->waited_ms = s_now_ms() - began;
+    r->second = blood_aws_stream_read(in, buf, sizeof(buf), &n, err, sizeof(err), &err_len);
+    blood_aws_stream_leave(in);
+    return NULL;
+}
+
+struct stream_worker {
+    uint64_t rt;
+    uint16_t port;
+    unsigned seed;
+    int rounds;
+    int right;
+};
+
+/* Streams of many lengths, read in pieces of many sizes, each waited for in one of the two ways. */
+static void *s_stream_worker(void *arg) {
+    struct stream_worker *w = arg;
+    static const char *const kinds[] = {"length", "chunks", "slow"};
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)w->port);
+    unsigned dice = w->seed;
+    for (int i = 0; i < w->rounds; ++i) {
+        dice = dice * 1103515245u + 12345u;
+        unsigned roll = dice >> 8;
+        const char *kind = kinds[roll % 3];
+        size_t len = roll % 3 == 2 ? (roll / 3) % 20000 : (roll / 3) % 200000;
+        size_t piece = 1 + (roll / 7) % 9000;
+        char headers[64];
+        snprintf(headers, sizeof(headers), "x-check-stream\n%s,%zu\n", kind, len);
+        struct opened o = s_open_stream(w->rt, "GET", url, headers, NULL, 0, 20000, roll % 2 == 0);
+        if (s_stream_whole(w->rt, o, len, piece, "one of many streams at once")) {
+            ++w->right;
+        }
+    }
+    return NULL;
+}
+
+static void s_check_streams(struct server *server, uint16_t silent_port) {
+    enum { LARGE = 16 * 1024 * 1024 };
+    char url[64];
+    char silent_url[64];
+    char value[64];
+    uint8_t buf[512];
+    uint8_t err[256];
+    size_t err_len = 0;
+    size_t n = 0;
+    int32_t code = 1;
+    int32_t fd = -2;
+    uint64_t id = 0;
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)server->port);
+    snprintf(silent_url, sizeof(silent_url), "http://127.0.0.1:%u/", (unsigned)silent_port);
+    uint64_t rt = s_runtime_with(0, 2000, 4);
+    CHECK(blood_aws_streams_open() == 0, "streams open before the first: %zu", blood_aws_streams_open());
+
+    /* A body with its length, in pieces of a thousand bytes, waited for on the descriptor. */
+    struct opened o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,100000\n" LATE, NULL, 0, 10000, true);
+    CHECK(o.is_stream && o.id != 0 && o.status == 200, "a stream: code %d, status %u: %s", o.code, o.status, o.err);
+    CHECK(
+        s_header(o.headers, o.headers_len, "content-length", value, sizeof(value)) == 1 && strcmp(value, "100000") == 0,
+        "the head of a stream: %s", o.headers);
+    CHECK(blood_aws_streams_open() == 1, "streams open with one open: %zu", blood_aws_streams_open());
+    struct drained d = s_drain(rt, o.id, 0, 1000, SIZE_MAX);
+    CHECK(d.code == 0 && d.total == 100000 && d.in_order, "a stream of 100000 bytes: %zu, code %d: %s", d.total, d.code, d.err);
+    /* Its end is its end, as often as it is asked for. */
+    d = s_drain(rt, o.id, 100000, 1000, SIZE_MAX);
+    CHECK(d.code == 0 && d.total == 0, "a stream asked again after its end: %zu bytes, code %d: %s", d.total, d.code, d.err);
+    blood_aws_stream_close(rt, o.id);
+    CHECK(blood_aws_streams_open() == 0, "streams open after the only one was closed: %zu", blood_aws_streams_open());
+    CHECK(blood_aws_stream_enter(rt, o.id, &fd) == NULL && fd == -1, "a closed stream was entered: descriptor %d", fd);
+    blood_aws_stream_close(rt, o.id); /* a second closing does nothing */
+
+    /* It was read to its end, so the next stream has its connection. That one comes in chunks
+     * with a trailer, is waited for inside the shim, and its trailer is not among its headers. */
+    int before = s_server_accepted(server);
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nchunks,50000\n" LATE, NULL, 0, 10000, false);
+    CHECK(
+        o.is_stream && s_header(o.headers, o.headers_len, "transfer-encoding", value, sizeof(value)) == 1 &&
+            s_header(o.headers, o.headers_len, "x-trailer", value, sizeof(value)) == 0,
+        "the head of a stream in chunks: code %d: %s%s", o.code, o.err, o.headers);
+    if (o.is_stream) {
+        void *in = blood_aws_stream_enter(rt, o.id, &fd);
+        CHECK(in != NULL && fd == -1, "a stream whose call asked for no descriptor has one: %d", fd);
+        blood_aws_stream_leave(in);
+    }
+    s_stream_whole(rt, o, 50000, 777, "a stream in chunks");
+    CHECK(
+        s_server_accepted(server) == before, "new connections for the stream after one that was read to its end: %d",
+        s_server_accepted(server) - before);
+
+    /* An empty body is a stream too, and over at once. */
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,0\n" LATE, NULL, 0, 10000, true);
+    s_stream_whole(rt, o, 0, 100, "a stream without a body");
+
+    /*
+     * Nobody reads: the shim holds a window's worth and not a byte more, and the server, which
+     * has megabytes to send, is held up. Then all of it is read, and all of it is there.
+     */
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,16777216\n", NULL, 0, 10000, true);
+    CHECK(o.is_stream, "a large stream: code %d: %s", o.code, o.err);
+    if (o.is_stream) {
+        void *in = blood_aws_stream_enter(rt, o.id, &fd);
+        for (int i = 0; i < 5000 && blood_aws_stream_held(in) < BA_STREAM_WINDOW; ++i) {
+            s_pause_ms(2);
+        }
+        size_t sent = atomic_load(&s_stream_sent);
+        bool held_up = false;
+        for (int i = 0; i < 50 && !held_up; ++i) {
+            s_pause_ms(200);
+            size_t now = atomic_load(&s_stream_sent);
+            held_up = now == sent;
+            sent = now;
+        }
+        CHECK(
+            blood_aws_stream_held(in) == BA_STREAM_WINDOW, "held of a stream that nobody reads: %zu bytes, with a window of %zu",
+            blood_aws_stream_held(in), (size_t)BA_STREAM_WINDOW);
+        CHECK(held_up && sent < LARGE, "the server of a stream that nobody reads sent %zu of %d bytes", sent, (int)LARGE);
+        blood_aws_stream_leave(in);
+        d = s_drain(rt, o.id, 0, 65536, SIZE_MAX);
+        CHECK(d.code == 0 && d.total == LARGE && d.in_order, "a large stream: %zu bytes, %s, code %d: %s", d.total, d.in_order ? "in order" : "out of order", d.code, d.err);
+        blood_aws_stream_close(rt, o.id);
+    }
+
+    /* A response that is not a success is no stream: it comes whole, error document and all,
+     * though it is larger than the window that holds a stream back. */
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,60000\nx-check-status\n404\n", NULL, 0, 10000, true);
+    CHECK(
+        !o.is_stream && o.whole != NULL && o.code == 0 && blood_aws_result_status(o.whole) == 404 &&
+            blood_aws_result_body_len(o.whole) == 60000,
+        "a response that is not a success, asked for as a stream: %s, code %d, status %u, %zu bytes: %s",
+        o.is_stream ? "a stream" : "no stream", o.code, blood_aws_result_status(o.whole), blood_aws_result_body_len(o.whole),
+        o.err);
+    if (o.whole != NULL) {
+        uint8_t *whole = malloc(60000);
+        size_t got = whole == NULL ? 0 : blood_aws_result_copy_body(o.whole, whole, 60000);
+        bool in_order = got == 60000;
+        for (size_t i = 0; i < got; ++i) {
+            in_order = in_order && whole[i] == s_pattern(i);
+        }
+        CHECK(in_order, "the body of a response that came whole on a connection for streams is not the one that was sent");
+        free(whole);
+        blood_aws_result_free(o.whole);
+    }
+    if (o.is_stream) {
+        blood_aws_stream_close(rt, o.id);
+    }
+    CHECK(blood_aws_streams_open() == 0, "streams open after a response that was none: %zu", blood_aws_streams_open());
+
+    /* A stream that is closed before its end takes its connection with it. */
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,1048576\n" LATE, NULL, 0, 10000, true);
+    CHECK(o.is_stream, "a stream to close early: code %d: %s", o.code, o.err);
+    d = s_drain(rt, o.id, 0, 1000, 5000);
+    CHECK(d.code == 1 && d.total == 5000 && d.in_order, "the start of a stream: %zu bytes, code %d: %s", d.total, d.code, d.err);
+    blood_aws_stream_close(rt, o.id);
+    CHECK(blood_aws_streams_open() == 0, "streams open after one was closed early: %zu", blood_aws_streams_open());
+    d = s_drain(rt, o.id, 5000, 1000, SIZE_MAX);
+    CHECK(d.code == -9 && d.total == 0, "a stream read after it was closed: %zu bytes, code %d: %s", d.total, d.code, d.err);
+    before = s_server_accepted(server);
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,10\n" LATE, NULL, 0, 10000, true);
+    s_stream_whole(rt, o, 10, 100, "the stream after one that was closed early");
+    CHECK(
+        s_server_accepted(server) == before + 1, "new connections for the stream after one that was closed early: %d",
+        s_server_accepted(server) - before);
+
+    /* And one that is never read at all. */
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,1048576\n", NULL, 0, 10000, false);
+    CHECK(o.is_stream, "a stream to close unread: code %d: %s", o.code, o.err);
+    blood_aws_stream_close(rt, o.id);
+
+    /* A body without a length and without chunks ends where its connection does. */
+    before = s_server_accepted(server);
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nclose,70000\n" LATE, NULL, 0, 10000, true);
+    s_stream_whole(rt, o, 70000, 3000, "a stream that ends with its connection");
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,10\n" LATE, NULL, 0, 10000, true);
+    s_stream_whole(rt, o, 10, 100, "the stream after one that ended with its connection");
+    CHECK(
+        s_server_accepted(server) == before + 2, "new connections for a stream that ends with its connection, and the next: %d",
+        s_server_accepted(server) - before);
+
+    /*
+     * The CRT says that the headers of a response are over when it reads the first byte behind
+     * them, and not before: a response that stops right after its head is, to the caller, a call
+     * that was not answered in time.
+     */
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nheadonly,100\n", NULL, 0, 300, true);
+    CHECK(
+        !o.is_stream && o.whole == NULL && o.code == -2 && strstr(o.err, "timed out waiting for the response") != NULL,
+        "a response that stops after its head: %s, code %d: %s", o.is_stream ? "a stream" : "no stream", o.code, o.err);
+    if (o.is_stream) {
+        blood_aws_stream_close(rt, o.id);
+    }
+    blood_aws_result_free(o.whole);
+
+    /*
+     * Ten bytes of a body, and then nothing. The descriptor is quiet once a read has said so, and
+     * a wait inside the shim comes back empty. Closing the stream under the reader wakes it both
+     * ways, and its next read says what happened. What the reader holds stays whole until it lets
+     * go.
+     */
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nstall,100\n", NULL, 0, 10000, true);
+    CHECK(o.is_stream, "a stream that stalls: code %d: %s", o.code, o.err);
+    d = s_drain(rt, o.id, 0, 512, 10);
+    CHECK(d.code == 1 && d.total == 10 && d.in_order, "the ten bytes before a stall: %zu bytes, code %d: %s", d.total, d.code, d.err);
+    if (o.is_stream) {
+        void *in = blood_aws_stream_enter(rt, o.id, &fd);
+        code = blood_aws_stream_read(in, buf, sizeof(buf), &n, err, sizeof(err), &err_len);
+        CHECK(code == PENDING && n == 0, "a read from a stream that stalls: code %d, %zu bytes", code, n);
+        struct pollfd quiet = {.fd = fd, .events = POLLIN, .revents = 0};
+        CHECK(poll(&quiet, 1, 50) == 0, "the descriptor of a stream with nothing to read is readable");
+        uint64_t began = s_now_ms();
+        CHECK(blood_aws_stream_wait(in, 30) == 0 && s_now_ms() - began >= 25, "a wait of 30 ms for a stream that stalls came back early, or with news");
+        code = blood_aws_stream_read(in, buf, 0, &n, err, sizeof(err), &err_len);
+        CHECK(code == -1, "a read with room for nothing: code %d", code);
+        blood_aws_stream_close(rt, o.id);
+        CHECK(poll(&quiet, 1, 5000) == 1, "the descriptor of a stream that was closed under its reader stays quiet");
+        CHECK(blood_aws_stream_wait(in, 5000) == 1, "a wait for a stream that was closed under its reader finds nothing");
+        code = blood_aws_stream_read(in, buf, sizeof(buf), &n, err, sizeof(err) - 1, &err_len);
+        err[err_len] = '\0';
+        CHECK(code == -9 && strstr((char *)err, "not open") != NULL, "a read from a stream that was closed under its reader: code %d: %s", code, err);
+        CHECK(blood_aws_stream_held(in) == 0, "held of a closed stream: %zu", blood_aws_stream_held(in));
+        blood_aws_stream_leave(in);
+    }
+
+    /* The same from two threads: the reader waits on one, the stream is closed on the other. */
+    for (int round = 0; round < 2; ++round) {
+        o = s_open_stream(rt, "GET", url, "x-check-stream\nstall,100\n", NULL, 0, 10000, true);
+        CHECK(o.is_stream, "a stream to close under a reader: code %d: %s", o.code, o.err);
+        d = s_drain(rt, o.id, 0, 512, 10);
+        CHECK(d.total == 10, "the ten bytes before a stall, for a reader on another thread: %zu", d.total);
+        struct stream_reader reader = {.rt = rt, .id = o.id, .on_descriptor = round == 0};
+        atomic_init(&reader.waiting, 0);
+        pthread_t thread;
+        pthread_create(&thread, NULL, s_stream_reader, &reader);
+        while (atomic_load(&reader.waiting) == 0) {
+            s_pause_ms(1);
+        }
+        s_pause_ms(50);
+        blood_aws_stream_close(rt, o.id);
+        pthread_join(thread, NULL);
+        CHECK(
+            reader.first == PENDING && reader.second == -9 && reader.waited_ms < 10000,
+            "a reader whose stream is closed from another thread (%s): codes %d and %d after %llu ms",
+            round == 0 ? "on its descriptor" : "inside the shim", reader.first, reader.second,
+            (unsigned long long)reader.waited_ms);
+    }
+
+    /* A stream belongs to its runtime: another one neither reads nor closes it. */
+    uint64_t other = s_runtime();
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,1000\n", NULL, 0, 10000, true);
+    CHECK(o.is_stream, "a stream for the wrong runtime: code %d: %s", o.code, o.err);
+    CHECK(blood_aws_stream_enter(other, o.id, &fd) == NULL && fd == -1, "a stream was entered through another runtime");
+    blood_aws_stream_close(other, o.id);
+    CHECK(blood_aws_streams_open() == 1, "streams open after another runtime closed one: %zu", blood_aws_streams_open());
+    s_stream_whole(rt, o, 1000, 100, "a stream that another runtime tried to close");
+    blood_aws_runtime_free(other);
+
+    /* The connection ends inside the body: what came is handed over, and then the failure, as
+     * often as it is asked for. */
+    o = s_open_stream(rt, "GET", url, "x-check-stream\ncut,100000\n", NULL, 0, 10000, true);
+    CHECK(o.is_stream, "a stream that is cut: code %d: %s", o.code, o.err);
+    d = s_drain(rt, o.id, 0, 4096, SIZE_MAX);
+    CHECK(d.code == -3 && d.total == 50000 && d.in_order && d.err[0] != '\0', "a stream that is cut: %zu bytes, code %d: %s", d.total, d.code, d.err);
+    d = s_drain(rt, o.id, 50000, 4096, SIZE_MAX);
+    CHECK(d.code == -3 && d.total == 0, "a stream that was cut, asked again: %zu bytes, code %d: %s", d.total, d.code, d.err);
+    blood_aws_stream_close(rt, o.id);
+
+    /* No head in time: as for any call. And a caller that leaves before the head. */
+    o = s_open_stream(rt, "GET", silent_url, NULL, NULL, 0, 200, true);
+    CHECK(!o.is_stream && o.whole == NULL && o.code == -2, "a streamed call that is never answered: code %d: %s", o.code, o.err);
+    void *call = blood_aws_http_start(
+        rt, B("GET"), (const uint8_t *)silent_url, strlen(silent_url), NULL, 0, NULL, 0, 60000, 1, 1, &fd, &code, err,
+        sizeof(err), &err_len);
+    void *head = blood_aws_http_open(call, &id, &code, err, sizeof(err), &err_len);
+    CHECK(head == NULL && code == NOT_A_STREAM && id == 0, "a streamed call without a head yet, opened: code %d", code);
+    void *r = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+    CHECK(r == NULL && code == -8, "a streamed call taken before its head: code %d", code);
+    blood_aws_http_drop(call);
+
+    /* An open stream is not taken, and asking does it no harm; and it is opened once. */
+    call = blood_aws_http_start(
+        rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-stream\nlength,3000\n"), NULL, 0, 10000, 1, 1, &fd,
+        &code, err, sizeof(err), &err_len);
+    s_wait_on_descriptor(call, fd);
+    head = blood_aws_http_open(call, &id, &code, err, sizeof(err), &err_len);
+    CHECK(head != NULL && code == 0 && id != 0, "a stream opened by hand: code %d: %.*s", code, (int)err_len, err);
+    blood_aws_result_free(head);
+    uint64_t again = 7;
+    head = blood_aws_http_open(call, &again, &code, err, sizeof(err), &err_len);
+    CHECK(head == NULL && code == NOT_A_STREAM && again == 0, "a stream opened twice: code %d, number %llu", code, (unsigned long long)again);
+    r = blood_aws_http_take(call, &code, err, sizeof(err) - 1, &err_len);
+    err[err_len] = '\0';
+    CHECK(r == NULL && code == -1 && strstr((char *)err, "open stream") != NULL, "an open stream, taken: code %d: %s", code, err);
+    CHECK(blood_aws_http_wait(call, 20000) == 1, "the wait for a call that became a stream");
+    blood_aws_http_drop(call);
+    d = s_drain(rt, id, 0, 500, SIZE_MAX);
+    CHECK(d.code == 0 && d.total == 3000 && d.in_order, "a stream whose call was asked for a whole response: %zu bytes, code %d: %s", d.total, d.code, d.err);
+    blood_aws_stream_close(rt, id);
+
+    /* A stream whose body is all there, and whose exchange is over, before anyone asks: it is
+     * still a stream, and still not taken. */
+    call = blood_aws_http_start(
+        rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-stream\nlength,300\n"), NULL, 0, 10000, 1, 1, &fd,
+        &code, err, sizeof(err), &err_len);
+    s_wait_on_descriptor(call, fd);
+    s_pause_ms(100);
+    r = blood_aws_http_take(call, &code, err, sizeof(err) - 1, &err_len);
+    err[err_len] = '\0';
+    CHECK(r == NULL && code == -1 && strstr((char *)err, "is a stream") != NULL, "a stream that is over, taken: code %d: %s", code, err);
+    head = blood_aws_http_open(call, &id, &code, err, sizeof(err), &err_len);
+    CHECK(head != NULL && code == 0 && blood_aws_result_status(head) == 200, "a stream that is over, opened: code %d", code);
+    blood_aws_result_free(head);
+    blood_aws_http_drop(call);
+    d = s_drain(rt, id, 0, 4096, SIZE_MAX);
+    CHECK(d.code == 0 && d.total == 300 && d.in_order, "a stream that was over before it was opened: %zu bytes, code %d: %s", d.total, d.code, d.err);
+    blood_aws_stream_close(rt, id);
+
+    /* And one whose head is there, dropped without a word: nothing of it stays. */
+    call = blood_aws_http_start(
+        rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-stream\nlength,1048576\n"), NULL, 0, 10000, 1, 1, &fd,
+        &code, err, sizeof(err), &err_len);
+    s_wait_on_descriptor(call, fd);
+    blood_aws_http_drop(call);
+
+    /* A call that did not ask for a stream has none, whatever it is answered with. */
+    call = s_start(rt, url, 10000, true, &fd);
+    s_wait_on_descriptor(call, fd);
+    head = blood_aws_http_open(call, &id, &code, err, sizeof(err), &err_len);
+    CHECK(head == NULL && code == NOT_A_STREAM, "a call that asked for no stream, opened: code %d", code);
+    r = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+    CHECK(r != NULL && code == 0 && blood_aws_result_body_len(r) == 11, "a call that asked for no stream: code %d", code);
+    blood_aws_result_free(r);
+    blood_aws_http_drop(call);
+
+    /* No call, no stream, no room. */
+    again = 7;
+    head = blood_aws_http_open(NULL, &again, &code, err, sizeof(err), &err_len);
+    CHECK(head == NULL && code == -1 && again == 0, "the stream of no call: code %d", code);
+    CHECK(blood_aws_stream_enter(rt, 0, &fd) == NULL && blood_aws_stream_enter(rt, UINT64_MAX, &fd) == NULL, "a stream under a number that was never given out");
+    CHECK(blood_aws_stream_read(NULL, buf, sizeof(buf), &n, err, sizeof(err), &err_len) == -1, "a read from no stream");
+    CHECK(blood_aws_stream_wait(NULL, 0) == 1 && blood_aws_stream_held(NULL) == 0, "the wait for no stream, and what it holds");
+    blood_aws_stream_leave(NULL);
+    blood_aws_stream_close(rt, 0);
+    uint64_t clock = blood_aws_clock_ns();
+    s_pause_ms(5);
+    uint64_t later = blood_aws_clock_ns();
+    CHECK(later > clock && later - clock >= 4000000 && later - clock < 5000000000ull, "five milliseconds on the shim's clock: %llu ns", (unsigned long long)(later - clock));
+
+    /* Many at once, from many threads. */
+    enum { THREADS = 6, ROUNDS = 8 };
+    pthread_t threads[THREADS];
+    struct stream_worker workers[THREADS];
+    for (int i = 0; i < THREADS; ++i) {
+        workers[i] = (struct stream_worker){.rt = rt, .port = server->port, .seed = 77u + (unsigned)i * 1009u, .rounds = ROUNDS};
+        pthread_create(&threads[i], NULL, s_stream_worker, &workers[i]);
+    }
+    int right = 0;
+    for (int i = 0; i < THREADS; ++i) {
+        pthread_join(threads[i], NULL);
+        right += workers[i].right;
+    }
+    CHECK(right == THREADS * ROUNDS, "streams at once: %d of %d were right", right, THREADS * ROUNDS);
+    CHECK(blood_aws_streams_open() == 0, "streams open after all were closed: %zu", blood_aws_streams_open());
+    blood_aws_runtime_free(rt);
+    CHECK(s_crt_threads_settled() == 0, "threads left after the streams: %d", s_crt_threads());
+
+    /*
+     * A runtime that is closed with streams open: one that stalls, with a reader inside it, one
+     * that was read in part, one that was read to its end and one that nobody read. Each is
+     * ended, the threads of the runtime go at once, not when the reader lets go, and the reader
+     * is told that its stream is closed.
+     */
+    rt = s_runtime_with(0, 2000, 4);
+    struct opened stalled = s_open_stream(rt, "GET", url, "x-check-stream\nstall,100\n", NULL, 0, 10000, true);
+    struct opened part = s_open_stream(rt, "GET", url, "x-check-stream\nlength,1048576\n", NULL, 0, 10000, true);
+    struct opened ended = s_open_stream(rt, "GET", url, "x-check-stream\nlength,100\n", NULL, 0, 10000, true);
+    struct opened unread = s_open_stream(rt, "GET", url, "x-check-stream\nlength,1048576\n", NULL, 0, 10000, false);
+    CHECK(stalled.is_stream && part.is_stream && ended.is_stream && unread.is_stream, "four streams on a runtime that is about to close");
+    d = s_drain(rt, stalled.id, 0, 512, 10);
+    CHECK(d.total == 10, "the ten bytes before a stall, on a runtime that is about to close: %zu", d.total);
+    d = s_drain(rt, part.id, 0, 1000, 3000);
+    CHECK(d.total == 3000 && d.in_order, "a part of a stream: %zu bytes", d.total);
+    d = s_drain(rt, ended.id, 0, 1000, SIZE_MAX);
+    CHECK(d.code == 0 && d.total == 100, "a short stream: %zu bytes, code %d", d.total, d.code);
+    CHECK(blood_aws_streams_open() == 4, "streams open on a runtime that is about to close: %zu", blood_aws_streams_open());
+    void *inside = blood_aws_stream_enter(rt, stalled.id, &fd);
+    code = blood_aws_stream_read(inside, buf, sizeof(buf), &n, err, sizeof(err), &err_len);
+    CHECK(code == PENDING, "a read from a stream that stalls, before its runtime closes: code %d", code);
+    uint64_t began = s_now_ms();
+    blood_aws_runtime_free(rt);
+    uint64_t took = s_now_ms() - began;
+    CHECK(took < 5000, "closing a runtime with open streams, one of them with a reader inside, took %llu ms", (unsigned long long)took);
+    CHECK(blood_aws_streams_open() == 0, "streams open after their runtime closed: %zu", blood_aws_streams_open());
+    CHECK(s_crt_threads_settled() == 0, "threads left after a runtime that closed with open streams: %d", s_crt_threads());
+    struct pollfd woken = {.fd = fd, .events = POLLIN, .revents = 0};
+    CHECK(poll(&woken, 1, 5000) == 1, "the descriptor of a stream whose runtime closed stays quiet");
+    code = blood_aws_stream_read(inside, buf, sizeof(buf), &n, err, sizeof(err), &err_len);
+    CHECK(code == -9, "a read from a stream whose runtime closed: code %d", code);
+    blood_aws_stream_leave(inside);
+    CHECK(blood_aws_stream_enter(rt, part.id, &fd) == NULL, "a stream of a closed runtime was entered");
+    blood_aws_stream_close(rt, part.id);
+    CHECK(s_requests_held_settled() == 0, "requests still held after the streams: %zu", blood_aws_requests_held());
+}
+
+/*
+ * One request answered with two responses, where the first is being read as a stream: its reader
+ * gets what the first response held, and then the failure. Never a byte of the second.
+ */
+static void s_check_two_responses_streamed(struct server *server) {
+    enum { BODY = 24 * 1024 * 1024 };
+    static const char *const refused[] = {"plain",  "chunked", "again", "chunks0",  "length0",
+                                          "after",  "same",    "bare",  "headless", "zero"};
+    static const char *const first_alone[] = {"empty", "once"};
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)server->port);
+    uint8_t *body = malloc(BODY);
+    if (body == NULL) {
+        CHECK(false, "no memory for a request body of %d bytes", (int)BODY);
+        return;
+    }
+    memset(body, 'x', BODY);
+    uint64_t rt = s_runtime_with(0, 2000, 1);
+
+    for (size_t k = 0; k < sizeof(refused) / sizeof(refused[0]); ++k) {
+        char headers[64];
+        snprintf(headers, sizeof(headers), "x-check-twice\n%s\n", refused[k]);
+        const char *held = strcmp(refused[k], "zero") == 0 ? "" : "{\"n\":1}";
+        struct opened o = s_open_stream(rt, "PUT", url, headers, body, BODY, 20000, k % 2 == 0);
+        /* The head of the first response is whole before anything shows of the second: there is
+         * a stream, it holds the first body, and it ends with the failure. */
+        CHECK(o.is_stream && o.status == 200, "two responses to a streamed call (%s): no stream: code %d: %s", refused[k], o.code, o.err);
+        if (o.is_stream) {
+            struct drained d = s_drain(rt, o.id, 0, 3, SIZE_MAX);
+            blood_aws_stream_close(rt, o.id);
+            CHECK(
+                d.code == -3 && strstr(d.err, "answered one request with two responses") != NULL && strcmp(d.first, held) == 0,
+                "two responses to a streamed call (%s): \"%s\", and then code %d: %s", refused[k], d.first, d.code, d.err);
+        }
+        blood_aws_result_free(o.whole);
+        /* The connection went with it. */
+        int before = s_server_accepted(server);
+        o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,10\n" LATE, NULL, 0, 10000, true);
+        s_stream_whole(rt, o, 10, 100, "the stream after two responses");
+        CHECK(
+            s_server_accepted(server) == before + 1, "new connections for the stream after two responses (%s): %d",
+            refused[k], s_server_accepted(server) - before);
+    }
+
+    /* A first response with nothing to tell it from the second, or with none behind it, is the
+     * stream, whole; and its connection is not used again either. */
+    for (size_t k = 0; k < sizeof(first_alone) / sizeof(first_alone[0]); ++k) {
+        char headers[64];
+        snprintf(headers, sizeof(headers), "x-check-twice\n%s\n", first_alone[k]);
+        struct opened o = s_open_stream(rt, "PUT", url, headers, body, BODY, 20000, k % 2 == 0);
+        CHECK(o.is_stream && o.status == 200, "a response before its request was written (%s), as a stream: code %d: %s", first_alone[k], o.code, o.err);
+        if (o.is_stream) {
+            struct drained d = s_drain(rt, o.id, 0, 3, SIZE_MAX);
+            blood_aws_stream_close(rt, o.id);
+            CHECK(
+                d.code == 0 && d.total == 7 && strcmp(d.first, "{\"n\":1}") == 0,
+                "a response before its request was written (%s), as a stream: \"%s\", code %d: %s", first_alone[k], d.first,
+                d.code, d.err);
+        }
+        blood_aws_result_free(o.whole);
+        int before = s_server_accepted(server);
+        o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,10\n" LATE, NULL, 0, 10000, true);
+        s_stream_whole(rt, o, 10, 100, "the stream after an early response");
+        CHECK(
+            s_server_accepted(server) == before + 1, "new connections for the stream after an early response (%s): %d",
+            first_alone[k], s_server_accepted(server) - before);
+    }
+
+    free(body);
+    CHECK(blood_aws_streams_open() == 0, "streams open after the two responses: %zu", blood_aws_streams_open());
+    blood_aws_runtime_free(rt);
+    CHECK(s_crt_threads_settled() == 0, "threads left after two responses to streamed calls: %d", s_crt_threads());
+}
+
 int main(void) {
     /* The proxy variables of whoever starts this program say nothing here. */
     s_clear_proxy_variables();
@@ -2765,6 +3540,8 @@ int main(void) {
     s_check_one_connection_in_a_row(&answering);
     s_check_refused_in_a_row(&answering);
     s_check_two_responses(&answering);
+    s_check_streams(&answering, silent.port);
+    s_check_two_responses_streamed(&answering);
     s_check_leaving_as_the_exchange_ends(&answering);
     s_check_closed_runtime(answering.port);
     s_check_abandoned_acquisition();
