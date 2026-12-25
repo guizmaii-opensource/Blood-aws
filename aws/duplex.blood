@@ -1,0 +1,189 @@
+namespace aws
+
+/// The events of one operation that a program sends: the members of the union the stream of
+/// its input is in the model. The generator writes one `impl` for each such union; nothing
+/// here is meant to be written by hand.
+pub trait EventInput {
+    /// The message that carries the event: its name and what its payload is in the headers,
+    /// and the payload as the protocol of the service writes it.
+    fn to_message(event: Self) -> aws.eventstream.Message fails { Error }
+}
+
+/// A call that goes both ways: the program sends events while the service answers with
+/// events, over one HTTP/2 exchange. What an operation returns whose input and output are
+/// both streams of events, such as Amazon Transcribe's `StartStreamTranscription`.
+///
+/// ```blood
+/// let call = aws.transcribestreaming.TranscribeStreaming.start_stream_transcription(request)?
+/// defer call.close()
+/// call.send(AudioStream { audio_event: .Some(AudioEvent { audio_chunk: .Some(chunk) }) })?
+/// let answer = call.answer()?
+/// defer answer.close()
+/// loop {
+///     let .Some(event) = answer.next()? else { break }
+///     ...
+/// }
+/// ```
+///
+/// `send` writes one event, `end` says that there are no more, and `answer` hands over the
+/// output of the operation and the events of the service, as an `aws.Events`. The three do
+/// not wait for each other: `answer` can be asked for before the first event is sent or after
+/// the last, and its events read by one task while another sends.
+///
+/// Each event is signed on its own, after the one before it, so the events of one call are
+/// sent in one order, by one sender. A call that goes both ways is sent once and never again.
+///
+/// It is linear: close it on every path, which `defer` does. Closing ends the exchange, for
+/// the events of the answer too, and so does closing those: close both when both are done.
+pub linear struct Duplex<I, O, E> {
+    /// 0 for one that is on no wire: what a fake answers with.
+    priv id: u64
+    priv chain: EventChain
+    priv request: Request
+    priv ended: bool
+    priv answered: bool
+    /// How many events were sent.
+    priv sent: u64
+    /// What a fake answers with: its one output, and its events.
+    priv output: Vec<O>
+    priv events: Vec<E>
+    /// Nothing is in it: it says what the events are that `send` takes.
+    priv taken: Vec<I>
+}
+
+priv fn duplex_misuse(req: Request, what: str) -> Error {
+    Error { kind: .Config, code: "InvalidRequest", message: "${req.api.sdk_id} ${req.operation}: ${what}" }
+}
+
+/// Begins the call `request`, whose body is the events that `send` writes. It goes over
+/// HTTP/2, and its answer is read as it arrives. What the generated clients call.
+pub fn Duplex.begin<I, O, E>(request: Request) -> Duplex<I, O, E> needs { Call } fails { Error } {
+    if !Call.uploads() {
+        fail Error {
+            kind: .Config,
+            code: "NoUploads",
+            message: "${request.api.sdk_id} ${request.operation} sends events while it is answered, and this `aws.Call` takes the body of a call whole: `aws.crt.Live` under `aws.Call.Live` does both, and a fake of the client answers with `aws.Duplex.of_events`",
+        }
+    }
+    let req = request.clone()
+    req.body = []
+    req.http2 = true
+    req.streamed = true
+    let begun = Call.begin_events(req)?
+    Duplex { id: begun.upload, chain: begun.chain, request: req, ended: false, answered: false, sent: 0, output: [], events: [], taken: [] }
+}
+
+/// A call that is on no wire: it takes the events it is sent and drops them, and answers with
+/// `output` and `events`. What a fake of a generated client answers with.
+pub fn Duplex.of_events<I, O, E>(move output: O, move events: Vec<E>) -> Duplex<I, O, E> {
+    events.reverse()
+    Duplex {
+        id: 0,
+        chain: EventChain {},
+        request: Request { api: Api { sdk_id: "", endpoint_prefix: "", signing_name: "", version: "", protocol: "" }, operation: "", method: "", path: "", headers: [], body: [] },
+        ended: false,
+        answered: false,
+        sent: 0,
+        output: [output],
+        events,
+        taken: [],
+    }
+}
+
+/// How many events were sent.
+pub fn Duplex.sent<I, O, E>(d: Duplex<I, O, E>) -> u64 {
+    d.sent
+}
+
+/// Why nothing more can be written: the service answered with an error, which is then the
+/// failure, or ended the exchange.
+priv fn duplex_over<I, O, E>(mut d: Duplex<I, O, E>) -> Error needs { Call } {
+    let gone = Error {
+        kind: .Transport,
+        code: "StreamEnded",
+        message: "${d.request.api.sdk_id} ${d.request.operation}: the service ended the exchange before the events of the call were all sent",
+    }
+    if d.answered { return gone }
+    d.answered = true
+    let answered = try Call.answer(d.id)
+    match answered {
+        .Err(e) => e,
+        .Ok(resp) => {
+            if resp.status >= 200 && resp.status < 300 {
+                if resp.stream != 0 { Call.close(resp.stream) }
+                return gone
+            }
+            aws.internal.error_of(d.request.api.protocol, resp)
+        },
+    }
+}
+
+priv fn duplex_write<I, O, E>(mut d: Duplex<I, O, E>, message: Vec<u8>) needs { Call } fails { Error } {
+    let framed = Call.frame(d.chain, message)?
+    d.chain = framed.chain
+    if framed.bytes.is_empty() { return }
+    if !Call.write(d.id, framed.bytes)? { fail duplex_over<I, O, E>(mut d) }
+}
+
+/// Sends one event. It returns when the transport has taken it: a service that reads slowly
+/// slows the sender down. It fails with the error of the service when that answered with one
+/// instead of reading on.
+pub fn Duplex.send<I: EventInput, O, E>(mut d: Duplex<I, O, E>, event: I) needs { Call } fails { Error } {
+    if d.ended { fail duplex_misuse(d.request, "its events were ended before: nothing more is sent") }
+    let message = I.to_message(event)?
+    if d.id == 0 {
+        d.sent += 1
+        return
+    }
+    let bytes = try { aws.eventstream.encode(message)? } catch {
+        aws.eventstream.TooLarge { what } => fail duplex_misuse(d.request, "the event is too large to send: ${what}"),
+    }
+    duplex_write<I, O, E>(mut d, bytes)?
+    d.sent += 1
+}
+
+/// Says that there are no more events. The service then finishes its answer: the events of
+/// `answer` come to their end. Ending twice does nothing.
+pub fn Duplex.end<I, O, E>(mut d: Duplex<I, O, E>) needs { Call } fails { Error } {
+    if d.ended { return }
+    d.ended = true
+    if d.id == 0 { return }
+    // A stream that is signed ends with the signature of nothing.
+    let none: Vec<u8> = []
+    duplex_write<I, O, E>(mut d, none)?
+    Call.end(d.id)?
+}
+
+/// The answer of the service: the output of the operation, and its events as they come. It
+/// waits for the service to begin its answer, which some do at once and some after the first
+/// events, and fails with the error of the service when it answers with one. A call answers
+/// once.
+///
+/// Close what it returns, as any `aws.Events`: that ends the exchange.
+pub fn Duplex.answer<I, O: RestOutput, E>(mut d: Duplex<I, O, E>) -> Events<O, E> needs { Call } fails { Error } {
+    if d.answered { fail duplex_misuse(d.request, "its answer was taken before: a call answers once") }
+    d.answered = true
+    if d.id == 0 {
+        let .Some(output) = (try d.output.pop()).ok() else { fail duplex_misuse(d.request, "its answer was taken before: a call answers once") }
+        // The events are kept last first, so taking them one by one puts them in order.
+        let events: Vec<E> = []
+        loop {
+            let .Some(event) = (try d.events.pop()).ok() else { break }
+            events.push(event)
+        }
+        return Events.of_events<O, E>(move output, move events)
+    }
+    let resp = Call.answer(d.id)?
+    if !(resp.status >= 200 && resp.status < 300) {
+        if resp.stream != 0 { Call.close(resp.stream) }
+        fail aws.internal.error_of(d.request.api.protocol, resp)
+    }
+    aws.internal.events_of_response<O, E>(move resp, d.request.api.protocol)?
+}
+
+/// Ends the exchange, whatever was sent or read. After `end` and the last event of the answer
+/// nothing is lost; before, the transport cannot use the connection again.
+pub fn Duplex.close<I, O, E>(move d: Duplex<I, O, E>) needs { Call } {
+    let Duplex { id, .. } = d
+    if id != 0 { Call.close(id) }
+}

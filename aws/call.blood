@@ -164,6 +164,45 @@ pub shareable service Call {
     fn answer(upload: u64) -> HttpResponse fails { Error } {
         fail Error { kind: .Config, code: "NoUploads", message: "this `aws.Call` has no call ${upload} to answer: it takes the body of a call whole" }
     }
+
+    /// Starts the call `req`, whose body is a stream of events, as `begin` does, and returns
+    /// with its number what the events are signed after. `aws.Duplex` is what calls this.
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        fail Error {
+            kind: .Config,
+            code: "NoUploads",
+            message: "this `aws.Call` takes the body of a call whole, and the body of ${req.api.sdk_id} ${req.operation} is a stream of events: a layer that wraps `aws.Call` passes `begin_events` and `frame` on, which ending in `..` does",
+        }
+    }
+
+    /// The bytes that go out for one event of a call `begin_events` began: `message`, an
+    /// encoded event-stream message, signed after `chain` where the call is signed, and as it
+    /// is where it is not. An empty `message` is the end of the events. The chain that comes
+    /// back is the one the next event is framed with.
+    fn frame(chain: EventChain, message: Vec<u8>) -> EventFramed fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this `aws.Call` frames no events (${message.len()} bytes for ${chain.signing_name}): it takes the body of a call whole" }
+    }
+}
+
+/// What the events of one call are signed after: nothing a program reads or writes.
+pub struct EventChain {
+    /// The signature before the next event, in hex. Empty where events are not signed: the
+    /// call authenticates with a token, or not at all.
+    pub prior: str = ""
+    pub signing_region: str = ""
+    pub signing_name: str = ""
+}
+
+/// What `Call.begin_events` returns: the number of the call, and its chain.
+pub struct EventsBegun {
+    pub upload: u64
+    pub chain: EventChain
+}
+
+/// What `Call.frame` returns: the bytes to write, and the chain of the next event.
+pub struct EventFramed {
+    pub bytes: Vec<u8>
+    pub chain: EventChain
 }
 
 priv fn host_of(url: str) -> str fails { Error } {
@@ -470,6 +509,31 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
     fn answer(upload: u64) -> HttpResponse fails { Error } {
         Transport.answer(upload)?
     }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        let streamed = req.streamed && Transport.streams()
+        let asked = req.clone()
+        asked.payload = if req.api.auth == AUTH_SIGV4 { STREAMING_EVENTS } else { "" }
+        let signed = authenticated(config, asked, streamed)?
+        signed.body = []
+        let chain = EventChain {}
+        if req.api.auth == AUTH_SIGV4 {
+            let target = config.target(req)?
+            chain = EventChain { prior: aws.sigv4.signature_of(signed), signing_region: target.signing_region.clone(), signing_name: target.signing_name.clone() }
+            if chain.prior.is_empty() {
+                fail Error { kind: .Signing, code: "SigningFailed", message: "${req.api.sdk_id} ${req.operation}: the signer left no signature in the request, and the events of the call are signed after it" }
+            }
+        }
+        EventsBegun { upload: Transport.begin(signed)?, chain }
+    }
+
+    fn frame(chain: EventChain, message: Vec<u8>) -> EventFramed fails { Error } {
+        if chain.prior.is_empty() {
+            return EventFramed { bytes: message.clone(), chain: EventChain {} }
+        }
+        let signed = Signer.sign_event(chain.prior, message, chain.signing_region, chain.signing_name)?
+        EventFramed { bytes: signed.bytes.clone(), chain: EventChain { prior: signed.signature.clone(), signing_region: chain.signing_region.clone(), signing_name: chain.signing_name.clone() } }
+    }
 }
 
 /// When to send a failed call again.
@@ -545,6 +609,14 @@ pub layer Call.Bearer(signing_name: str, token: str): Call needs { Call } {
         authorized.api.auth = AUTH_BEARER
         authorized.headers.push(Header { name: "authorization", value: "Bearer ${token}" })
         Call.begin(authorized)?
+    }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        if req.api.signing_name != signing_name || req.api.auth == AUTH_NONE { return Call.begin_events(req)? }
+        let authorized = req.clone()
+        authorized.api.auth = AUTH_BEARER
+        authorized.headers.push(Header { name: "authorization", value: "Bearer ${token}" })
+        Call.begin_events(authorized)?
     }
     ..
 }

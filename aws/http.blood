@@ -32,6 +32,11 @@ pub struct HttpRequest {
 /// do the operations whose model says `aws.auth#unsignedPayload`.
 pub const UNSIGNED_PAYLOAD: str = "UNSIGNED-PAYLOAD"
 
+/// What a signature says of a body that is a stream of events, each signed on its own: every
+/// event carries a signature over itself and over the signature before it, and the first one
+/// over the signature of the request (`Signer.sign_event`).
+pub const STREAMING_EVENTS: str = "STREAMING-AWS4-HMAC-SHA256-EVENTS"
+
 pub struct HttpResponse {
     pub status: u16
     pub headers: Vec<Header> = []

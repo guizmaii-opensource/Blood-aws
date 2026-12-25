@@ -3842,7 +3842,10 @@ static void *s_sign(
         return NULL;
     }
     struct aws_byte_cursor said = s_cur(payload, payload_len);
-    const bool unsigned_body = aws_byte_cursor_eq_c_str(&said, "UNSIGNED-PAYLOAD");
+    /* A body the signature does not cover, or one whose events are signed one by one: the
+     * service is told which in a header, whichever service it is. */
+    const bool unsigned_body = aws_byte_cursor_eq_c_str(&said, "UNSIGNED-PAYLOAD") ||
+                               aws_byte_cursor_eq_c_str(&said, "STREAMING-AWS4-HMAC-SHA256-EVENTS");
     if (payload_len > 0 && !unsigned_body) {
         bool hex = payload_len == 64;
         for (size_t i = 0; hex && i < payload_len; ++i) {
@@ -3853,7 +3856,8 @@ static void *s_sign(
                 err_buf,
                 err_cap,
                 err_len,
-                "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, or UNSIGNED-PAYLOAD");
+                "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, UNSIGNED-PAYLOAD or "
+                "STREAMING-AWS4-HMAC-SHA256-EVENTS");
             *out_code = BA_ERR_INVALID_ARG;
             return NULL;
         }

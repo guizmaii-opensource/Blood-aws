@@ -253,3 +253,56 @@ test "every other service signs the tidied path, each segment encoded once more"
     assert std.text.starts_with(slashes.canonical_request, "GET\n/example/\n\n")
     assert slashes.signature == "9a624bd73a37c9a373b5312afbebe7a714a789de108f0bdfe846570885f57e84"
 }
+
+// The events of a request, signed one after the other: the vector of the AWS Common Runtime
+// (aws-c-auth, tests/test_event_signing.c), whose signer is the one the SDKs ship.
+
+priv fn at_second(second: i64) -> std.time.Timestamp {
+    // 1981-01-16T06:30:00Z is 348474600 seconds after 1970.
+    std.time.Timestamp { ns: (348_474_600 + second) * 1_000_000_000 }
+}
+
+test "the events of a stream are signed as the AWS Common Runtime signs them" {
+    let creds = aws.Credentials { access_key_id: "access", secret_access_key: "secret" }
+    let req = aws.HttpRequest {
+        method: "POST",
+        url: "https://demo.us-east-1.amazonaws.com/streaming",
+        headers: [
+            aws.Header { name: "host", value: "demo.us-east-1.amazonaws.com" },
+            aws.Header { name: "Content-Encoding", value: "application/vnd.amazon.eventstream" },
+        ],
+        payload: aws.STREAMING_EVENTS,
+    }
+    let (signed, trace) = aws.sigv4.sign_traced(req, creds, "us-east-1", "demo", at_second(0))?
+    assert trace.authorization == "AWS4-HMAC-SHA256 Credential=access/19810116/us-east-1/demo/aws4_request, SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date, Signature=e1d8e8c8815e60969f2a34765c9a15945ffc0badbaa4b7e3b163ea19131e949b"
+    assert aws.find_header(signed.headers, "x-amz-content-sha256") == .Some("STREAMING-AWS4-HMAC-SHA256-EVENTS")
+    let seed = aws.sigv4.signature_of(signed)
+    assert seed == "e1d8e8c8815e60969f2a34765c9a15945ffc0badbaa4b7e3b163ea19131e949b"
+
+    let first = aws.sigv4.sign_event(seed, std.bytes.of_str("A"), creds, "us-east-1", "demo", at_second(1))?
+    assert first.signature == "7aabf85b765e6a4d0d500b6e968657b14726fa3e1eb7e839302728ffd77629a5"
+    let second = aws.sigv4.sign_event(first.signature, std.bytes.of_str("B"), creds, "us-east-1", "demo", at_second(2))?
+    assert second.signature == "f72aa9642f571d24a6e1ae42f10f073ad9448d8a028b6bcd82da081335adda02"
+    let third = aws.sigv4.sign_event(second.signature, std.bytes.of_str("C"), creds, "us-east-1", "demo", at_second(3))?
+    assert third.signature == "632af120435b57ec241d8bfbb12e496dfd5e2730a1a02ac0ab6eaa230ae02e9a"
+    let none: Vec<u8> = []
+    let last = aws.sigv4.sign_event(third.signature, none, creds, "us-east-1", "demo", at_second(4))?
+    assert last.signature == "c6f679ddb3af68f5e82f0cf6761244cb2338cf11e7d01a24130aea1b7c17e53e"
+
+    // What goes out is a message around the event: the time, the signature, and the event.
+    let outer = try { aws.eventstream.decode(first.bytes)? } catch {
+        aws.eventstream.Bad { reason, .. } => fail aws.Error { kind: .Serialization, code: "Bad", message: reason },
+    }
+    assert outer.payload == std.bytes.of_str("A") && outer.headers.len() == 2
+    assert outer.headers[0].name == ":date" && outer.headers[1].name == ":chunk-signature"
+    match outer.headers[1].value {
+        aws.eventstream.Value.Bytes { value } => assert std.enc.hex_str(value) == first.signature,
+        _ => assert false,
+    }
+}
+
+test "an event is not signed without the signature before it" {
+    let creds = aws.Credentials { access_key_id: "access", secret_access_key: "secret" }
+    let outcome = try aws.sigv4.sign_event("", std.bytes.of_str("A"), creds, "us-east-1", "demo", at_second(1))
+    assert outcome is .Err(e) && e.kind == .Signing
+}

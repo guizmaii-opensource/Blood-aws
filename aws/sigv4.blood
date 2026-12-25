@@ -6,6 +6,30 @@ namespace aws
 /// layer in `aws.crt` resolves and uses them in C; `Signer.SigV4` asks `CredentialsProvider`.
 pub shareable service Signer {
     fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error }
+
+    /// Signs one event of a request whose body is a stream of events
+    /// (`HttpRequest.payload` is `aws.STREAMING_EVENTS`), and returns the message that goes
+    /// out: `message`, which is an encoded event-stream message or nothing at all, inside a
+    /// message that carries the time and the signature. `prior` is the signature before this
+    /// one, in hex: that of the request for the first event, then that of each event for the
+    /// next. A stream ends with the signature of an empty `message`.
+    ///
+    /// A signer that only signs requests fails here, as `NoEventSigning`.
+    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str) -> EventSigned fails { Error } {
+        fail Error {
+            kind: .Config,
+            code: "NoEventSigning",
+            message: "this signer signs requests and no events (${message.len()} bytes for ${signing_name} in ${signing_region}, after a signature of ${prior.len()} digits): `aws.Signer.SigV4` and the layers of `aws.crt` sign both",
+        }
+    }
+}
+
+/// An event as it goes out, and what the next one is signed after.
+pub struct EventSigned {
+    /// The encoded message: the event inside, the time and the signature in its headers.
+    pub bytes: Vec<u8>
+    /// The signature, in hex: the `prior` of the next event.
+    pub signature: str
 }
 
 /// Signature Version 4 in pure Blood, over `std.crypto`.
@@ -16,6 +40,11 @@ pub layer Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock } {
     fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
         let creds = CredentialsProvider.credentials()?
         aws.sigv4.sign(req, creds, signing_region, signing_name, std.sys.Clock.wall())?
+    }
+
+    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str) -> EventSigned fails { Error } {
+        let creds = CredentialsProvider.credentials()?
+        aws.sigv4.sign_event(prior, message, creds, signing_region, signing_name, std.sys.Clock.wall())?
     }
 }
 
@@ -159,10 +188,11 @@ priv fn canonical_query(query: str) -> str fails { aws.Error } {
     out
 }
 
-/// What `HttpRequest.payload` may say of a body: its SHA-256 in 64 lowercase hex digits, or
-/// `aws.UNSIGNED_PAYLOAD`. Anything else is refused, as the CRT layer refuses it.
+/// What `HttpRequest.payload` may say of a body: its SHA-256 in 64 lowercase hex digits,
+/// `aws.UNSIGNED_PAYLOAD` or `aws.STREAMING_EVENTS`. Anything else is refused, as the CRT layer
+/// refuses it.
 priv fn said_of_body(payload: str) -> str fails { aws.Error } {
-    if payload == aws.UNSIGNED_PAYLOAD { return payload.clone() }
+    if payload == aws.UNSIGNED_PAYLOAD || payload == aws.STREAMING_EVENTS { return payload.clone() }
     let hex = payload.len() == 64
     if hex {
         for i in 0..payload.len() {
@@ -171,7 +201,7 @@ priv fn said_of_body(payload: str) -> str fails { aws.Error } {
         }
     }
     if !hex {
-        fail aws.Error { kind: .Signing, code: "SigningFailed", message: "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, or UNSIGNED-PAYLOAD" }
+        fail aws.Error { kind: .Signing, code: "SigningFailed", message: "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, UNSIGNED-PAYLOAD or STREAMING-AWS4-HMAC-SHA256-EVENTS" }
     }
     payload.clone()
 }
@@ -213,8 +243,9 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
     }
     let s3 = signs_like_s3(signing_name)
     let payload_hash = if req.payload.is_empty() { std.enc.hex_str(std.crypto.sha256(req.body)) } else { said_of_body(req.payload)? }
-    // A service is told of a body its signature does not cover, whichever service it is.
-    if s3 || payload_hash == aws.UNSIGNED_PAYLOAD { headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() }) }
+    // A service is told of a body its signature does not cover, whichever service it is, and
+    // of one whose events are signed one by one.
+    if s3 || payload_hash == aws.UNSIGNED_PAYLOAD || payload_hash == aws.STREAMING_EVENTS { headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() }) }
     headers.push(aws.Header { name: "x-amz-date", value: amz_date.clone() })
     if !creds.session_token.is_empty() {
         headers.push(aws.Header { name: "x-amz-security-token", value: creds.session_token.clone() })
@@ -267,4 +298,54 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
 pub fn sign(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp) -> aws.HttpRequest fails { aws.Error } {
     let (signed, _) = sign_traced(req, creds, signing_region, signing_name, now)?
     signed
+}
+
+/// The signature in the `authorization` header of a signed request, in hex: what the first
+/// event of its body is signed after. Empty when the request has none.
+pub fn signature_of(signed: aws.HttpRequest) -> str {
+    for h in signed.headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "authorization") { continue }
+        if (try h.value.find("Signature=")).ok() is .Some(at) {
+            let rest = h.value[at + 10..].clone()
+            let end: u64 = 0
+            while end < rest.len() && rest.byte(end) != 44 && rest.byte(end) != 32 {
+                end += 1
+            }
+            return rest[0..end].clone()
+        }
+    }
+    ""
+}
+
+/// Signs one event as of `now`, using `creds`: what `Signer.sign_event` does. The signature is
+/// over the one before it (`prior`), the time, and `message`, with the key of the day of `now`.
+pub fn sign_event(prior: str, message: [u8], creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp) -> aws.EventSigned fails { aws.Error } {
+    if prior.is_empty() { fail bad("an event is signed after the signature before it, and there is none: the request of the stream is signed first") }
+    if now.ns < 0 { fail bad("the clock says a time before 1970") }
+    let amz_date = std.time.format_civil(std.time.utc(now), "%Y%m%dT%H%M%SZ")
+    let date = amz_date[0..8].clone()
+    let millis = now.ns / 1_000_000
+    // The one header the signature covers, as the message carries it: `:date`, a timestamp.
+    let dated: Vec<u8> = [5, 58, 100, 97, 116, 101, 8]
+    for shift in [56u64, 48, 40, 32, 24, 16, 8, 0] {
+        dated.push(((millis.to_u64() >> shift) & 255).to_u8())
+    }
+    let credential_scope = "${date}/${signing_region}/${signing_name}/aws4_request"
+    let string_to_sign = "AWS4-HMAC-SHA256-PAYLOAD\n${amz_date}\n${credential_scope}\n${prior}\n${std.enc.hex_str(std.crypto.sha256(dated))}\n${std.enc.hex_str(std.crypto.sha256(message))}"
+    let k_date = hmac("AWS4${creds.secret_access_key}", date)
+    let k_region = hmac(k_date, signing_region)
+    let k_service = hmac(k_region, signing_name)
+    let k_signing = hmac(k_service, "aws4_request")
+    let signature = hmac(k_signing, string_to_sign)
+    let outer = aws.eventstream.Message {
+        headers: [
+            aws.eventstream.Header { name: ":date", value: aws.eventstream.Value.Timestamp { millis } },
+            aws.eventstream.Header { name: ":chunk-signature", value: aws.eventstream.Value.Bytes { value: signature.to_vec() } },
+        ],
+        payload: message.to_vec(),
+    }
+    let bytes = try { aws.eventstream.encode(outer)? } catch {
+        aws.eventstream.TooLarge { .. } => fail bad("the event is larger than a message of an event stream may be"),
+    }
+    aws.EventSigned { bytes, signature: std.enc.hex_str(signature) }
 }

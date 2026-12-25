@@ -1,0 +1,335 @@
+namespace aws
+
+// `aws.Duplex` against a transport this file plays: what goes out when a program sends
+// events, how each is signed after the one before, what comes back, and what a caller may
+// not do.
+
+/// What the program sends: a union, of which one member is set.
+@derive(Default)
+priv struct EvSay {
+    tick: Option<EvTick> = .None
+    chunk: Option<EvChunk> = .None
+}
+
+impl EventInput for EvSay {
+    fn to_message(event: EvSay) -> aws.eventstream.Message fails { Error } {
+        if event.tick is .Some(tick) {
+            return aws.eventstream.Message.event("tick", "application/json", std.bytes.of_str(std.json.encode(tick)))
+        }
+        if event.chunk is .Some(chunk) {
+            return aws.eventstream.Message.event("chunk", "application/octet-stream", (chunk.bytes ?? Blob { bytes: [] }).bytes)
+        }
+        fail Error { kind: .Config, code: "InvalidRequest", message: "an event of EvSay has no member set" }
+    }
+}
+
+priv struct Talked {
+    begun: Vec<HttpRequest>
+    written: Vec<u8>
+    writes: u64
+    ended: u64
+    answered: u64
+    closed: Vec<u64>
+}
+
+priv shareable service TalkerCtl {
+    fn begun() -> Vec<HttpRequest>
+    fn written() -> Vec<u8>
+    fn ended() -> u64
+    fn closed() -> Vec<u64>
+}
+
+priv const TALK: u64 = 7
+
+priv fn new_talked() -> std.sync.Mutex<Talked> {
+    std.sync.Mutex.new(Talked { begun: [], written: [], writes: 0, ended: 0, answered: 0, closed: [] })
+}
+
+priv fn talk_write(mut t: Talked, piece: Vec<u8>, refuse_after: u64) -> bool {
+    if refuse_after != 0 && t.writes >= refuse_after { return false }
+    t.writes += 1
+    t.written.push_bytes(piece)
+    true
+}
+
+/// A transport that takes a request whose body is written while it answers: `status` with
+/// `tape` as the body. It takes `refuse_after` pieces and then no more, where that is not 0.
+priv layer Talker(status: u16, tape: Vec<u8>, refuse_after: u64): Transport, TalkerCtl {
+    let state: std.sync.Mutex<Talked> = new_talked()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        fail Error { kind: .Config, code: "Unexpected", message: "a call that goes both ways was sent whole: ${req.url}" }
+    }
+
+    fn streams() -> bool {
+        true
+    }
+
+    fn uploads() -> bool {
+        true
+    }
+
+    fn begin(req: HttpRequest) -> u64 fails { Error } {
+        state.with { mut t => t.begun.push(req.clone()) }
+        TALK
+    }
+
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
+        if upload != TALK { fail Error { kind: .Config, code: "UploadClosed", message: "no request ${upload} is being written" } }
+        state.with { mut t => talk_write(mut t, piece, refuse_after) }
+    }
+
+    fn end(upload: u64) fails { Error } {
+        if upload != TALK { fail Error { kind: .Config, code: "UploadClosed", message: "no request ${upload} is being written" } }
+        state.with { mut t => { t.ended += 1 } }
+    }
+
+    fn answer(upload: u64) -> HttpResponse fails { Error } {
+        state.with { mut t => { t.answered += 1 } }
+        HttpResponse {
+            status,
+            headers: [Header { name: "x-amzn-RequestId", value: "talk-${upload}" }, Header { name: "x-session", value: "s-1" }],
+            body: tape.clone(),
+        }
+    }
+
+    fn close(stream: u64) {
+        state.with { mut t => t.closed.push(stream) }
+    }
+
+    fn begun() -> Vec<HttpRequest> {
+        state.with { t => t.begun.clone() }
+    }
+
+    fn written() -> Vec<u8> {
+        state.with { t => t.written.clone() }
+    }
+
+    fn ended() -> u64 {
+        state.with { t => t.ended }
+    }
+
+    fn closed() -> Vec<u64> {
+        state.with { t => t.closed.clone() }
+    }
+}
+
+priv fn talk_creds() -> Credentials {
+    Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+}
+
+priv fn talk_api(auth: str) -> Api {
+    Api { sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "restJson1", version: "2020-01-01", auth: auth.clone() }
+}
+
+priv fn talk(auth: str) -> Duplex<EvSay, EvRestStarted, EvFeed> needs { Call } fails { Error } {
+    let op = RestOp { name: "Talk", method: "POST", uri: "/feeds/{Feed}/talk" }
+    aws.internal.call_rest_duplex<EvRestAsk, EvSay, EvRestStarted, EvFeed>(talk_api(auth), op, EvRestAsk { feed: "f1" })?
+}
+
+/// The failure of asking `call` for its answer; an answer that comes is closed.
+priv fn answer_failure(mut call: Duplex<EvSay, EvRestStarted, EvFeed>) -> Option<Error> needs { Call } {
+    match try call.answer() {
+        .Ok(answer) => {
+            answer.close()
+            .None
+        },
+        .Err(e) => .Some(e),
+    }
+}
+
+priv fn tick(n: i64) -> EvSay {
+    EvSay { tick: .Some(EvTick { n: .Some(n) }) }
+}
+
+priv fn encoded(m: aws.eventstream.Message) -> Vec<u8> {
+    (try aws.eventstream.encode(m)).ok() ?? []
+}
+
+/// The messages in `bytes`, one after the other.
+priv fn messages_in(bytes: Vec<u8>) -> Vec<aws.eventstream.Message> {
+    let decoder = aws.eventstream.Decoder.new()
+    decoder.feed(bytes)
+    let out: Vec<aws.eventstream.Message> = []
+    loop {
+        let next = try decoder.next()
+        let .Ok(.Some(m)) = next else { break }
+        out.push(m)
+    }
+    out
+}
+
+priv fn tape_of_ticks() -> Vec<u8> {
+    let tape = encoded(aws.eventstream.Message.event("tick", "application/json", std.bytes.of_str("{\"n\":1}")))
+    tape.push_bytes(encoded(aws.eventstream.Message.event("done", "application/json", std.bytes.of_str("{}"))))
+    tape
+}
+
+test "a call that goes both ways sends its events signed, each after the one before" {
+    let none: Vec<u8> = []
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape_of_ticks(), 0),
+        Call.Live(Config { region_name: "eu-west-1" }),
+    } {
+        let call = talk(AUTH_SIGV4)?
+        defer call.close()
+        call.send(tick(1))?
+        call.send(EvSay { chunk: .Some(EvChunk { bytes: .Some(Blob.from_text("abc")) }) })?
+        call.end()?
+        call.end()?
+        assert call.sent() == 2
+
+        // The request: over HTTP/2, answered as it arrives, and its body said to be events.
+        let begun = TalkerCtl.begun()
+        assert begun.len() == 1 && begun[0].http2 && begun[0].streamed && begun[0].body.is_empty()
+        assert begun[0].url == "https://demo.eu-west-1.amazonaws.com/feeds/f1/talk"
+        assert find_header(begun[0].headers, "content-type") == .Some("application/vnd.amazon.eventstream")
+        assert find_header(begun[0].headers, "x-amz-content-sha256") == .Some("STREAMING-AWS4-HMAC-SHA256-EVENTS")
+        let prior = aws.sigv4.signature_of(begun[0])
+        assert prior.len() == 64
+
+        // What was written: three messages, the last one around nothing, each signed after the
+        // one before it and the first after the request.
+        let sent = messages_in(TalkerCtl.written())
+        assert sent.len() == 3 && TalkerCtl.ended() == 1
+        let inner: Vec<Vec<u8>> = []
+        for outer in sent {
+            assert outer.headers.len() == 2 && outer.headers[0].name == ":date" && outer.headers[1].name == ":chunk-signature"
+            let aws.eventstream.Value.Timestamp { millis } = outer.headers[0].value else { fail Error { kind: .Config, code: "Test", message: "no date" } }
+            let aws.eventstream.Value.Bytes { value } = outer.headers[1].value else { fail Error { kind: .Config, code: "Test", message: "no signature" } }
+            let again = aws.sigv4.sign_event(prior, outer.payload, talk_creds(), "eu-west-1", "demo", std.time.Timestamp { ns: millis * 1_000_000 })?
+            assert again.signature == std.enc.hex_str(value)
+            prior = again.signature.clone()
+            inner.push(outer.payload.clone())
+        }
+        assert inner[2] == none
+        let first = messages_in(inner[0])
+        assert first.len() == 1 && first[0].text(":event-type") == .Some("tick") && first[0].text(":message-type") == .Some("event")
+        assert first[0].text(":content-type") == .Some("application/json") && first[0].payload == std.bytes.of_str("{\"n\":1}")
+        let second = messages_in(inner[1])
+        assert second[0].text(":event-type") == .Some("chunk") && second[0].payload == std.bytes.of_str("abc")
+
+        // And the answer: the output from the headers, and the events of the body.
+        let answer = call.answer()?
+        defer answer.close()
+        assert answer.output.session == .Some("s-1")
+        let seen: Vec<str> = []
+        loop {
+            let .Some(event) = answer.next()? else { break }
+            seen.push(ev_shown(event))
+        }
+        assert seen == ["tick 1", "done"]
+    }
+}
+
+test "the events of a call that is not signed go out as they are" {
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape_of_ticks(), 0),
+        Call.Live(Config { region_name: "eu-west-1" }),
+        Call.Bearer("demo", "t0ken"),
+    } {
+        let call = talk(AUTH_SIGV4)?
+        defer call.close()
+        call.send(tick(4))?
+        call.end()?
+        let begun = TalkerCtl.begun()
+        assert find_header(begun[0].headers, "authorization") == .Some("Bearer t0ken")
+        assert find_header(begun[0].headers, "x-amz-content-sha256") is .None
+        let sent = messages_in(TalkerCtl.written())
+        assert sent.len() == 1 && sent[0].text(":event-type") == .Some("tick") && TalkerCtl.ended() == 1
+    }
+}
+
+test "a service that answers a call that goes both ways with an error fails the answer, and the sending" {
+    let refusal = std.bytes.of_str("{\"__type\":\"BadRequestException\",\"message\":\"no such feed\"}")
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(400, refusal, 1),
+        Call.Live(Config { region_name: "eu-west-1" }),
+    } {
+        let call = talk(AUTH_SIGV4)?
+        defer call.close()
+        call.send(tick(1))?
+        // The transport takes no second piece: the exchange is over, and the answer says why.
+        let refused = try call.send(tick(2))
+        assert refused is .Err(e) && e.kind == .Service && e.code == "BadRequestException" && e.status == 400 && e.message == "no such feed"
+        assert call.sent() == 1
+        // The answer was read to say so, and a call answers once.
+        assert answer_failure(mut call) is .Some(e) && e.code == "InvalidRequest"
+    }
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(400, refusal, 0),
+        Call.Live(Config { region_name: "eu-west-1" }),
+    } {
+        let call = talk(AUTH_SIGV4)?
+        defer call.close()
+        assert answer_failure(mut call) is .Some(e) && e.code == "BadRequestException" && e.request_id == "talk-7"
+    }
+}
+
+test "nothing is sent after the end of the events, and a call answers once" {
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape_of_ticks(), 0),
+        Call.Live(Config { region_name: "eu-west-1" }),
+    } {
+        let call = talk(AUTH_SIGV4)?
+        defer call.close()
+        assert answer_failure(mut call) is .None
+        assert answer_failure(mut call) is .Some(e) && e.code == "InvalidRequest"
+        call.end()?
+        let late = try call.send(tick(1))
+        assert late is .Err(e) && e.code == "InvalidRequest"
+    }
+}
+
+test "a call that goes both ways needs a transport that takes a body piece by piece" {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(Config { region_name: "eu-west-1" }) } {
+        let begun = try talk(AUTH_SIGV4)
+        match begun {
+            .Ok(call) => {
+                call.close()
+                assert false
+            },
+            .Err(e) => assert e.code == "NoUploads",
+        }
+    }
+}
+
+test "a fake answers a call that goes both ways with events of its own" {
+    provide { Call.Offline } {
+        let call: Duplex<EvSay, EvRestStarted, EvFeed> = Duplex.of_events(EvRestStarted { session: .Some("fake") }, [EvFeed { tick: .Some(EvTick { n: .Some(1) }) }, EvFeed { done: .Some(EvDone {}) }])
+        defer call.close()
+        call.send(tick(1))?
+        call.send(tick(2))?
+        call.end()?
+        assert call.sent() == 2
+        let answer = call.answer()?
+        defer answer.close()
+        assert answer.output.session == .Some("fake")
+        let seen: Vec<str> = []
+        loop {
+            let .Some(event) = answer.next()? else { break }
+            seen.push(ev_shown(event))
+        }
+        assert seen == ["tick 1", "done"]
+    }
+}

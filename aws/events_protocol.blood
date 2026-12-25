@@ -212,6 +212,13 @@ pub fn call_rest_events<I: aws.RestInput, O: aws.RestOutput, E: aws.EventUnion>(
     let req = rest_request(api, op, bound<I>(api, input)?)?
     req.streamed = aws.Call.streams()
     let resp = aws.Call.send(req)?
+    events_of_response<O, E>(move resp, api.protocol)?
+}
+
+/// The answer a REST operation gives in events, from its response: the output the status and
+/// the headers say, and the events of the body. A response whose head cannot be read is
+/// closed before this fails.
+pub fn events_of_response<O: aws.RestOutput, E>(move resp: aws.HttpResponse, protocol: str) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
     let head = aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), stream: HEAD_ONLY }
     let id = request_id(resp)
     let messages = aws.eventstream.Reader.of(aws.Body.of(move resp))
@@ -220,6 +227,20 @@ pub fn call_rest_events<I: aws.RestInput, O: aws.RestOutput, E: aws.EventUnion>(
             messages.close()
             fail e
         },
-        .Ok(output) => aws.Events.of_messages<O, E>(move output, move messages, .None, api.protocol, id),
+        .Ok(output) => aws.Events.of_messages<O, E>(move output, move messages, .None, protocol, id),
     }
+}
+
+/// A REST operation that sends events and is answered with events. The rest of its input is
+/// in the path and the headers of the request, which goes out at once; the events follow.
+pub fn call_rest_duplex<I: aws.RestInput, V, O, E>(api: aws.Api, op: aws.RestOp, input: I) -> aws.Duplex<V, O, E> needs { aws.Call } fails { aws.Error } {
+    let unhashed = aws.RestOp { name: op.name.clone(), method: op.method.clone(), uri: op.uri.clone(), host_prefix: op.host_prefix.clone(), bucket: op.bucket.clone(), checksum: false, unsigned_payload: op.unsigned_payload }
+    let req = rest_request(api, unhashed, bound<I>(api, input)?)?
+    let headers: Vec<aws.Header> = []
+    for h in req.headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "content-type") { headers.push(h.clone()) }
+    }
+    headers.push(aws.Header { name: "content-type", value: EVENT_STREAM })
+    req.headers = headers
+    aws.Duplex.begin<V, O, E>(req)?
 }
