@@ -489,7 +489,7 @@ priv layer OfAccount: Signer, AccountAsked {
     }
 }
 
-test "the URL of a copy is all that is aimed at the region of the source: the call, its account and its discovered address stay where the settings say" {
+test "the URL of a copy is all that is aimed at the region of the source: the call and its account stay where the settings say" {
     let api = Api { sdk_id: "Copies", endpoint_prefix: "copies", signing_name: "copies", protocol: "awsQuery", version: "2020-01-01", endpoint_rules: COPY_ACCOUNT_RULES }
     let copy = Request {
         api,
@@ -512,14 +512,13 @@ test "the URL of a copy is all that is aimed at the region of the source: the ca
         assert form.starts_with("Action=Copy&Version=2020-01-01&Id=a&PreSignedUrl=https%3A%2F%2Fcopies.us-east-1")
         assert AccountAsked.times() == 1
 
-        // An address that was discovered for the call is the call's, not the URL's.
+        // A copy that names an address of its own is refused: only an operation with a
+        // discovered endpoint may, and no copy is one.
         let found = copy.clone()
         found.address = "https://cell-7.copies.eu-west-1.example.com"
-        let _ = Call.send(found)?
-        let sent = SumCtl.sent()
-        assert sent[1].url == "https://cell-7.copies.eu-west-1.example.com/"
-        let (_, again) = copy_url(std.text.from_utf8_lossy(sent[1].body), "PreSignedUrl")?
-        assert again == presigned
+        let refused = try Call.send(found)
+        assert refused is .Err(e) && e.code == "InvalidEndpoint"
+        assert SumCtl.sent().len() == 1
 
         // What a call that is presigned or begun says of a copy is not looked at, and neither
         // goes anywhere but where the settings say.
