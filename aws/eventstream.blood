@@ -296,11 +296,13 @@ pub fn Decoder.new() -> Decoder {
 /// Adds `piece` to what the decoder holds.
 pub fn Decoder.feed(mut d: Decoder, piece: [u8]) {
     if piece.is_empty() { return }
-    // What was handed over leaves the front once it is most of what is held.
-    if d.at > 0 && d.at >= d.held.len() - d.at {
-        let left = d.held.len() - d.at
-        d.held.copy_within(0, d.at, left)
-        d.held.truncate(left)
+    // What was handed over leaves the front once it is at least as much as what is still
+    // held: every byte is then moved at most once for each byte that was handed over.
+    let off = d.at
+    let rem = d.held.len() - off
+    if off > 0 && off >= rem {
+        d.held.copy_within(0, off, rem)
+        d.held.truncate(rem)
         d.at = 0
     }
     d.held.push_bytes(piece)

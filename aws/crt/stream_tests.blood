@@ -502,11 +502,9 @@ test "cancelling a task ends the read it waits in" {
                 }
             }
             let accepted = try std.sys.Net.accept(listener)
-            if accepted is .Ok(conn) {
-                let _ = try half_and_wait(conn, reading)
-                // The client has its three bytes and asks for more: give it a moment to wait.
-                std.sys.Clock.sleep(std.time.millis(100))
-            }
+            // Once the client has its three bytes it asks for more, and waits: the task is
+            // cancelled in that read, or on its way into it, and both end the same way.
+            if accepted is .Ok(conn) { let _ = try half_and_wait(conn, reading) }
             std.tasks.Task.cancel(move client)
             accepted
         }
