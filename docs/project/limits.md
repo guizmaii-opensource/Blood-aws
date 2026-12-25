@@ -97,6 +97,17 @@ The limit on headers counts whole lines. A line that a server never ends, be it 
 header or the size of a chunk, is held as it arrives, with no limit but `request_timeout_ms`: such a
 call fails as `Timeout`, after holding what the server sent until then.
 
+In an answer that is read as it arrives, such a line behind the head, the size of a chunk or a
+trailer, has not even that limit. The read fails as `Timeout` and the answer stays open, as it is
+meant to, so what the server keeps sending is held until the answer is closed. It takes a server
+that means harm, or one that is broken in an unusual way. A reader that
+[reads on after a `Timeout`](/guide/streams#waiting) bounds how often it does, as the example there
+does.
+
+Whether a body is whole is known where it has a length or comes in chunks: one that stops short
+fails the read. A body with neither ends where its connection does, cut off or not. The services
+of AWS frame their answers; a gateway or a proxy of your own may not.
+
 ## Amazon S3 is the plain path {#s3}
 
 Requests to a bucket or an access point, addressed the way S3's endpoint rules say (virtual-hosted,
