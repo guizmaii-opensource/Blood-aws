@@ -109,7 +109,9 @@ sources and its link flags. A layer of such a package can only be provided from 
 of a package that was granted the capability. That is why every program on this site wires
 `aws.crt.Live` itself, in `main`: no library function can do it for you.
 
-A blocking C call holds the worker thread it runs on, which is why [calls block](/project/limits).
+A C call keeps the worker thread it runs on until it returns. That is why the binding does not wait
+for a response inside C where it can help it: see
+[what blocks, and for how long](/guide/pagination-concurrency#what-blocks-and-for-how-long).
 
 ## The commands you will use
 

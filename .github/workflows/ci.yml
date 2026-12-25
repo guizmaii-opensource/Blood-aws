@@ -67,7 +67,7 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
-  # The other platforms Blood publishes a toolchain for. The jobs above run on Linux x86-64.
+  # The other platforms this is built for. The jobs above run on Linux x86-64.
   platforms:
     name: ${{ matrix.name }}
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
@@ -79,6 +79,10 @@ jobs:
             runner: macos-15
           - name: Linux (arm64)
             runner: ubuntu-24.04-arm
+          # Blood calls its toolchain for Windows experimental. The steps run in Git Bash.
+          - name: Windows (x86-64)
+            runner: windows-2025
+            exe: .exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -91,21 +95,25 @@ jobs:
       - name: Build the examples
         run: |
           for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2; do
-            blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
+            blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example${{ matrix.exe }}"
           done
       # The examples meet AWS Emulator in a job of their own, on Linux x86-64. Here this is the
       # one exchange over TLS: with AWS itself, verified against this system's trust store.
       - name: One request to the real Amazon SQS, without an account
-        run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list"
+        run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list${{ matrix.exe }}"
+      # A package fetched from Git holds no CRT, and finds one under /usr/local. Windows has no
+      # such place that Blood lets a package name, so the steps below are not for it.
       - name: Install the CRT where a fetched package finds it
+        if: runner.os != 'Windows'
         run: sudo scripts/install-crt.sh
       - name: A program outside the workspace depends on the packages from Git
+        if: runner.os != 'Windows'
         run: scripts/check-consumer.sh
       - name: The same program depends on this commit as GitHub serves it
-        if: github.event_name == 'push'
+        if: runner.os != 'Windows' && github.event_name == 'push'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
       - name: The same program depends on this release by its tag
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+        if: runner.os != 'Windows' && github.event_name == 'push' && github.ref_type == 'tag'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
   shim:
@@ -126,7 +134,7 @@ jobs:
           path: |
             ~/.cache/blood-aws/sanitized/crt-asan
             ~/.cache/blood-aws/sanitized/crt-tsan
-          key: crt-sanitized-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/check-shim.sh') }}
+          key: crt-sanitized-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/check-shim.sh', 'aws/crt/patches/**') }}
       - name: Run shim_check plain, under ASan + UBSan, and under TSan
         run: CC=clang-18 scripts/check-shim.sh
 

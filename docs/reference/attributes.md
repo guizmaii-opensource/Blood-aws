@@ -102,9 +102,11 @@ within, so the generator never writes a CBOR structure out the way it does a
 
 <<< @/.vitepress/excerpts/http-value-deriver.blood
 
-This is what lets a generated enum be a header or a query parameter:
+This is what lets a generated enum be a header or a query parameter, here in a REST service. What it
+is in a body is written out under its constants: [Generated packages](/reference/generated-packages#enums-blood)
+says why.
 
-<<< @/.vitepress/excerpts/generated-enum.blood
+<<< @/.vitepress/excerpts/generated-rest-enum.blood
 
 ## `std.Json` {#json}
 

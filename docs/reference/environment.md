@@ -59,6 +59,16 @@ sources of the chain (a named profile, a web identity token, a container or inst
 [Credentials](/guide/credentials) and the documentation of
 [aws-c-auth](https://github.com/awslabs/aws-c-auth).
 
+## Read by Blood
+
+Two of Blood's own variables matter to a program that uses this library. Blood reads them, not the
+library.
+
+| Variable | Meaning |
+|---|---|
+| `BLOOD_THREADS` | How many tasks run Blood code at once, instead of one for each processor. It does not bound how many [calls wait for AWS at once](/guide/pagination-concurrency#what-blocks-and-for-how-long) |
+| `BLOOD_TOOLCHAIN` | The Blood to build with, instead of the one the project pins |
+
 ## Read by the examples
 
 | Variable | Read by | Meaning |

@@ -1,13 +1,17 @@
 /*
- * shim.c: a small blocking facade over the AWS Common Runtime (CRT) for the Blood package
- * `aws.crt`.
+ * shim.c: a small facade over the AWS Common Runtime (CRT) for the Blood package `aws.crt`.
  *
  * The CRT is asynchronous and callback driven: aws-c-http runs requests on event-loop threads,
  * aws-c-auth resolves credentials and signs on them too. Blood's FFI is at its best with plain
- * calls that take slices and return integers or opaque handles, so every entry point here starts
- * the CRT operation, waits for its callback on a condition variable (with a deadline) and hands
- * back a result the caller copies out. No CRT type, callback or pointer arithmetic crosses into
- * Blood.
+ * calls that take slices and return integers or opaque handles, so no CRT type, callback or
+ * pointer arithmetic crosses into Blood, and every result is one the caller copies out.
+ *
+ * Signing and resolving credentials are blocking calls: each starts the CRT operation and waits
+ * for its callback on a condition variable, with a deadline. A request is not. It is started
+ * (blood_aws_http_start), and its caller waits for the end where it likes: on a descriptor that
+ * becomes readable then, or in blood_aws_http_wait. Blood waits on the descriptor, because that
+ * is a wait its scheduler knows about: a C call holds the worker it runs on for as long as it
+ * lasts, and a wait on a descriptor does not.
  *
  * Conventions:
  *   - (ptr, len) pairs are byte slices; they are never NUL-terminated and may be (NULL, 0).
@@ -20,8 +24,8 @@
  *     blood_aws_runtime_free is refused with BA_ERR_CLOSED and touches nothing.
  */
 
-/* open and close: glibc hides them under -std=c11 unless it is asked. Before the first header,
- * or it comes too late. */
+/* eventfd, write and ssize_t: glibc hides them under -std=c11 unless it is asked. Before the
+ * first header, or it comes too late. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -68,6 +72,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #endif
+#if defined(__linux__)
+#include <sys/eventfd.h>
+#endif
 
 #define BA_OK 0
 #define BA_ERR_INVALID_ARG (-1)
@@ -77,7 +84,7 @@
 #define BA_ERR_SIGNING (-5)
 #define BA_ERR_INTERNAL (-6)
 #define BA_ERR_TOO_LARGE (-7)
-/* -8 is kept free for a call that was cancelled, which a blocking call cannot be. */
+#define BA_ERR_CANCELLED (-8)
 #define BA_ERR_CLOSED (-9)
 
 /*
@@ -120,18 +127,18 @@
 /* Errors                                                                                       */
 /* ------------------------------------------------------------------------------------------ */
 
-static void s_set_err(uint8_t *err_buf, size_t err_cap, size_t *err_len, const char *fmt, ...) {
+/* The longest message there is, with its NUL. */
+#define BA_MESSAGE_CAP 512
+
+static void s_set_errv(uint8_t *err_buf, size_t err_cap, size_t *err_len, const char *fmt, va_list args) {
     if (err_len != NULL) {
         *err_len = 0;
     }
     if (err_buf == NULL || err_cap == 0 || err_len == NULL) {
         return;
     }
-    char tmp[512];
-    va_list args;
-    va_start(args, fmt);
+    char tmp[BA_MESSAGE_CAP];
     int n = vsnprintf(tmp, sizeof(tmp), fmt, args);
-    va_end(args);
     if (n < 0) {
         return;
     }
@@ -141,6 +148,13 @@ static void s_set_err(uint8_t *err_buf, size_t err_cap, size_t *err_len, const c
     }
     memcpy(err_buf, tmp, len);
     *err_len = len;
+}
+
+static void s_set_err(uint8_t *err_buf, size_t err_cap, size_t *err_len, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    s_set_errv(err_buf, err_cap, err_len, fmt, args);
+    va_end(args);
 }
 
 /* "what: AWS_ERROR_NAME: description" for the CRT error `code`. */
@@ -422,7 +436,7 @@ static bool s_open_random_locked(void) {
 
 /*
  * A caller names a runtime by a number, and each number is given out once in the life of the
- * process. Every function that takes one finds its runtime here and holds it while it needs it
+ * process. Every function that takes one finds its runtime here and holds it while it runs
  * (s_enter, s_leave), and blood_aws_runtime_free waits for those before it frees anything.
  *
  * What that is for: the operations of a layer in Blood can be called by a task that is still
@@ -552,9 +566,9 @@ static void s_runtime_destroy(struct ba_runtime *rt) {
  * does nothing.
  *
  * A call that holds the runtime at this moment (one that is signing, resolving credentials or
- * about to take a connection on another thread) is waited for first, for as long as its own
- * deadline lets it run. A request that has its pool needs the runtime no more: it goes on to its
- * own end.
+ * starting a request on another thread) is waited for first, for as long as its own deadline
+ * lets it run. An exchange that was started and is not over needs the runtime no more: it goes
+ * on to its own end.
  */
 void blood_aws_runtime_free(uint64_t runtime) {
     aws_mutex_lock(&s_open_lock);
@@ -1228,7 +1242,8 @@ static int s_request_init(
 /*
  * For the shim's own checks, like blood_aws_runtime_pool_count: the copies of a request (its
  * headers and its body) that calls hold at this moment. A call that has returned holds none,
- * however it ended, and whatever the CRT still owes it.
+ * however it ended, and whatever the CRT still owes it: at once where it never had a connection,
+ * and otherwise when the callback that ended its exchange has returned, which is a moment later.
  */
 size_t blood_aws_requests_held(void) {
     return aws_atomic_load_int(&s_requests_held);
@@ -1239,28 +1254,132 @@ static uint32_t s_port_of(const struct aws_uri *uri, bool tls) {
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* Waking a caller that waits on a descriptor                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+/*
+ * A descriptor that becomes readable, and stays so, once s_wake_signal was called: what a caller
+ * hands to epoll or kqueue instead of waiting inside a C call. On Linux it is an eventfd. On
+ * macOS it is a pipe, and `write_fd` is the end that is written to.
+ */
+struct ba_wake {
+    int read_fd;  /* -1 when there is none */
+    int write_fd; /* on Linux the same descriptor */
+};
+
+static void s_wake_none(struct ba_wake *wake) {
+    wake->read_fd = -1;
+    wake->write_fd = -1;
+}
+
+#if defined(_WIN32)
+
+/* Nothing here is a descriptor Blood's poller reads on Windows, where it is WSAPoll and takes
+ * sockets only: a caller waits in blood_aws_http_wait. */
+static bool s_wake_open(struct ba_wake *wake) {
+    s_wake_none(wake);
+    return false;
+}
+
+static void s_wake_signal(const struct ba_wake *wake) {
+    (void)wake;
+}
+
+static void s_wake_close(struct ba_wake *wake) {
+    s_wake_none(wake);
+}
+
+#else
+
+/* False when the process has no descriptor left to give. */
+static bool s_wake_open(struct ba_wake *wake) {
+    s_wake_none(wake);
+#if defined(__linux__)
+    int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (fd < 0) {
+        return false;
+    }
+    wake->read_fd = fd;
+    wake->write_fd = fd;
+    return true;
+#else
+    int ends[2];
+    if (pipe(ends) != 0) {
+        return false;
+    }
+    for (int i = 0; i < 2; ++i) {
+        int flags = fcntl(ends[i], F_GETFL, 0);
+        if (flags < 0 || fcntl(ends[i], F_SETFL, flags | O_NONBLOCK) != 0 || fcntl(ends[i], F_SETFD, FD_CLOEXEC) != 0) {
+            close(ends[0]);
+            close(ends[1]);
+            return false;
+        }
+    }
+    wake->read_fd = ends[0];
+    wake->write_fd = ends[1];
+    return true;
+#endif
+}
+
+/* A call signals once at most, so the write finds room and cannot block. */
+static void s_wake_signal(const struct ba_wake *wake) {
+    if (wake->write_fd < 0) {
+        return;
+    }
+#if defined(__linux__)
+    uint64_t one = 1;
+    const void *data = &one;
+    size_t len = sizeof(one);
+#else
+    const void *data = "x";
+    size_t len = 1;
+#endif
+    ssize_t n;
+    do {
+        n = write(wake->write_fd, data, len);
+    } while (n < 0 && errno == EINTR);
+}
+
+static void s_wake_close(struct ba_wake *wake) {
+    if (wake->read_fd >= 0) {
+        close(wake->read_fd);
+    }
+    if (wake->write_fd >= 0 && wake->write_fd != wake->read_fd) {
+        close(wake->write_fd);
+    }
+    s_wake_none(wake);
+}
+
+#endif
+
+/* ------------------------------------------------------------------------------------------ */
 /* HTTP                                                                                         */
 /* ------------------------------------------------------------------------------------------ */
 
+/*
+ * One exchange. Nothing waits inside the CRT's callbacks, and nothing here waits for them
+ * either: the callbacks carry the exchange forward themselves, from the connection to the last
+ * byte of the response, and whoever started it waits where it likes. Blood waits on a descriptor
+ * (`wake`), which costs it no worker and ends when its task is cancelled; the check program, and
+ * Blood where there is no descriptor, wait in blood_aws_http_wait.
+ *
+ * References: the caller's, from blood_aws_http_start to blood_aws_http_drop; the acquisition
+ * callback's, until it has run; the completion callback's, from the moment a request is made
+ * until that callback has run, or until it is known that it never will.
+ */
 struct ba_http_call {
     struct aws_allocator *alloc;
     struct aws_atomic_var refs;
-    struct aws_mutex lock;
-    struct aws_condition_variable cv;
     struct aws_http_connection_manager *manager; /* a reference of this call's own (s_pool_for) */
+    /* What the CRT sends: it reads it until the stream completes. A caller that leaves before
+     * there is a connection frees it then (s_call_give_up_locked). */
+    struct ba_request req;
+    char host_text[BA_HOST_TEXT];
+    bool proxy_from_env;
+    uint64_t deadline; /* a reading of s_now_ns */
 
-    bool acquire_done;
-    bool abandoned;
-    int acquire_error;
-    struct aws_http_connection *connection;
-
-    bool complete;
-    int too_large; /* BA_TOO_LARGE_*: the limit the response went past, if any */
-    int error_code;
-    struct ba_result *result;
-
-    /* Written by the response callbacks, which all run on one event loop thread, and read by the
-     * caller once the stream has completed. */
+    /* Written by the response callbacks only, which all run on one event loop thread. */
+    int too_large;      /* BA_TOO_LARGE_*: the limit the response went past, if any */
     bool chunked;       /* the response says its body comes in chunks, which may end in trailers */
     bool head_done;     /* the headers of the response are all here */
     int head_status;    /* the status they came with */
@@ -1271,14 +1390,27 @@ struct ba_http_call {
     bool second;        /* and then another response began (s_second_response) */
     bool early;         /* the response was whole before the request was noted as written (s_on_stream_metrics) */
 
-    /* For a call that ran out of time: a task behind the closing of its connection, and whether
-     * it has run (under `lock`). */
-    struct aws_channel_task after_close;
-    bool close_reached;
+    struct aws_mutex lock; /* guards what follows */
+    struct aws_condition_variable cv;
+    bool over;     /* the outcome below is final: no callback writes to it again */
+    bool given_up; /* the caller left before the end: nobody reads the outcome */
+    bool taken;    /* the caller has the response */
+    struct aws_http_connection *connection; /* this call's own, from the pool until its stream completes */
+    int32_t code;
+    char err[BA_MESSAGE_CAP];
+    size_t err_len;
+    struct ba_result *result;
+    struct ba_wake wake;
 
-    /* A connection that came for a caller that had left, on its way back to the pool. */
+    /* A connection on which this call sent nothing, on its way back to the pool (s_hand_back). */
     struct aws_channel_task hand_back;
-    struct aws_http_connection *unwanted;
+    struct aws_http_connection *unused;
+
+    /* A connection that this call closed at the end of its exchange, and the stream of that
+     * exchange, let go of behind the closing (s_let_go). */
+    struct aws_channel_task let_go;
+    struct aws_http_stream *ended;
+    struct aws_http_connection *closed;
 };
 
 #define BA_TOO_LARGE_BODY 1
@@ -1288,68 +1420,104 @@ static void s_http_call_release(struct ba_http_call *call) {
     if (aws_atomic_fetch_sub(&call->refs, 1) == 1) {
         struct aws_http_connection_manager *manager = call->manager;
         s_result_destroy(call->result);
+        s_request_clean_up(&call->req);
+        s_wake_close(&call->wake);
         aws_mutex_clean_up(&call->lock);
         aws_condition_variable_clean_up(&call->cv);
         aws_mem_release(call->alloc, call);
         /* Last: whoever held a connection of this call has handed it back by now. */
-        aws_http_connection_manager_release(manager);
+        if (manager != NULL) {
+            aws_http_connection_manager_release(manager);
+        }
     }
 }
 
-/* Gives back a connection nobody waited for. On the connection's event loop thread, or at once
- * and as cancelled where its channel has shut down: the connection goes back either way. */
+/* How the exchange ended, when it did not end with a response. The lock is held. */
+static void s_call_fail_locked(struct ba_http_call *call, int32_t code, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    s_set_errv((uint8_t *)call->err, sizeof(call->err), &call->err_len, fmt, args);
+    va_end(args);
+    call->code = code;
+}
+
+/* Whoever waits is told that the outcome is there, on the condition variable and on the
+ * descriptor. The lock is held, which is what keeps the descriptor open under this write
+ * (blood_aws_http_drop). */
+static void s_call_tell_locked(struct ba_http_call *call) {
+    aws_condition_variable_notify_all(&call->cv);
+    s_wake_signal(&call->wake);
+}
+
+/* The outcome is final, and whoever waits is told: the end of a call that has no connection to
+ * give back. One that has gives it back between the two (s_on_stream_complete). */
+static void s_call_over_locked(struct ba_http_call *call) {
+    call->over = true;
+    s_call_tell_locked(call);
+}
+
+/*
+ * Ends an exchange nobody waits for any more. The lock is held, and that matters: a connection
+ * is closed only while it is still this call's. Once its stream has completed it goes back to
+ * the pool, and from there to another call.
+ */
+static void s_call_give_up_locked(struct ba_http_call *call) {
+    if (call->over || call->given_up) {
+        return;
+    }
+    call->given_up = true;
+    if (call->connection != NULL) {
+        /* This ends the exchange: the stream completes at once, with an error. */
+        aws_http_connection_close(call->connection);
+    } else {
+        /*
+         * Still waiting for a connection, and nothing has read the request yet. Nothing will:
+         * the callback of that wait finds that the caller has left. So the copy of the request,
+         * its body with it, goes now and not when the pool gets round to this wait.
+         */
+        s_request_clean_up(&call->req);
+    }
+}
+
+/*
+ * Gives back a connection on which a call sent nothing: its caller had left before the
+ * connection came, or the CRT would not write its request. On the connection's event loop
+ * thread, or at once and as cancelled where its channel has shut down: the connection goes back
+ * either way.
+ *
+ * Why from a task: the manager hands a returned connection that is still open to the next
+ * waiter inside the call that returns it, and that waiter's callback is s_on_connection again.
+ * A row of such calls would nest, one in the other, until the stack of the thread ends. From a
+ * task of the channel each hand-over starts on a stack of its own.
+ */
 static void s_hand_back(struct aws_channel_task *task, void *arg, enum aws_task_status status) {
     (void)task;
     (void)status;
     struct ba_http_call *call = arg;
-    aws_http_connection_manager_release_connection(call->manager, call->unwanted);
+    aws_http_connection_manager_release_connection(call->manager, call->unused);
+    /* A caller that is still there is told last, as in s_exchange_let_go: the connection is
+     * back by then. Only s_on_connection, for a request that was not made, sets `over` here. */
+    aws_mutex_lock(&call->lock);
+    if (call->over) {
+        s_call_tell_locked(call);
+    }
+    aws_mutex_unlock(&call->lock);
     s_http_call_release(call);
 }
 
-static void s_on_connection(struct aws_http_connection *connection, int error_code, void *user_data) {
-    struct ba_http_call *call = user_data;
-    aws_mutex_lock(&call->lock);
-    if (call->abandoned) {
-        aws_mutex_unlock(&call->lock);
-        if (connection != NULL) {
-            /*
-             * The caller left at its deadline: nobody will use this connection. It does not go
-             * back from here. The manager hands a returned connection to the next waiter inside
-             * the call that returns it, and that waiter's callback is this function again: a row
-             * of callers that left would nest, one in the other, until the stack of this thread
-             * ends. From a task of the channel each hand-over starts on a stack of its own.
-             */
-            call->unwanted = connection;
-            aws_channel_task_init(&call->hand_back, s_hand_back, call, "blood_aws_hand_back");
-            aws_channel_schedule_task_now(aws_http_connection_get_channel(connection), &call->hand_back);
-            return; /* the task has this callback's reference */
-        }
-        s_http_call_release(call);
-        return;
-    }
-    if (connection == NULL && error_code == AWS_ERROR_HTTP_CONNECTION_MANAGER_ACQUISITION_TIMEOUT) {
-        /*
-         * The pool ended this wait itself (BA_ACQUIRE_WAIT_MS), which is how the waits of callers
-         * that left come to an end. This caller is still here, so it asks again. Its own deadline
-         * is what bounds it.
-         */
-        aws_mutex_unlock(&call->lock);
-        aws_http_connection_manager_acquire_connection(call->manager, s_on_connection, call);
-        return; /* the new wait has this callback's reference */
-    }
-    call->connection = connection;
-    call->acquire_error = error_code;
-    call->acquire_done = true;
-    aws_condition_variable_notify_all(&call->cv);
-    aws_mutex_unlock(&call->lock);
-    s_http_call_release(call);
+/* Sends `connection` back to the pool from a task of its channel, with one reference of `call`. */
+static void s_hand_back_later(struct ba_http_call *call, struct aws_http_connection *connection) {
+    call->unused = connection;
+    aws_channel_task_init(&call->hand_back, s_hand_back, call, "blood_aws_hand_back");
+    aws_channel_schedule_task_now(aws_http_connection_get_channel(connection), &call->hand_back);
 }
 
 /*
  * A peer that answers one request with two responses. The CRT reads the second into the same
  * exchange when it is there before the CRT has noted that the request was written: its status
  * replaces the first, and headers and bodies run together. Nothing of that is handed to a
- * caller. The exchange fails, and the connection is closed, whose next bytes belong to nobody.
+ * caller. The exchange fails, and the CRT closes the connection, whose next bytes belong to
+ * nobody.
  *
  * The CRT does not say where a response begins. What shows here is what a second one brings:
  *   - headers after the end of the headers where the body is not chunked (a chunked body may end
@@ -1364,19 +1532,20 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
  *
  * What the CRT read behind a response can stay with the connection: after a status line without
  * headers it waits for a body that ends with the connection, takes the answer to the next request
- * for that body, and reads through a null pointer when such a connection goes down while no
- * request waits on it. So a connection is used again only if the CRT had noted the request as
- * written before the response ended (s_on_stream_metrics): then it read nothing behind the
- * response, and takes bytes that come with no request waiting as the end of the connection. Any
- * other is closed the moment its exchange is over (s_on_stream_complete).
+ * for that body, and, as it is released, reads through a null pointer when such a connection goes
+ * down while no request waits on it. So a connection is used again only if the CRT had noted the
+ * request as written before the response ended (s_on_stream_metrics): then it read nothing behind
+ * the response, and takes bytes that come with no request waiting as the end of the connection.
+ * Any other is closed the moment its exchange is over (s_on_stream_complete).
  *
- * One way to that null pointer is left, and it is the peer's: a status line behind the response
- * while the request is still being written, and the connection ended by the peer in the very
- * turn of the event loop in which the CRT notes the request as written. Nothing here can get in
- * front of that; it is aws-c-http's to check that a request waits before it ends such a body.
+ * That closing does not always come first: a peer can put a status line behind the response
+ * while the request is still being written, and end the connection in the very turn of the event
+ * loop in which the CRT notes the request as written. Nothing here can get in front of that; it
+ * is aws-c-http's to check that a request waits before it ends such a body. scripts/build-crt.sh
+ * builds aws-c-http with that check (aws/crt/patches), and crt_check.c is the check of it.
  */
 static int s_second_response(struct ba_http_call *call) {
-    call->second = true; /* read by the caller once the stream completes */
+    call->second = true; /* read once the stream completes */
     return aws_raise_error(AWS_ERROR_HTTP_PROTOCOL_ERROR);
 }
 
@@ -1448,7 +1617,7 @@ static int s_on_response_headers(
         }
         size_t pair = headers[i].name.len + headers[i].value.len + 2;
         if (pair > BA_MAX_HEADERS || call->result->headers.len > BA_MAX_HEADERS - pair) {
-            call->too_large = BA_TOO_LARGE_HEADERS; /* read by the caller once the stream completes */
+            call->too_large = BA_TOO_LARGE_HEADERS; /* read once the stream completes */
             return aws_raise_error(AWS_ERROR_INVALID_BUFFER_SIZE);
         }
         if (s_result_add_header(call->result, headers[i].name, headers[i].value)) {
@@ -1477,67 +1646,102 @@ static int s_on_response_body(struct aws_http_stream *stream, const struct aws_b
     }
     call->body_seen += data->len;
     if (data->len > BA_MAX_BODY || call->result->body.len > BA_MAX_BODY - data->len) {
-        call->too_large = BA_TOO_LARGE_BODY; /* read by the caller once the stream completes */
+        call->too_large = BA_TOO_LARGE_BODY; /* read once the stream completes */
         return aws_raise_error(AWS_ERROR_INVALID_BUFFER_SIZE);
     }
     return aws_byte_buf_append_dynamic_secure(&call->result->body, data);
 }
 
+/*
+ * Lets go of an exchange that is over: the stream, then its connection, as the CRT's own clients
+ * do it. The caller is told last. Told before the connection is back, one that asks again at
+ * once finds the pool without it, and the pool opens another: a handshake for nothing.
+ */
+static void s_exchange_let_go(
+    struct ba_http_call *call,
+    struct aws_http_stream *stream,
+    struct aws_http_connection *connection) {
+
+    aws_http_stream_release(stream);
+    aws_http_connection_manager_release_connection(call->manager, connection);
+    aws_mutex_lock(&call->lock);
+    if (!call->given_up) {
+        s_call_tell_locked(call);
+    }
+    aws_mutex_unlock(&call->lock);
+    s_http_call_release(call);
+}
+
+/* The same, from a task behind the closing of the connection (s_on_stream_complete). */
+static void s_let_go(struct aws_channel_task *task, void *arg, enum aws_task_status status) {
+    (void)task;
+    (void)status;
+    struct ba_http_call *call = arg;
+    s_exchange_let_go(call, call->ended, call->closed);
+}
+
+/* The end of the exchange, on the connection's event loop thread: with a whole response, or
+ * with the error that ended it. */
 static void s_on_stream_complete(struct aws_http_stream *stream, int error_code, void *user_data) {
     struct ba_http_call *call = user_data;
     int status = 0;
     if (error_code == 0) {
         aws_http_stream_get_incoming_response_status(stream, &status);
-        /* A second response that brought no header shows in its status alone. */
-        if (call->head_done && status != call->head_status) {
-            call->second = true;
+    }
+
+    /* A second response that brought no header shows in its status alone. */
+    bool second = call->second || (error_code == 0 && call->head_done && status != call->head_status);
+    /* A response has a status. One without is what the CRT makes of bytes that it takes for the
+     * body of an earlier response: no connection goes back to the pool in that state (below), so
+     * nothing in the shim's checks gets here. */
+    bool no_status = error_code == 0 && status == 0;
+
+    aws_mutex_lock(&call->lock);
+    struct aws_http_connection *connection = call->connection;
+    call->connection = NULL; /* about to go back to the pool: no longer this call's to close */
+    bool wanted = !call->given_up;
+    if (wanted) {
+        if (call->too_large == BA_TOO_LARGE_BODY) {
+            s_call_fail_locked(call, BA_ERR_TOO_LARGE, "the response body is larger than %zu bytes", BA_MAX_BODY);
+        } else if (call->too_large == BA_TOO_LARGE_HEADERS) {
+            s_call_fail_locked(
+                call, BA_ERR_TOO_LARGE, "the response headers are larger than %zu bytes", BA_MAX_HEADERS);
+        } else if (second) {
+            s_call_fail_locked(call, BA_ERR_IO, "exchange: the peer answered one request with two responses");
+        } else if (no_status) {
+            s_call_fail_locked(call, BA_ERR_IO, "exchange: the peer sent a response without a status line");
+        } else if (error_code == 0) {
+            call->result->status = (uint32_t)status;
+            call->code = BA_OK;
+        } else {
+            s_call_fail_locked(
+                call, BA_ERR_IO, "exchange: %s: %s", aws_error_name(error_code), aws_error_str(error_code));
         }
+        call->over = true;
+    }
+    aws_mutex_unlock(&call->lock);
+
+    if (error_code == 0 && (second || call->early || no_status)) {
         /*
          * The CRT saw nothing wrong and would keep the connection. After two responses its next
          * bytes are nobody's; after a response that was whole before its request was noted as
          * written nobody knows what the CRT read behind it; and a response without a status is
          * what it makes of bytes that it takes for an earlier body (s_second_response).
          *
-         * Closed here, on the connection's own thread, before the caller knows that the exchange
-         * is over: the CRT stops reading from a connection when it gets to the closing on this
-         * thread, not when the closing is asked for, and a connection that loses its last holder
-         * first goes down while it still reads.
+         * The CRT stops reading from a connection when it gets to the closing on this thread,
+         * not when the closing is asked for, and a connection that loses its last holder first
+         * goes down while it still reads. So the connection is let go of from a task that runs
+         * behind the closing, whichever thread asked for it first: a caller that gave up a
+         * moment ago has asked from its own (s_call_give_up_locked).
          */
-        if (call->second || call->early || status == 0) {
-            aws_http_connection_close(aws_http_stream_get_connection(stream));
-        }
+        aws_http_connection_close(connection);
+        call->ended = stream;
+        call->closed = connection;
+        aws_channel_task_init(&call->let_go, s_let_go, call, "blood_aws_let_go");
+        aws_channel_schedule_task_now_serialized(aws_http_connection_get_channel(connection), &call->let_go);
+        return; /* the task has this callback's reference */
     }
-    aws_mutex_lock(&call->lock);
-    call->result->status = (uint32_t)status;
-    call->error_code = error_code;
-    call->complete = true;
-    aws_condition_variable_notify_all(&call->cv);
-    aws_mutex_unlock(&call->lock);
-}
-
-static bool s_acquire_done(void *user_data) {
-    return ((struct ba_http_call *)user_data)->acquire_done;
-}
-
-static bool s_stream_complete(void *user_data) {
-    return ((struct ba_http_call *)user_data)->complete;
-}
-
-/* Runs on the connection's thread behind the closing that a call out of time asked for. As every
- * task of a channel, it runs whatever becomes of the channel. */
-static void s_after_close(struct aws_channel_task *task, void *arg, enum aws_task_status status) {
-    (void)task;
-    (void)status;
-    struct ba_http_call *call = arg;
-    aws_mutex_lock(&call->lock);
-    call->close_reached = true;
-    aws_condition_variable_notify_all(&call->cv);
-    aws_mutex_unlock(&call->lock);
-}
-
-static bool s_stream_complete_and_closed(void *user_data) {
-    struct ba_http_call *call = user_data;
-    return call->complete && call->close_reached;
+    s_exchange_let_go(call, stream, connection);
 }
 
 /* A request the CRT will not write: asking again changes nothing, and the connection is untouched. */
@@ -1606,166 +1810,39 @@ static bool s_colon_then_slash(struct aws_byte_cursor text) {
 }
 
 /*
- * Sends one request and returns its whole response, or NULL with *out_code set.
- * `timeout_ms` bounds the call from taking a connection to the last byte of the body; 0 means 60
- * seconds.
+ * A connection from the pool, or the reason there is none. With a connection this runs on its
+ * event loop thread; without one it can run on the thread that asked, inside
+ * aws_http_connection_manager_acquire_connection.
  */
-static void *s_http_send(
-    struct ba_runtime *rt,
-    struct ba_open **held,
-    const uint8_t *method,
-    size_t method_len,
-    const uint8_t *url,
-    size_t url_len,
-    const uint8_t *headers,
-    size_t headers_len,
-    const uint8_t *body,
-    size_t body_len,
-    uint64_t timeout_ms,
-    int32_t *out_code,
-    uint8_t *err_buf,
-    size_t err_cap,
-    size_t *err_len) {
+static void s_on_connection(struct aws_http_connection *connection, int error_code, void *user_data) {
+    struct ba_http_call *call = user_data;
 
-    int32_t code = BA_OK;
-    struct ba_result *out = NULL;
-    /* What this call still wants of its runtime once it has let go of it (below). */
-    struct aws_allocator *alloc = rt->alloc;
-    bool proxy_from_env = rt->proxy_from_env != 0;
-    uint64_t deadline = s_now_ns() + s_timeout_ns(timeout_ms, 60000);
-
-    struct ba_request req;
-    code = s_request_init(
-        &req,
-        alloc,
-        s_cur(method, method_len),
-        s_cur(url, url_len),
-        s_cur(headers, headers_len),
-        s_cur(body, body_len),
-        false,
-        err_buf,
-        err_cap,
-        err_len);
-    if (code != BA_OK) {
-        s_request_clean_up(&req);
-        *out_code = code;
-        return NULL;
-    }
-
-    /*
-     * A length the caller wrote has to be the body's. The CRT ends an exchange in which the two
-     * differ, with part of the request on the wire, and that would read as a connection that
-     * broke: one to try again, and to break again.
-     */
-    if (!s_lengths_agree(req.message, body_len)) {
-        s_set_err(err_buf, err_cap, err_len, "a content-length header does not say the %zu bytes of the body", body_len);
-        s_request_clean_up(&req);
-        *out_code = BA_ERR_INVALID_ARG;
-        return NULL;
-    }
-
-    int tls = s_scheme_is_tls(&req.uri);
-    uint32_t port = s_port_of(&req.uri, tls == 1);
-    char host_text[BA_HOST_TEXT];
-    s_host_text(&req.uri, host_text, sizeof(host_text));
-
-    /*
-     * A request without TLS that goes through a proxy. Such a proxy is asked for a whole URL, and
-     * to write it the CRT reads the path and query once more, as if they were one: a first colon
-     * with a slash behind it is then the end of a scheme. "/a?next=http://b/c" would go out as a
-     * request for "/c" on the same host, and be answered, and "/a:/b" would not go out at all.
-     * Neither is sent. (The clients written by the generator never write such a colon: they
-     * encode it.)
-     */
-    if (tls == 0 && proxy_from_env && s_colon_then_slash(req.uri.path_and_query) &&
-        s_env_proxy(alloc, false, req.uri.host_name) != BA_ENV_PROXY_NONE) {
-        s_set_err(
-            err_buf,
-            err_cap,
-            err_len,
-            "through a proxy, the first colon of a path or query cannot be followed by a slash: write that colon as "
-            "%%3A");
-        s_request_clean_up(&req);
-        *out_code = BA_ERR_INVALID_ARG;
-        return NULL;
-    }
-
-    /* The transport's own headers: the caller (and the signer) own everything else. */
-    if (!s_header_named(req.message, "host")) {
-        struct aws_http_header host;
-        AWS_ZERO_STRUCT(host);
-        host.name = aws_byte_cursor_from_c_str("host");
-        host.value = aws_byte_cursor_from_c_str(host_text);
-        aws_http_message_add_header(req.message, host);
-    }
-    char length_text[32];
-    if (!s_header_named(req.message, "content-length") && !s_header_named(req.message, "transfer-encoding")) {
-        snprintf(length_text, sizeof(length_text), "%zu", body_len);
-        struct aws_http_header length;
-        AWS_ZERO_STRUCT(length);
-        length.name = aws_byte_cursor_from_c_str("content-length");
-        length.value = aws_byte_cursor_from_c_str(length_text);
-        aws_http_message_add_header(req.message, length);
-    }
-
-    struct aws_http_connection_manager *manager = s_pool_for(rt, &req.uri, tls == 1, port);
-    if (manager == NULL) {
-        s_set_crt_err(err_buf, err_cap, err_len, "connection pool", aws_last_error());
-        s_request_clean_up(&req);
-        *out_code = BA_ERR_INTERNAL;
-        return NULL;
-    }
-
-    /*
-     * The pool is this call's own from here, and so is everything else it uses: it lets go of its
-     * runtime. A layer that ends now waits for this exchange no longer than a stop waits for the
-     * CRT's threads (BA_STOP_WAIT_NS), where it would wait for all of it, up to its deadline. The
-     * exchange goes on to its own end.
-     */
-    s_leave(*held);
-    *held = NULL;
-
-    struct ba_http_call *call = aws_mem_calloc(alloc, 1, sizeof(struct ba_http_call));
-    struct ba_result *result = s_result_new(alloc);
-    if (call == NULL || result == NULL) {
-        if (call != NULL) {
-            aws_mem_release(alloc, call);
-        }
-        s_result_destroy(result);
-        aws_http_connection_manager_release(manager);
-        s_set_err(err_buf, err_cap, err_len, "out of memory");
-        s_request_clean_up(&req);
-        *out_code = BA_ERR_INTERNAL;
-        return NULL;
-    }
-    call->alloc = alloc;
-    call->manager = manager;
-    call->result = result;
-    aws_mutex_init(&call->lock);
-    aws_condition_variable_init(&call->cv);
-    aws_atomic_init_int(&call->refs, 2); /* this function and the acquisition callback */
-
-    /* 1. A connection from the pool. */
-    aws_http_connection_manager_acquire_connection(manager, s_on_connection, call);
     aws_mutex_lock(&call->lock);
-    if (!s_wait_until(&call->cv, &call->lock, deadline, s_acquire_done, call)) {
-        call->abandoned = true;
+    if (call->given_up) {
         aws_mutex_unlock(&call->lock);
-        s_set_err(
-            err_buf,
-            err_cap,
-            err_len,
-            "timed out waiting for a connection to %s (connecting, the TLS handshake, or every pooled connection busy)",
-            host_text);
-        code = BA_ERR_TIMEOUT;
-        goto done;
+        if (connection != NULL) {
+            /* The caller left while this was waited for: nobody will use the connection. It does
+             * not go back from here (s_hand_back). */
+            s_hand_back_later(call, connection);
+            return; /* the task has this callback's reference */
+        }
+        s_http_call_release(call);
+        return;
     }
-    struct aws_http_connection *connection = call->connection;
-    int acquire_error = call->acquire_error;
-    aws_mutex_unlock(&call->lock);
-    if (connection == NULL || acquire_error != 0) {
-        if (acquire_error == AWS_IO_SOCKET_INVALID_ADDRESS && proxy_from_env &&
-            s_env_proxy(alloc, tls == 1, req.uri.host_name) == BA_ENV_PROXY_NO_PORT) {
+    if (connection == NULL && error_code == AWS_ERROR_HTTP_CONNECTION_MANAGER_ACQUISITION_TIMEOUT) {
+        /*
+         * The pool ended this wait itself (BA_ACQUIRE_WAIT_MS), which is how the waits of callers
+         * that left come to an end. This caller is still here, so it asks again. Its own deadline
+         * is what bounds it.
+         */
+        aws_mutex_unlock(&call->lock);
+        aws_http_connection_manager_acquire_connection(call->manager, s_on_connection, call);
+        return; /* the new wait has this callback's reference */
+    }
+    if (connection == NULL || error_code != 0) {
+        if (error_code == AWS_IO_SOCKET_INVALID_ADDRESS && call->proxy_from_env &&
+            s_env_proxy(call->alloc, s_scheme_is_tls(&call->req.uri) == 1, call->req.uri.host_name) ==
+                BA_ENV_PROXY_NO_PORT) {
             /*
              * A port that cannot be one: asking again changes nothing. A URL of a request never
              * gets here with a bad port (s_parse_url), a proxy URL can: the CRT takes one without
@@ -1773,26 +1850,35 @@ static void *s_http_send(
              * saying that it has no local address or port to give right now, which passes: that
              * one is a connection error like any other.
              */
-            s_set_err(
-                err_buf,
-                err_cap,
-                err_len,
+            s_call_fail_locked(
+                call,
+                BA_ERR_INVALID_ARG,
                 "connect: %s: %s (the proxy URL in the environment names no port: write it as http://host:port)",
-                aws_error_name(acquire_error),
-                aws_error_str(acquire_error));
-            code = BA_ERR_INVALID_ARG;
+                aws_error_name(error_code),
+                aws_error_str(error_code));
         } else {
-            s_set_crt_err(err_buf, err_cap, err_len, "connect", acquire_error != 0 ? acquire_error : AWS_ERROR_UNKNOWN);
-            code = BA_ERR_IO;
+            int shown = error_code != 0 ? error_code : AWS_ERROR_UNKNOWN;
+            s_call_fail_locked(call, BA_ERR_IO, "connect: %s: %s", aws_error_name(shown), aws_error_str(shown));
         }
-        goto done;
+        s_call_over_locked(call);
+        aws_mutex_unlock(&call->lock);
+        if (connection != NULL) {
+            aws_http_connection_manager_release_connection(call->manager, connection);
+        }
+        s_http_call_release(call);
+        return;
     }
+    call->connection = connection;
+    aws_mutex_unlock(&call->lock);
 
-    /* 2. The exchange. */
+    /*
+     * The exchange. The caller may give up at any moment from here on and close the connection
+     * under this: then the request is not made, or its stream completes with an error.
+     */
     struct aws_http_make_request_options options;
     AWS_ZERO_STRUCT(options);
     options.self_size = sizeof(options);
-    options.request = req.message;
+    options.request = call->req.message;
     options.user_data = call;
     options.on_response_headers = s_on_response_headers;
     options.on_response_header_block_done = s_on_response_head_done;
@@ -1800,6 +1886,7 @@ static void *s_http_send(
     options.on_metrics = s_on_stream_metrics;
     options.on_complete = s_on_stream_complete;
 
+    aws_atomic_fetch_add(&call->refs, 1); /* the completion callback's */
     struct aws_http_stream *stream = aws_http_connection_make_request(connection, &options);
     int request_error = 0;
     if (stream == NULL) {
@@ -1812,99 +1899,190 @@ static void *s_http_send(
          * A request the CRT will not write (a header name with a space, a control byte in the
          * path, a URL it cannot put together for a proxy) never reached the connection, which
          * goes back as it is. Anything else is taken to be the connection's doing: it goes back
-         * closed.
+         * closed. Either way no stream was started, so the completion callback never runs.
          */
         bool refused = s_is_refused_request(request_error);
-        if (request_error == AWS_ERROR_MALFORMED_INPUT_STRING) {
-            s_set_err(
-                err_buf,
-                err_cap,
-                err_len,
-                "request: %s: %s (the CRT could not write this URL for a proxy: a host that is an address of IP "
-                "version 6 is one it cannot)",
-                aws_error_name(request_error),
-                aws_error_str(request_error));
-        } else {
-            s_set_crt_err(err_buf, err_cap, err_len, "request", request_error);
-        }
         if (stream != NULL) {
             aws_http_stream_release(stream);
         }
+        aws_mutex_lock(&call->lock);
+        call->connection = NULL;
+        if (!call->given_up) {
+            s_call_fail_locked(
+                call,
+                refused ? BA_ERR_INVALID_ARG : BA_ERR_IO,
+                "request: %s: %s%s",
+                aws_error_name(request_error),
+                aws_error_str(request_error),
+                request_error == AWS_ERROR_MALFORMED_INPUT_STRING
+                    ? " (the CRT could not write this URL for a proxy: a host that is an address of IP version 6 is "
+                      "one it cannot)"
+                    : "");
+            call->over = true;
+        }
+        aws_mutex_unlock(&call->lock);
         if (!refused) {
             aws_http_connection_close(connection);
         }
-        aws_http_connection_manager_release_connection(manager, connection);
-        code = refused ? BA_ERR_INVALID_ARG : BA_ERR_IO;
-        goto done;
-    }
-
-    bool timed_out = false;
-    aws_mutex_lock(&call->lock);
-    if (!s_wait_until(&call->cv, &call->lock, deadline, s_stream_complete, call)) {
         /*
-         * Out of time. Closing the connection ends the exchange, so the stream completes at once:
-         * with an error, or with none when the last byte of the response arrived in this very
-         * moment. This wait has no deadline of its own: until the stream has completed, its
-         * callbacks write into this call.
+         * The connection does not go back from here, and the caller is told once it is back
+         * (s_hand_back): a row of waiting calls with requests the CRT will not write would
+         * otherwise be answered one inside the other.
          */
-        timed_out = true;
-        aws_mutex_unlock(&call->lock);
-        aws_http_connection_close(connection);
-        /*
-         * Asked for from this thread, the closing is done on the connection's. This call lets go
-         * of nothing before that: should the exchange end well in this very moment, the last
-         * holder of the connection must not go while it still reads (s_on_stream_complete).
-         */
-        aws_channel_task_init(&call->after_close, s_after_close, call, "blood_aws_after_close");
-        aws_channel_schedule_task_now(aws_http_connection_get_channel(connection), &call->after_close);
-        aws_mutex_lock(&call->lock);
-        aws_condition_variable_wait_pred(&call->cv, &call->lock, s_stream_complete_and_closed, call);
+        s_http_call_release(call); /* the completion callback's */
+        s_hand_back_later(call, connection);
+        return; /* the task has this callback's reference */
     }
-    int stream_error = call->error_code;
-    int too_large = call->too_large;
-    bool second = call->second;
-    /* A response has a status. One without is what the CRT makes of bytes that it takes for the
-     * body of an earlier response: no connection goes back to the pool in that state
-     * (s_on_stream_complete), so nothing in the shim's checks gets here. */
-    bool no_status = stream_error == 0 && call->result->status == 0;
-    aws_mutex_unlock(&call->lock);
-
-    /* Closed already where it had to be (s_on_stream_complete). */
-    aws_http_stream_release(stream);
-    aws_http_connection_manager_release_connection(manager, connection);
-
-    if (too_large == BA_TOO_LARGE_BODY) {
-        s_set_err(err_buf, err_cap, err_len, "the response body is larger than %zu bytes", BA_MAX_BODY);
-        code = BA_ERR_TOO_LARGE;
-    } else if (too_large == BA_TOO_LARGE_HEADERS) {
-        s_set_err(err_buf, err_cap, err_len, "the response headers are larger than %zu bytes", BA_MAX_HEADERS);
-        code = BA_ERR_TOO_LARGE;
-    } else if (second) {
-        s_set_err(err_buf, err_cap, err_len, "exchange: the peer answered one request with two responses");
-        code = BA_ERR_IO;
-    } else if (no_status) {
-        s_set_err(err_buf, err_cap, err_len, "exchange: the peer sent a response without a status line");
-        code = BA_ERR_IO;
-    } else if (stream_error == 0) {
-        /* A whole response, even when the deadline passed while its last bytes came in. */
-        out = call->result;
-        call->result = NULL;
-    } else if (timed_out) {
-        s_set_err(err_buf, err_cap, err_len, "timed out waiting for the response");
-        code = BA_ERR_TIMEOUT;
-    } else {
-        s_set_crt_err(err_buf, err_cap, err_len, "exchange", stream_error);
-        code = BA_ERR_IO;
-    }
-
-done:
-    s_http_call_release(call);
-    s_request_clean_up(&req);
-    *out_code = code;
-    return out;
+    s_http_call_release(call); /* this callback's */
 }
 
-void *blood_aws_http_send(
+static bool s_call_is_over(void *user_data) {
+    return ((struct ba_http_call *)user_data)->over;
+}
+
+/*
+ * Starts one exchange and returns at once: a call, or NULL with *out_code set when the request
+ * cannot be sent at all. Everything the CRT needs of the request is copied, so the caller's
+ * slices are its own again when this returns.
+ *
+ * `timeout_ms` bounds the exchange from taking a connection to the last byte of the body; 0
+ * means 60 seconds. Nothing here enforces it: the caller waits until the exchange is over or
+ * that time has passed (blood_aws_http_left_ns), then asks for the outcome (blood_aws_http_take),
+ * and that ends an exchange that is still going.
+ *
+ * With `with_descriptor`, *out_fd is a descriptor that becomes readable when the exchange is
+ * over, for a caller that waits with epoll or kqueue, or -1 where there is none to be had. It is
+ * the call's: blood_aws_http_drop closes it. A caller without one waits in blood_aws_http_wait.
+ */
+static void *s_http_start(
+    struct ba_runtime *rt,
+    const uint8_t *method,
+    size_t method_len,
+    const uint8_t *url,
+    size_t url_len,
+    const uint8_t *headers,
+    size_t headers_len,
+    const uint8_t *body,
+    size_t body_len,
+    uint64_t timeout_ms,
+    uint32_t with_descriptor,
+    int32_t *out_fd,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    struct ba_http_call *call = aws_mem_calloc(rt->alloc, 1, sizeof(struct ba_http_call));
+    if (call == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "out of memory");
+        *out_code = BA_ERR_INTERNAL;
+        return NULL;
+    }
+    call->alloc = rt->alloc;
+    call->proxy_from_env = rt->proxy_from_env != 0;
+    call->deadline = s_now_ns() + s_timeout_ns(timeout_ms, 60000);
+    s_wake_none(&call->wake);
+    aws_mutex_init(&call->lock);
+    aws_condition_variable_init(&call->cv);
+    aws_atomic_init_int(&call->refs, 1); /* the caller's */
+
+    int32_t code = s_request_init(
+        &call->req,
+        rt->alloc,
+        s_cur(method, method_len),
+        s_cur(url, url_len),
+        s_cur(headers, headers_len),
+        s_cur(body, body_len),
+        false,
+        err_buf,
+        err_cap,
+        err_len);
+    if (code != BA_OK) {
+        goto fail;
+    }
+
+    /*
+     * A length the caller wrote has to be the body's. The CRT ends an exchange in which the two
+     * differ, with part of the request on the wire, and that would read as a connection that
+     * broke: one to try again, and to break again.
+     */
+    if (!s_lengths_agree(call->req.message, body_len)) {
+        s_set_err(err_buf, err_cap, err_len, "a content-length header does not say the %zu bytes of the body", body_len);
+        code = BA_ERR_INVALID_ARG;
+        goto fail;
+    }
+
+    int tls = s_scheme_is_tls(&call->req.uri);
+    uint32_t port = s_port_of(&call->req.uri, tls == 1);
+    s_host_text(&call->req.uri, call->host_text, sizeof(call->host_text));
+
+    /*
+     * A request without TLS that goes through a proxy. Such a proxy is asked for a whole URL, and
+     * to write it the CRT reads the path and query once more, as if they were one: a first colon
+     * with a slash behind it is then the end of a scheme. "/a?next=http://b/c" would go out as a
+     * request for "/c" on the same host, and be answered, and "/a:/b" would not go out at all.
+     * Neither is sent. (The clients written by the generator never write such a colon: they
+     * encode it.)
+     */
+    if (tls == 0 && call->proxy_from_env && s_colon_then_slash(call->req.uri.path_and_query) &&
+        s_env_proxy(rt->alloc, false, call->req.uri.host_name) != BA_ENV_PROXY_NONE) {
+        s_set_err(
+            err_buf,
+            err_cap,
+            err_len,
+            "through a proxy, the first colon of a path or query cannot be followed by a slash: write that colon as "
+            "%%3A");
+        code = BA_ERR_INVALID_ARG;
+        goto fail;
+    }
+
+    /* The transport's own headers: the caller (and the signer) own everything else. */
+    if (!s_header_named(call->req.message, "host")) {
+        struct aws_http_header host;
+        AWS_ZERO_STRUCT(host);
+        host.name = aws_byte_cursor_from_c_str("host");
+        host.value = aws_byte_cursor_from_c_str(call->host_text);
+        aws_http_message_add_header(call->req.message, host);
+    }
+    char length_text[32];
+    if (!s_header_named(call->req.message, "content-length") &&
+        !s_header_named(call->req.message, "transfer-encoding")) {
+        snprintf(length_text, sizeof(length_text), "%zu", body_len);
+        struct aws_http_header length;
+        AWS_ZERO_STRUCT(length);
+        length.name = aws_byte_cursor_from_c_str("content-length");
+        length.value = aws_byte_cursor_from_c_str(length_text);
+        aws_http_message_add_header(call->req.message, length);
+    }
+
+    call->result = s_result_new(rt->alloc);
+    if (call->result == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "out of memory");
+        code = BA_ERR_INTERNAL;
+        goto fail;
+    }
+    call->manager = s_pool_for(rt, &call->req.uri, tls == 1, port);
+    if (call->manager == NULL) {
+        s_set_crt_err(err_buf, err_cap, err_len, "connection pool", aws_last_error());
+        code = BA_ERR_INTERNAL;
+        goto fail;
+    }
+    if (with_descriptor != 0 && out_fd != NULL && s_wake_open(&call->wake)) {
+        *out_fd = (int32_t)call->wake.read_fd;
+    }
+
+    aws_atomic_fetch_add(&call->refs, 1); /* the acquisition callback's */
+    aws_http_connection_manager_acquire_connection(call->manager, s_on_connection, call);
+    *out_code = BA_OK;
+    return call;
+
+fail:
+    s_http_call_release(call);
+    *out_code = code;
+    return NULL;
+}
+
+void *blood_aws_http_start(
     uint64_t runtime,
     const uint8_t *method,
     size_t method_len,
@@ -1915,24 +2093,29 @@ void *blood_aws_http_send(
     const uint8_t *body,
     size_t body_len,
     uint64_t timeout_ms,
+    uint32_t with_descriptor,
+    int32_t *out_fd,
     int32_t *out_code,
     uint8_t *err_buf,
     size_t err_cap,
     size_t *err_len) {
 
     s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (out_fd != NULL) {
+        *out_fd = -1;
+    }
     if (out_code == NULL) {
         return NULL;
     }
-    struct ba_open *held = s_enter(runtime);
-    if (held == NULL) {
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
         s_set_err(err_buf, err_cap, err_len, "%s", BA_CLOSED_TEXT);
         *out_code = BA_ERR_CLOSED;
         return NULL;
     }
-    void *result = s_http_send(
-        held->rt,
-        &held,
+    /* The call that comes back needs the runtime no more: it holds its pool itself. */
+    void *call = s_http_start(
+        open->rt,
         method,
         method_len,
         url,
@@ -1942,14 +2125,122 @@ void *blood_aws_http_send(
         body,
         body_len,
         timeout_ms,
+        with_descriptor,
+        out_fd,
         out_code,
         err_buf,
         err_cap,
         err_len);
-    if (held != NULL) {
-        s_leave(held); /* it failed before it had a pool */
+    s_leave(open);
+    return call;
+}
+
+/* Nanoseconds until the deadline of a call, on the clock it was taken from; 0 once it has passed. */
+uint64_t blood_aws_http_left_ns(const void *handle) {
+    const struct ba_http_call *call = handle;
+    if (call == NULL) {
+        return 0;
     }
-    return result;
+    int64_t left = s_left_ns(call->deadline);
+    return left <= 0 ? 0 : (uint64_t)left;
+}
+
+/*
+ * The wait of a caller that has no descriptor to wait on: blocks until the exchange is over or
+ * its deadline has passed, and returns 1. With `slice_ms`, it also comes back when that time
+ * has gone by, with 0: a caller that can be cancelled looks whether it was, and waits again. A
+ * `slice_ms` of 0 waits to the end.
+ */
+uint32_t blood_aws_http_wait(void *handle, uint64_t slice_ms) {
+    struct ba_http_call *call = handle;
+    if (call == NULL) {
+        return 1;
+    }
+    uint64_t until = call->deadline;
+    if (slice_ms != 0) {
+        uint64_t slice_end = s_now_ns() + s_timeout_ns(slice_ms, slice_ms);
+        if (slice_end < until) {
+            until = slice_end;
+        }
+    }
+    aws_mutex_lock(&call->lock);
+    bool over = s_wait_until(&call->cv, &call->lock, until, s_call_is_over, call);
+    aws_mutex_unlock(&call->lock);
+    return over || s_left_ns(call->deadline) <= 0 ? 1 : 0;
+}
+
+/*
+ * The outcome of a call: its whole response, for blood_aws_result_free to release, or NULL with
+ * *out_code set.
+ *
+ * An exchange that is not over ends here: the connection is closed, and nothing waits for the
+ * CRT to have noticed. When the caller's time is up the code is BA_ERR_TIMEOUT. When it is not,
+ * the caller is no longer wanted itself (a task that was cancelled), and the code is
+ * BA_ERR_CANCELLED: a timeout is worth another try, and this is not. A response whose last byte
+ * came in before this was called is handed over whole, however late it is.
+ */
+void *blood_aws_http_take(void *handle, int32_t *out_code, uint8_t *err_buf, size_t err_cap, size_t *err_len) {
+    struct ba_http_call *call = handle;
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (call == NULL || out_code == NULL) {
+        if (out_code != NULL) {
+            *out_code = BA_ERR_INVALID_ARG;
+        }
+        return NULL;
+    }
+
+    struct ba_result *out = NULL;
+    aws_mutex_lock(&call->lock);
+    if (!call->over) {
+        bool connecting = call->connection == NULL;
+        bool late = s_left_ns(call->deadline) <= 0;
+        s_call_give_up_locked(call);
+        *out_code = BA_ERR_TIMEOUT;
+        if (!late) {
+            s_set_err(err_buf, err_cap, err_len, "cancelled before the response came");
+            *out_code = BA_ERR_CANCELLED;
+        } else if (connecting) {
+            s_set_err(
+                err_buf,
+                err_cap,
+                err_len,
+                "timed out waiting for a connection to %s (connecting, the TLS handshake, or every pooled connection busy)",
+                call->host_text);
+        } else {
+            s_set_err(err_buf, err_cap, err_len, "timed out waiting for the response");
+        }
+    } else if (call->code != BA_OK) {
+        s_set_err(err_buf, err_cap, err_len, "%.*s", (int)call->err_len, call->err);
+        *out_code = call->code;
+    } else if (call->taken) {
+        s_set_err(err_buf, err_cap, err_len, "the response of this call was taken before");
+        *out_code = BA_ERR_INVALID_ARG;
+    } else {
+        out = call->result;
+        call->result = NULL;
+        call->taken = true;
+        *out_code = BA_OK;
+    }
+    aws_mutex_unlock(&call->lock);
+    return out;
+}
+
+/*
+ * The end of a call, whatever became of it: an exchange that is still going is ended, the
+ * descriptor is closed and the caller's reference is gone. The handle is not to be used again.
+ */
+void blood_aws_http_drop(void *handle) {
+    struct ba_http_call *call = handle;
+    if (call == NULL) {
+        return;
+    }
+    aws_mutex_lock(&call->lock);
+    s_call_give_up_locked(call);
+    /* Under the lock: no callback writes to a descriptor that was closed, or to whatever the
+     * process opened next under its number. */
+    s_wake_close(&call->wake);
+    aws_mutex_unlock(&call->lock);
+    s_http_call_release(call);
 }
 
 /* ------------------------------------------------------------------------------------------ */

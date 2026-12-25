@@ -65,8 +65,8 @@ pub struct QueryAttrs {
     /// when nothing is given.
     pub key: str = ""
     pub value: str = ""
-    /// On a structure with one field: it travels as that field does. This is how a generated
-    /// enum is its value.
+    /// On a structure with one field: it travels as that field does. A generated enum travels
+    /// the same way, with the `impl` this key derives written out under its constants.
     pub text: bool = false
 }
 
@@ -191,7 +191,7 @@ impl Query for Blob {
 impl<T: Query> Query for Boxed<T> {
     fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
         // A box whose value was taken out has nothing to write.
-        if !x.inner.is_empty() { aws.internal.put_form_inner<T>(x.inner.slot[0], key, mut w) }
+        if !x.inner.is_empty() { aws.internal.put_form_inner<T>(x.inner.view(), key, mut w) }
     }
 }
 

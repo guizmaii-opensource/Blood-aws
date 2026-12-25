@@ -11,8 +11,8 @@
 # tracked files, committed and tagged in a scratch directory and named by a file:// URL.
 # From there on everything goes the way it goes for a repository on a server: the fetch,
 # the lock file, the capabilities each package asks for, the C code of aws.crt. The copy is
-# made with SHA-1 object ids whatever Git's default is here: Blood 0.0.19 reads commit ids
-# of 40 hexadecimal digits and finds no revision in a SHA-256 repository.
+# made with SHA-1 object ids whatever Git's default is here: Blood reads commit ids of 40
+# hexadecimal digits and finds no revision in a SHA-256 repository (0.0.22 still does not).
 #
 # With a repository and the full id of one of its commits, the packages are fetched from
 # there instead, which is what a user's `blood pkg add` does. CI runs it both ways. Anything
@@ -21,6 +21,9 @@
 #
 # The program lists SQS queues. It runs with made-up credentials against a local port
 # nothing listens on, so it gets as far as a signed request and a refused connection.
+#
+# It pins the Blood that this checkout's workspace.blood pins. To check an older release
+# with the Blood it was written for, say which: BLOOD_TOOLCHAIN=0.0.19 before the command.
 set -eu
 
 case $# in
@@ -36,6 +39,12 @@ ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PATH="$HOME/.blood/bin:$PATH"
 export PATH
 CAPS=Clock,Env,Random
+
+version=$(sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' "$ROOT/workspace.blood")
+if [ -z "$version" ]; then
+  echo "check-consumer.sh: workspace.blood pins no toolchain" >&2
+  exit 1
+fi
 
 if [ ! -f /usr/local/lib/blood-aws-crt/libaws-c-auth.a ]; then
   echo "check-consumer.sh: no CRT under /usr/local/lib/blood-aws-crt:" \
@@ -83,9 +92,12 @@ else
   fi
 fi
 
-say "a program of its own"
+say "a program of its own, on Blood $version"
 (cd "$work" && blood new app >/dev/null)
 cd "$work/app"
+# It pins the compiler, as a project does. Without a pin it would be checked by whichever
+# Blood is this machine's default, which need not be the one these packages are written for.
+blood toolchain use "$version" >/dev/null
 
 # Asked for plainly, a package is not added: Blood names the capabilities it wants first.
 if blood pkg add "$source" "$@" --path aws >"$work/asked.out" 2>&1; then

@@ -1,7 +1,7 @@
 name: Set up Blood
 description: >-
   Installs the Blood toolchain that workspace.blood pins and, unless told not to, puts the
-  AWS Common Runtime into aws/crt/vendor. Both are cached.
+  AWS Common Runtime into aws/crt/vendor. Both are cached, but for the toolchain on Windows.
 inputs:
   crt:
     description: Whether the job needs the AWS Common Runtime (anything that builds or runs aws.crt).
@@ -21,6 +21,7 @@ runs:
         echo "version=$version" >> "$GITHUB_OUTPUT"
 
     - name: Restore the Blood toolchain
+      if: runner.os != 'Windows'
       id: toolchain
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -28,7 +29,7 @@ runs:
         key: blood-${{ runner.os }}-${{ runner.arch }}-${{ steps.blood.outputs.version }}
 
     - name: Install Blood ${{ steps.blood.outputs.version }}
-      if: steps.toolchain.outputs.cache-hit != 'true'
+      if: runner.os != 'Windows' && steps.toolchain.outputs.cache-hit != 'true'
       shell: bash
       env:
         BLOOD_VERSION: ${{ steps.blood.outputs.version }}
@@ -39,10 +40,29 @@ runs:
         sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION"
 
     - name: Put Blood on PATH
+      if: runner.os != 'Windows'
       shell: bash
+      run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+    # Windows has an installer of its own. It takes seconds, so nothing is cached there.
+    - name: Install Blood ${{ steps.blood.outputs.version }} on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        BLOOD_VERSION: ${{ steps.blood.outputs.version }}
       run: |
-        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-        "$HOME/.blood/bin/blood" --version
+        # The installer of the same release; it verifies the archive against SHA256SUMS.txt.
+        $installer = Join-Path $env:RUNNER_TEMP 'blood-install.ps1'
+        Invoke-WebRequest -MaximumRetryCount 3 -RetryIntervalSec 5 -OutFile $installer `
+          -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1"
+        $root = Join-Path $env:RUNNER_TEMP 'blood'
+        & pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot $root -NoPathUpdate
+        if ($LASTEXITCODE -ne 0) { throw "the installer failed ($LASTEXITCODE)" }
+        Join-Path $root 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Say which Blood this is
+      shell: bash
+      run: blood --version
 
     - name: Restore the AWS Common Runtime
       if: inputs.crt == 'true'
@@ -50,7 +70,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: aws/crt/vendor
-        key: crt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh') }}
+        key: crt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'aws/crt/patches/**') }}
 
     - name: Build the AWS Common Runtime
       if: inputs.crt == 'true' && steps.crt.outputs.cache-hit != 'true'

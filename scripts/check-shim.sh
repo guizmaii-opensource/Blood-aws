@@ -1,7 +1,8 @@
 #!/bin/sh
 # Runs aws/crt/shim_check.c, a C program that drives the CRT shim directly, three
 # times: plain, under AddressSanitizer + UndefinedBehaviorSanitizer, and under
-# ThreadSanitizer.
+# ThreadSanitizer. Before each, aws/crt/crt_check.c drives that copy of the CRT alone,
+# through what aws/crt/patches is there for.
 #
 # The sanitizer runs link their own copies of the CRT, built with the same
 # sanitizer, so that the checks reach into the CRT: AddressSanitizer then sees a
@@ -35,16 +36,30 @@ crt_copy() {
   printf '%s\n' "$prefix"
 }
 
-# run NAME PREFIX FLAGS...: builds shim.c + shim_check.c against the CRT in PREFIX and runs it.
-# Both files get four of the shim's limits made small (a response body, its headers, the pools a
-# runtime keeps, how long a pool lets a call wait for a connection), so that the program can go
-# past each of them with kilobytes, six servers and a second.
+# run NAME PREFIX FLAGS...: builds crt_check.c, and then shim.c + shim_check.c, against the CRT
+# in PREFIX and runs each. The shim's two files get four of its limits made small (a response
+# body, its headers, the pools a runtime keeps, how long a pool lets a call wait for a
+# connection), so that the program can go past each of them with kilobytes, six servers and a
+# second.
 run() {
   name=$1
   prefix=$2
   shift 2
   [ -f "$prefix/lib/libaws-c-auth.a" ] || { echo "no CRT in $prefix: run scripts/build-crt.sh" >&2; exit 1; }
+  # The CRT alone first. A CRT that was built without the patches ends this program in a crash.
   # $LIBS is a list of flags, split on purpose.
+  # shellcheck disable=SC2086
+  "$CC" -std=c11 -Wall -Wextra -Werror -g -O1 -fno-omit-frame-pointer "$@" \
+    -I"$prefix/include" "$CRT/crt_check.c" \
+    -L"$prefix/lib" $LIBS -o "$CACHE/crt_check_$name"
+  printf '== %s: ' "$name"
+  "$CACHE/crt_check_$name" || {
+    echo "check-shim.sh: crt_check did not end well with the CRT in $prefix." >&2
+    echo "  A CRT that was built before a patch in aws/crt/patches was added or changed ends it in" >&2
+    echo "  a crash. This script keeps its own two copies up to date, and not the one in" >&2
+    echo "  aws/crt/vendor: scripts/build-crt.sh builds that one again." >&2
+    exit 1
+  }
   # shellcheck disable=SC2086
   "$CC" -std=c11 -Wall -Wextra -Werror -g -O1 -fno-omit-frame-pointer "$@" \
     '-DBA_MAX_BODY=((size_t)65536)' '-DBA_MAX_HEADERS=((size_t)4096)' '-DBA_MAX_POOLS=((size_t)4)' \

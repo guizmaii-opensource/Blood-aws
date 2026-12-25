@@ -1,0 +1,217 @@
+/// An enum of a generated client has its traits written out by `aws.codegen`, where a
+/// structure of one's own says `@aws.Query(text: true)`, `@aws.Xml(text: true)`,
+/// `@aws.Cbor(transparent: true)` or `@std.Json(transparent: true)`: an attribute of a
+/// deriver on a type costs every constant of that type, and an enum is mostly constants
+/// (`render_enum` of the generator has the numbers). The two travel alike, and these tests
+/// hold one against the other.
+namespace aws
+
+/// An enum as `aws.codegen` writes one, with the traits of every protocol at once. Each
+/// `impl` is the text of the generator's `render_enum_impl`, to the letter.
+@derive(Eq, Default)
+priv struct WrittenEnum {
+    priv value: str
+}
+
+impl aws.Query for WrittenEnum {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) { aws.internal.put_form_inner<str>(x.value, key, mut w) }
+}
+
+impl aws.Xml for WrittenEnum {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) { aws.internal.put_xml_inner<str>(x.value, mut w) }
+    fn from_xml(node: aws.xml.Node) -> WrittenEnum fails { aws.Error } { WrittenEnum { value: aws.internal.get_xml_inner<str>(node)? } }
+}
+
+impl aws.Cbor for WrittenEnum {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> WrittenEnum fails { aws.Error } { WrittenEnum { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
+
+impl std.Json for WrittenEnum {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.value, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> WrittenEnum fails { std.json.Bad } { WrittenEnum.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WrittenEnum fails { std.json.Bad } { WrittenEnum { value: std.Json.from_json_at(bytes, mut at, depth)? } }
+    fn absent() -> WrittenEnum fails { std.json.Bad } { WrittenEnum { value: std.Json.absent()? } }
+}
+
+/// The same enum with its traits derived.
+@derive(aws.Query, aws.Xml, aws.Cbor, std.Json, Eq, Default)
+@aws.Query(text: true)
+@aws.Xml(text: true)
+@aws.Cbor(transparent: true)
+@std.Json(transparent: true)
+priv struct DerivedEnum {
+    priv value: str
+}
+
+/// A member that has to be there, one that may be, and a list, as a JSON protocol declares
+/// them: what a structure makes of an enum that is missing is the enum's to say.
+@derive(std.Json, Default)
+priv struct HoldsWritten {
+    @std.Json(rename: "Kind", default: true)
+    priv kind: WrittenEnum
+    @std.Json(rename: "Other")
+    priv other: Option<WrittenEnum> = .None
+    @std.Json(rename: "All", default: true)
+    priv all: Vec<WrittenEnum>
+}
+
+@derive(std.Json, Default)
+priv struct HoldsDerived {
+    @std.Json(rename: "Kind", default: true)
+    priv kind: DerivedEnum
+    @std.Json(rename: "Other")
+    priv other: Option<DerivedEnum> = .None
+    @std.Json(rename: "All", default: true)
+    priv all: Vec<DerivedEnum>
+}
+
+/// A member with no default of its own: it has to be there.
+@derive(std.Json)
+priv struct NeedsWritten {
+    priv kind: WrittenEnum
+}
+
+@derive(std.Json)
+priv struct NeedsDerived {
+    priv kind: DerivedEnum
+}
+
+/// The pair `x` is in a form under the key `Kind`, as awsQuery or as ec2Query writes it.
+priv fn enum_form<T: aws.Query>(x: T, ec2: bool) -> str {
+    let w = aws.query.Writer.new(ec2)
+    T.to_query(x, "Kind", mut w)
+    w.finish()
+}
+
+/// The element `Kind` that carries `x`.
+priv fn enum_xml<T: aws.Xml>(x: T) -> str {
+    let w = aws.xml.Writer.new()
+    w.open("Kind")
+    T.to_xml(x, mut w)
+    w.finish()
+}
+
+priv fn enum_of_xml<T: aws.Xml>(doc: str) -> T fails { aws.Error } {
+    let root = try { aws.xml.parse(doc)? } catch {
+        aws.xml.Bad { at, reason } => fail aws.Error { kind: .Serialization, code: "NotXml", message: "${reason} at byte ${at}" },
+    }
+    T.from_xml(root)?
+}
+
+/// The bytes `x` is in CBOR, in hexadecimal.
+priv fn enum_cbor<T: aws.Cbor>(x: T) -> str {
+    let out: Vec<u8> = []
+    T.to_cbor(x, mut out)
+    std.enc.hex_str(out)
+}
+
+/// The `T` that the item `hex` is, or why it is none.
+priv fn enum_of_cbor<T: aws.Cbor>(hex: str) -> Result<T, str> {
+    let bytes = match try std.enc.hex_decode_vec(hex) {
+        .Ok(bytes) => bytes,
+        .Err(_) => return .Err("not hexadecimal"),
+    }
+    let item = match try aws.cbor.decode(bytes) {
+        .Ok(item) => item,
+        .Err(e) => return .Err("not CBOR: ${e.reason}"),
+    }
+    match try T.from_cbor(item) {
+        .Ok(x) => .Ok(x),
+        .Err(e) => .Err(e.message.clone()),
+    }
+}
+
+/// Where reading `text` as a `T` stops and what it wanted there; nothing when it is read.
+priv fn enum_json_refusal<T: std.Json>(text: str) -> str {
+    match try std.json.decode<T>(text) {
+        .Ok(_) => "",
+        .Err(e) => "at ${e.at}: expected ${e.expected}",
+    }
+}
+
+test "a written-out enum is one pair of a form, as a derived one is" {
+    assert enum_form<WrittenEnum>(WrittenEnum { value: "a b&c" }, false) == "Kind=a%20b%26c"
+    assert enum_form<DerivedEnum>(DerivedEnum { value: "a b&c" }, false) == "Kind=a%20b%26c"
+    assert enum_form<WrittenEnum>(WrittenEnum { value: "t3.micro" }, true) == "Kind=t3.micro"
+    assert enum_form<DerivedEnum>(DerivedEnum { value: "t3.micro" }, true) == "Kind=t3.micro"
+    // The default of the type is an empty text, and it is sent as one.
+    assert enum_form<WrittenEnum>(std.Default.default(), false) == "Kind="
+    assert enum_form<DerivedEnum>(std.Default.default(), false) == "Kind="
+}
+
+test "a written-out enum is the text of its element, as a derived one is" {
+    assert enum_xml<WrittenEnum>(WrittenEnum { value: "a <b> & c" }) == "<Kind>a &lt;b&gt; &amp; c</Kind>"
+    assert enum_xml<DerivedEnum>(DerivedEnum { value: "a <b> & c" }) == "<Kind>a &lt;b&gt; &amp; c</Kind>"
+    assert enum_of_xml<WrittenEnum>("<Kind>Enabled</Kind>")? == WrittenEnum { value: "Enabled" }
+    assert enum_of_xml<DerivedEnum>("<Kind>Enabled</Kind>")? == DerivedEnum { value: "Enabled" }
+    // A value this client has no name for is kept as it came, spaces at its ends included.
+    assert enum_of_xml<WrittenEnum>("<Kind> new &amp; unknown </Kind>")?.value == " new & unknown "
+    assert enum_of_xml<DerivedEnum>("<Kind> new &amp; unknown </Kind>")?.value == " new & unknown "
+    assert enum_of_xml<WrittenEnum>("<Kind/>")?.value == ""
+    assert enum_of_xml<DerivedEnum>("<Kind/>")?.value == ""
+}
+
+test "a written-out enum is a text item of CBOR, as a derived one is" {
+    assert enum_cbor<WrittenEnum>(WrittenEnum { value: "Foo" }) == "63466f6f"
+    assert enum_cbor<DerivedEnum>(DerivedEnum { value: "Foo" }) == "63466f6f"
+    assert enum_of_cbor<WrittenEnum>("63466f6f") == .Ok(WrittenEnum { value: "Foo" })
+    assert enum_of_cbor<DerivedEnum>("63466f6f") == .Ok(DerivedEnum { value: "Foo" })
+    // Anything but a text is refused, in the same words.
+    assert enum_of_cbor<WrittenEnum>("01") == .Err("expected a text, found an integer")
+    assert enum_of_cbor<DerivedEnum>("01") == .Err("expected a text, found an integer")
+    assert enum_of_cbor<WrittenEnum>("f6") == .Err("expected a text, found null")
+    assert enum_of_cbor<DerivedEnum>("f6") == .Err("expected a text, found null")
+}
+
+test "a written-out enum is a string of JSON, as a derived one is" {
+    assert std.json.encode(WrittenEnum { value: "a \"b\"" }) == "\"a \\\"b\\\"\""
+    assert std.json.encode(DerivedEnum { value: "a \"b\"" }) == "\"a \\\"b\\\"\""
+    assert std.json.decode<WrittenEnum>("\"ACTIVE\"")? == WrittenEnum { value: "ACTIVE" }
+    assert std.json.decode<DerivedEnum>("\"ACTIVE\"")? == DerivedEnum { value: "ACTIVE" }
+    // Anything but a string is refused at the same place, for the same reason.
+    assert enum_json_refusal<WrittenEnum>("7") != ""
+    assert enum_json_refusal<WrittenEnum>("7") == enum_json_refusal<DerivedEnum>("7")
+    assert enum_json_refusal<WrittenEnum>("{\"value\":\"x\"}") != ""
+    assert enum_json_refusal<WrittenEnum>("{\"value\":\"x\"}") == enum_json_refusal<DerivedEnum>("{\"value\":\"x\"}")
+    assert enum_json_refusal<WrittenEnum>("null") == enum_json_refusal<DerivedEnum>("null")
+}
+
+test "a structure of JSON holds a written-out enum as it holds a derived one" {
+    let written = HoldsWritten {
+        kind: WrittenEnum { value: "A" },
+        other: .Some(WrittenEnum { value: "B" }),
+        all: [WrittenEnum { value: "C" }, WrittenEnum { value: "" }],
+    }
+    let derived = HoldsDerived {
+        kind: DerivedEnum { value: "A" },
+        other: .Some(DerivedEnum { value: "B" }),
+        all: [DerivedEnum { value: "C" }, DerivedEnum { value: "" }],
+    }
+    assert std.json.encode(written) == "{\"Kind\":\"A\",\"Other\":\"B\",\"All\":[\"C\",\"\"]}"
+    assert std.json.encode(derived) == "{\"Kind\":\"A\",\"Other\":\"B\",\"All\":[\"C\",\"\"]}"
+
+    let read = std.json.decode<HoldsWritten>("{\"All\":[\"x\",\"y\"],\"Other\":\"o\",\"Kind\":\"k\"}")?
+    assert read.kind.value == "k" && read.other == .Some(WrittenEnum { value: "o" }) && read.all.len() == 2 && read.all[1].value == "y"
+    let twin = std.json.decode<HoldsDerived>("{\"All\":[\"x\",\"y\"],\"Other\":\"o\",\"Kind\":\"k\"}")?
+    assert twin.kind.value == "k" && twin.other == .Some(DerivedEnum { value: "o" }) && twin.all.len() == 2 && twin.all[1].value == "y"
+
+    // A member that is missing is the default of its type where the structure says so, as the
+    // structures of a generated client do.
+    let empty = std.json.decode<HoldsWritten>("{}")?
+    assert empty.kind == WrittenEnum { value: "" } && empty.other is .None && empty.all.is_empty()
+    let empty_twin = std.json.decode<HoldsDerived>("{}")?
+    assert empty_twin.kind == DerivedEnum { value: "" } && empty_twin.other is .None && empty_twin.all.is_empty()
+    // Where the structure says nothing, the member has to be there, for both.
+    assert std.json.decode<NeedsWritten>("{\"kind\":\"k\"}")?.kind.value == "k"
+    assert enum_json_refusal<NeedsWritten>("{}") == "at 0: expected WrittenEnum"
+    assert enum_json_refusal<NeedsDerived>("{}") == "at 0: expected DerivedEnum"
+    // Asked what it is when nothing is there, each answers as a string does: the empty text.
+    assert WrittenEnum.absent()? == WrittenEnum { value: "" }
+    assert DerivedEnum.absent()? == DerivedEnum { value: "" }
+    // And one that is `null` is read the same way by both.
+    assert enum_json_refusal<HoldsWritten>("{\"Kind\":null}") == enum_json_refusal<HoldsDerived>("{\"Kind\":null}")
+    assert enum_json_refusal<HoldsWritten>("{\"Other\":null}") == enum_json_refusal<HoldsDerived>("{\"Other\":null}")
+    assert enum_json_refusal<HoldsWritten>("{\"Kind\":7}") != ""
+    assert enum_json_refusal<HoldsWritten>("{\"Kind\":7}") == enum_json_refusal<HoldsDerived>("{\"Kind\":7}")
+}

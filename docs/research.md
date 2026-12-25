@@ -22,7 +22,9 @@ Short answers:
   `service` declaration, and the code that puts each member of a request in its place, at
   compile time. The generated packages hold declarations only.
 
-Everything below was checked against Blood 0.0.19 and the sources named in [Sources](#sources).
+Everything below was checked against Blood 0.0.19, which the first release was written against,
+and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that:
+[what the move changed](#what-blood-0-0-22-changed) is one short section.
 
 ## Blood, as far as this project needs it
 
@@ -67,7 +69,8 @@ on its operations and members, and emit functions, trait implementations and lay
 bind, its C sources and its link flags, and a program must grant the capability explicitly
 (`Dep { name: "aws.crt", allow_ffi: true }`). Slices cross as pointer and length, handles as
 `std.ffi.MutPtr<u8>`. A layer of an FFI package can only be provided from `main` or a test of
-a package that granted the capability. A blocking C call holds the worker thread it runs on.
+a package that granted the capability. A C call keeps the worker thread it runs on until it
+returns.
 
 **Packages.** Blood has no registry. A dependency is a Git repository at a tag, a branch or
 a commit (`blood pkg add github:owner/repo@v1.0.0`, with `--path` for a folder of it), and
@@ -435,10 +438,23 @@ reads a Smithy model and writes the package above. Its choices, briefly:
 
 ### The C boundary
 
-It is one file, `aws/crt/shim.c`. The CRT is callback driven; the shim turns each operation
-into one blocking call with a deadline: start a runtime, send a request, sign a request,
-resolve credentials, free. The points that needed care:
+It is one file, `aws/crt/shim.c`. The CRT is callback driven. The shim turns signing and
+resolving credentials into one call each, which waits for the CRT with a deadline, and a
+request into a start, a wait and a take. The points that needed care:
 
+- The wait for a response is not inside a C call, which would keep a worker of Blood's task
+  pool for as long as AWS takes. The shim gives each request a descriptor that it writes to
+  once, at the end of the exchange, and the task waits on it with `std.sys.Poll`, which
+  Blood's scheduler knows about. On Blood 0.0.22 and four processors, 48 requests to a local
+  server that answers none before it has read them all are answered after 0.1 seconds; with
+  the wait inside C the same takes 17 seconds, because the pool starts a thread for a task
+  that is stuck only about every 0.4 seconds. A `with_timeout` around a call ends it, which
+  no timeout does to a C call. Where the wait has to be inside C all the same (Windows, and a
+  process with no descriptor to spare) it comes back every 20 milliseconds to ask Blood
+  whether the task is still wanted.
+- A runtime crosses the boundary as a number, not as an address. The shim keeps the list of
+  the runtimes that are open, so a task that outlives its layer, which Blood allows because a
+  task is a value, gets an error where an address would have pointed into freed memory.
 - State shared with a CRT callback is reference counted, so a call that gives up at its
   deadline never frees memory a late callback will touch.
 - Signing with the default chain keeps the secret key inside C. The access key id and the
@@ -450,9 +466,6 @@ resolve credentials, free. The points that needed care:
   cleanup.
 - A runtime is a linear value in Blood: the compiler sees to it that it is closed exactly
   once.
-- It crosses the boundary as a number, not as an address. The shim keeps the list of the
-  runtimes that are open, so a task that outlives its layer, which Blood allows because a
-  task is a value, gets an error where an address would have pointed into freed memory.
 
 **Two signers.** `aws.crt.Live` signs with the CRT. `aws.Signer.SigV4` signs in pure Blood
 with `std`'s SHA-256 and HMAC. The tests sign the same requests with both and require
@@ -463,7 +476,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 478 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 490 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the ten generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -537,7 +550,7 @@ scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model
 above:
 
 - **All 459 services generate**: 20,945 operations, 69,386 structures and unions, 12,647
-  enums and 6,039 error codes, in 1.55 million lines of Blood. Going through all 459 models,
+  enums and 6,039 error codes, in 1.62 million lines of Blood. Going through all 459 models,
   187 MB of JSON, takes a few seconds.
 - **All 459 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
@@ -564,16 +577,20 @@ above:
   `namespace` 244, `scope` 224, `service` 117, `return` 66, `from` 36. They are written as raw
   identifiers (`r#type`).
 
-**Wide structures.** Expanding `@derive(std.Json)` for a structure of about a hundred members
-runs past the step budget of Blood's JSON deriver (`@budget(max_steps: 2000000)` in
-`std/meta/json.blood`), and no attribute in generated code can raise it. For a JSON structure
-wider than 90 members the generator therefore writes `impl std.Json` out, one line for a
-member each way, with a few functions of the runtime (`aws/json_object.blood`) that read and
-write what the deriver's code would. Five structures in three services need it: QuickSight
-(`Capabilities`, 659 members), Security Hub (`AwsSecurityFindingFilters`, 107, and
-`ResourceDetails`, 102) and Oracle Database@AWS, whose model is titled `odb`
-(`AutonomousDatabase` and its summary, 104 each). The derivers of this project run with a
-budget of their own, so a structure of two thousand members derives `aws.Cbor`.
+**Wide structures.** `@derive(std.Json)` has a bound too, and no attribute in generated code
+can raise it. On Blood 0.0.19, expanding it for a structure of about a hundred members ran
+past the step budget of the JSON deriver (`@budget(max_steps: 2000000)` in
+`std/meta/json.blood`). Blood 0.0.22 gives the deriver ten times the steps, and it stops at
+about 240 members instead: what it writes nests deeper with every member, and the compiler
+takes an expression no deeper than 512 levels. For a JSON structure wider than 200 members
+the generator therefore writes `impl std.Json` out, one line for a member each way, with a
+few functions of the runtime (`aws/json_object.blood`) that read and write what the
+deriver's code would. One structure needs it today: QuickSight's `Capabilities`, with 659
+members. On 0.0.19 the bound was 90 members and four more were written out, which are
+derived now: Security Hub's `AwsSecurityFindingFilters` (107) and `ResourceDetails` (102),
+and `AutonomousDatabase` and its summary (104 each) of Oracle Database@AWS, whose model is
+titled `odb`. The derivers of this project run with a budget of their own, so a structure of
+two thousand members derives `aws.Cbor`.
 
 Known gaps in what is generated, beyond the protocols:
 
@@ -610,8 +627,9 @@ Hard:
   wrapper type in the runtime, `aws.Boxed<T>`.
 - **There is no XML and no CBOR in the standard library.** S3 needed a reader, a writer and a
   deriver for the first, the rpcv2Cbor services for the second.
-- **A blocking C call holds its worker thread.** The CRT is asynchronous underneath, but the
-  shim has to block until the CRT answers.
+- **A C call keeps its worker thread**, and Blood has no way for a C thread to complete a
+  task. The CRT is asynchronous underneath, so the shim hands each request a descriptor to
+  wait on, as above. Signing and resolving credentials still wait inside C.
 - **An FFI layer can only be provided from `main` or a test** of a package that was granted
   the capability. That is a sound rule, and it means a library cannot hide the CRT behind a
   convenience function: every program wires `aws.crt.Live` itself.
@@ -634,6 +652,43 @@ Hard:
   The history was converted into a SHA-1 repository with `git fast-export` and
   `git fast-import`, which changed every commit id and nothing else, and Blood fetches
   that one.
+
+### What Blood 0.0.22 changed {#what-blood-0-0-22-changed}
+
+The move from 0.0.19 to 0.0.22 changed one expression of the runtime, one test, one number
+of the generator and the way the generator writes an enum.
+
+- **`std.Box` hides its storage.** `aws.Boxed<T>` read the field and reads the value through
+  `Box.view()` now, which both versions take.
+- **Two wrapping layers written as bare names stack in the order they are written**, as
+  layers with arguments always did. On 0.0.19 Blood chose the order between such two
+  itself. The test that pinned the old behaviour pins the new one.
+- **The JSON deriver takes wider structures**, as said above, so the generator's bound went
+  from 90 members to 200.
+- **A constant whose type carries an attribute of a deriver is run by the compile-time
+  VM.** 0.0.22 lays a constant that is written as a literal out directly when its type
+  reaches nothing but plain structures and enums. `@std.Json(transparent: true)` on the
+  type, or `@aws.Query(text: true)`, sends every constant of that type through the VM
+  instead. A generated enum was such a type, and is mostly constants: the first type check
+  of this workspace took 19 seconds on 0.0.19 and 101 on 0.0.22, on four processors, and
+  the 3,579 enum values of EC2 alone took 236 seconds of processor time. The generator
+  writes the traits of an enum out now, a few lines under its constants that say what the
+  attribute said. The same check takes 18 seconds, and the generated code is 74,000 lines
+  longer.
+- **`BLOOD_THREADS` sets the width of the task pool.** On 0.0.19 it did not raise it past
+  the number of CPUs. A C call keeps its worker on both: with eight calls of a second each
+  made at once on four CPUs, four come back after one second on either version, and the
+  last after two. On 0.0.22 the pool starts a thread for a task that waits behind them, the
+  first after 0.2 seconds, so the fifth call is back after 1.2 seconds.
+- **Blood publishes a Windows toolchain**, since 0.0.21, and calls it experimental. The
+  workspace builds there and its tests pass, with the CRT on Schannel and BCrypt. A program
+  that depends on `aws.crt` from Git does not link there: the directories outside itself
+  that a package may name are trees of Linux and macOS.
+
+Three things were looked at again and are as they were: the fetcher reads no SHA-256
+repository, the compiler's bound on the work of one derive is the same number, so the four
+largest clients are still written out, and `Box<T>` has neither `std.Json` nor
+`std.Default`.
 
 ## What is left
 
@@ -658,21 +713,24 @@ documentation website. What remains, in rough order of value:
    could carry them per operation instead of one `aws.Error` matched by code.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
    and 262 operations.
-6. **Non-blocking FFI.** A call currently holds a Blood worker thread until the CRT answers.
-   The CRT's callbacks should complete a Blood task instead.
+6. **The rest of the waiting.** A request waits for its response on a descriptor. Signing
+   and resolving credentials still wait inside a C call, a request on Windows does too, and
+   a task that waits is a parked thread: the CRT's callbacks should complete a Blood task
+   instead.
 7. **The rest of the CRT**: standard and adaptive retry strategies with retry quotas,
    presigned URLs, flexible checksums, and the SSO and login credential providers. The CRT
    has both providers, but its default chain does not reach them yet: the profile provider in
    aws-c-auth 1.2.1 marks SSO and login profiles "not yet supported".
 8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Reading
    one from an IAM Identity Center session, and refreshing it, is not there.
-9. **Windows.** `aws.crt` has link settings for Linux and macOS. The CRT supports Windows
-   too, with Schannel and BCrypt, and Blood publishes a toolchain for it from 0.0.21 on.
+9. **Windows for a program of your own.** The workspace builds there. A package fetched
+   from Git has no place to find the CRT, and a request waits inside a C call: Blood's
+   poller takes sockets only on Windows.
 10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` is
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
     rest of the clients. Only ten of the 459 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
-    for 1.55 million lines in Git. The CRT stays a build from source on the user's machine
+    for 1.62 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.
 
 Smaller things known to be missing are on the [Limits](project/limits.md) page.
@@ -684,7 +742,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tag `v0.0.19` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19` and `v0.0.22` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,

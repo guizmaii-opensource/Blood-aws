@@ -56,10 +56,14 @@ operation, instead of one `aws.Error` matched by code.
 Generated from the marks in the models: {{ $n($t.paginated_operations) }} paginated operations and
 {{ $n($t.waitable_operations) }} to wait for.
 
-### Non-blocking FFI
+### The rest of the waiting
 
-A call holds a Blood worker thread until the CRT answers. The CRT's callbacks should complete a Blood
-task instead.
+A request waits for its response on a descriptor, which is a wait Blood's scheduler knows about.
+Signing and resolving credentials still wait inside a C call, and so does a request on Windows. And a
+task that waits is still a parked thread. Blood has no public way yet to say that a C call blocks
+([anomalyco/blood#1558](https://github.com/anomalyco/blood/issues/1558)), nor one for a C thread to
+complete a task without a descriptor
+([anomalyco/blood#3776](https://github.com/anomalyco/blood/issues/3776)).
 
 ### The rest of the CRT
 
@@ -79,10 +83,12 @@ real credentials would say whether the two agree. See [Limits](/project/limits#p
 
 ### Windows
 
-Linux and macOS are covered: see [Limits](/project/limits#platform). Blood publishes a Windows
-toolchain from 0.0.21 on, and this is written against {{ $facts.blood_version }}. The CRT supports
-Windows, with Schannel and BCrypt in place of s2n-tls and AWS-LC. What it takes is the move to a
-newer Blood, a build of the CRT there, link settings for `aws.crt`, and a job in CI.
+Linux and macOS are covered, and on Windows the workspace builds and its tests pass in CI: see
+[Limits](/project/limits#platform). Two things are missing there. A program that depends on `aws.crt`
+from Git has no place to find the CRT, because Blood lets a package name directories outside itself
+only under trees that Windows has not. And a request waits for its response inside a C call, because
+Blood's poller takes sockets only on Windows. Both are Blood's to change: the first with a tree of
+Windows among those a package may name, or a way for a package to build what it links.
 
 ### Distribution
 

@@ -85,7 +85,7 @@ package. [A service by hand](/guide/handwritten-service) walks through it.
 
 ## sqs
 
-Creates a queue, sends a message, sends three more in parallel with `std.tasks.par_map`, receives,
+Creates a queue, sends a message, sends three more in parallel with `std.tasks.for_n_bounded`, receives,
 deletes, and matches the error of a queue that does not exist. <SourceLink path="examples/sqs.blood" />
 
 ::: details Source

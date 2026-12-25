@@ -17,11 +17,11 @@ priv fn run(queue_url: str) needs { aws.sqs.Sqs, std.tasks.Tasks, std.sys.Stdio 
     })?
     examples.say("sent message ${sent.message_id ?? "?"}")
 
-    // A call holds its worker until AWS answers, so doing several at once is spelled out:
-    // `par_map` runs one send per worker and hands the outcomes back in order.
+    // Several calls at once are spelled out: `for_n_bounded` runs one send for each body, at
+    // most sixteen at a time, and hands the outcomes back in the order of the bodies.
     let bodies: Vec<str> = ["one", "two", "three"]
-    let outcomes = std.tasks.par_map(bodies, |body: str| -> Result<aws.sqs.SendMessageResult, aws.Error> {
-        try aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: queue_url.clone(), message_body: body.clone() })
+    let outcomes = std.tasks.for_n_bounded(bodies.len(), 16, |i: u64| -> Result<aws.sqs.SendMessageResult, aws.Error> {
+        try aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: queue_url.clone(), message_body: bodies[i].clone() })
     })
     for outcome in outcomes {
         if outcome is .Err(e) { fail e.clone() }
@@ -77,7 +77,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     try {
         let config = aws.Config.from_env()?
         provide {
-            // Worker threads for `par_map`.
+            // The threads `for_n_bounded` runs on.
             std.tasks.Tasks = std.tasks.PoolTasks,
             aws.crt.Native,
             // Transport, signer and the default credential chain, from the AWS Common Runtime.

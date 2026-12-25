@@ -33,8 +33,12 @@ Builds the C libraries that the package `aws.crt` binds, as static libraries, in
 headers in `include/`, archives in `lib/`. Blood lets a package name directories inside itself and
 under a few system trees, and nothing else: this is the one inside. The directory is not checked in.
 
-It needs `git`, `cmake` 3.10 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
+It needs `git`, `cmake` 3.15 or newer, `ninja` or `make`, and a C compiler. It needs neither Go nor
 Perl. It takes {{ $facts.measured.timings.build_crt }}, once.
+
+On Windows it runs in Git Bash and leaves the generator to CMake, which takes Visual Studio's: that
+one finds the compiler itself. Seven of the libraries below are built there. The CRT uses Windows's
+own TLS and cryptography, so s2n-tls and AWS-LC are left out.
 
 The libraries it builds. Each is pinned by its tag and by the commit that tag named when it was pinned
 here:
@@ -55,9 +59,18 @@ tag, the script compares the commit it got with the pinned one, and builds nothi
 differs. To move to another release, change the tag and the commit together; the comment above the
 table in the script shows the `git ls-remote` that prints the commit of a tag.
 
-A second run builds only what is out of date. A library is built again, from nothing, when its pin or
-its options, those of a library built before it, the compiler `CC` names, `CRT_CFLAGS` or
-`CRT_BUILD_TYPE` are no longer what its installed copy was built from.
+The sources are built as they are released, but for the patches in `aws/crt/patches`. Those in the
+directory of a library's name are applied to its sources, in the order of their names, after the
+commit was compared; a patch that does not apply stops the build. So does anything in
+`aws/crt/patches` that nothing would apply: a directory that is not named like a library of the
+table, or a file that is not a `.patch`. Each patch says in its head why it is there and when to drop
+it. There is one,
+<SourceLink path="aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch" />: a line without
+which a peer can end the process, as [The C shim](/reference/shim#answered-early) tells.
+
+A second run builds only what is out of date. A library is built again, from nothing, when its pin,
+its patches or its options, those of a library built before it, the compiler `CC` names, `CRT_CFLAGS`
+or `CRT_BUILD_TYPE` are no longer what its installed copy was built from.
 
 `CRT_PREFIX` and `CRT_CFLAGS` build a second copy elsewhere, for example one that ThreadSanitizer can
 see into:
@@ -113,6 +126,10 @@ on, so it gets as far as a signed request and a refused connection.
 The scratch repository is made with SHA-1 object ids whatever Git's default is on the machine: Blood
 {{ $facts.blood_version }} reads commit ids of forty hexadecimal digits and finds no revision in a
 repository with SHA-256 ids.
+
+The program pins the Blood that `workspace.blood` pins, as a project of your own would. Without a pin
+it would be checked by whichever Blood is the default on the machine. To check an older release with
+the Blood it was written for, say which one: `BLOOD_TOOLCHAIN=0.0.19 scripts/check-consumer.sh ...`.
 
 ```sh
 scripts/check-consumer.sh github:OWNER/NAME COMMIT
@@ -190,7 +207,8 @@ packages of that run are removed first, so that none stays from a service that i
 generated; a directory with anything else in it is refused.
 
 The script builds the generator from a copy of its sources in a workspace of its own, so that it builds
-whatever state the generated packages are in.
+whatever state the generated packages are in. That workspace and the one at `OUT_DIR` pin the Blood
+that `workspace.blood` pins.
 
 ## `check-clients.sh` {#check-clients}
 
@@ -200,8 +218,9 @@ scripts/check-clients.sh OUT_DIR 2/8      # the second of eight shards
 ```
 
 Type-checks a workspace written by `generate.sh --all`. Shard K/N is every Nth package in name order,
-starting at the Kth, type-checked together with the runtime. CI checks the shards in parallel jobs. A
-workspace or a shard without a package is an error, because nothing would have been checked.
+starting at the Kth, type-checked together with the runtime, by the Blood the workspace was generated
+with. CI checks the shards in parallel jobs. A workspace or a shard without a package is an error,
+because nothing would have been checked.
 
 ## `check-shim.sh` {#check-shim}
 
@@ -211,6 +230,11 @@ scripts/check-shim.sh
 
 Runs <SourceLink path="aws/crt/shim_check.c" />, a C program that drives the shim directly, three
 times: plain, under AddressSanitizer with UndefinedBehaviorSanitizer, and under ThreadSanitizer.
+Before each, <SourceLink path="aws/crt/crt_check.c" /> drives that copy of the CRT alone through what
+the patches in `aws/crt/patches` are there for: a CRT built without them ends it in a crash, and a run
+that did not get as far as the patched code fails and says that nothing was checked. The script keeps
+its two sanitizer copies up to date and not the copy in `aws/crt/vendor`: after a patch was added or
+changed, `build-crt.sh` builds that one again, and the script says so when the check ends badly.
 
 The sanitizer runs link their own copies of the CRT, built with the same sanitizer, so that the checks
 reach into the CRT. Those copies are built on first use, a minute or two each, into `SHIM_CHECK_CACHE`,

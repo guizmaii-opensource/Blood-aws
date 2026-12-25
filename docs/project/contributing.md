@@ -47,9 +47,12 @@ transport. A change to how something travels needs a test that asserts the bytes
 **The generator** (`codegen/`). The same model must always give the same bytes. CI regenerates the
 checked-in packages and fails when the result differs from what is committed.
 
-**The C shim.** Keep it small: one blocking call for each thing Blood needs, no CRT type across the
-boundary. `aws/crt/shim_check.c` drives it from C under sanitizers; a new path through the shim needs
-a case there. See [The C shim](/reference/shim).
+**The C shim.** Keep it small: plain calls that take slices and return numbers or handles, no CRT type
+across the boundary, and no wait for the network inside a call that Blood makes on a path it uses for
+every request. `aws/crt/shim_check.c` drives it from C under sanitizers; a new path through the shim
+needs a case there. A change to the CRT's own sources is a patch in `aws/crt/patches`, with its reason
+in its head and a case in `aws/crt/crt_check.c` that fails without it. See
+[The C shim](/reference/shim).
 
 **The guide's snippets.** Every Blood snippet on this site is a region of
 <SourceLink path="examples/guide.blood" /> or <SourceLink path="examples/guide_tests.blood" />, or an
@@ -77,7 +80,7 @@ every generated client in parallel shards, and one final job to require.
 | Job | What it does |
 |---|---|
 | Check, test, lint | `blood check`, `blood test`, `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name |
-| macOS (arm64), Linux (arm64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. The jobs of the other rows run on Linux x86-64 |
+| macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64 |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages |

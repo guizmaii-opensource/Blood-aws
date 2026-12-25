@@ -45,7 +45,14 @@ for dir in "$out"/aws/*/; do
     fi
     seen=$((seen + 1))
 done
-printf 'Workspace { members: [%s] }\n' "$members" > "$out/workspace.blood"
+# The pin is the one `generate.sh --all` gave the workspace: the Blood of the repository the
+# packages were generated from.
+blood_version=$(sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' "$out/workspace.blood")
+if [ -z "$blood_version" ]; then
+    echo "check-clients.sh: $out/workspace.blood pins no toolchain: generate it again" >&2
+    exit 1
+fi
+printf 'Workspace { members: [%s], toolchain: "%s" }\n' "$members" "$blood_version" > "$out/workspace.blood"
 
 if [ "$picked" -eq 0 ]; then
     echo "check-clients.sh: shard $k/$n of the $seen packages in $out holds none" >&2

@@ -30,7 +30,7 @@ impl<T: std.Json> std.Json for Boxed<T> {
             let nothing: Option<T> = .None
             std.Json.to_json(nothing, mut out, mut at)
         } else {
-            std.Json.to_json(x.inner.slot[0], mut out, mut at)
+            T.to_json(x.inner.view(), mut out, mut at)
         }
     }
 
@@ -52,7 +52,7 @@ impl<T: std.Json> std.Json for Boxed<T> {
 impl<T: aws.Xml> aws.Xml for Boxed<T> {
     fn to_xml(x: Self, mut w: aws.xml.Writer) {
         // A box whose value was taken out has nothing to write.
-        if !x.inner.is_empty() { aws.internal.put_xml_inner<T>(x.inner.slot[0], mut w) }
+        if !x.inner.is_empty() { aws.internal.put_xml_inner<T>(x.inner.view(), mut w) }
     }
 
     fn from_xml(node: aws.xml.Node) -> Boxed<T> fails { Error } {

@@ -128,7 +128,9 @@ with the tag.
 - **`v{{ $facts.library_version }}` links on Linux only.** macOS came after it: there, clone `main`
   for the CRT and depend on the branch, with `--branch main` in place of the `@` and its tag, until
   the next release.
-- **No Windows**, and the CRT is built from source: see [Limits](/project/limits#platform).
+- **Not on Windows.** A package that is fetched has no place to find the CRT there, so this way of
+  depending on the library is for Linux and macOS: see [Limits](/project/limits#platform).
+- **The CRT is built from source**, by the two scripts above.
 
 Inside this repository none of this applies: a package next to `examples` is a member of the
 workspace, and [Getting started](/guide/getting-started#in-a-package-of-your-own) shows that way.

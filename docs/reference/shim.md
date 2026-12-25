@@ -7,7 +7,7 @@ description: The one C file between Blood and the AWS Common Runtime - its funct
 
 The only C in the project that is not AWS's is one file, <SourceLink path="aws/crt/shim.c" />:
 {{ $n($facts.lines.shim) }} lines, {{ $facts.native_functions }} functions for Blood to call. It is a
-small blocking facade over the AWS Common Runtime (CRT) for the Blood package `aws.crt`.
+small facade over the AWS Common Runtime (CRT) for the Blood package `aws.crt`.
 
 ## Why a shim
 
@@ -15,9 +15,10 @@ The CRT is asynchronous and driven by callbacks: aws-c-http runs requests on eve
 aws-c-auth resolves credentials and signs on them too. Blood's FFI is at its best with plain calls that
 take slices and return integers or opaque handles.
 
-So every entry point of the shim starts the CRT operation, waits for its callback on a condition
-variable, with a deadline, and hands back a result the caller copies out. No CRT type, no callback and
-no pointer arithmetic crosses into Blood.
+So no CRT type, no callback and no pointer arithmetic crosses into Blood, and every result is one the
+caller copies out. Signing and resolving credentials are one call each: it starts the CRT operation and
+waits for its callback on a condition variable, with a deadline. A request is several calls, because
+[the wait for its response belongs to Blood](#waiting).
 
 ## The functions
 
@@ -28,7 +29,11 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | Function | What it does |
 |---|---|
 | `runtime_new`, `runtime_free` | Start and stop one CRT: event loops, DNS cache, TLS context, connection pools, the default credential chain. A runtime is [a number](#handles) |
-| `http_send` | Send one request and wait for the whole response, or for the deadline |
+| `http_start` | Start one request and return at once, with a call and a descriptor that becomes readable when the exchange is over |
+| `http_left_ns` | How long the call still has, in nanoseconds |
+| `http_wait` | Wait inside C until the exchange is over, its time is up, or the slice of time it was given has passed: for a caller that has no descriptor |
+| `http_take` | The outcome of a call: the whole response, or the reason there is none. Asked of a call that is still going, it ends it |
+| `http_drop` | The end of a call, whatever became of it: closes the descriptor and ends an exchange that is still going |
 | `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given |
 | `credentials_get` | Resolve credentials from the default chain |
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
@@ -42,6 +47,38 @@ where the libraries are looked for:
 
 <<< @/.vitepress/excerpts/crt-package.blood
 
+## How a request waits {#waiting}
+
+A C call keeps the place its task has in Blood's pool until it returns, and a wait that Blood's
+scheduler knows about does not: see [what blocks](/guide/pagination-concurrency#what-blocks-and-for-how-long).
+So the binding does not wait for a response inside C:
+
+1. `http_start` copies the request, takes a connection from the pool and returns. The exchange goes on
+   on the CRT's event loop threads.
+2. The task waits with `std.sys.Poll` on the descriptor of the call, for as long as `http_left_ns` says.
+   The shim writes to that descriptor once, when the response is whole or the exchange has failed, and
+   only after the connection has gone back to the pool, or has left it for good where it is
+   [not used again](#answered-early): a task that asks again at once finds it there, or room for another.
+3. `http_take` hands over the response. If the exchange is still going, it closes the connection and
+   reports a `Timeout` when the time of the call is up, and `Cancelled` when it is not: the task was
+   cancelled, or a `with_timeout` around the call ran out.
+4. `http_drop` closes the descriptor and gives the call up. It runs however the task ends, a failure
+   and a cancellation included.
+
+The descriptor is an `eventfd` on Linux and a pipe on macOS. On Windows there is none that Blood's
+poller could wait on, so the task waits in `http_wait`, inside C, as it does on any system when the
+process has no descriptor left to give. That wait keeps the task's place in the pool, and Blood can
+still end it: `http_wait` returns after {{ $n($facts.binding.wait_slice_ms) }} milliseconds, the
+binding looks whether the scope of the task was cancelled, and waits again if it was not.
+
+A request that is made in a scope that is cancelled already is not started. Blood's own waits end at
+once there, so the exchange would be cut as soon as it had begun, at the price of its connection.
+
+A call that is ended while its exchange is under way costs the connection, which is closed and not put
+back in the pool. One that was still waiting for a connection costs none. Nothing waits for the CRT to
+notice: the call is reference counted, and what the CRT still writes goes into memory that stays until
+its last callback has run.
+
 ## Conventions
 
 - A pointer and a length are a byte slice. Slices are never NUL-terminated and may be empty.
@@ -52,7 +89,7 @@ where the libraries are looked for:
   one, and writes a message into a buffer the caller gave it.
 - A context that is shared with a CRT callback is reference counted, so a caller that gives up at its
   deadline never frees memory that a late callback still writes to.
-- A runtime crosses as a number, and a result as an address: see [below](#handles).
+- A runtime crosses as a number, and a call and a result as addresses: see [below](#handles).
 
 ### A runtime is a number {#handles}
 
@@ -65,12 +102,12 @@ An address would not do here. A task is a value in Blood, and one that is handed
 block of its layer still runs when the block ends and the layer closes its runtime. With an address,
 what that task called next read memory that had been freed. With a number it gets an error.
 
-`runtime_free` waits for the calls that hold that runtime at that moment, on other threads: a
-signature, a lookup of credentials, a request that has no connection pool yet. Each has a deadline of
-its own. A request that has its pool does not need the runtime any more, and goes on to its own end.
+`runtime_free` waits for the calls that are inside the shim with that runtime at that moment, on other
+threads: a signature, a lookup of credentials, the start of a request. Each has a deadline of its own.
+An exchange that was started does not need the runtime any more, and goes on to its own end.
 
-A result is an address. The binding takes it and releases it in one function, so it does not outlive
-the code that knows it.
+A call and a result are addresses. The binding takes each and releases it in one function, so neither
+outlives the code that knows it.
 
 ## Errors
 
@@ -82,8 +119,9 @@ boundary, the runtime's included; the binding's are the rows made in `aws/crt/cr
 
 `Timeout` and `ConnectionError` are retryable, and nothing else is. A request the caller got wrong
 (`InvalidRequest`, `InvalidHeader`), a response past a limit (`ResponseTooLarge`) and a call on a
-runtime that is closed (`RuntimeClosed`) would fail the same way again. Credentials that are not
-resolved in time fail as `NoCredentials`, not as `Timeout`.
+runtime that is closed (`RuntimeClosed`) would fail the same way again, and nobody waits for a call
+that was `Cancelled`. Credentials that are not resolved in time fail as `NoCredentials`, not as
+`Timeout`.
 
 ## What a request must look like {#requests}
 
@@ -138,14 +176,16 @@ because the CRT's condition variables wait on the wall clock. A wall clock that 
 wait early. One that is set back while a call waits can lengthen that wait by as much as it was set
 back.
 
-One wait has no deadline. A call that has run out of time closes its connection and then waits for the
-CRT to say that the exchange is over, because until then the CRT's callbacks write into the call. The
-CRT says so as soon as the connection is closed.
+A task that waits for a response on a descriptor waits on the poller's clock, which is not the
+shim's. The binding goes by the shim's: when a wait ends with nothing to read, it asks the shim how
+much time is left and waits again for that long. Only Blood saying that the scope of the task is
+cancelled ends the wait before then.
 
 ### A caller that leaves {#leaving}
 
-A call that runs out of time while it waits for a connection returns, and its wait stays behind: the
-CRT has no way to take one back. Such a wait ends in one of three ways. The pool hands it a
+A call that is ended while it still waits for a connection, because its time is up or its task was
+cancelled, gives up its copy of the request at once. Its wait stays behind: the CRT has no way to take
+one back. Such a wait ends in one of three ways. The pool hands it a
 connection, which goes straight back to the pool, from a task of the connection's own thread. An
 attempt to connect fails, which ends one wait. Or the pool ends the wait itself,
 {{ $n($facts.shim.acquire_wait_seconds) }} seconds after it began.
@@ -156,6 +196,9 @@ enough to run a CRT thread with a stack of 1 MiB out of it, and some 9,000 with 
 
 What a wait keeps is small, and it keeps its pool. A runtime that is stopped while such waits are left,
 as after an endpoint that took no connection for a while, waits for them for as long as the table says.
+
+A connection goes back the same way, from a task, when the CRT will not write the request it was
+taken for: a row of waiting calls with such requests is the same row.
 
 ### A peer that answers twice {#two-responses}
 
@@ -190,8 +233,8 @@ Three second responses are not seen, each with the status of the first:
 What the CRT reads behind a response can stay with the connection. After a status line that no header
 follows, it waits for a body that ends when the connection does, and it would take the answer to the
 next request on that connection for that body. aws-c-http
-{{ $facts.crt.find((l) => l.name === 'aws-c-http').tag }} also reads through a null pointer when such
-a connection goes down while no request waits on it, which ends the process.
+{{ $facts.crt.find((l) => l.name === 'aws-c-http').tag }} as it is released also reads through a null
+pointer when such a connection goes down while no request waits on it, which ends the process.
 
 So a connection is used again only if the CRT had noted the request as written before the response
 ended. The CRT keeps both times for every exchange, and the shim reads them. In that order the CRT has
@@ -201,23 +244,33 @@ connection's own thread. The caller gets its response either way.
 
 How many connections that costs depends on how soon the peer answers. Measured three times with a C
 program on Linux x86-64 with four processors, against a server on the same machine, for requests with
-a body of 200 bytes, the connections that were opened beyond one for each caller:
+a body of 200 bytes whose callers wait on the descriptor, the connections that were opened beyond one
+for each caller:
 
-- one caller, 400 requests: up to 2 where the server answers at once, none where it takes 0.2 ms;
-- 8 callers at once, 1,600 requests: 699 to 1,019 where it answers at once, at most one where it takes
-  0.2 ms, none where it takes 1 ms;
-- 64 callers at once, 3,840 requests: 2,211 to 2,740 where it answers at once, 1,108 to 1,746 where it
-  takes 0.2 ms, 13 to 222 where it takes 1 ms, none where it takes 5 ms.
+- one caller, 400 requests: 1 to 4 where the server answers at once, none where it takes 0.2 ms;
+- 8 callers at once, 1,600 requests: 703 to 752 where it answers at once, none where it takes 0.2 ms,
+  up to 6 where it takes 1 ms, none where it takes 5 ms;
+- 64 callers at once, 3,840 requests: 2,110 to 2,219 where it answers at once, 1,230 to 1,668 where it
+  takes 0.2 ms, 153 to 226 where it takes 1 ms, at most one where it takes 5 ms.
 
 Over a network, where an answer takes several milliseconds or more, that is next to nothing. Against a
 server on the same machine that answers at once, with several callers at once, about half of the
-requests or more open a connection of their own.
+requests open a connection of their own.
 
-One way to that null pointer is left, and it is the peer's. It sends a status line behind its response
-while the request is still being written, and it ends the connection in the very turn of the event loop
-in which the CRT notes the request as written. The CRT then takes the connection down before it gets to
-the shim's closing. The check that is missing there is aws-c-http's: that a request waits before the
-body it is reading is ended.
+The shim's closing does not always come first. A peer can send a status line behind its response
+while the request is still being written, and end the connection in the very turn of the event loop in
+which the CRT notes the request as written. The CRT then takes the connection down before it gets to
+the shim's closing, and reads through that null pointer. The check that is missing there is
+aws-c-http's: that a request waits before the body it is reading is ended.
+
+So the CRT is built with that check.
+<SourceLink path="aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch" /> is one line, and
+[`build-crt.sh`](/reference/scripts#build-crt) applies it to the pinned sources of aws-c-http before
+it builds them. Measured with a C program on Linux x86-64 with four processors, against a peer on the
+same machine that does the above a thousand times in a run: 5 of 60 runs ended in that crash without
+the line, and none of 60 with it. <SourceLink path="aws/crt/crt_check.c" /> drives the CRT alone,
+without the shim and so with nothing that closes the connection first, through such an exchange: a CRT
+that was built without the line ends it in a crash.
 
 [Limits](/project/limits#http) has what else HTTP/1.1 leaves open.
 
@@ -276,8 +329,8 @@ the shim's own checks do under ThreadSanitizer.
 In Blood the layers are how several tasks share one. `aws.crt.Runtime`, the value behind them, is
 linear: it is closed exactly once, and it stays with the task that opened it.
 
-A call blocks the Blood worker it runs on until the CRT answers. That is the main thing a second
-version of this boundary would change: see [Roadmap](/project/roadmap).
+A request does not keep its task's place in the pool while it waits: see [How a request waits](#waiting).
+Signing and resolving credentials do, for as long as each takes: see [Roadmap](/project/roadmap).
 
 ## How it is checked {#checked}
 
@@ -285,14 +338,15 @@ version of this boundary would change: see [Roadmap](/project/roadmap).
 {{ $n($facts.lines.shim_check) }} lines that drives the shim directly, without Blood, so that it can run
 under sanitizers. `scripts/check-shim.sh` runs it three times: plain, under AddressSanitizer with
 UndefinedBehaviorSanitizer, and under ThreadSanitizer. The sanitizer runs link copies of the CRT built
-with the same sanitizer, so the checks reach into the CRT.
+with the same sanitizer, so the checks reach into the CRT. Each of the three starts with
+<SourceLink path="aws/crt/crt_check.c" />, which drives that copy of the CRT alone through what
+[its patch](#answered-early) is there for, and fails if the exchange did not get that far.
 
 It covers:
 
 - starting and stopping, and what a runtime refuses to start with;
-- a runtime that is closed: every function refuses its number, and a number that never named one;
-  closing waits for a lookup of credentials that is under way on another thread, and a request that
-  is under way gets its response;
+- a runtime that is closed: every function refuses its number, and a number that never named one,
+  and closing waits for a lookup of credentials that is under way on another thread;
 - the first request of a process that cannot open one more descriptor: an error, not the end of the
   process;
 - signing: AWS's published test vectors and signed examples of the Amazon S3 API reference, bad input,
@@ -301,18 +355,28 @@ It covers:
 - a server that never answers, which is the deadline path, and a connection that cannot be had in time;
 - a refused connection;
 - a call the caller abandons, and stopping the runtime right after;
+- the steps of a request taken apart: many exchanges waited for by one thread on their descriptors, a
+  call asked for its outcome early, a response taken twice, a wait inside the shim that is given a
+  slice of time, and calls dropped at every moment of an exchange;
+- three hundred requests one after the other on one processor, which take one connection;
+- that no descriptor is left open at the end;
 - a pool whose only connection is busy: four thousand callers that leave, on CRT threads with a small
   stack, one that waits longer than the pool lets a wait last, and what all of them cost, which is one
-  connection;
+  connection, and no request kept for a caller that left;
 - callers that leave while no connection can be had: the pool ends their waits itself, and the
   runtime then stops in time and leaves no thread;
-- a body and headers at exactly their limit, and one byte past it;
-- URLs: what is sent for each shape, and what is refused;
-- a `Content-Length` that is not the body's, and an interim response before the real one;
+- six thousand calls that wait for the only connection with requests the CRT will not write, on CRT
+  threads with a small stack;
 - a peer that answers a request with a body of megabytes at its head: twice, in ten shapes that are
   refused; with a status line behind its response, or with one response, where the caller gets that
   response and the connection is not used again; and, for a response that comes late, that it is;
+- three thousand callers that leave at about the moment such an exchange ends, with a status line
+  behind the response: the connection is let go of behind its closing. Taken out, that ends the program
+  in a crash, in most of its runs;
 - a response in chunks that ends in a trailer, which is one response, however the chunks are announced;
+- a body and headers at exactly their limit, and one byte past it;
+- URLs: what is sent for each shape, and what is refused;
+- a `Content-Length` that is not the body's, and an interim response before the real one;
 - more endpoints than a runtime keeps pools for, from several threads;
 - proxies named by the environment, for requests and for the credential chain, and what a proxy cannot
   be asked for;

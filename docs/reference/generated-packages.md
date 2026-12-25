@@ -103,6 +103,19 @@ value AWS adds later is still read.
 
 <<< @/.vitepress/excerpts/generated-enum.blood
 
+Under the constants are the traits the enum travels by, written out: `std.Json` in a JSON protocol,
+`aws.Xml` in restXml, `aws.Query`, `aws.Xml` or both in a query protocol, `aws.Cbor` in rpcv2Cbor. Each
+says that the enum travels as its `value`, which is what the trait's deriver writes for a structure of
+your own that says `@std.Json(transparent: true)`, `@aws.Xml(text: true)`, `@aws.Query(text: true)` or
+`@aws.Cbor(transparent: true)`.
+
+The generator does not use those attributes, for the time a type check takes. Blood 0.0.22 lays a
+constant that is written as a literal out directly when its type reaches nothing but plain structures
+and enums, and runs its compile-time VM for one whose type carries an attribute of a deriver. An enum
+is mostly constants. With the attributes, the 3,579 enum values of EC2 took 236 seconds of processor
+time in a first type check on Blood 0.0.22, and the first check of a program that uses `aws.ec2`
+took 73 seconds on four processors. Written out, they take half a second, and that check 11 seconds.
+
 ## `errors.blood`
 
 A constant for each error code of the model, in the namespace `error` of the package. This is the whole
@@ -154,12 +167,16 @@ written out.
 
 ### Structures too wide to derive {#wide-json}
 
-The same bound stops `@derive(std.Json)` on a structure of about a hundred members. For such a
-structure the generator writes `impl std.Json` out, one line for a member each way, with the functions
-of <SourceLink path="aws/json_object.blood" />. It reads and writes the JSON the deriver's code would.
-Today that is {{ $word($t.wide_json_structures) }} structures in
-{{ $word($t.services_with_wide_json) }} services:
+`@derive(std.Json)` has a bound of its own. What it writes nests deeper with every member, and the
+compiler takes an expression of 512 levels and no more: on Blood 0.0.22 a
+structure of 240 members is derived and one of 250 is refused. The generator stops asking at 200. For a
+wider structure it writes `impl std.Json` out, one line for a member each way, with the functions of
+<SourceLink path="aws/json_object.blood" />. It reads and writes the JSON the deriver's code would.
+Structures written out on today's models: {{ $n($t.wide_json_structures) }}, in
 {{ $list($facts.coverage.written_out.json.map((s) => s.title)) }}.
+
+Blood 0.0.19 stopped sooner, near a hundred members, on the deriver's budget of steps. The generator
+wrote five structures out then, in three services.
 
 ## Determinism
 

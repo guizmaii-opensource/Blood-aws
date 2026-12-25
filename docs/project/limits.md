@@ -210,14 +210,17 @@ only one built with `default()` carries the zero where the model wanted its defa
 Every operation fails with one `aws.Error`, matched by code. Per-operation error types are not
 generated. See [Errors](/guide/errors).
 
-## Calls block {#blocking}
+## What still blocks {#blocking}
 
-A call holds a Blood worker thread until the CRT answers. Calls made at once are spelled out with
-`std.tasks.par_map`, as <SourceLink path="examples/sqs.blood" /> does, or with `fork`.
+A call returns when AWS has answered: there is no future to hold. Calls made at once are spelled out
+with `std.tasks.for_n_bounded`, as <SourceLink path="examples/sqs.blood" /> does, or with `fork`.
 
-Blood's own timeout does not end such a wait early: a `with_timeout` block around a call is left
-when the call returns, not before. The timeouts that bound a call are those of
-[`aws.crt.Options`](/guide/configuration#timeouts).
+The wait for a response keeps no worker of Blood's task pool, and a `with_timeout` around a call ends
+it. Three things are still done inside a C call, which keeps its worker until it returns: signing,
+resolving credentials, and on Windows the wait for a response itself, which a `with_timeout` ends
+there too. A task that waits for a response is a parked thread, of which Blood 0.0.22 allows 254 on a
+machine of up to 16 processors, and it holds three descriptors of the process besides its socket. See
+[what blocks, and for how long](/guide/pagination-concurrency#what-blocks-and-for-how-long).
 
 The tasks that call through a layer end inside its `provide` block. One that is still running after
 it gets a `Config` error, code `RuntimeClosed`, for what it asks then: see
@@ -240,13 +243,26 @@ adaptive retry strategies of the official SDKs, with their retry quotas, are not
 
 ## Platform {#platform}
 
-Linux on x86-64 and arm64, and macOS on arm64: the platforms Blood {{ $facts.blood_version }}
-publishes a toolchain for. CI runs the tests on each of them. macOS came after
+Linux on x86-64 and arm64, and macOS on arm64. CI runs the tests on each of them. macOS came after
 `v{{ $facts.library_version }}`, which links on Linux only.
 
-There is no Windows. Blood {{ $facts.blood_version }} has no toolchain for it, where 0.0.21 and later
-have one, and there the CRT rests on Windows's own TLS and cryptography, Schannel and BCrypt, which
-`aws.crt` has no link settings for.
+Windows on x86-64, inside a clone of this repository only. Blood has published a toolchain for it
+since 0.0.21 and calls it experimental. CI builds the CRT there in Git Bash, type-checks the
+workspace, runs the tests, builds the examples and sends [one request to the real Amazon
+SQS](/project/testing#not-verified). Three things are different there:
+
+- **A program of your own does not link.** A package that is fetched from Git holds no CRT, and finds
+  one under `/usr/local` on Linux and macOS. The directories outside itself that Blood lets a package
+  name are six trees of those two systems, and Windows has none of them. A package inside a clone of
+  this repository links: the clone has `aws/crt/vendor`.
+- **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
+  and AWS-LC. What this site says about s2n, such as [a failed handshake that is reported
+  late](/reference/shim#tls-failure), was not looked at there.
+- **A request waits for its response inside a C call**, because Blood's poller takes sockets only on
+  Windows, and keeps its worker meanwhile: see [what still happens inside C](/guide/pagination-concurrency#in-c).
+
+Three checks do not run on Windows: the shim's own, under sanitizers, the examples against AWS
+Emulator, and the program outside the workspace.
 
 The CRT is built from source by a script, into the repository's own directory.
 
@@ -282,14 +298,17 @@ in most cases and not in all:
   that request, and nothing tells the two apart.
 
 A connection is used again only if its response ended after the CRT had noted the request as written.
-Otherwise nobody knows what the CRT has read behind the response, and such a connection can end the
-process when it goes down: [the C shim](/reference/shim#answered-early) has why. Over a network that
-costs next to nothing. Against a server on the same machine that answers at once, with several callers
-at once, about half of the requests or more open a connection of their own.
+Otherwise nobody knows what the CRT has read behind the response: the next request on that connection
+may never get its answer, and aws-c-http as it is released can end the process when such a connection
+goes down. [The C shim](/reference/shim#answered-early) has why. Over a network that costs next to
+nothing. Against a server on the same machine that answers at once, with several callers at once,
+about half of the requests open a connection of their own.
 
-One way to end the process is left to a peer: a status line behind its response while the request is
-still being written, and the end of the connection in the very moment the CRT notes the request as
-written. The check that is missing is in aws-c-http.
+A peer has one more way to that end, which the shim cannot close: a status line behind its response
+while the request is still being written, and the end of the connection in the very moment the CRT
+notes the request as written. The check that is missing is in aws-c-http, and `scripts/build-crt.sh`
+builds it with that check: one line, kept as a patch. A CRT that is built another way does not have
+it.
 
 ## TLS {#tls}
 

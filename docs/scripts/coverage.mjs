@@ -263,7 +263,7 @@ function measurePackage(root, name) {
     }
     // A structure too wide for `@derive(std.Json)` has its `impl std.Json` written out, under
     // a comment that says so.
-    out.wideJson += (text.toString('utf8').match(/^\/\/ \d+ members are more than `@derive\(std\.Json\)` expands within its step budget\.$/gm) ?? []).length
+    out.wideJson += (text.toString('utf8').match(/^\/\/ \d+ members are more than `@derive\(std\.Json\)` expands\.$/gm) ?? []).length
   }
   return out
 }

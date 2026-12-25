@@ -17,7 +17,7 @@
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml/badge.svg?branch=main" alt="Website"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/releases/latest"><img src="https://img.shields.io/github/v/release/guizmaii-opensource/blood-aws?color=dc1f3a" alt="Latest release"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.19-dc1f3a" alt="Blood 0.0.19"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.22-dc1f3a" alt="Blood 0.0.22"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License: Apache 2.0"></a>
 </p>
 
@@ -33,9 +33,10 @@
 
 > [!WARNING]
 > **Early days, on a pre-alpha language.** Blood makes no compatibility promise, and this is
-> written against 0.0.19. No request has been accepted by AWS itself yet: the project has no
+> written against 0.0.22. No request has been accepted by AWS itself yet: the project has no
 > AWS credentials, so the signatures rest on AWS's published test vectors and on AWS Emulator
-> checking every request. Linux and macOS only. [Limits](#limits) has the rest.
+> checking every request. Linux and macOS, and Windows inside a clone only. [Limits](#limits)
+> has the rest.
 
 ## What it looks like
 
@@ -104,7 +105,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 - **Endpoints from the models.** Each client carries the endpoint rule set of its service, and
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket.
-- **Tested.** 478 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **Tested.** 490 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and nine example programs against
   AWS Emulator on every push.
 
@@ -114,9 +115,9 @@ You need Linux (x86-64 or arm64) or macOS (arm64), `git`, `cmake`, `ninja` or `m
 Clang 16 or newer.
 
 ```sh
-# Blood 0.0.19
+# Blood 0.0.22
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.19
+sh install.sh --version 0.0.22
 export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/guizmaii-opensource/blood-aws.git
@@ -213,7 +214,7 @@ the models of 2026-12-22:
 | ec2Query | 1 | 869 | EC2 |
 | restXml | 4 | 461 | S3, S3 Control, CloudFront, Route 53 |
 | rpcv2Cbor | 8 | 318 | EventBridgeV2, CloudWatch Omni, AWS Context, AWS Assurance |
-| **Generated** | **459 of 459** | **20,945 of 20,978** | 1.55 million lines of Blood, all of which type-check |
+| **Generated** | **459 of 459** | **20,945 of 20,978** | 1.62 million lines of Blood, all of which type-check |
 
 The 33 operations left out all have an event stream, which needs streaming: S3
 `SelectObjectContent`, Lambda `InvokeWithResponseStream`, Bedrock Runtime `ConverseStream`
@@ -332,7 +333,8 @@ the region and `AWS_ENDPOINT_URL`.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, on Linux
 x86-64, in about five minutes once its caches are warm. The type check, the tests, the build of
 the examples, the request to AWS itself and the program outside the workspace run again on
-Linux arm64 and on macOS arm64. [What is tested][site-testing] and
+Linux arm64 and on macOS arm64, and all of those but the last on Windows x86-64.
+[What is tested][site-testing] and
 [Contributing and CI][site-contributing] have the details.
 
 One thing is **not** verified: a signed request accepted by AWS itself. The project has no AWS
@@ -354,9 +356,12 @@ only reads, with real credentials would close that gap.
 - **S3 is the plain path**: no flexible checksums, no directory buckets, no transfer manager.
 - **No pagination helpers or waiters.** A union is a structure of optional members. Every
   operation fails with one `aws.Error`, matched by code.
-- **Calls block** a Blood worker thread until the CRT answers.
+- **No futures.** A call returns when AWS has answered. The wait keeps no worker of Blood's
+  pool, but signing and resolving credentials do.
 - **rpcv2Cbor has met no service**: neither AWS nor AWS Emulator has answered a request of it.
-- **No Windows**: it runs on Linux and macOS, and the CRT is built from source by a script.
+- **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
+  of your own cannot depend on the packages yet. Everywhere, the CRT is built from source by a
+  script.
 
 [Limits][site-limits] has every one of them in detail, and the [roadmap][site-roadmap] says
 what comes next.

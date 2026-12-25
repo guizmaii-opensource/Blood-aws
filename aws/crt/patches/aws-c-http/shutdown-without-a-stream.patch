@@ -1,0 +1,21 @@
+A connection that its peer closes ends a response body "of indeterminate length", if the decoder is
+inside one. aws-c-http 1.3.2 does that even when no request is attached to the connection any more,
+and then reads through a null pointer, which ends the process. A peer gets a client there with a
+status line behind a response that ended before its request was written: docs/reference/shim.md,
+"A response that is there before its request is written".
+
+With this line a body is ended only if a request is there to receive its end. aws/crt/crt_check.c
+ends in a crash without it. Drop this file once the pinned release of aws-c-http has the check.
+
+diff --git a/source/h1_connection.c b/source/h1_connection.c
+index 772af4d..95b3b82 100644
+--- a/source/h1_connection.c
++++ b/source/h1_connection.c
+@@ -2243,6 +2243,7 @@ static int s_handler_shutdown(
+         /* If reading is still open, this handler didn't start the shutdown, so the peer has closed.
+          * That ends a response body of indeterminate length (RFC-7230 3.3.3). */
+         if (connection->thread_data.read_state == AWS_CONNECTION_READ_OPEN &&
++            connection->thread_data.incoming_stream != NULL &&
+             aws_h1_decoder_finish_indeterminate_length_body(connection->thread_data.incoming_stream_decoder)) {
+             error_code = aws_last_error();
+         }

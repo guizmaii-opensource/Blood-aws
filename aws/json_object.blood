@@ -1,10 +1,10 @@
 /// A JSON object written and read one member at a time.
 ///
-/// `@derive(std.Json)` runs out of its step budget on a structure of about a hundred members,
-/// and nothing in a package can raise it. For such a structure the generator writes
-/// `impl std.Json` out with the functions here: the code is one line for a member each way,
-/// and it reads and writes the same JSON the deriver's code would. Nothing here is meant to
-/// be called by hand.
+/// `@derive(std.Json)` stops at a structure of about 240 members, where what it writes nests
+/// deeper than the compiler takes, and nothing in a package can raise that. For such a
+/// structure the generator writes `impl std.Json` out with the functions here: the code is
+/// one line for a member each way, and it reads and writes the same JSON the deriver's code
+/// would. Nothing here is meant to be called by hand.
 namespace aws.internal
 
 priv fn json_found(bytes: [u8], at: u64) -> std.json.Token {

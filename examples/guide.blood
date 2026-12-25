@@ -392,11 +392,11 @@ priv fn queue_urls() -> Vec<str> needs { aws.sqs.Sqs } fails { aws.Error } {
 // #endregion paginate
 
 // #region parallel
-/// One call for each body, at most as many at once as `Tasks` has workers. The outcomes
-/// come back in the order of the bodies, each a `Result`.
+/// One call for each body, sixteen under way at once at most. The outcomes come back in the
+/// order of the bodies, each a `Result`.
 priv fn send_all(queue_url: str, bodies: Vec<str>) -> u64 needs { aws.sqs.Sqs, std.tasks.Tasks } fails { aws.Error } {
-    let outcomes = std.tasks.par_map(bodies, |body: str| -> Result<aws.sqs.SendMessageResult, aws.Error> {
-        try aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: queue_url.clone(), message_body: body.clone() })
+    let outcomes = std.tasks.for_n_bounded(bodies.len(), 16, |i: u64| -> Result<aws.sqs.SendMessageResult, aws.Error> {
+        try aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: queue_url.clone(), message_body: bodies[i].clone() })
     })
     for outcome in outcomes {
         if outcome is .Err(e) { fail e.clone() }
@@ -784,7 +784,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
 namespace examples.guide.parallel
 
 // #region wiring-parallel
-/// `std.tasks.Tasks` is what `par_map` runs on, and `std.sys.Host` does not bring it: a
+/// `std.tasks.Tasks` is what `for_n_bounded` runs on, and `std.sys.Host` does not bring it: a
 /// program that makes calls in parallel provides a pool of threads.
 pub fn main() -> u8 needs { std.sys.Host } {
     try {

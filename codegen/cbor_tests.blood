@@ -286,14 +286,18 @@ pub struct Source {
     assert render_struct(the_struct(p, "Unit")) == "/// The value of a union member that carries no data. On the wire it is an empty map.\n@derive(aws.Cbor, Default)\npub struct Unit {}\n"
 
     // An enum is its value.
-    assert render_enum(the_enum(p, "Kind"), "rpcv2Cbor") == r#"@derive(aws.Cbor, Eq, Default)
-@aws.Cbor(transparent: true)
+    assert render_enum(the_enum(p, "Kind"), "rpcv2Cbor") == r#"@derive(Eq, Default)
 pub struct Kind {
     pub value: str
 }
 
 pub const Kind.PLAIN: Kind = Kind { value: "plain" }
 pub const Kind.SEALED: Kind = Kind { value: "sealed" }
+
+impl aws.Cbor for Kind {
+    fn to_cbor(x: Self, mut out: Vec<u8>) { aws.internal.put_cbor_inner<str>(x.value, mut out) }
+    fn from_cbor(v: aws.cbor.Value) -> Kind fails { aws.Error } { Kind { value: aws.internal.get_cbor_inner<str>(v)? } }
+}
 "#
     // Nothing of another protocol is said anywhere.
     for file in render(p) {

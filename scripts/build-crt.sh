@@ -9,7 +9,7 @@
 #   scripts/build-crt.sh            # fetch the pinned sources, build, install
 #   CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
 #
-# Needs: git, cmake >= 3.10, ninja (or make), a C compiler. No Go or Perl.
+# Needs: git, cmake >= 3.15, ninja (or make), a C compiler. No Go or Perl.
 # Sources and build trees go to $CRT_WORK_DIR (default ~/.cache/blood-aws/crt), and one
 # build at a time uses it. CRT_BUILD_TYPE is the CMake build type (default Release).
 #
@@ -18,9 +18,12 @@
 #
 #   CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt.sh
 #
-# A library is built again when its pin or its options, those of a library built before
-# it, the compiler CC names, the flags or the build type are no longer what its installed
-# copy was built from.
+# A library is built again when its pin, its patches or its options, those of a library
+# built before it, the compiler CC names, the flags or the build type are no longer what its
+# installed copy was built from.
+#
+# aws/crt/patches/NAME/*.patch are applied to the pinned sources of NAME, in the order of
+# their names. Each says in its head why it is there and when to drop it.
 #
 # Nothing here is specific to Blood: this is the same dependency chain that
 # aws-crt-python, aws-crt-java, aws-crt-swift, ... build before they add their
@@ -30,6 +33,19 @@ set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PREFIX=${CRT_PREFIX:-$ROOT/aws/crt/vendor}
 WORK=${CRT_WORK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood-aws/crt}
+PATCHES=$ROOT/aws/crt/patches
+
+# On Windows this runs in Git Bash, and CMake is a Windows program: it gets paths it can read.
+case $(uname -s) in
+  MINGW* | MSYS* | CYGWIN*)
+    WINDOWS=yes
+    mkdir -p "$PREFIX" "$WORK"
+    PREFIX=$(cygpath -m "$PREFIX")
+    WORK=$(cygpath -m "$WORK")
+    PATCHES=$(cygpath -m "$PATCHES")
+    ;;
+  *) WINDOWS=no ;;
+esac
 JOBS=${CRT_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 BUILD_TYPE=${CRT_BUILD_TYPE:-Release}
 EXTRA_CFLAGS=${CRT_CFLAGS:-}
@@ -55,23 +71,68 @@ aws-c-sdkutils|https://github.com/awslabs/aws-c-sdkutils|v1.0.1|66a79c011dbe057f
 aws-c-auth|https://github.com/awslabs/aws-c-auth|v1.2.1|24bae874ee6964b56f1ccc9aac6cae220f699907
 '
 
-if command -v ninja >/dev/null 2>&1; then GEN=Ninja; else GEN='Unix Makefiles'; fi
+# On Windows CMake picks the generator: Visual Studio's, which finds the compiler itself.
+# Ninja would need the compiler's environment set up around this script.
+if [ "$WINDOWS" = yes ]; then
+  GEN=''
+elif command -v ninja >/dev/null 2>&1; then
+  GEN=Ninja
+else
+  GEN='Unix Makefiles'
+fi
 
 say() { printf '== %s\n' "$*"; }
 
-# fetch NAME URL TAG COMMIT. A checkout is kept only if it finished and holds the pinned
-# commit: the pin file is written last, so an interrupted clone, a pin changed above or a
-# checkout from before the commits were pinned is fetched again.
+# A patch that nothing applies would be a fix that is believed to be there. So every entry of
+# aws/crt/patches is the directory of a library of the table, and holds nothing but patches.
+nl='
+'
+for dir in "$PATCHES"/*; do
+  [ -e "$dir" ] || continue
+  name=${dir##*/}
+  case $LIBS in
+    *"$nl$name|"*) [ -d "$dir" ] || name='' ;;
+    *) name='' ;;
+  esac
+  if [ -z "$name" ]; then
+    echo "build-crt.sh: aws/crt/patches/${dir##*/} is not the directory of a library that is built here" >&2
+    exit 1
+  fi
+  for file in "$dir"/*; do
+    [ -e "$file" ] || continue
+    case $file in
+      *.patch) [ ! -f "$file" ] || continue ;;
+    esac
+    echo "build-crt.sh: aws/crt/patches/$name/${file##*/} is not a patch: nothing would apply it" >&2
+    exit 1
+  done
+done
+
+# patch_sum NAME: a checksum of the patches of NAME, or nothing if it has none. It reads the
+# files that fetch() applies, in that order. (4294967295 0 is the sum of nothing.)
+patch_sum() {
+  for patch in "$PATCHES/$1"/*.patch; do
+    [ ! -f "$patch" ] || cat "$patch"
+  done | cksum | tr ' ' '-' | grep -v '^4294967295-0$' || :
+}
+
+# fetch NAME URL TAG COMMIT. A checkout is kept only if it finished, holds the pinned commit
+# and has the patches of today applied: the pin file is written last, so an interrupted
+# clone, a pin changed above, a patch added, changed or removed, or a checkout from before
+# the commits were pinned is fetched again.
 fetch() {
   name=$1 url=$2 tag=$3 commit=$4
   src="$WORK/src/$name"
-  if [ "$(cat "$src/.blood-aws-pin" 2>/dev/null)" = "$tag $commit" ]; then
+  patched=$(patch_sum "$name")
+  pin="$tag $commit${patched:+ patched $patched}"
+  if [ "$(cat "$src/.blood-aws-pin" 2>/dev/null)" = "$pin" ]; then
     return 0
   fi
   say "fetch $name $tag"
   mkdir -p "$WORK/src"
   rm -rf "$src"
-  git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "$url" "$src"
+  # Line ends as the repository has them, on Windows too: the patches are written for those.
+  git -c advice.detachedHead=false -c core.autocrlf=false clone -q --depth 1 --branch "$tag" "$url" "$src"
   got=$(git -C "$src" rev-parse HEAD)
   if [ "$got" != "$commit" ]; then
     rm -rf "$src"
@@ -79,7 +140,16 @@ fetch() {
     echo "  the tag was moved, or the pin is wrong. Nothing was built from it." >&2
     exit 1
   fi
-  printf '%s %s\n' "$tag" "$commit" >"$src/.blood-aws-pin"
+  for patch in "$PATCHES/$name"/*.patch; do
+    [ -f "$patch" ] || continue
+    say "patch $name: ${patch##*/}"
+    if ! git -C "$src" -c core.autocrlf=false apply --whitespace=nowarn "$patch"; then
+      rm -rf "$src"
+      echo "build-crt.sh: $patch does not apply to $name $tag. Nothing was built from it." >&2
+      exit 1
+    fi
+  done
+  printf '%s\n' "$pin" >"$src/.blood-aws-pin"
 }
 
 # What was built so far in this run, with which options: build() adds to it.
@@ -96,9 +166,11 @@ build() {
   src="$WORK/src/$name"
   bld="$BUILD_ROOT/$name"
   stamp="$PREFIX/.built-$name"
-  # What an installed copy was built from: this library and its options, and those of every
-  # library built before it, because it is compiled against their headers; then how.
-  CHAIN="$CHAIN|$name $tag $commit $*"
+  # What an installed copy was built from: this library, its patches and its options, and
+  # those of every library built before it, because it is compiled against their headers;
+  # then how.
+  patched=$(patch_sum "$name")
+  CHAIN="$CHAIN|$name $tag $commit $*${patched:+ patched $patched}"
   want="$tag $commit $(printf '%s' "$CHAIN|$BUILD_TYPE|$EXTRA_CFLAGS|${CC:-cc}" | cksum | tr ' ' '-')"
   if [ "$(cat "$stamp" 2>/dev/null)" = "$want" ]; then
     say "$name $tag: up to date"
@@ -108,7 +180,7 @@ build() {
   say "build $name $tag"
   # From nothing: a build tree keeps the compiler and the flags it was first configured with.
   rm -rf "$bld" "$stamp"
-  cmake -S "$src" -B "$bld" -G "$GEN" \
+  cmake -S "$src" -B "$bld" ${GEN:+-G "$GEN"} \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_PREFIX_PATH="$PREFIX" \
@@ -119,9 +191,10 @@ build() {
     ${EXTRA_CFLAGS:+"-DCMAKE_C_FLAGS=$EXTRA_CFLAGS"} \
     "$@" >"$BUILD_ROOT/$name.configure.log" 2>&1 ||
     { tail -40 "$BUILD_ROOT/$name.configure.log" >&2; exit 1; }
-  cmake --build "$bld" --parallel "$JOBS" >"$BUILD_ROOT/$name.build.log" 2>&1 ||
+  # --config is for a generator that builds every type from one tree, as Visual Studio's does.
+  cmake --build "$bld" --config "$BUILD_TYPE" --parallel "$JOBS" >"$BUILD_ROOT/$name.build.log" 2>&1 ||
     { tail -60 "$BUILD_ROOT/$name.build.log" >&2; exit 1; }
-  cmake --install "$bld" >"$BUILD_ROOT/$name.install.log" 2>&1 ||
+  cmake --install "$bld" --config "$BUILD_TYPE" >"$BUILD_ROOT/$name.install.log" 2>&1 ||
     { tail -40 "$BUILD_ROOT/$name.install.log" >&2; exit 1; }
   printf '%s\n' "$want" >"$stamp"
 }
@@ -170,9 +243,12 @@ if [ "$takeover_mine" = yes ]; then
   takeover_mine=no
 fi
 
-# libcrypto only: the CRT uses s2n for TLS and AWS-LC purely as the crypto backend.
-build aws-lc -DBUILD_LIBSSL=OFF -DBUILD_TOOL=OFF -DDISABLE_GO=ON -DDISABLE_PERL=ON
-build s2n-tls -DUNSAFE_TREAT_WARNINGS_AS_ERRORS=OFF -DS2N_INSTALL_S2NC_S2ND=OFF
+# libcrypto only: the CRT uses s2n for TLS and AWS-LC purely as the crypto backend. On Windows
+# it uses neither: TLS is the system's Schannel there, and the hashes are BCrypt's.
+if [ "$WINDOWS" = no ]; then
+  build aws-lc -DBUILD_LIBSSL=OFF -DBUILD_TOOL=OFF -DDISABLE_GO=ON -DDISABLE_PERL=ON
+  build s2n-tls -DUNSAFE_TREAT_WARNINGS_AS_ERRORS=OFF -DS2N_INSTALL_S2NC_S2ND=OFF
+fi
 build aws-c-common
 build aws-c-cal -DUSE_OPENSSL=OFF
 build aws-c-io
@@ -182,4 +258,8 @@ build aws-c-sdkutils
 build aws-c-auth
 
 say "installed into $PREFIX"
-ls "$PREFIX/lib"/*.a | sed 's#.*/#   #'
+if [ "$WINDOWS" = yes ]; then
+  ls "$PREFIX/lib"/*.lib | sed 's#.*/#   #'
+else
+  ls "$PREFIX/lib"/*.a | sed 's#.*/#   #'
+fi
