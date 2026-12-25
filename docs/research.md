@@ -635,8 +635,8 @@ titled `odb`. The derivers of this project run with a budget of their own, so a 
 two thousand members derives `aws.Cbor`.
 
 Width is no longer the only reason to write a structure's JSON out. On the branch of 0.5.0,
-in no release, a JSON structure with a float among its members is written out too, 1,165
-structures in 168 services, the unions aside: `std.json` writes a float that is NaN or infinite as `null`
+in no release, a JSON structure with a float among its members is written out too, 1,166
+structures in 169 services, the unions aside: `std.json` writes a float that is NaN or infinite as `null`
 where Smithy wants the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and its
 `impl std.Json` for `f32` and `f64` cannot be replaced from a package. The float members go
 through a trait of the runtime, `aws.JsonFloat` (`aws/json_float.blood`).
@@ -644,10 +644,12 @@ through a trait of the runtime, `aws.JsonFloat` (`aws/json_float.blood`).
 Known gaps in what is generated, beyond the protocols:
 
 - In 0.4.0 a union is a structure of optional members, and nothing checks that exactly one is
-  set. On the branch of 0.5.0, in no release, it is an `enum`: 1,360 unions in 178 services,
+  set. On the branch of 0.5.0, in no release, it is an `enum`: 1,369 unions in 179 services,
   of which 32 are the events of a stream that is read and 7 of one that is sent. Blood's
   derivers take no enum whose variants carry values, so the generator writes the `impl` of
-  each format out, and the generated lines go from 1,675,193 to 1,728,574. A member the
+  each format out, and the generated lines went from 1,675,193 to 1,728,574. The count was
+  1,360 unions in 178 services before the structures of the errors were generated: 9 unions
+  are reached by an error alone. A member the
   client does not know is read as `Unknown` with its name and without its content, and
   cannot be sent back.
 - A required member missing from a response decodes as its zero value, not as an error. On
@@ -812,8 +814,14 @@ arrive. What remains, in rough order of value:
    S3 Express session authentication; the account of the credentials as a parameter of the
    rules, for DynamoDB's endpoints per account; `smithy.rules#operationContextParams`; the
    Outposts ARNs of S3 Control; and a cache, so that a rule set is parsed once.
-4. **Typed errors.** Each operation lists its errors in the model. Blood's `fails { }` rows
-   could carry them per operation instead of one `aws.Error` matched by code.
+4. **Typed errors.** Each operation lists its errors in the model. In 0.4.0 an operation fails
+   with one `aws.Error`, matched by code. On the branch of 0.5.0, in no release, each
+   generated package has an enum of the errors of its model, each variant with the structure
+   of its error, and `error.of(e)` reads the members from the response `aws.Error` keeps:
+   6,051 errors in 456 services, and 1,833,222 generated lines where there were 1,728,574.
+   The operations still fail with one `aws.Error`. A `fails { }` row for each operation is
+   not what Blood 0.0.23 takes: `try` wraps one failure, a function cannot fail with a type
+   it is given as a parameter, and `?` converts nothing between error types.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
    and 262 operations.
 6. **The rest of the waiting.** A request waits for its response on a descriptor. Signing

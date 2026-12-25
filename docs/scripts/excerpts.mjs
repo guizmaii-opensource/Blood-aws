@@ -114,6 +114,49 @@ function rulesSource(text) {
   return [...lines.slice(0, at + 1), `... ${(left / 1024).toFixed(1)} KB of rules: conditions, and the endpoint or the error each set of them leads to ...`, ']}"#', '}'].join('\n')
 }
 const rulesHead = (file) => () => rulesSource(read(file))
+
+/**
+ * A generated `errors.blood`, shortened: its first `constants` constants, the enum
+ * `Modeled` whole, and `of` with the arms of its first `arms` errors. What is left out is said
+ * in a comment.
+ */
+function errorsSource(text, constants, arms) {
+  const lines = text.trimEnd().split('\n')
+  const enumAt = lines.findIndex((line) => line.startsWith('pub enum Modeled {'))
+  const ofAt = lines.findIndex((line) => line.startsWith('pub fn of(e: aws.Error) -> Modeled {'))
+  if (enumAt < 0 || ofAt < enumAt) throw new Error('the file has no `pub enum Modeled` followed by `pub fn of`')
+  // The documentation above a declaration belongs to it.
+  const withDoc = (at) => {
+    let start = at
+    while (start > 0 && lines[start - 1].startsWith('///')) start--
+    return start
+  }
+  const enumStart = withDoc(enumAt)
+  const ofStart = withDoc(ofAt)
+  const all = lines.slice(0, enumStart).filter((line) => line.startsWith('pub const ')).length
+  if (all <= constants) throw new Error(`the file has only ${all} constants`)
+  const out = []
+  let seen = 0
+  for (let i = 0; i < enumStart && seen < constants; i++) {
+    out.push(lines[i])
+    if (lines[i].startsWith('pub const ')) seen++
+  }
+  out.push('', `// ... and ${all - constants} more constants`, '')
+  out.push(...lines.slice(enumStart, ofStart))
+  const matchAt = lines.findIndex((line, i) => i > ofAt && line === '    match e.code {')
+  const lastAt = lines.findIndex((line, i) => i > matchAt && line === '        _ => .Unknown,')
+  if (matchAt < 0 || lastAt < 0) throw new Error('`of` is not laid out as the generator writes it')
+  // An arm is one line, or a block that ends with `},` at the depth of the arms.
+  const ends = []
+  for (let i = matchAt + 1; i < lastAt; i++) {
+    if (lines[i] === '        },' || /^ {8}"[^"]*" => \.\w+\(.*\),$/.test(lines[i])) ends.push(i)
+  }
+  if (ends.length <= arms) throw new Error(`\`of\` tells only ${ends.length} errors`)
+  out.push(...lines.slice(ofStart, ends[arms - 1] + 1))
+  out.push(`        // ... and ${ends.length - arms} more errors`, ...lines.slice(lastAt))
+  return out.join('\n')
+}
+const errorsHead = (file, constants, arms) => () => errorsSource(read(file), constants, arms)
 const service = (file, fns) => () => serviceExcerpt(read(file), fns)
 const stringEnum = (file, name) => () => enumSource(read(file), name)
 const comment = (text) => () => `// ${text}`
@@ -233,7 +276,7 @@ export const SOURCES = {
   'generated-cbor.blood': [decl('aws/eventbridgev2/types.blood', 'struct', 'DescribeEventBusRequest'), stringEnum('aws/eventbridgev2/enums.blood', 'BusState')],
   'generated-service-cbor.blood': [comment('aws/eventbridgev2/service.blood'), service('aws/eventbridgev2/service.blood', ['create_event_bus'])],
   'generated-package.blood': [() => read('aws/sqs/package.blood').trimEnd()],
-  'generated-errors.blood': [() => read('aws/scheduler/errors.blood').trimEnd()],
+  'generated-errors.blood': [errorsHead('aws/scheduler/errors.blood', 2, 2)],
   'generated-endpoint-rules.blood': [rulesHead('aws/sqs/endpoint_rules.blood')],
   // The protocols page: one exchange of each protocol, as the generator's tests assert it.
   'wire-json.blood': [test('codegen/generated_tests.blood', 'SQS send_message sends the request as awsJson1.0 and decodes the result')],

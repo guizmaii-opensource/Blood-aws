@@ -12,7 +12,7 @@ Each version has an issue in the repository that lists what it holds. None has a
 |---|---|---|
 | 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, done |
 | 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, done but for what is said [below](#streaming) |
-| 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a>, three parts done on its branch, in no release: see [below](#typed-errors-unions-and-defaults) |
+| 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a>, four parts done on its branch, in no release: see [below](#typed-errors-unions-and-defaults) |
 | 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a> |
 | 0.7.0 | The rest of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
 | 0.8.0 | Credentials and endpoints, the remaining gaps | <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a> |
@@ -61,13 +61,15 @@ two forms of event streams that no checked-in client has.
 
 ### Typed errors, unions and defaults
 
-*0.5.0.* Each operation lists its errors in the model. Blood's `fails { }` rows could carry them for
-each operation, instead of one `aws.Error` matched by code. In 0.4.0 a union is a structure of
-optional members where it could be a sum type, and the generator does not read the defaults the
-models give. Limits says what a caller sees of each today, under [errors](/project/limits#errors),
-[unions](/project/limits#unions) and [defaults](/project/limits#defaults).
+*0.5.0.* Each operation lists its errors in the model, and each error has a structure. In 0.4.0
+every operation fails with one `aws.Error`, an error is matched by its code, and its structure is
+not generated. A union is a structure of optional members where it could be a sum type, and the
+generator does not read the defaults the models give. Limits says what a caller sees of each
+today, under [errors](/project/limits#errors), [unions](/project/limits#unions) and
+[defaults](/project/limits#defaults).
 
-Three parts are done on the branch of 0.5.0, and are in no release. The typed errors are left.
+Four parts are done on the branch of 0.5.0, and are in no release. What is left of 0.5.0 is one
+decision: what an instant is. Today it is [a number of nanoseconds](/project/limits#dates).
 
 - **Done:** the [defaults of the models](/project/limits#defaults). A required member whose model
   gives it a default other than the zero value starts at that default:
@@ -81,7 +83,15 @@ Three parts are done on the branch of 0.5.0, and are in no release. The typed er
   {{ $n($t.unions) }} unions in {{ $t.services_with_unions }} services. A member this client does not
   know is read as `Unknown`, with its name. Left: its content is not kept, so it cannot be written
   back, and an event this client does not know is still passed over. Code that builds or reads a
-  union changes: see [From 0.4.0 to the branch](/project/limits#unions-upgrading).
+  union changes: see [From 0.4.0 to the branch](/project/limits#unions-upgrading);
+- **Done, in another form than planned:** [the errors of a model](/project/limits#errors), with
+  their members. Each generated package has an enum of the errors its model names, each variant
+  with the structure of its error, and `error.of(e)`, which reads the members from the response
+  the error came with: {{ $n($t.modeled_errors) }} errors in
+  {{ $t.services_with_modeled_errors }} services. Every operation still fails with one
+  `aws.Error`, and no calling code changes. Left: a `fails` row for each operation, which
+  [Blood 0.0.23 does not take](/project/limits#errors-rows), and the error members that travel in
+  a header of an awsJson or rpcv2Cbor answer.
 
 ### Retries, pagination and waiters
 

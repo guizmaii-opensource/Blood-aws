@@ -218,8 +218,8 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 |---|---|---|
 | `examples.list.main` | Lists SQS queues and DynamoDB tables, following pagination by hand | No |
 | `examples.handwritten.main` | KMS `GenerateRandom` and `ListKeys`, from a service declared by hand | No |
-| `examples.sqs.main` | Sends, sends three more in parallel, receives, deletes, matches a typed error | Creates and deletes the queue `blood-aws-example` |
-| `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused | Creates and deletes the table `blood-aws-example` |
+| `examples.sqs.main` | Sends, sends three more in parallel, receives, deletes, matches an error by its code | Creates and deletes the queue `blood-aws-example` |
+| `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused and reads the item that was there from the error | Creates and deletes the table `blood-aws-example` |
 | `examples.scheduler.main` | Creates, reads, updates, lists, tags and deletes a schedule | Creates and deletes the schedule group `blood-aws-example`. Needs an IAM role of that name that EventBridge Scheduler may assume |
 | `examples.s3.main` | Puts, heads and reads an object, a range of it, tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
 | `examples.iam.main` | Asks STS who is calling; creates, reads, tags, lists and assumes a role, gives it an inline policy, has a second role of that name refused | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
@@ -425,8 +425,11 @@ only reads, with real credentials would close that gap.
   and no presigned URLs.
 - **S3 is the plain path**: no flexible checksums, no directory buckets, no transfer manager.
 - **No pagination helpers or waiters.** A union is a structure of optional members in 0.4.0;
-  on the branch of 0.5.0, in no release, it is an `enum` with a variant for each member. Every
-  operation fails with one `aws.Error`, matched by code.
+  on the branch of 0.5.0, in no release, it is an `enum` with a variant for each member.
+- **One error type.** Every operation fails with one `aws.Error`, and no signature says which
+  errors an operation has. In 0.4.0 an error of a model is a code to match. On the branch of
+  0.5.0, in no release, `error.of(e)` of each generated package also gives the structure of
+  the error, with its members.
 - **No futures.** A call returns when AWS has answered. The wait keeps no worker of Blood's
   pool, but signing and resolving credentials do.
 - **rpcv2Cbor has met AWS Emulator, and not AWS**: EventBridgeV2 answers the example there, for

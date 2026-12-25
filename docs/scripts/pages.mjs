@@ -423,6 +423,14 @@ function clientPage(client) {
       `The codes the model names, as constants of \`${pkg}.error\`. Match one with \`e.is(${pkg}.error.${errors[0].name})\`: see [Errors](../guide/errors).`,
       '',
     )
+    if (client.modeled > 0) {
+      out.push(
+        `On the branch of 0.5.0, which is in no release, \`${pkg}.error.of(e)\` tells which of them an \`aws.Error\` is, as a variant of \`${pkg}.error.Modeled\` ` +
+          `that holds the structure of the error: ${client.modeled === errors.length ? (errors.length === 1 ? 'the one code has its variant' : `each of the ${number(errors.length)} codes has its variant`) : `${number(client.modeled)} of the ${number(errors.length)} codes have a variant`}. ` +
+          'See [The members of an error](../guide/errors#members).',
+        '',
+      )
+    }
     out.push('<div class="error-codes" v-pre>', '<table>', '<thead><tr><th>Constant</th><th>Code</th><th>What the model says</th></tr></thead>', '<tbody>')
     for (const e of errors) {
       out.push(`<tr><td><code>${escapeHtml(e.name)}</code></td><td><code>${escapeHtml(e.code)}</code></td><td>${escapeHtml(e.doc !== '' ? firstSentence(e.doc) : '')}</td></tr>`)

@@ -263,7 +263,7 @@ function measurePackage(root, name) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
   }
-  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, unions: 0, wideJson: 0, floatJson: 0, floatMembers: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
+  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, unions: 0, modeled: 0, wideJson: 0, floatJson: 0, floatMembers: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
   for (const file of readdirSync(dir).sort()) {
     // The sources alone: `.blood` is also the name of the directory Blood kept its cache in, up to 0.0.22.
     if (!file.endsWith('.blood') || statSync(join(dir, file)).isDirectory()) continue
@@ -282,6 +282,9 @@ function measurePackage(root, name) {
     // A union is an `enum` whose variants carry values, and types.blood has no other enum: a
     // string enum of the model is a structure in enums.blood. The report counts the unions
     // among the structures.
+    // `error.Modeled` has a variant with a structure for each error of the model that `error.of`
+    // tells, and `Unknown`, which carries nothing.
+    if (file === 'errors.blood') out.modeled += modeledOf(text.toString('utf8')).length
     if (file === 'types.blood') out.unions += (text.toString('utf8').match(/^pub enum \w+ \{$/gm) ?? []).length
     // A structure too wide for `@derive(std.Json)` has its `impl std.Json` written out, under
     // a comment that says so.
@@ -293,6 +296,12 @@ function measurePackage(root, name) {
     out.floatMembers += (text.toString('utf8').match(/^ {4}@aws\.Http\(.*\bfloat: true.*\)$/gm) ?? []).length
   }
   return out
+}
+
+/** The variants of `error.Modeled` in a generated errors.blood, but for `Unknown`. */
+function modeledOf(text) {
+  const block = /^pub enum Modeled \{$([\s\S]*?)^\}$/m.exec(text)
+  return block ? [...block[1].matchAll(/^ {4}([\w#]+)\(/gm)].map((m) => m[1]) : []
 }
 
 // What a generated client reads as it arrives, read from the declaration of its service: the
@@ -405,6 +414,7 @@ function main() {
       if (measured.unsigned > 0) entry.unsigned = measured.unsigned
       if (measured.writtenOut) entry.written_out = true
       if (measured.unions > 0) entry.unions = measured.unions
+      if (measured.modeled > 0) entry.modeled_errors = measured.modeled
       if (measured.wideJson > 0) entry.wide_json = measured.wideJson
       if (measured.floatJson > 0) entry.float_json = measured.floatJson
       if (measured.floatMembers > 0) entry.float_members = measured.floatMembers
@@ -455,6 +465,10 @@ function main() {
     services_with_unions: 0,
     enums: 0,
     errors: 0,
+    // The errors that are a variant of `error.Modeled`, with their structure, and the services
+    // that have one.
+    modeled_errors: 0,
+    services_with_modeled_errors: 0,
     shapes: modelStats.shapes,
     paginated_operations: modelStats.paginated,
     waitable_operations: modelStats.waitable,
@@ -545,6 +559,10 @@ function main() {
       if (s.unions) {
         totals.unions += s.unions
         totals.services_with_unions += 1
+      }
+      if (s.modeled_errors) {
+        totals.modeled_errors += s.modeled_errors
+        totals.services_with_modeled_errors += 1
       }
       if (s.wide_json) {
         totals.wide_json_structures += s.wide_json

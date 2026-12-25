@@ -12,7 +12,7 @@ wiring. CI builds all of them and runs them against AWS Emulator on every push.
 |---|---|---|
 | [`examples.list.main`](#list) | Two services behind one runtime, pagination by hand | No |
 | [`examples.handwritten.main`](#handwritten) | A service declared by hand: KMS | No |
-| [`examples.sqs.main`](#sqs) | A queue's life, parallel sends, a typed error | Creates and deletes the queue `blood-aws-example` |
+| [`examples.sqs.main`](#sqs) | A queue's life, parallel sends, an error matched by its code | Creates and deletes the queue `blood-aws-example` |
 | [`examples.dynamodb.main`](#dynamodb) | A table's life, a conditional put that is refused | Creates and deletes the table `blood-aws-example` |
 | [`examples.scheduler.main`](#scheduler) | A restJson1 service: path, query and body | Creates and deletes the schedule group `blood-aws-example` |
 | [`examples.s3.main`](#s3) | A restXml service: objects, tags, multipart, listing | Creates and deletes a bucket, and refuses one that exists |
@@ -107,8 +107,12 @@ deletes, and matches the error of a queue that does not exist. <SourceLink path=
 
 ## dynamodb
 
-Creates a table, puts and reads an item, and has a conditional put refused, which shows a service
-error matched by its generated constant. <SourceLink path="examples/dynamodb.blood" />
+Creates a table, puts and reads an item, and has a conditional put refused. The put asks DynamoDB
+to send the item that is there with the refusal, and the example reads it from the error with
+`aws.dynamodb.error.of(e)`: see [the members of an error](/guide/errors#members). That is the
+example of the branch of 0.5.0, which is in no release. In 0.4.0 it matches the refusal by its
+generated constant, `e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION)`, and reads
+nothing more. <SourceLink path="examples/dynamodb.blood" />
 
 ::: details Source
 <<< @/../examples/dynamodb.blood{blood}

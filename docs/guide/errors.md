@@ -1,6 +1,6 @@
 ---
 title: Errors
-description: aws.Error - its kinds, codes, the constants generated from the model, and what makes an error retryable.
+description: aws.Error - its kinds, codes, the constants generated from the model, the members of an error read with error.of on the branch of 0.5.0, and what makes an error retryable.
 ---
 
 # Errors
@@ -10,6 +10,9 @@ Every operation of every service fails with one type, `aws.Error`. It is an ordi
 <<< @/.vitepress/excerpts/error.blood
 
 <!--@include: @/.vitepress/excerpts/error.md-->
+
+`headers` and `body` are on the branch of 0.5.0, in no release. In 0.4.0 the structure ends at
+`retryable`, and nothing of the error response is kept beside what the other fields say.
 
 ## Matching an error of the service
 
@@ -23,13 +26,56 @@ failure of the network that happens to carry the same text.
 
 <<< @/.vitepress/excerpts/error-functions.blood
 
-This is the file the generator writes for EventBridge Scheduler, whole:
+This is the file the generator writes for EventBridge Scheduler, without four of its six errors:
 
 <<< @/.vitepress/excerpts/generated-errors.blood
+
+In 0.4.0 the file holds the constants and nothing else. The enum `Modeled` and the function `of`
+are on the branch of 0.5.0, in no release: see [the members of an error](#members).
 
 The doc comment of each operation lists the errors its model names, and the page of each
 [checked-in client](/services/) shows them. A code that is not in the model, such as `AccessDenied`,
 is matched by its text: `e.code == "AccessDenied"`.
+
+## The members of an error {#members}
+
+*On the branch of 0.5.0, in no release.* The model gives an error a structure: what the service
+sends with it beside its code. `error.of(e)`, in the `error` namespace of each generated package,
+tells which error of the model an `aws.Error` is, and gives that structure:
+
+<<< @/../examples/guide.blood#errors-members{blood}
+
+The operation still fails with `aws.Error`, as every operation does. `of` takes that error and
+returns a variant of the enum `Modeled` of the package: one variant for each error the model names,
+which holds the structure of the error, and `Unknown`.
+
+- **The code decides.** An error of the kind `Service` whose code is one the model names is the
+  variant of that code. Any other is `Unknown`: an error the service has and its model does not,
+  such as `AccessDeniedException` from DynamoDB, and every failure whose kind is not `Service`,
+  whatever its code.
+- **A variant is called as the shape is in the model**, and the structure too:
+  `aws.dynamodb.error.of(e)` gives `.ConditionalCheckFailedException(failure)`, where `failure` is
+  an `aws.dynamodb.ConditionalCheckFailedException`. Where the code of an error is not the name of
+  its shape, the variant has the name of the shape: IAM answers `NoSuchEntity`, and the variant is
+  `NoSuchEntityException`.
+- **The members are read from the error response**, which `aws.Error` keeps in `headers` and
+  `body`: from the JSON object of the body in the awsJson protocols, from the children of the
+  `Error` element in restXml, awsQuery and ec2Query, from the CBOR map in rpcv2Cbor. In restJson1
+  an error is read as an output is, so a member that travels in a header is read too:
+  `retry_after_seconds` of Lambda's `TooManyRequestsException` is the `Retry-After` header.
+- **Reading never fails.** `of` returns a value, with no `fails`. A body that cannot be read, or
+  that is not what the model describes, gives the variant of the code with no member set.
+- **The message of the structure is the message of the error.** A service may spell the member
+  another way than its model does, `message` for `Message`. A text member of the body that the
+  model calls `message` or `errorMessage`, in any case, takes `e.message` when it was not read.
+- **An error that ends a stream of events has its members too.** Its `body` is the payload of the
+  message that carried it. See [below](#in-a-stream).
+
+What is not read is said under [Limits](/project/limits#errors): a member that travels in a header
+of an awsJson or rpcv2Cbor error stays unset.
+
+Match `Modeled` with an arm for `_`: AWS adds errors to its models over time, and a client generated
+from a newer model has more variants.
 
 ## Kinds
 
@@ -93,7 +139,9 @@ failure is then that of the read, `next()` or `read()`, and it is an `aws.Error`
 
 - A service that ends a stream of events with an error fails the `next()` that meets it, with
   `kind: .Service` and the code of the error. `status` is `0`, because the response began as a
-  success, and `request_id` is that of the response.
+  success, and `request_id` is that of the response. On the branch of 0.5.0, in no release, its
+  `body` is the payload of the message that carried the error, and
+  [`error.of`](#members) reads the members of the error from it.
 - A connection that breaks inside a body fails the read as `ConnectionError`, and a wait for more
   that runs out as `Timeout`, after which [the read can be asked again](/guide/streams#waiting).
   Both carry the `request_id` of the response, and no status.
@@ -131,7 +179,19 @@ to test:
 
 [Testing your code](/guide/testing) shows the `Scripted` layer this uses.
 
+On the branch of 0.5.0, in no release, a fake gives an error its members by giving it the body of
+the answer. An error made from a code alone is its variant all the same, with no member set but
+the message:
+
+<<< @/../examples/guide_tests.blood#test-error-members{blood}
+
 ## What is not there
 
-Each operation's model lists the errors it can answer with. Here they are codes to match, not types:
-a function's `fails` says `aws.Error` whatever it calls. See [Roadmap](/project/roadmap).
+Each operation's model lists the errors it can answer with. A function's `fails` does not: it says
+`aws.Error` whatever the function calls, and nothing in a signature says which errors one operation
+has. The doc comment of the operation lists them.
+
+In 0.4.0 the errors of a model are codes to match and nothing more: there is no `error.of`, and what
+a service sends beside the code and the message is not kept. On the branch of 0.5.0, in no release,
+`error.of` gives [the members of an error](#members), for the errors of the whole service and not
+for those of one operation. [Limits](/project/limits#errors) says why, and what is left.

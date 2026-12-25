@@ -122,6 +122,8 @@ export function clients() {
       unions: count(`aws/${dir}/types.blood`, /^pub enum /gm),
       enums: count(`aws/${dir}/enums.blood`, /^pub struct /gm),
       errors: count(`aws/${dir}/errors.blood`, /^pub const /gm),
+      // The variants of `error.Modeled` that carry the structure of an error: all but `Unknown`.
+      modeled: count(`aws/${dir}/errors.blood`, /^ {4}[\w#]+\(aws\.[\w.#]+\),$/gm),
       lines: linesOf(sources),
       rules: rulesOf(`aws/${dir}/endpoint_rules.blood`),
     })

@@ -147,7 +147,9 @@ stream in the output of a REST or rpcv2Cbor service that sends it over HTTP/2 on
 ## `types.blood`
 
 Every structure and union the operations reach, with the model's documentation. What a structure
-derives follows from the protocol.
+derives follows from the protocol. On the branch of 0.5.0, in no release, the structure of each
+error of the operations is written too, with what only it reaches: see
+[`errors.blood`](#errors-blood). In 0.4.0 an error is no type.
 
 JSON (awsJson, and the bodies of restJson1):
 
@@ -278,14 +280,37 @@ is mostly constants. With the attributes, the 3,579 enum values of EC2 took 263 
 time in a first type check on Blood 0.0.23, and the first check of the runtime and `aws.ec2` took 82
 seconds on four processors. Written out, they take half a second, and that check 13 seconds.
 
-## `errors.blood`
+## `errors.blood` {#errors-blood}
 
-A constant for each error code of the model, in the namespace `error` of the package. This is the whole
-file of EventBridge Scheduler:
+A constant for each error code of the model, in the namespace `error` of the package. In 0.4.0 that
+is the whole file. On the branch of 0.5.0, in no release, the enum `Modeled` and the function `of`
+come under the constants. This is the file of EventBridge Scheduler on the branch, without four of
+its six errors:
 
 <<< @/.vitepress/excerpts/generated-errors.blood
 
-[Errors](/guide/errors) shows how they are matched.
+`Modeled` has a variant for each error of the model whose structure is written, and `Unknown`. The
+structure is a type of `types.blood` like any other, with the traits of the protocol and `Default`.
+`of` returns `Unknown` for an error whose kind is not `Service`, and then goes by the code. An arm
+calls the function of the runtime that reads a structure in the protocol of the service:
+
+| Protocol | Function | Reads the members from |
+|---|---|---|
+| awsJson1.0, awsJson1.1 | `aws.internal.error_json` | The JSON object the body is |
+| restJson1 | `aws.internal.error_rest` | The response, as `aws.RestOutput` reads an output: the body, and the headers for a member bound to one |
+| restXml, awsQuery, ec2Query | `aws.internal.error_xml` | The children of the `Error` element, wherever the protocol puts it |
+| rpcv2Cbor | `aws.internal.error_cbor` | The CBOR map the body is |
+
+None of them fails: what cannot be read gives the structure of `Default`. Where the structure has a
+message, the arm then sets it from `e.message` if it was not read, because a service may spell the
+member another way than its model does. An error without a message has an arm of one line.
+
+A service whose model names no error has no `Modeled` and no `of`. An error whose structure the
+protocol cannot carry keeps its constant and has no variant, and of two errors with the same code
+the first has the variant. Neither happens in today's models.
+
+[Errors](/guide/errors) shows how the constants are matched, and how
+[the members of an error](/guide/errors#members) are read.
 
 ## `endpoint_rules.blood` {#endpoint-rules}
 

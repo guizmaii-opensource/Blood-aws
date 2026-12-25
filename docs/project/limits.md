@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, calls that go both ways and HTTP/2 that have met no service, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
+description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, calls that go both ways and HTTP/2 that have met no service, S3 features, the gaps in endpoint resolution, pagination, an error type for each operation, platforms.
 ---
 
 # Limits
@@ -400,8 +400,73 @@ wanted its default.
 
 ## One error type {#errors}
 
-Every operation fails with one `aws.Error`, matched by code. Per-operation error types are not
-generated. See [Errors](/guide/errors).
+Every operation fails with one `aws.Error`. A function's `fails` says `aws.Error` whatever it calls,
+and no signature says which errors one operation has. [Errors](/guide/errors) is the guide.
+
+In 0.4.0 and the releases before it an error of a model is a code to match, with `e.is(code)`, and
+nothing more. The structure the model gives the error is not generated, and what the service sends
+beside the code and the message is not kept: the item behind DynamoDB's
+`ConditionalCheckFailedException`, the storage class behind S3's `InvalidObjectState`.
+
+On the branch of 0.5.0, in no release, the errors of a model have their members. The `error`
+namespace of each generated package gains an enum, `Modeled`, with one variant for each error the
+model names and `Unknown`, and a function, `of(e: aws.Error) -> Modeled`. A variant holds the
+structure of its error, which is generated as a type of the package:
+{{ $n($t.modeled_errors) }} errors in {{ $t.services_with_modeled_errors }} of
+{{ $n($t.services) }} services. The models of the three others name no error: Amazon EC2, Amazon
+SageMaker Metrics and Amazon SageMaker Runtime HTTP2. `aws.Error` gains two fields, `headers` and
+`body`, which hold the error response, and `of` reads the members from them. It never fails: a body
+that cannot be read gives the variant of the code with no member set.
+[The members of an error](/guide/errors#members) shows it, and
+[Generated packages](/reference/generated-packages#errors-blood) shows what is written. The
+structures of the errors and what only they reach take the generated lines from 1,728,574 to
+1,833,222.
+
+### Why not a row of errors for each operation {#errors-rows}
+
+The model lists the errors of each operation, and a `fails` row of Blood can name several types. A
+row for each operation, `fails { aws.Error, aws.dynamodb.ConditionalCheckFailedException }`, was
+not written, because of three things Blood 0.0.23 does:
+
+- **`try` wraps one failure.** `let r = try call(...)` gives a `Result<T, E>` for a call that names
+  one failure, and is refused for a call whose row names two. Such a call is caught with
+  `try { } catch { }`, or its failures are dropped into an `Option`. Calling code that says
+  `try Service.operation(...)`, as the examples of this site do, would no longer compile.
+- **A function cannot fail with a type it is given as a parameter.** `fn call<E>(...) fails { aws.Error, E }`
+  is refused, `E is not bound`, unless `E` is the failure of a function passed to `call`. The
+  calls of the runtime are generic in the input and the output of an operation, and could not be
+  generic in its errors.
+- **`?` converts nothing.** A function that `fails { aws.Error }` cannot pass on a failure of
+  another type with `?`: every row between the call and the `catch` has to name every type.
+
+So the errors are told after the fact, from the one `aws.Error`, and no calling code breaks.
+
+### What is left {#errors-left}
+
+- **Nothing says which errors one operation has**, but the doc comment of the operation.
+  `Modeled` has the errors of the whole service, and a `match` on it has an arm for `_`.
+- **A member that travels in a header is read in restJson1 only.** There an error is read as an
+  output is: `Retry-After` behind Lambda's `TooManyRequestsException`. In the awsJson protocols and
+  rpcv2Cbor the members are read from the body alone, and the 28 error members that today's models
+  bind to a header in 19 services of those protocols stay unset: 27 of them are the
+  `Retry-After` header, and one is a `Location`. `e.headers` still has the header.
+- **`Unknown` holds nothing.** An error the model does not name is `Unknown`, and so is every
+  failure that is no answer of the service. The `aws.Error` has the code, the message and the
+  response.
+- **An error whose structure the protocol cannot carry has no variant**, and keeps its constant.
+  So has the second of two errors that a service calls by the same code. Today's models have
+  neither: each of the {{ $n($t.errors) }} constants has its variant.
+
+### From 0.4.0 to the branch {#errors-upgrading}
+
+Nothing has to change: every operation fails with `aws.Error` as before, and `e.is(code)` matches
+as before. Two things are worth knowing:
+
+- A layer of your own that builds an `aws.Error` again field by field, to add a request id or to
+  change a message, drops `headers` and `body`, and `error.of` then finds no member. Start from
+  `e.clone()` and set the field that changes.
+- An `aws.Error` of a service is larger: it holds the headers and the body of the error response,
+  and `clone()` copies them.
 
 ## What still blocks {#blocking}
 

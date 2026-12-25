@@ -80,8 +80,11 @@ with a `send(event)` and an `answer()` that gives the events of the service, whe
 `ZStream` and returns another; such calls have met no service yet. A paginated operation is called
 in a loop. See [Streams](/guide/streams) and [Limits](/project/limits#streaming).
 
-**One error type, matched by code.** `aws.Error` plays the part of `AwsError`. The generated constants
-(`aws.sqs.error.QUEUE_DOES_NOT_EXIST`) name the codes of each service. See [Errors](/guide/errors).
+**One error type.** `aws.Error` plays the part of `AwsError`. The generated constants
+(`aws.sqs.error.QUEUE_DOES_NOT_EXIST`) name the codes of each service, and an error is matched by
+its code. On the branch of 0.5.0, in no release, `aws.sqs.error.of(e)` also gives the structure of
+the error with its members, as a variant of one enum for the service. No signature says which
+errors an operation has. See [Errors](/guide/errors).
 
 **Coverage.** zio-aws covers every service the Java SDK does. Here the generator covers
 {{ $n($t.generated_services) }} of {{ $n($t.services) }}: [Coverage](/services/).

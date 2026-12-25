@@ -73,9 +73,9 @@ It prints one line that sums up the package, or the reason it refuses the model.
 |---|---|
 | `package.blood` | The package's name, its one dependency, `aws`, and the capabilities it hands on to it |
 | `service.blood` | The `service`, one function for each operation, with the model's documentation |
-| `types.blood` | Every structure and union the operations reach |
+| `types.blood` | Every structure and union the operations reach. On the branch of 0.5.0, in no release, the structures of the errors too |
 | `enums.blood` | Every enum, as a structure with one `value`, a constant for each value, and the traits it travels by |
-| `errors.blood` | A constant for each error code the model names |
+| `errors.blood` | A constant for each error code the model names. On the branch of 0.5.0, in no release, also the enum `Modeled` of those errors and `of`, which [reads the members of an error](/guide/errors#members) |
 | `endpoint_rules.blood` | The endpoint rule set of the model, which says [where a call goes](/guide/endpoints), and the functions with which operations hand it members of their input |
 
 There is no implementation in them: nothing that encodes, sends or decodes. That is written by
