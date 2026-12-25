@@ -162,7 +162,7 @@ test "an SQS service error is matched by its generated code" {
 }
 
 priv fn s(value: str) -> aws.dynamodb.AttributeValue {
-    aws.dynamodb.AttributeValue { s: .Some(value.clone()) }
+    .S(value.clone())
 }
 
 test "DynamoDB get_item sends its key and decodes nested attribute values" {
@@ -179,17 +179,22 @@ test "DynamoDB get_item sends its key and decodes nested attribute values" {
         })?
         let item: Map<str, aws.dynamodb.AttributeValue> = out.item ?? []
         assert item.len() == 4
-        assert (item.lookup("pk") ?? s("")).s == .Some("user#1")
-        assert (item.lookup("age") ?? s("")).n == .Some("42")
-        assert (item.lookup("age") ?? s("")).s is .None
-        assert (item.lookup("tags") ?? s("")).ss == .Some(["a", "b"])
-        let profile: Map<str, aws.dynamodb.AttributeValue> = (item.lookup("profile") ?? s("")).m ?? []
-        let emails: Vec<aws.dynamodb.AttributeValue> = (profile.lookup("emails") ?? s("")).l ?? []
+        assert item.lookup("pk") is .Some(.S(pk)) && pk == "user#1"
+        assert item.lookup("age") is .Some(.N(age)) && age == "42"
+        assert item.lookup("tags") is .Some(.SS(tags)) && tags == ["a", "b"]
+        let .Some(.M(profile)) = item.lookup("profile") else {
+            assert false
+            return
+        }
+        let .Some(.L(emails)) = profile.lookup("emails") else {
+            assert false
+            return
+        }
         assert emails.len() == 4
-        assert emails[0].s == .Some("a@example.com")
-        assert emails[1].null == .Some(true)
-        assert emails[2].bool == .Some(false)
-        assert (emails[3].b ?? aws.Blob { bytes: [] }).to_text()? == "hi"
+        assert emails[0] is .S(email) && email == "a@example.com"
+        assert emails[1] is .NULL(true)
+        assert emails[2] is .BOOL(false)
+        assert emails[3] is .B(blob) && blob.to_text()? == "hi"
         let capacity = out.consumed_capacity ?? aws.dynamodb.ConsumedCapacity {}
         assert capacity.table_name == .Some("users")
         assert capacity.capacity_units == .Some(0.5)
@@ -206,16 +211,14 @@ test "DynamoDB put_item sends nested attribute values" {
         address.insert("city", s("Paris"))
         let item: Map<str, aws.dynamodb.AttributeValue> = []
         item.insert("pk", s("user#1"))
-        item.insert("address", aws.dynamodb.AttributeValue { m: .Some(address) })
-        item.insert("flags", aws.dynamodb.AttributeValue {
-            l: .Some([
-                aws.dynamodb.AttributeValue { bool: .Some(true) },
-                aws.dynamodb.AttributeValue { null: .Some(true) },
-                aws.dynamodb.AttributeValue { n: .Some("1.5") },
-                aws.dynamodb.AttributeValue { b: .Some(aws.Blob.from_text("hi")) },
-                aws.dynamodb.AttributeValue { ss: .Some(["x"]) },
-            ]),
-        })
+        item.insert("address", aws.dynamodb.AttributeValue.M(address))
+        item.insert("flags", aws.dynamodb.AttributeValue.L([
+            .BOOL(true),
+            .NULL(true),
+            .N("1.5"),
+            .B(aws.Blob.from_text("hi")),
+            .SS(["x"]),
+        ]))
         let out = aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput {
             table_name: "users",
             item,
@@ -247,6 +250,28 @@ test "DynamoDB describe_table decodes timestamps, numbers and enums" {
         assert (billing.billing_mode ?? aws.dynamodb.BillingMode.PROVISIONED).value == "SOMETHING_NEW"
     }
     assert sent(w) == ["POST / DynamoDB_20120810.DescribeTable application/x-amz-json-1.0 {\"TableName\":\"users\"}"]
+}
+
+test "DynamoDB reads an attribute of a type it does not know as Unknown, and does not send one" {
+    let w = wire(200, "{\"Item\":{\"pk\":{\"S\":\"user#1\"},\"v\":{\"VEC\":[1,2]}}}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let key: Map<str, aws.dynamodb.AttributeValue> = []
+        key.insert("pk", s("user#1"))
+        let out = aws.dynamodb.DynamoDb.get_item(aws.dynamodb.GetItemInput { table_name: "users", key })?
+        let item: Map<str, aws.dynamodb.AttributeValue> = out.item ?? []
+        assert item.lookup("pk") is .Some(.S(_))
+        assert item.lookup("v") is .Some(.Unknown("VEC"))
+        // What was read cannot be written back as it is: the call says so, and nothing goes out.
+        let put = try aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput { table_name: "users", item })
+        assert put is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && e.message == "the member `VEC` of the union `AttributeValue` is one this client does not know: it cannot be sent"
+        // Neither can a value of which no member is set, which is what a new one is.
+        let unset: Map<str, aws.dynamodb.AttributeValue> = []
+        unset.insert("pk", std.Default.default())
+        let empty = try aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput { table_name: "users", item: unset })
+        assert empty is .Err(e) && e.code == "InvalidRequest" && e.message == "a value of the union `AttributeValue` has no member set: there is nothing to send"
+    }
+    assert sent(w) == ["POST / DynamoDB_20120810.GetItem application/x-amz-json-1.0 {\"TableName\":\"users\",\"Key\":{\"pk\":{\"S\":\"user#1\"}}}"]
 }
 
 test "DynamoDB sends a float that is no number as a string, and reads one back" {
@@ -321,8 +346,10 @@ test "the generated services describe themselves" {
 }
 
 test "generated structures have defaults and survive a JSON round trip" {
+    // The default of a union is the value of which no member is set, which is what `{}` reads as.
     let empty: aws.dynamodb.AttributeValue = std.Default.default()
-    assert std.json.encode(empty) == "{}"
+    assert empty is .Unknown("")
+    assert std.json.decode<aws.dynamodb.AttributeValue>("{}")? is .Unknown("")
     let request: aws.sqs.SendMessageRequest = std.Default.default()
     assert request.queue_url == ""
     assert request.delay_seconds is .None

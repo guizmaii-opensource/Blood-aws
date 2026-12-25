@@ -307,6 +307,38 @@ test "IAM create_role sends the policy as text and reads the role it made" {
     ]
 }
 
+test "IAM simulate_principal_policy sends each union as the pairs of the member that is set" {
+    let w = xml_answer("""
+        <SimulatePrincipalPolicyResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/">
+          <SimulatePrincipalPolicyResult>
+            <IsTruncated>false</IsTruncated>
+          </SimulatePrincipalPolicyResult>
+        </SimulatePrincipalPolicyResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.iam.Iam.Live } {
+        let out = aws.iam.Iam.simulate_principal_policy(aws.iam.SimulatePrincipalPolicyRequest {
+            policy_source_arn: "arn:aws:iam::123456789012:user/Jill",
+            action_names: ["s3:GetObject"],
+            policy_exclusion_list: .Some([
+                .PolicyType(aws.iam.PolicyIdentifierPolicyType.INLINE),
+                .PolicyArn("arn:aws:iam::aws:policy/ReadOnlyAccess"),
+                .InlinePolicyIdentifier(aws.iam.InlinePolicyIdentifierType { policy_name: "p", attachment_type: aws.iam.AttachmentType { value: "user" }, attachment_name: "Jill" }),
+            ]),
+        })?
+        assert out.is_truncated == .Some(false)
+        let refused = try aws.iam.Iam.simulate_principal_policy(aws.iam.SimulatePrincipalPolicyRequest {
+            policy_source_arn: "arn:aws:iam::123456789012:user/Jill",
+            action_names: ["s3:GetObject"],
+            policy_exclusion_list: .Some([.Unknown("PolicyTag")]),
+        })
+        assert refused is .Err(e) && e.code == "InvalidRequest" && e.message == "the member `PolicyTag` of the union `PolicyIdentifier` is one this client does not know: it cannot be sent"
+    }
+    assert rest_sent(w) == [
+        "${FORM}Action=SimulatePrincipalPolicy&Version=2010-05-08&PolicySourceArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Auser%2FJill&PolicyExclusionList.member.1.PolicyType=inline&PolicyExclusionList.member.2.PolicyArn=arn%3Aaws%3Aiam%3A%3Aaws%3Apolicy%2FReadOnlyAccess&PolicyExclusionList.member.3.InlinePolicyIdentifier.PolicyName=p&PolicyExclusionList.member.3.InlinePolicyIdentifier.AttachmentType=user&PolicyExclusionList.member.3.InlinePolicyIdentifier.AttachmentName=Jill&ActionNames.member.1=s3%3AGetObject",
+    ]
+}
+
 test "an IAM error is known by the code the service gives it, not by the name of its shape" {
     let w = rest_wire(409, [aws.Header { name: "x-amzn-RequestId", value: "3a1a4c5f-6a6c-4c0a-b6f5-6e0d1c0a8d55" }], """
         <ErrorResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/">

@@ -2,7 +2,7 @@ namespace aws
 
 /// The events of one operation: the members of the union its stream is in the model, without
 /// those that are errors. The generator writes one `impl` for each such union, next to the
-/// structure the union is generated as; nothing here is meant to be written by hand.
+/// `enum` the union is generated as; nothing here is meant to be written by hand.
 pub trait EventUnion {
     /// The event called `name`, read from the payload of its message. `.None` for a name this
     /// client does not know: an event a newer service sends, which is passed over.
@@ -29,12 +29,12 @@ pub trait EventUnion {
 /// defer answer.close()
 /// loop {
 ///     let .Some(event) = answer.next()? else { break }
-///     if event.content_block_delta is .Some(delta) { ... }
+///     if event is .ContentBlockDelta(delta) { ... }
 /// }
 /// ```
 ///
-/// An event is the union of the model as the generator writes it: a structure of which exactly
-/// one member is set. An error the service sends in the stream is the failure of `next`.
+/// An event is the union of the model as the generator writes it: an `enum` with one variant
+/// for each member. An error the service sends in the stream is the failure of `next`.
 ///
 /// It is linear, as the response it reads is: close it on every path, which `defer` does.
 /// Closing before the last event is how to stop listening; the connection is then not used

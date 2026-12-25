@@ -146,6 +146,27 @@ test "a type name stays clear of the names generated code relies on" {
     assert !is_reserved_type("Message")
 }
 
+test "a union member is a variant called as the member is, with a capital first letter" {
+    assert variant_name("S") == "S"
+    assert variant_name("NULL") == "NULL"
+    assert variant_name("text") == "Text"
+    assert variant_name("toolUse") == "ToolUse"
+    assert variant_name("s3Location") == "S3Location"
+    assert variant_name("AudioEvent") == "AudioEvent"
+    assert variant_name("snake_case-name") == "SnakeCaseName"
+    assert variant_name("2fa") == "V2fa"
+    assert variant_name("") == "V"
+
+    // `Unknown` is the variant every union has, and `Self` is no name.
+    let taken: Set<str> = ["Unknown", "Self"]
+    assert unique_variant(variant_name("text"), taken) == "Text"
+    assert unique_variant(variant_name("unknown"), taken) == "UnknownMember"
+    assert unique_variant(variant_name("self"), taken) == "SelfMember"
+    let _ = taken.insert("Text")
+    let _ = taken.insert("TextMember")
+    assert unique_variant(variant_name("Text"), taken) == "TextMember2"
+}
+
 test "a string literal escapes what Blood would read" {
     assert string_literal("All") == "\"All\""
     assert string_literal("a\"b") == "\"a\\\"b\""

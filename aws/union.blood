@@ -1,0 +1,139 @@
+/// Unions. The generator writes a union of the model as an `enum`: one variant for each
+/// member, with the member's value, and `Unknown` with the name of a member the service sent
+/// that this client does not know. `Unknown("")` is a union of which no member was set, and
+/// what `std.Default` gives. The generator writes the `impl` of each body format out with the
+/// functions here; nothing here is meant to be called by hand.
+///
+/// An `Unknown` cannot be sent, and the functions that write a body cannot fail. So each
+/// format leaves a mark where the value would have been, and the call that sends the body
+/// fails with what the mark says before anything goes out.
+namespace aws.internal
+
+/// Why a value of the union `union` that is `Unknown(name)` cannot be sent.
+priv fn union_refusal(union: str, name: str) -> str {
+    if name.is_empty() { return "a value of the union `${union}` has no member set: there is nothing to send" }
+    "the member `${name}` of the union `${union}` is one this client does not know: it cannot be sent"
+}
+
+/// The failure of a call whose input holds a union that cannot be sent.
+pub fn unsendable(reason: str) -> aws.Error {
+    aws.Error { kind: .Config, code: "InvalidRequest", message: reason.clone() }
+}
+
+/// The failure to send an event that is `Unknown(name)`.
+pub fn unknown_event(union: str, name: str) -> aws.Error {
+    unsendable(union_refusal(union, name))
+}
+
+/// The object a union is in JSON: one member, the one that is set.
+pub fn json_one<T: std.Json>(mut out: [u8], mut at: u64, key: str, value: T) {
+    let more = false
+    std.json.put(mut out, mut at, "{")
+    json_member<T>(mut out, mut at, mut more, key, value)
+    std.json.put(mut out, mut at, "}")
+}
+
+/// `json_one` for a member that is a float, or a list or a map of floats.
+pub fn json_float_one<T: aws.JsonFloat>(mut out: [u8], mut at: u64, key: str, value: T) {
+    let more = false
+    std.json.put(mut out, mut at, "{")
+    json_float_member<T>(mut out, mut at, mut more, key, value)
+    std.json.put(mut out, mut at, "}")
+}
+
+/// In JSON the mark is the reason between two NUL bytes: no JSON holds a NUL as it is, so
+/// `json_refused` cannot take anything else for one.
+pub fn json_unknown(mut out: [u8], mut at: u64, union: str, name: str) {
+    let shown = if name.contains("\0") { "?" } else { name.clone() }
+    std.json.put(mut out, mut at, "\0${union_refusal(union, shown)}\0")
+}
+
+/// The reason in the first mark `json_unknown` left in `text`; empty when it left none.
+pub fn json_refused(text: str) -> str {
+    let .Some(from) = (try text.find("\0")).ok() else { return "" }
+    let rest: view str = text[from + 1..]
+    let to = (try rest.find("\0")).ok() ?? rest.len()
+    rest[0..to].clone()
+}
+
+/// `value` as JSON; fails for one that holds a union that cannot be sent.
+pub fn json_text<T: std.Json>(value: T) -> str fails { aws.Error } {
+    let text = std.json.encode(value)
+    let reason = json_refused(text)
+    if !reason.is_empty() { fail unsendable(reason) }
+    text
+}
+
+/// `json_key` for the object a union is: a member that is `null` is not set, and `__type`
+/// is no member, so both are passed over.
+pub fn json_union_key(bytes: [u8], mut at: u64, mut first: bool, depth: u64) -> Option<str> fails { std.json.Bad } {
+    loop {
+        let .Some(key) = json_key(bytes, mut at, mut first)? else { return .None }
+        let probe = at
+        if key != "__type" && !(std.json.lex(bytes, mut probe) is .Null) { return .Some(key) }
+        json_skip(bytes, mut at, depth)?
+    }
+}
+
+/// The first byte of a CBOR body that holds a union that cannot be sent. No item starts
+/// with it: it is one of the heads CBOR keeps unassigned.
+priv const CBOR_REFUSED: u8 = 0xfc
+
+/// In CBOR every byte can be part of a value, so the mark is the body itself: what was
+/// written so far is dropped and the body starts with `CBOR_REFUSED`, the length of the
+/// reason in two bytes, and the reason. What is written after it does not matter.
+pub fn cbor_unknown(mut out: Vec<u8>, union: str, name: str) {
+    if !out.is_empty() && out[0] == CBOR_REFUSED { return }
+    let reason = std.bytes.of_str(union_refusal(union, name))
+    let size = if reason.len() > 0xffff { 0xffff } else { reason.len() }
+    out.clear()
+    out.push(CBOR_REFUSED)
+    out.push((size >> 8).to_u8())
+    out.push((size & 0xff).to_u8())
+    for i in 0..size {
+        out.push(reason[i])
+    }
+}
+
+/// The map a union is: one pair, the member that is set.
+pub fn put_cbor_one<T: aws.Cbor>(mut out: Vec<u8>, name: str, value: T) {
+    aws.cbor.put_map(mut out, 1)
+    put_cbor<T>(mut out, name, value)
+}
+
+/// The reason at the start of a body `cbor_unknown` marked; empty for any other body.
+pub fn cbor_refused(body: [u8]) -> str {
+    if body.len() < 3 || body[0] != CBOR_REFUSED { return "" }
+    let size = (body[1].to_u64() << 8) | body[2].to_u64()
+    if body.len() < 3 + size { return "a union that cannot be sent" }
+    std.text.from_utf8_lossy(body[3..3 + size])
+}
+
+/// The name of the first pair of the map a union is whose value is not `null`: the member
+/// that is set, for a union none of whose known members is. Empty for a map without one.
+pub fn cbor_union_key(v: aws.cbor.Value) -> str fails { aws.Error } {
+    match v {
+        aws.cbor.Value.Map { entries } => {
+            for entry in entries {
+                if entry.key != "__type" && !cbor_is_null(entry.value) { return entry.key.clone() }
+            }
+            ""
+        },
+        _ => fail not_cbor(v, "a map"),
+    }
+}
+
+/// In XML and in a form the writer itself keeps the reason.
+pub fn xml_unknown(mut w: aws.xml.Writer, union: str, name: str) {
+    w.refuse(union_refusal(union, name))
+}
+
+pub fn form_unknown(mut w: aws.query.Writer, union: str, name: str) {
+    w.refuse(union_refusal(union, name))
+}
+
+/// The name of the first child of the element a union is: the member that is set, for a
+/// union none of whose known members is. Empty for an element without children.
+pub fn xml_union_child(node: aws.xml.Node) -> str {
+    if node.children.is_empty() { "" } else { node.children[0].name.clone() }
+}

@@ -442,6 +442,43 @@ test "S3 tags are a list inside an element of its own" {
     ]
 }
 
+test "an S3 union is the element of the member that is set" {
+    let w = xml_answer("<MetricsConfiguration ${S3_XMLNS}><Id>all</Id><Filter><And><Prefix>logs/</Prefix><Tag><Key>team</Key><Value>storage</Value></Tag></And></Filter></MetricsConfiguration>")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.get_bucket_metrics_configuration(aws.s3.GetBucketMetricsConfigurationRequest { bucket: "my-bucket", id: "all" })?
+        let read = out.metrics_configuration ?? aws.s3.MetricsConfiguration { id: "" }
+        assert read.id == "all"
+        assert read.filter is .Some(.And(both)) && both.prefix == .Some("logs/") && (both.tags ?? []).len() == 1
+        let _ = aws.s3.S3.put_bucket_metrics_configuration(aws.s3.PutBucketMetricsConfigurationRequest {
+            bucket: "my-bucket",
+            id: "logs",
+            metrics_configuration: aws.s3.MetricsConfiguration { id: "logs", filter: .Some(.Prefix("logs/")) },
+        })?
+        // A filter this client does not know is read by its name, and is not sent back.
+        let refused = try aws.s3.S3.put_bucket_metrics_configuration(aws.s3.PutBucketMetricsConfigurationRequest {
+            bucket: "my-bucket",
+            id: "logs",
+            metrics_configuration: aws.s3.MetricsConfiguration { id: "logs", filter: .Some(.Unknown("Size")) },
+        })
+        assert refused is .Err(e) && e.code == "InvalidRequest" && e.message == "the member `Size` of the union `MetricsFilter` is one this client does not know: it cannot be sent"
+    }
+    let put = "<MetricsConfiguration ${S3_XMLNS}><Id>logs</Id><Filter><Prefix>logs/</Prefix></Filter></MetricsConfiguration>"
+    assert rest_sent(w) == [
+        "GET /?metrics&x-id=GetBucketMetricsConfiguration&id=all (bucket my-bucket)",
+        "PUT /?metrics&id=logs [content-type: application/xml] (bucket my-bucket) ${put}",
+    ]
+}
+
+test "S3 reads a union member it does not know as Unknown" {
+    let w = xml_answer("<MetricsConfiguration ${S3_XMLNS}><Id>all</Id><Filter><Size><Min>1</Min></Size></Filter></MetricsConfiguration>")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.get_bucket_metrics_configuration(aws.s3.GetBucketMetricsConfigurationRequest { bucket: "my-bucket", id: "all" })?
+        assert out.metrics_configuration is .Some(read) && read.filter is .Some(.Unknown("Size"))
+    }
+}
+
 test "an S3 error is matched by its generated code, and one without a body by its status" {
     let missing = rest_wire(404, [aws.Header { name: "x-amz-request-id", value: "4442587FB7D0A2F9" }], """
         <?xml version="1.0" encoding="UTF-8"?>

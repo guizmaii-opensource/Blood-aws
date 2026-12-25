@@ -5,6 +5,8 @@ namespace aws.codegen
 priv struct Field {
     /// The field as written: `queue_url`, `r#type`.
     priv name: str
+    /// For a member of a union, the variant it is: `ToolUse`. Empty for a field.
+    priv variant: str = ""
     /// The member's key in a JSON body: its Smithy name, or in restJson1 its
     /// `smithy.api#jsonName`. In an XML body its element or attribute, which
     /// `smithy.api#xmlName` may name; for a payload that is an XML document, the root element.
@@ -69,8 +71,8 @@ priv struct EventDef {
     /// What a message calls the event, which is the member's name in the model:
     /// `contentBlockDelta`.
     priv wire: str
-    /// The member as the union's structure has it: `content_block_delta`.
-    priv field: str
+    /// The variant of the union the member is: `ContentBlockDelta`.
+    priv variant: str
     /// The type of the event: `ContentBlockDeltaEvent`.
     priv ty: str
     /// The member of the event that is the payload of its message (`smithy.api#eventPayload`):
@@ -89,6 +91,8 @@ priv struct StructDef {
     priv name: str
     /// HTML.
     priv doc: str
+    /// A union: it is written as an `enum`, each of `fields` a variant that carries the
+    /// member's value, and the `impl`s of its formats are written out.
     priv is_union: bool
     priv fields: Vec<Field>
     /// It travels inside a body, so it derives the body's format. Every structure of an
@@ -1091,12 +1095,15 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
     let top = role.is_input || role.is_output
     let fields: Vec<Field> = []
     let taken: Set<str> = []
+    let variants: Set<str> = ["Unknown", "Self"]
     for mi in 0..shape.members.len() {
         let m = shape.members[mi]
         let key = member_key(at, mi)
         if dropped.contains(key) { continue }
         let name = unique_snake(field_name(m.name), taken)
         let _ = taken.insert(name.clone())
+        let variant = if shape.kind == .Union { unique_variant(variant_name(m.name), variants) } else { "" }
+        let _ = variants.insert(variant.clone())
         let ty = type_ref(model, names, role.times, m.target, shape.id, 0)?
         // Only what travels in the XML body has to fit XML: a header may be a map. What a
         // form can carry is what XML can.
@@ -1152,6 +1159,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
         let init = if required && kind_at(model, m.target) is .Some(kind) { default_init(kind, ty, m.default) } else { "" }
         fields.push(Field {
             name,
+            variant,
             wire,
             float: is_float_type(ty),
             ty,
@@ -1317,10 +1325,10 @@ priv fn event_format(protocol: str) -> str {
     if protocol == "restXml" { "xml" } else { "json" }
 }
 
-/// Makes the structure of the union at `union` the events of a stream: says how each of its
-/// members is read from a message, and which errors end the stream. With `sent` the stream is
-/// one a program sends, and each member is written into a message the same way. The fields of
-/// a structure are in the order of the members it was made from, less those in `dropped`.
+/// Makes the union at `union` the events of a stream: says how each of its members is read
+/// from a message, and which errors end the stream. With `sent` the stream is one a program
+/// sends, and each member is written into a message the same way. The fields of a `StructDef`
+/// are in the order of the members it was made from, less those in `dropped`.
 priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64, protocol: str, sent: bool, mut structs: Vec<StructDef>) fails { Error } {
     let shape = model.shapes[union]
     let .Some(at) = find_struct(structs, names[union]) else { return }
@@ -1344,7 +1352,7 @@ priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64
         }
         let field = structs[at].fields[fi]
         fi += 1
-        let event = EventDef { wire: m.name.clone(), field: field.name.clone(), ty: field.ty.clone() }
+        let event = EventDef { wire: m.name.clone(), variant: field.variant.clone(), ty: field.ty.clone() }
         if m.target == UNIT { event.payload_kind = "unit" }
         if find_shape(model, m.target) is .Some(event_at) {
             let target = model.shapes[event_at]

@@ -11,11 +11,23 @@ pub struct Writer {
     /// The body is for the ec2Query protocol, where a list has no `member` in its keys and
     /// an empty one is left out.
     priv ec2: bool = false
+    /// Why what was written cannot be sent: a union that is `Unknown` was to be written.
+    priv refused: str = ""
 }
 
 /// A writer for an awsQuery body, or with `ec2` for an ec2Query body.
 pub fn Writer.new(ec2: bool) -> Writer {
     Writer { out: "", ec2 }
+}
+
+/// Says that the body cannot be sent, and why. The first reason is kept.
+pub fn Writer.refuse(mut w: Writer, reason: str) {
+    if w.refused.is_empty() { w.refused = reason.clone() }
+}
+
+/// Why the body cannot be sent; empty when it can.
+pub fn Writer.refused(w: Writer) -> str {
+    w.refused.clone()
 }
 
 /// Whether the body is for the ec2Query protocol.

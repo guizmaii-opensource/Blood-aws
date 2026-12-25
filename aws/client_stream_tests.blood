@@ -239,7 +239,7 @@ test "a derived rpcv2Cbor client answers with events" {
         defer feed.close()
         assert feed.output.session == .Some("s-2")
         let first = feed.next()?
-        assert first is .Some(e) && e.tick is .Some(tick) && tick.n == .Some(3)
+        assert first is .Some(.Tick(tick)) && tick.n == .Some(3)
         assert feed.next()? is .None
         let sent = SpoolCtl.sent()
         assert sent[0].path == "/service/Demo/operation/Listen"

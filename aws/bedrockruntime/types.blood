@@ -74,12 +74,52 @@ pub struct ApplyGuardrailResponse {
 
 /// Asynchronous invocation output data settings.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct AsyncInvokeOutputDataConfig {
+/// A union: a value is one variant, the member that is set.
+pub enum AsyncInvokeOutputDataConfig {
     /// A storage location for the output data in an S3 bucket
-    @std.Json(rename: "s3OutputDataConfig", omit_empty: true)
-    pub s3_output_data_config: Option<AsyncInvokeS3OutputDataConfig> = .None
+    S3OutputDataConfig(AsyncInvokeS3OutputDataConfig),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for AsyncInvokeOutputDataConfig {
+    fn default() -> AsyncInvokeOutputDataConfig { .Unknown("") }
+}
+
+impl std.Json for AsyncInvokeOutputDataConfig {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .S3OutputDataConfig(v) => aws.internal.json_one<AsyncInvokeS3OutputDataConfig>(mut out, mut at, "s3OutputDataConfig", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "AsyncInvokeOutputDataConfig", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> AsyncInvokeOutputDataConfig fails { std.json.Bad } {
+        AsyncInvokeOutputDataConfig.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> AsyncInvokeOutputDataConfig fails { std.json.Bad } {
+        let out: AsyncInvokeOutputDataConfig = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "s3OutputDataConfig" => out = .S3OutputDataConfig(aws.internal.json_value<AsyncInvokeS3OutputDataConfig>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> AsyncInvokeOutputDataConfig fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "AsyncInvokeOutputDataConfig", found: .Missing }
+    }
 }
 
 /// Asynchronous invocation output data settings.
@@ -145,16 +185,57 @@ pub struct AudioBlock {
 /// The source of audio data, which can be provided either as raw bytes or a reference to an S3
 /// location.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct AudioSource {
+/// A union: a value is one variant, the member that is set.
+pub enum AudioSource {
     /// Audio data encoded in base64.
-    @std.Json(rename: "bytes", omit_empty: true)
-    pub bytes: Option<aws.Blob> = .None
+    Bytes(aws.Blob),
     /// A reference to audio data stored in an Amazon S3 bucket. To see which models support S3
     /// uploads, see Supported models and features for Converse.
-    @std.Json(rename: "s3Location", omit_empty: true)
-    pub s3_location: Option<S3Location> = .None
+    S3Location(S3Location),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for AudioSource {
+    fn default() -> AudioSource { .Unknown("") }
+}
+
+impl std.Json for AudioSource {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Bytes(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "bytes", v),
+            .S3Location(v) => aws.internal.json_one<S3Location>(mut out, mut at, "s3Location", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "AudioSource", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> AudioSource fails { std.json.Bad } {
+        AudioSource.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> AudioSource fails { std.json.Bad } {
+        let out: AudioSource = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "bytes" => out = .Bytes(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                "s3Location" => out = .S3Location(aws.internal.json_value<S3Location>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> AudioSource fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "AudioSource", found: .Missing }
+    }
 }
 
 /// The Model automatically decides if a tool should be called or whether to generate text instead.
@@ -226,50 +307,174 @@ pub struct Citation {
 /// Contains the generated text content that corresponds to or is supported by a citation from a
 /// source document.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct CitationGeneratedContent {
+/// A union: a value is one variant, the member that is set.
+pub enum CitationGeneratedContent {
     /// The text content that was generated by the model and is supported by the associated
     /// citation.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for CitationGeneratedContent {
+    fn default() -> CitationGeneratedContent { .Unknown("") }
+}
+
+impl std.Json for CitationGeneratedContent {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "CitationGeneratedContent", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> CitationGeneratedContent fails { std.json.Bad } {
+        CitationGeneratedContent.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CitationGeneratedContent fails { std.json.Bad } {
+        let out: CitationGeneratedContent = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> CitationGeneratedContent fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "CitationGeneratedContent", found: .Missing }
+    }
 }
 
 /// Specifies the precise location within a source document where cited content can be found. This
 /// can include character-level positions, page numbers, or document chunks depending on the
 /// document type and indexing method.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct CitationLocation {
+/// A union: a value is one variant, the member that is set.
+pub enum CitationLocation {
     /// The web URL that was cited for this reference.
-    @std.Json(rename: "web", omit_empty: true)
-    pub web: Option<WebLocation> = .None
+    Web(WebLocation),
     /// The character-level location within the document where the cited content is found.
-    @std.Json(rename: "documentChar", omit_empty: true)
-    pub document_char: Option<DocumentCharLocation> = .None
+    DocumentChar(DocumentCharLocation),
     /// The page-level location within the document where the cited content is found.
-    @std.Json(rename: "documentPage", omit_empty: true)
-    pub document_page: Option<DocumentPageLocation> = .None
+    DocumentPage(DocumentPageLocation),
     /// The chunk-level location within the document where the cited content is found, typically
     /// used for documents that have been segmented into logical chunks.
-    @std.Json(rename: "documentChunk", omit_empty: true)
-    pub document_chunk: Option<DocumentChunkLocation> = .None
+    DocumentChunk(DocumentChunkLocation),
     /// The search result location where the cited content is found, including the search result
     /// index and block positions within the content array.
-    @std.Json(rename: "searchResultLocation", omit_empty: true)
-    pub search_result_location: Option<SearchResultLocation> = .None
+    SearchResultLocation(SearchResultLocation),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for CitationLocation {
+    fn default() -> CitationLocation { .Unknown("") }
+}
+
+impl std.Json for CitationLocation {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Web(v) => aws.internal.json_one<WebLocation>(mut out, mut at, "web", v),
+            .DocumentChar(v) => aws.internal.json_one<DocumentCharLocation>(mut out, mut at, "documentChar", v),
+            .DocumentPage(v) => aws.internal.json_one<DocumentPageLocation>(mut out, mut at, "documentPage", v),
+            .DocumentChunk(v) => aws.internal.json_one<DocumentChunkLocation>(mut out, mut at, "documentChunk", v),
+            .SearchResultLocation(v) => aws.internal.json_one<SearchResultLocation>(mut out, mut at, "searchResultLocation", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "CitationLocation", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> CitationLocation fails { std.json.Bad } {
+        CitationLocation.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CitationLocation fails { std.json.Bad } {
+        let out: CitationLocation = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "web" => out = .Web(aws.internal.json_value<WebLocation>(bytes, mut at, depth, key)?),
+                "documentChar" => out = .DocumentChar(aws.internal.json_value<DocumentCharLocation>(bytes, mut at, depth, key)?),
+                "documentPage" => out = .DocumentPage(aws.internal.json_value<DocumentPageLocation>(bytes, mut at, depth, key)?),
+                "documentChunk" => out = .DocumentChunk(aws.internal.json_value<DocumentChunkLocation>(bytes, mut at, depth, key)?),
+                "searchResultLocation" => out = .SearchResultLocation(aws.internal.json_value<SearchResultLocation>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> CitationLocation fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "CitationLocation", found: .Missing }
+    }
 }
 
 /// Contains the actual text content from a source document that is being cited or referenced in the
 /// model's response.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct CitationSourceContent {
+/// A union: a value is one variant, the member that is set.
+pub enum CitationSourceContent {
     /// The text content from the source document that is being cited.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for CitationSourceContent {
+    fn default() -> CitationSourceContent { .Unknown("") }
+}
+
+impl std.Json for CitationSourceContent {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "CitationSourceContent", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> CitationSourceContent fails { std.json.Bad } {
+        CitationSourceContent.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CitationSourceContent fails { std.json.Bad } {
+        let out: CitationSourceContent = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> CitationSourceContent fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "CitationSourceContent", found: .Missing }
+    }
 }
 
 /// Contains incremental updates to the source content text during streaming responses, allowing
@@ -331,82 +536,180 @@ pub struct CitationsDelta {
 /// A block of content for a message that you pass to, or receive from, a model with the Converse or
 /// ConverseStream API operations.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ContentBlock {
+/// A union: a value is one variant, the member that is set.
+pub enum ContentBlock {
     /// Text to include in the message.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
     /// Image to include in the message.
-    @std.Json(rename: "image", omit_empty: true)
-    pub image: Option<ImageBlock> = .None
+    Image(ImageBlock),
     /// A document to include in the message.
-    @std.Json(rename: "document", omit_empty: true)
-    pub document: Option<DocumentBlock> = .None
+    Document(DocumentBlock),
     /// Video to include in the message.
-    @std.Json(rename: "video", omit_empty: true)
-    pub video: Option<VideoBlock> = .None
+    Video(VideoBlock),
     /// An audio content block containing audio data in the conversation.
-    @std.Json(rename: "audio", omit_empty: true)
-    pub audio: Option<AudioBlock> = .None
+    Audio(AudioBlock),
     /// Information about a tool use request from a model.
-    @std.Json(rename: "toolUse", omit_empty: true)
-    pub tool_use: Option<ToolUseBlock> = .None
+    ToolUse(ToolUseBlock),
     /// The result for a tool request that a model makes.
-    @std.Json(rename: "toolResult", omit_empty: true)
-    pub tool_result: Option<ToolResultBlock> = .None
+    ToolResult(ToolResultBlock),
     /// Contains the content to assess with the guardrail. If you don't specify guardContent in a
     /// call to the Converse API, the guardrail (if passed in the Converse API) assesses the entire
     /// message.
-    @std.Json(rename: "guardContent", omit_empty: true)
-    pub guard_content: Option<GuardrailConverseContentBlock> = .None
+    GuardContent(GuardrailConverseContentBlock),
     /// CachePoint to include in the message.
-    @std.Json(rename: "cachePoint", omit_empty: true)
-    pub cache_point: Option<CachePointBlock> = .None
+    CachePoint(CachePointBlock),
     /// Contains content regarding the reasoning that is carried out by the model. Reasoning refers
     /// to a Chain of Thought (CoT) that the model generates to enhance the accuracy of its final
     /// response.
-    @std.Json(rename: "reasoningContent", omit_empty: true)
-    pub reasoning_content: Option<ReasoningContentBlock> = .None
+    ReasoningContent(ReasoningContentBlock),
     /// A content block that contains both generated text and associated citation information,
     /// providing traceability between the response and source documents.
-    @std.Json(rename: "citationsContent", omit_empty: true)
-    pub citations_content: Option<CitationsContentBlock> = .None
+    CitationsContent(CitationsContentBlock),
     /// Search result to include in the message.
-    @std.Json(rename: "searchResult", omit_empty: true)
-    pub search_result: Option<SearchResultBlock> = .None
-    @std.Json(rename: "toolAddition", omit_empty: true)
-    pub tool_addition: Option<ToolAdditionBlock> = .None
-    @std.Json(rename: "toolRemoval", omit_empty: true)
-    pub tool_removal: Option<ToolRemovalBlock> = .None
+    SearchResult(SearchResultBlock),
+    ToolAddition(ToolAdditionBlock),
+    ToolRemoval(ToolRemovalBlock),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ContentBlock {
+    fn default() -> ContentBlock { .Unknown("") }
+}
+
+impl std.Json for ContentBlock {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Image(v) => aws.internal.json_one<ImageBlock>(mut out, mut at, "image", v),
+            .Document(v) => aws.internal.json_one<DocumentBlock>(mut out, mut at, "document", v),
+            .Video(v) => aws.internal.json_one<VideoBlock>(mut out, mut at, "video", v),
+            .Audio(v) => aws.internal.json_one<AudioBlock>(mut out, mut at, "audio", v),
+            .ToolUse(v) => aws.internal.json_one<ToolUseBlock>(mut out, mut at, "toolUse", v),
+            .ToolResult(v) => aws.internal.json_one<ToolResultBlock>(mut out, mut at, "toolResult", v),
+            .GuardContent(v) => aws.internal.json_one<GuardrailConverseContentBlock>(mut out, mut at, "guardContent", v),
+            .CachePoint(v) => aws.internal.json_one<CachePointBlock>(mut out, mut at, "cachePoint", v),
+            .ReasoningContent(v) => aws.internal.json_one<ReasoningContentBlock>(mut out, mut at, "reasoningContent", v),
+            .CitationsContent(v) => aws.internal.json_one<CitationsContentBlock>(mut out, mut at, "citationsContent", v),
+            .SearchResult(v) => aws.internal.json_one<SearchResultBlock>(mut out, mut at, "searchResult", v),
+            .ToolAddition(v) => aws.internal.json_one<ToolAdditionBlock>(mut out, mut at, "toolAddition", v),
+            .ToolRemoval(v) => aws.internal.json_one<ToolRemovalBlock>(mut out, mut at, "toolRemoval", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ContentBlock", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ContentBlock fails { std.json.Bad } {
+        ContentBlock.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ContentBlock fails { std.json.Bad } {
+        let out: ContentBlock = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "image" => out = .Image(aws.internal.json_value<ImageBlock>(bytes, mut at, depth, key)?),
+                "document" => out = .Document(aws.internal.json_value<DocumentBlock>(bytes, mut at, depth, key)?),
+                "video" => out = .Video(aws.internal.json_value<VideoBlock>(bytes, mut at, depth, key)?),
+                "audio" => out = .Audio(aws.internal.json_value<AudioBlock>(bytes, mut at, depth, key)?),
+                "toolUse" => out = .ToolUse(aws.internal.json_value<ToolUseBlock>(bytes, mut at, depth, key)?),
+                "toolResult" => out = .ToolResult(aws.internal.json_value<ToolResultBlock>(bytes, mut at, depth, key)?),
+                "guardContent" => out = .GuardContent(aws.internal.json_value<GuardrailConverseContentBlock>(bytes, mut at, depth, key)?),
+                "cachePoint" => out = .CachePoint(aws.internal.json_value<CachePointBlock>(bytes, mut at, depth, key)?),
+                "reasoningContent" => out = .ReasoningContent(aws.internal.json_value<ReasoningContentBlock>(bytes, mut at, depth, key)?),
+                "citationsContent" => out = .CitationsContent(aws.internal.json_value<CitationsContentBlock>(bytes, mut at, depth, key)?),
+                "searchResult" => out = .SearchResult(aws.internal.json_value<SearchResultBlock>(bytes, mut at, depth, key)?),
+                "toolAddition" => out = .ToolAddition(aws.internal.json_value<ToolAdditionBlock>(bytes, mut at, depth, key)?),
+                "toolRemoval" => out = .ToolRemoval(aws.internal.json_value<ToolRemovalBlock>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ContentBlock fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ContentBlock", found: .Missing }
+    }
 }
 
 /// A block of content in a streaming response.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ContentBlockDelta {
+/// A union: a value is one variant, the member that is set.
+pub enum ContentBlockDelta {
     /// The content text.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
     /// Information about a tool that the model is requesting to use.
-    @std.Json(rename: "toolUse", omit_empty: true)
-    pub tool_use: Option<ToolUseBlockDelta> = .None
+    ToolUse(ToolUseBlockDelta),
     /// An incremental update that contains the results from a tool call.
-    @std.Json(rename: "toolResult", omit_empty: true)
-    pub tool_result: Option<Vec<ToolResultBlockDelta>> = .None
+    ToolResult(Vec<ToolResultBlockDelta>),
     /// Contains content regarding the reasoning that is carried out by the model. Reasoning refers
     /// to a Chain of Thought (CoT) that the model generates to enhance the accuracy of its final
     /// response.
-    @std.Json(rename: "reasoningContent", omit_empty: true)
-    pub reasoning_content: Option<ReasoningContentBlockDelta> = .None
+    ReasoningContent(ReasoningContentBlockDelta),
     /// Incremental citation information that is streamed as part of the response generation
     /// process.
-    @std.Json(rename: "citation", omit_empty: true)
-    pub citation: Option<CitationsDelta> = .None
+    Citation(CitationsDelta),
     /// A streaming delta event containing incremental image data.
-    @std.Json(rename: "image", omit_empty: true)
-    pub image: Option<ImageBlockDelta> = .None
+    Image(ImageBlockDelta),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ContentBlockDelta {
+    fn default() -> ContentBlockDelta { .Unknown("") }
+}
+
+impl std.Json for ContentBlockDelta {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .ToolUse(v) => aws.internal.json_one<ToolUseBlockDelta>(mut out, mut at, "toolUse", v),
+            .ToolResult(v) => aws.internal.json_one<Vec<ToolResultBlockDelta>>(mut out, mut at, "toolResult", v),
+            .ReasoningContent(v) => aws.internal.json_one<ReasoningContentBlockDelta>(mut out, mut at, "reasoningContent", v),
+            .Citation(v) => aws.internal.json_one<CitationsDelta>(mut out, mut at, "citation", v),
+            .Image(v) => aws.internal.json_one<ImageBlockDelta>(mut out, mut at, "image", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ContentBlockDelta", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ContentBlockDelta fails { std.json.Bad } {
+        ContentBlockDelta.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ContentBlockDelta fails { std.json.Bad } {
+        let out: ContentBlockDelta = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "toolUse" => out = .ToolUse(aws.internal.json_value<ToolUseBlockDelta>(bytes, mut at, depth, key)?),
+                "toolResult" => out = .ToolResult(aws.internal.json_value<Vec<ToolResultBlockDelta>>(bytes, mut at, depth, key)?),
+                "reasoningContent" => out = .ReasoningContent(aws.internal.json_value<ReasoningContentBlockDelta>(bytes, mut at, depth, key)?),
+                "citation" => out = .Citation(aws.internal.json_value<CitationsDelta>(bytes, mut at, depth, key)?),
+                "image" => out = .Image(aws.internal.json_value<ImageBlockDelta>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ContentBlockDelta fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ContentBlockDelta", found: .Missing }
+    }
 }
 
 /// The content block delta event.
@@ -422,18 +725,60 @@ pub struct ContentBlockDeltaEvent {
 
 /// Content block start information.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ContentBlockStart {
+/// A union: a value is one variant, the member that is set.
+pub enum ContentBlockStart {
     /// Information about a tool that the model is requesting to use.
-    @std.Json(rename: "toolUse", omit_empty: true)
-    pub tool_use: Option<ToolUseBlockStart> = .None
+    ToolUse(ToolUseBlockStart),
     /// The
-    @std.Json(rename: "toolResult", omit_empty: true)
-    pub tool_result: Option<ToolResultBlockStart> = .None
+    ToolResult(ToolResultBlockStart),
     /// The initial event indicating the start of a streaming image block.
-    @std.Json(rename: "image", omit_empty: true)
-    pub image: Option<ImageBlockStart> = .None
+    Image(ImageBlockStart),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ContentBlockStart {
+    fn default() -> ContentBlockStart { .Unknown("") }
+}
+
+impl std.Json for ContentBlockStart {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .ToolUse(v) => aws.internal.json_one<ToolUseBlockStart>(mut out, mut at, "toolUse", v),
+            .ToolResult(v) => aws.internal.json_one<ToolResultBlockStart>(mut out, mut at, "toolResult", v),
+            .Image(v) => aws.internal.json_one<ImageBlockStart>(mut out, mut at, "image", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ContentBlockStart", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ContentBlockStart fails { std.json.Bad } {
+        ContentBlockStart.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ContentBlockStart fails { std.json.Bad } {
+        let out: ContentBlockStart = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "toolUse" => out = .ToolUse(aws.internal.json_value<ToolUseBlockStart>(bytes, mut at, depth, key)?),
+                "toolResult" => out = .ToolResult(aws.internal.json_value<ToolResultBlockStart>(bytes, mut at, depth, key)?),
+                "image" => out = .Image(aws.internal.json_value<ImageBlockStart>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ContentBlockStart fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ContentBlockStart", found: .Missing }
+    }
 }
 
 /// Content block start event.
@@ -465,12 +810,52 @@ pub struct ConverseMetrics {
 
 /// The output from a call to Converse.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ConverseOutput {
+/// A union: a value is one variant, the member that is set.
+pub enum ConverseOutput {
     /// The message that the model generates.
-    @std.Json(rename: "message", omit_empty: true)
-    pub message: Option<Message> = .None
+    Message(Message),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ConverseOutput {
+    fn default() -> ConverseOutput { .Unknown("") }
+}
+
+impl std.Json for ConverseOutput {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Message(v) => aws.internal.json_one<Message>(mut out, mut at, "message", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ConverseOutput", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ConverseOutput fails { std.json.Bad } {
+        ConverseOutput.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ConverseOutput fails { std.json.Bad } {
+        let out: ConverseOutput = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "message" => out = .Message(aws.internal.json_value<Message>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ConverseOutput fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ConverseOutput", found: .Missing }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -595,33 +980,41 @@ pub struct ConverseStreamMetrics {
 
 /// The messages output stream
 ///
-/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
-/// is set. An error the model has in this union ends the stream as the failure of `next`.
-@derive(Default)
-pub struct ConverseStreamOutput {
+/// The events of a stream, as an `aws.Events` hands them over: each is one variant. An
+/// error the model has in this union ends the stream as the failure of `next`, and an
+/// event this client does not know is passed over.
+pub enum ConverseStreamOutput {
     /// Message start information.
-    pub message_start: Option<MessageStartEvent> = .None
+    MessageStart(MessageStartEvent),
     /// Start information for a content block.
-    pub content_block_start: Option<ContentBlockStartEvent> = .None
+    ContentBlockStart(ContentBlockStartEvent),
     /// The messages output content block delta.
-    pub content_block_delta: Option<ContentBlockDeltaEvent> = .None
+    ContentBlockDelta(ContentBlockDeltaEvent),
     /// Stop information for a content block.
-    pub content_block_stop: Option<ContentBlockStopEvent> = .None
+    ContentBlockStop(ContentBlockStopEvent),
     /// Message stop information.
-    pub message_stop: Option<MessageStopEvent> = .None
+    MessageStop(MessageStopEvent),
     /// Metadata for the converse output stream.
-    pub metadata: Option<ConverseStreamMetadataEvent> = .None
+    Metadata(ConverseStreamMetadataEvent),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ConverseStreamOutput {
+    fn default() -> ConverseStreamOutput { .Unknown("") }
 }
 
 impl aws.EventUnion for ConverseStreamOutput {
     fn of_event(name: str, payload: [u8]) -> Option<ConverseStreamOutput> fails { aws.Error } {
         match name {
-            "messageStart" => .Some(ConverseStreamOutput { message_start: .Some(aws.internal.event_json<MessageStartEvent>(payload)?) }),
-            "contentBlockStart" => .Some(ConverseStreamOutput { content_block_start: .Some(aws.internal.event_json<ContentBlockStartEvent>(payload)?) }),
-            "contentBlockDelta" => .Some(ConverseStreamOutput { content_block_delta: .Some(aws.internal.event_json<ContentBlockDeltaEvent>(payload)?) }),
-            "contentBlockStop" => .Some(ConverseStreamOutput { content_block_stop: .Some(aws.internal.event_json<ContentBlockStopEvent>(payload)?) }),
-            "messageStop" => .Some(ConverseStreamOutput { message_stop: .Some(aws.internal.event_json<MessageStopEvent>(payload)?) }),
-            "metadata" => .Some(ConverseStreamOutput { metadata: .Some(aws.internal.event_json<ConverseStreamMetadataEvent>(payload)?) }),
+            "messageStart" => .Some(.MessageStart(aws.internal.event_json<MessageStartEvent>(payload)?)),
+            "contentBlockStart" => .Some(.ContentBlockStart(aws.internal.event_json<ContentBlockStartEvent>(payload)?)),
+            "contentBlockDelta" => .Some(.ContentBlockDelta(aws.internal.event_json<ContentBlockDeltaEvent>(payload)?)),
+            "contentBlockStop" => .Some(.ContentBlockStop(aws.internal.event_json<ContentBlockStopEvent>(payload)?)),
+            "messageStop" => .Some(.MessageStop(aws.internal.event_json<MessageStopEvent>(payload)?)),
+            "metadata" => .Some(.Metadata(aws.internal.event_json<ConverseStreamMetadataEvent>(payload)?)),
             _ => .None,
         }
     }
@@ -760,17 +1153,58 @@ pub struct ConverseTrace {
 /// The input value for token counting. The value should be either an InvokeModel or Converse
 /// request body.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct CountTokensInput {
+/// A union: a value is one variant, the member that is set.
+pub enum CountTokensInput {
     /// An InvokeModel request for which to count tokens. Use this field when you want to count
     /// tokens for a raw text input that would be sent to the InvokeModel operation.
-    @std.Json(rename: "invokeModel", omit_empty: true)
-    pub invoke_model: Option<InvokeModelTokensRequest> = .None
+    InvokeModel(InvokeModelTokensRequest),
     /// A Converse request for which to count tokens. Use this field when you want to count tokens
     /// for a conversation-based input that would be sent to the Converse operation.
-    @std.Json(rename: "converse", omit_empty: true)
-    pub converse: Option<ConverseTokensRequest> = .None
+    Converse(ConverseTokensRequest),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for CountTokensInput {
+    fn default() -> CountTokensInput { .Unknown("") }
+}
+
+impl std.Json for CountTokensInput {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .InvokeModel(v) => aws.internal.json_one<InvokeModelTokensRequest>(mut out, mut at, "invokeModel", v),
+            .Converse(v) => aws.internal.json_one<ConverseTokensRequest>(mut out, mut at, "converse", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "CountTokensInput", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> CountTokensInput fails { std.json.Bad } {
+        CountTokensInput.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CountTokensInput fails { std.json.Bad } {
+        let out: CountTokensInput = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "invokeModel" => out = .InvokeModel(aws.internal.json_value<InvokeModelTokensRequest>(bytes, mut at, depth, key)?),
+                "converse" => out = .Converse(aws.internal.json_value<ConverseTokensRequest>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> CountTokensInput fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "CountTokensInput", found: .Missing }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -849,12 +1283,52 @@ pub struct DocumentChunkLocation {
 /// Contains the actual content of a document that can be processed by the model and potentially
 /// cited in the response.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct DocumentContentBlock {
+/// A union: a value is one variant, the member that is set.
+pub enum DocumentContentBlock {
     /// The text content of the document.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for DocumentContentBlock {
+    fn default() -> DocumentContentBlock { .Unknown("") }
+}
+
+impl std.Json for DocumentContentBlock {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "DocumentContentBlock", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> DocumentContentBlock fails { std.json.Bad } {
+        DocumentContentBlock.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DocumentContentBlock fails { std.json.Bad } {
+        let out: DocumentContentBlock = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> DocumentContentBlock fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "DocumentContentBlock", found: .Missing }
+    }
 }
 
 /// Specifies a page-level location within a document, providing positioning information for cited
@@ -874,24 +1348,67 @@ pub struct DocumentPageLocation {
 
 /// Contains the content of a document.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct DocumentSource {
+/// A union: a value is one variant, the member that is set.
+pub enum DocumentSource {
     /// The raw bytes for the document. If you use an Amazon Web Services SDK, you don't need to
     /// encode the bytes in base64.
-    @std.Json(rename: "bytes", omit_empty: true)
-    pub bytes: Option<aws.Blob> = .None
+    Bytes(aws.Blob),
     /// The location of a document object in an Amazon S3 bucket. To see which models support S3
     /// uploads, see Supported models and features for Converse.
-    @std.Json(rename: "s3Location", omit_empty: true)
-    pub s3_location: Option<S3Location> = .None
+    S3Location(S3Location),
     /// The text content of the document source.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
     /// The structured content of the document source, which may include various content blocks such
     /// as text, images, or other document elements.
-    @std.Json(rename: "content", omit_empty: true)
-    pub content: Option<Vec<DocumentContentBlock>> = .None
+    Content(Vec<DocumentContentBlock>),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for DocumentSource {
+    fn default() -> DocumentSource { .Unknown("") }
+}
+
+impl std.Json for DocumentSource {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Bytes(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "bytes", v),
+            .S3Location(v) => aws.internal.json_one<S3Location>(mut out, mut at, "s3Location", v),
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Content(v) => aws.internal.json_one<Vec<DocumentContentBlock>>(mut out, mut at, "content", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "DocumentSource", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> DocumentSource fails { std.json.Bad } {
+        DocumentSource.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DocumentSource fails { std.json.Bad } {
+        let out: DocumentSource = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "bytes" => out = .Bytes(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                "s3Location" => out = .S3Location(aws.internal.json_value<S3Location>(bytes, mut at, depth, key)?),
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "content" => out = .Content(aws.internal.json_value<Vec<DocumentContentBlock>>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> DocumentSource fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "DocumentSource", found: .Missing }
+    }
 }
 
 /// A block containing error information when content processing fails.
@@ -973,40 +1490,86 @@ pub struct GuardrailAssessment {
 /// indicates whether claims in the input are logically valid, invalid, satisfiable, impossible, or
 /// have other logical issues.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct GuardrailAutomatedReasoningFinding {
+/// A union: a value is one variant, the member that is set.
+pub enum GuardrailAutomatedReasoningFinding {
     /// Contains the result when the automated reasoning evaluation determines that the claims in
     /// the input are logically valid and definitively true based on the provided premises and
     /// policy rules.
-    @std.Json(rename: "valid", omit_empty: true)
-    pub valid: Option<GuardrailAutomatedReasoningValidFinding> = .None
+    Valid(GuardrailAutomatedReasoningValidFinding),
     /// Contains the result when the automated reasoning evaluation determines that the claims in
     /// the input are logically invalid and contradict the established premises or policy rules.
-    @std.Json(rename: "invalid", omit_empty: true)
-    pub invalid: Option<GuardrailAutomatedReasoningInvalidFinding> = .None
+    Invalid(GuardrailAutomatedReasoningInvalidFinding),
     /// Contains the result when the automated reasoning evaluation determines that the claims in
     /// the input could be either true or false depending on additional assumptions not provided in
     /// the input context.
-    @std.Json(rename: "satisfiable", omit_empty: true)
-    pub satisfiable: Option<GuardrailAutomatedReasoningSatisfiableFinding> = .None
+    Satisfiable(GuardrailAutomatedReasoningSatisfiableFinding),
     /// Contains the result when the automated reasoning evaluation determines that no valid logical
     /// conclusions can be drawn due to contradictions in the premises or policy rules themselves.
-    @std.Json(rename: "impossible", omit_empty: true)
-    pub impossible: Option<GuardrailAutomatedReasoningImpossibleFinding> = .None
+    Impossible(GuardrailAutomatedReasoningImpossibleFinding),
     /// Contains the result when the automated reasoning evaluation detects that the input has
     /// multiple valid logical interpretations, requiring additional context or clarification to
     /// proceed with validation.
-    @std.Json(rename: "translationAmbiguous", omit_empty: true)
-    pub translation_ambiguous: Option<GuardrailAutomatedReasoningTranslationAmbiguousFinding> = .None
+    TranslationAmbiguous(GuardrailAutomatedReasoningTranslationAmbiguousFinding),
     /// Contains the result when the automated reasoning evaluation cannot process the input due to
     /// its complexity or volume exceeding the system's processing capacity for logical analysis.
-    @std.Json(rename: "tooComplex", omit_empty: true)
-    pub too_complex: Option<GuardrailAutomatedReasoningTooComplexFinding> = .None
+    TooComplex(GuardrailAutomatedReasoningTooComplexFinding),
     /// Contains the result when the automated reasoning evaluation cannot extract any relevant
     /// logical information from the input that can be validated against the policy rules.
-    @std.Json(rename: "noTranslations", omit_empty: true)
-    pub no_translations: Option<GuardrailAutomatedReasoningNoTranslationsFinding> = .None
+    NoTranslations(GuardrailAutomatedReasoningNoTranslationsFinding),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for GuardrailAutomatedReasoningFinding {
+    fn default() -> GuardrailAutomatedReasoningFinding { .Unknown("") }
+}
+
+impl std.Json for GuardrailAutomatedReasoningFinding {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Valid(v) => aws.internal.json_one<GuardrailAutomatedReasoningValidFinding>(mut out, mut at, "valid", v),
+            .Invalid(v) => aws.internal.json_one<GuardrailAutomatedReasoningInvalidFinding>(mut out, mut at, "invalid", v),
+            .Satisfiable(v) => aws.internal.json_one<GuardrailAutomatedReasoningSatisfiableFinding>(mut out, mut at, "satisfiable", v),
+            .Impossible(v) => aws.internal.json_one<GuardrailAutomatedReasoningImpossibleFinding>(mut out, mut at, "impossible", v),
+            .TranslationAmbiguous(v) => aws.internal.json_one<GuardrailAutomatedReasoningTranslationAmbiguousFinding>(mut out, mut at, "translationAmbiguous", v),
+            .TooComplex(v) => aws.internal.json_one<GuardrailAutomatedReasoningTooComplexFinding>(mut out, mut at, "tooComplex", v),
+            .NoTranslations(v) => aws.internal.json_one<GuardrailAutomatedReasoningNoTranslationsFinding>(mut out, mut at, "noTranslations", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "GuardrailAutomatedReasoningFinding", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailAutomatedReasoningFinding fails { std.json.Bad } {
+        GuardrailAutomatedReasoningFinding.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailAutomatedReasoningFinding fails { std.json.Bad } {
+        let out: GuardrailAutomatedReasoningFinding = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "valid" => out = .Valid(aws.internal.json_value<GuardrailAutomatedReasoningValidFinding>(bytes, mut at, depth, key)?),
+                "invalid" => out = .Invalid(aws.internal.json_value<GuardrailAutomatedReasoningInvalidFinding>(bytes, mut at, depth, key)?),
+                "satisfiable" => out = .Satisfiable(aws.internal.json_value<GuardrailAutomatedReasoningSatisfiableFinding>(bytes, mut at, depth, key)?),
+                "impossible" => out = .Impossible(aws.internal.json_value<GuardrailAutomatedReasoningImpossibleFinding>(bytes, mut at, depth, key)?),
+                "translationAmbiguous" => out = .TranslationAmbiguous(aws.internal.json_value<GuardrailAutomatedReasoningTranslationAmbiguousFinding>(bytes, mut at, depth, key)?),
+                "tooComplex" => out = .TooComplex(aws.internal.json_value<GuardrailAutomatedReasoningTooComplexFinding>(bytes, mut at, depth, key)?),
+                "noTranslations" => out = .NoTranslations(aws.internal.json_value<GuardrailAutomatedReasoningNoTranslationsFinding>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailAutomatedReasoningFinding fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailAutomatedReasoningFinding", found: .Missing }
+    }
 }
 
 /// Indicates that no valid claims can be made due to logical contradictions in the premises or
@@ -1251,12 +1814,52 @@ pub struct GuardrailChecksConfig {
 
 /// A content block within a message to evaluate.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct GuardrailChecksContentBlock {
+/// A union: a value is one variant, the member that is set.
+pub enum GuardrailChecksContentBlock {
     /// The text content to evaluate.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for GuardrailChecksContentBlock {
+    fn default() -> GuardrailChecksContentBlock { .Unknown("") }
+}
+
+impl std.Json for GuardrailChecksContentBlock {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "GuardrailChecksContentBlock", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailChecksContentBlock fails { std.json.Bad } {
+        GuardrailChecksContentBlock.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailChecksContentBlock fails { std.json.Bad } {
+        let out: GuardrailChecksContentBlock = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailChecksContentBlock fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailChecksContentBlock", found: .Missing }
+    }
 }
 
 /// The configuration for a single content filter category to evaluate.
@@ -1563,15 +2166,56 @@ pub struct GuardrailConfiguration {
 
 /// The content block to be evaluated by the guardrail.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct GuardrailContentBlock {
+/// A union: a value is one variant, the member that is set.
+pub enum GuardrailContentBlock {
     /// Text within content block to be evaluated by the guardrail.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<GuardrailTextBlock> = .None
+    Text(GuardrailTextBlock),
     /// Image within guardrail content block to be evaluated by the guardrail.
-    @std.Json(rename: "image", omit_empty: true)
-    pub image: Option<GuardrailImageBlock> = .None
+    Image(GuardrailImageBlock),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for GuardrailContentBlock {
+    fn default() -> GuardrailContentBlock { .Unknown("") }
+}
+
+impl std.Json for GuardrailContentBlock {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<GuardrailTextBlock>(mut out, mut at, "text", v),
+            .Image(v) => aws.internal.json_one<GuardrailImageBlock>(mut out, mut at, "image", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "GuardrailContentBlock", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailContentBlock fails { std.json.Bad } {
+        GuardrailContentBlock.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailContentBlock fails { std.json.Bad } {
+        let out: GuardrailContentBlock = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<GuardrailTextBlock>(bytes, mut at, depth, key)?),
+                "image" => out = .Image(aws.internal.json_value<GuardrailImageBlock>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailContentBlock fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailContentBlock", found: .Missing }
+    }
 }
 
 /// The content filter for a guardrail.
@@ -1669,15 +2313,56 @@ pub struct GuardrailContextualGroundingPolicyAssessment {
 
 /// A content block for selective guarding with the Converse or ConverseStream API operations.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct GuardrailConverseContentBlock {
+/// A union: a value is one variant, the member that is set.
+pub enum GuardrailConverseContentBlock {
     /// The text to guard.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<GuardrailConverseTextBlock> = .None
+    Text(GuardrailConverseTextBlock),
     /// Image within converse content block to be evaluated by the guardrail.
-    @std.Json(rename: "image", omit_empty: true)
-    pub image: Option<GuardrailConverseImageBlock> = .None
+    Image(GuardrailConverseImageBlock),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for GuardrailConverseContentBlock {
+    fn default() -> GuardrailConverseContentBlock { .Unknown("") }
+}
+
+impl std.Json for GuardrailConverseContentBlock {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<GuardrailConverseTextBlock>(mut out, mut at, "text", v),
+            .Image(v) => aws.internal.json_one<GuardrailConverseImageBlock>(mut out, mut at, "image", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "GuardrailConverseContentBlock", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailConverseContentBlock fails { std.json.Bad } {
+        GuardrailConverseContentBlock.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailConverseContentBlock fails { std.json.Bad } {
+        let out: GuardrailConverseContentBlock = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<GuardrailConverseTextBlock>(bytes, mut at, depth, key)?),
+                "image" => out = .Image(aws.internal.json_value<GuardrailConverseImageBlock>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailConverseContentBlock fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailConverseContentBlock", found: .Missing }
+    }
 }
 
 /// An image block that contains images that you want to assess with a guardrail.
@@ -1693,12 +2378,52 @@ pub struct GuardrailConverseImageBlock {
 
 /// The image source (image bytes) of the guardrail converse image source.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct GuardrailConverseImageSource {
+/// A union: a value is one variant, the member that is set.
+pub enum GuardrailConverseImageSource {
     /// The raw image bytes for the image.
-    @std.Json(rename: "bytes", omit_empty: true)
-    pub bytes: Option<aws.Blob> = .None
+    Bytes(aws.Blob),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for GuardrailConverseImageSource {
+    fn default() -> GuardrailConverseImageSource { .Unknown("") }
+}
+
+impl std.Json for GuardrailConverseImageSource {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Bytes(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "bytes", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "GuardrailConverseImageSource", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailConverseImageSource fails { std.json.Bad } {
+        GuardrailConverseImageSource.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailConverseImageSource fails { std.json.Bad } {
+        let out: GuardrailConverseImageSource = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "bytes" => out = .Bytes(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailConverseImageSource fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailConverseImageSource", found: .Missing }
+    }
 }
 
 /// A text block that contains text that you want to assess with a guardrail. For more information,
@@ -1764,12 +2489,52 @@ pub struct GuardrailImageCoverage {
 
 /// The image source (image bytes) of the guardrail image source. Object used in independent api.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct GuardrailImageSource {
+/// A union: a value is one variant, the member that is set.
+pub enum GuardrailImageSource {
     /// The bytes details of the guardrail image source. Object used in independent api.
-    @std.Json(rename: "bytes", omit_empty: true)
-    pub bytes: Option<aws.Blob> = .None
+    Bytes(aws.Blob),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for GuardrailImageSource {
+    fn default() -> GuardrailImageSource { .Unknown("") }
+}
+
+impl std.Json for GuardrailImageSource {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Bytes(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "bytes", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "GuardrailImageSource", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailImageSource fails { std.json.Bad } {
+        GuardrailImageSource.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailImageSource fails { std.json.Bad } {
+        let out: GuardrailImageSource = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "bytes" => out = .Bytes(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailImageSource fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailImageSource", found: .Missing }
+    }
 }
 
 /// The invocation metrics for the guardrail.
@@ -2022,17 +2787,58 @@ pub struct ImageBlockStart {
 
 /// The source for an image.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ImageSource {
+/// A union: a value is one variant, the member that is set.
+pub enum ImageSource {
     /// The raw image bytes for the image. If you use an AWS SDK, you don't need to encode the image
     /// bytes in base64.
-    @std.Json(rename: "bytes", omit_empty: true)
-    pub bytes: Option<aws.Blob> = .None
+    Bytes(aws.Blob),
     /// The location of an image object in an Amazon S3 bucket. To see which models support S3
     /// uploads, see Supported models and features for Converse.
-    @std.Json(rename: "s3Location", omit_empty: true)
-    pub s3_location: Option<S3Location> = .None
+    S3Location(S3Location),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ImageSource {
+    fn default() -> ImageSource { .Unknown("") }
+}
+
+impl std.Json for ImageSource {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Bytes(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "bytes", v),
+            .S3Location(v) => aws.internal.json_one<S3Location>(mut out, mut at, "s3Location", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ImageSource", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ImageSource fails { std.json.Bad } {
+        ImageSource.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ImageSource fails { std.json.Bad } {
+        let out: ImageSource = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "bytes" => out = .Bytes(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                "s3Location" => out = .S3Location(aws.internal.json_value<S3Location>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ImageSource fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ImageSource", found: .Missing }
+    }
 }
 
 /// Base inference parameters to pass to a model in a call to Converse or ConverseStream. For more
@@ -2193,37 +2999,52 @@ pub struct InvokeModelTokensRequest {
 
 /// Payload content, the speech chunk, for the bidirectional input of the invocation step.
 ///
-/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: of
-/// each, exactly one member is set.
-@derive(Default)
-pub struct InvokeModelWithBidirectionalStreamInput {
+/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: each
+/// is one variant.
+pub enum InvokeModelWithBidirectionalStreamInput {
     /// The audio chunk that is used as input for the invocation step.
-    pub chunk: Option<BidirectionalInputPayloadPart> = .None
+    Chunk(BidirectionalInputPayloadPart),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for InvokeModelWithBidirectionalStreamInput {
+    fn default() -> InvokeModelWithBidirectionalStreamInput { .Unknown("") }
 }
 
 impl aws.EventInput for InvokeModelWithBidirectionalStreamInput {
     fn to_message(event: InvokeModelWithBidirectionalStreamInput) -> aws.eventstream.Message fails { aws.Error } {
-        if event.chunk is .Some(e) {
-            return aws.eventstream.Message.event("chunk", "application/json", aws.internal.sent_json<BidirectionalInputPayloadPart>(e))
+        match event {
+            .Chunk(e) => aws.eventstream.Message.event("chunk", "application/json", aws.internal.sent_json<BidirectionalInputPayloadPart>(e)?),
+            .Unknown(name) => fail aws.internal.unknown_event("InvokeModelWithBidirectionalStreamInput", name),
         }
-        fail aws.internal.no_event("InvokeModelWithBidirectionalStreamInput")
     }
 }
 
 /// Output from the bidirectional stream that was used for model invocation.
 ///
-/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
-/// is set. An error the model has in this union ends the stream as the failure of `next`.
-@derive(Default)
-pub struct InvokeModelWithBidirectionalStreamOutput {
+/// The events of a stream, as an `aws.Events` hands them over: each is one variant. An
+/// error the model has in this union ends the stream as the failure of `next`, and an
+/// event this client does not know is passed over.
+pub enum InvokeModelWithBidirectionalStreamOutput {
     /// The speech chunk that was provided as output from the invocation step.
-    pub chunk: Option<BidirectionalOutputPayloadPart> = .None
+    Chunk(BidirectionalOutputPayloadPart),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for InvokeModelWithBidirectionalStreamOutput {
+    fn default() -> InvokeModelWithBidirectionalStreamOutput { .Unknown("") }
 }
 
 impl aws.EventUnion for InvokeModelWithBidirectionalStreamOutput {
     fn of_event(name: str, payload: [u8]) -> Option<InvokeModelWithBidirectionalStreamOutput> fails { aws.Error } {
         match name {
-            "chunk" => .Some(InvokeModelWithBidirectionalStreamOutput { chunk: .Some(aws.internal.event_json<BidirectionalOutputPayloadPart>(payload)?) }),
+            "chunk" => .Some(.Chunk(aws.internal.event_json<BidirectionalOutputPayloadPart>(payload)?)),
             _ => .None,
         }
     }
@@ -2428,12 +3249,52 @@ pub struct OutputFormat {
 
 /// The structure that the model's output must adhere to.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct OutputFormatStructure {
+/// A union: a value is one variant, the member that is set.
+pub enum OutputFormatStructure {
     /// A JSON schema structure that the model's output must adhere to.
-    @std.Json(rename: "jsonSchema", omit_empty: true)
-    pub json_schema: Option<JsonSchemaDefinition> = .None
+    JsonSchema(JsonSchemaDefinition),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for OutputFormatStructure {
+    fn default() -> OutputFormatStructure { .Unknown("") }
+}
+
+impl std.Json for OutputFormatStructure {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .JsonSchema(v) => aws.internal.json_one<JsonSchemaDefinition>(mut out, mut at, "jsonSchema", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "OutputFormatStructure", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> OutputFormatStructure fails { std.json.Bad } {
+        OutputFormatStructure.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> OutputFormatStructure fails { std.json.Bad } {
+        let out: OutputFormatStructure = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "jsonSchema" => out = .JsonSchema(aws.internal.json_value<JsonSchemaDefinition>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> OutputFormatStructure fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "OutputFormatStructure", found: .Missing }
+    }
 }
 
 /// Payload content included in the response.
@@ -2464,49 +3325,172 @@ pub struct PromptRouterTrace {
 /// values to fill in for them when running model invocation. For more information, see How Prompt
 /// management works.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct PromptVariableValues {
+/// A union: a value is one variant, the member that is set.
+pub enum PromptVariableValues {
     /// The text value that the variable maps to.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for PromptVariableValues {
+    fn default() -> PromptVariableValues { .Unknown("") }
+}
+
+impl std.Json for PromptVariableValues {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "PromptVariableValues", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> PromptVariableValues fails { std.json.Bad } {
+        PromptVariableValues.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> PromptVariableValues fails { std.json.Bad } {
+        let out: PromptVariableValues = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> PromptVariableValues fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "PromptVariableValues", found: .Missing }
+    }
 }
 
 /// Contains content regarding the reasoning that is carried out by the model with respect to the
 /// content in the content block. Reasoning refers to a Chain of Thought (CoT) that the model
 /// generates to enhance the accuracy of its final response.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ReasoningContentBlock {
+/// A union: a value is one variant, the member that is set.
+pub enum ReasoningContentBlock {
     /// The reasoning that the model used to return the output.
-    @std.Json(rename: "reasoningText", omit_empty: true)
-    pub reasoning_text: Option<ReasoningTextBlock> = .None
+    ReasoningText(ReasoningTextBlock),
     /// The content in the reasoning that was encrypted by the model provider for safety reasons.
     /// The encryption doesn't affect the quality of responses.
-    @std.Json(rename: "redactedContent", omit_empty: true)
-    pub redacted_content: Option<aws.Blob> = .None
+    RedactedContent(aws.Blob),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ReasoningContentBlock {
+    fn default() -> ReasoningContentBlock { .Unknown("") }
+}
+
+impl std.Json for ReasoningContentBlock {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .ReasoningText(v) => aws.internal.json_one<ReasoningTextBlock>(mut out, mut at, "reasoningText", v),
+            .RedactedContent(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "redactedContent", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ReasoningContentBlock", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ReasoningContentBlock fails { std.json.Bad } {
+        ReasoningContentBlock.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ReasoningContentBlock fails { std.json.Bad } {
+        let out: ReasoningContentBlock = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "reasoningText" => out = .ReasoningText(aws.internal.json_value<ReasoningTextBlock>(bytes, mut at, depth, key)?),
+                "redactedContent" => out = .RedactedContent(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ReasoningContentBlock fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ReasoningContentBlock", found: .Missing }
+    }
 }
 
 /// Contains content regarding the reasoning that is carried out by the model with respect to the
 /// content in the content block. Reasoning refers to a Chain of Thought (CoT) that the model
 /// generates to enhance the accuracy of its final response.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ReasoningContentBlockDelta {
+/// A union: a value is one variant, the member that is set.
+pub enum ReasoningContentBlockDelta {
     /// The reasoning that the model used to return the output.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
     /// The content in the reasoning that was encrypted by the model provider for safety reasons.
     /// The encryption doesn't affect the quality of responses.
-    @std.Json(rename: "redactedContent", omit_empty: true)
-    pub redacted_content: Option<aws.Blob> = .None
+    RedactedContent(aws.Blob),
     /// A token that verifies that the reasoning text was generated by the model. If you pass a
     /// reasoning block back to the API in a multi-turn conversation, include the text and its
     /// signature unmodified.
-    @std.Json(rename: "signature", omit_empty: true)
-    pub signature: Option<str> = .None
+    Signature(str),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ReasoningContentBlockDelta {
+    fn default() -> ReasoningContentBlockDelta { .Unknown("") }
+}
+
+impl std.Json for ReasoningContentBlockDelta {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .RedactedContent(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "redactedContent", v),
+            .Signature(v) => aws.internal.json_one<str>(mut out, mut at, "signature", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ReasoningContentBlockDelta", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ReasoningContentBlockDelta fails { std.json.Bad } {
+        ReasoningContentBlockDelta.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ReasoningContentBlockDelta fails { std.json.Bad } {
+        let out: ReasoningContentBlockDelta = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "redactedContent" => out = .RedactedContent(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                "signature" => out = .Signature(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ReasoningContentBlockDelta fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ReasoningContentBlockDelta", found: .Missing }
+    }
 }
 
 /// Contains the reasoning that the model used to return the output.
@@ -2524,18 +3508,26 @@ pub struct ReasoningTextBlock {
 
 /// Definition of content in the response stream.
 ///
-/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
-/// is set. An error the model has in this union ends the stream as the failure of `next`.
-@derive(Default)
-pub struct ResponseStream {
+/// The events of a stream, as an `aws.Events` hands them over: each is one variant. An
+/// error the model has in this union ends the stream as the failure of `next`, and an
+/// event this client does not know is passed over.
+pub enum ResponseStream {
     /// Content included in the response.
-    pub chunk: Option<PayloadPart> = .None
+    Chunk(PayloadPart),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ResponseStream {
+    fn default() -> ResponseStream { .Unknown("") }
 }
 
 impl aws.EventUnion for ResponseStream {
     fn of_event(name: str, payload: [u8]) -> Option<ResponseStream> fails { aws.Error } {
         match name {
-            "chunk" => .Some(ResponseStream { chunk: .Some(aws.internal.event_json<PayloadPart>(payload)?) }),
+            "chunk" => .Some(.Chunk(aws.internal.event_json<PayloadPart>(payload)?)),
             _ => .None,
         }
     }
@@ -2663,19 +3655,61 @@ pub struct StartAsyncInvokeResponse {
 /// Contains configurations for instructions to provide the model for how to handle input. To learn
 /// more, see Using the Converse API.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct SystemContentBlock {
+/// A union: a value is one variant, the member that is set.
+pub enum SystemContentBlock {
     /// A system prompt for the model.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
     /// A content block to assess with the guardrail. Use with the Converse or ConverseStream API
     /// operations.
-    @std.Json(rename: "guardContent", omit_empty: true)
-    pub guard_content: Option<GuardrailConverseContentBlock> = .None
+    GuardContent(GuardrailConverseContentBlock),
     /// CachePoint to include in the system prompt.
-    @std.Json(rename: "cachePoint", omit_empty: true)
-    pub cache_point: Option<CachePointBlock> = .None
+    CachePoint(CachePointBlock),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for SystemContentBlock {
+    fn default() -> SystemContentBlock { .Unknown("") }
+}
+
+impl std.Json for SystemContentBlock {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .GuardContent(v) => aws.internal.json_one<GuardrailConverseContentBlock>(mut out, mut at, "guardContent", v),
+            .CachePoint(v) => aws.internal.json_one<CachePointBlock>(mut out, mut at, "cachePoint", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "SystemContentBlock", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> SystemContentBlock fails { std.json.Bad } {
+        SystemContentBlock.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SystemContentBlock fails { std.json.Bad } {
+        let out: SystemContentBlock = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "guardContent" => out = .GuardContent(aws.internal.json_value<GuardrailConverseContentBlock>(bytes, mut at, depth, key)?),
+                "cachePoint" => out = .CachePoint(aws.internal.json_value<CachePointBlock>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> SystemContentBlock fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "SystemContentBlock", found: .Missing }
+    }
 }
 
 /// Specifies a system-defined tool for the model to use. System-defined tools are tools that are
@@ -2725,18 +3759,60 @@ pub struct TokenUsage {
 /// Information about a tool that you can use with the Converse API. For more information, see Call
 /// a tool with the Converse API in the Amazon Bedrock User Guide.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct Tool {
+/// A union: a value is one variant, the member that is set.
+pub enum Tool {
     /// The specfication for the tool.
-    @std.Json(rename: "toolSpec", omit_empty: true)
-    pub tool_spec: Option<ToolSpecification> = .None
+    ToolSpec(ToolSpecification),
     /// Specifies the system-defined tool that you want use.
-    @std.Json(rename: "systemTool", omit_empty: true)
-    pub system_tool: Option<SystemTool> = .None
+    SystemTool(SystemTool),
     /// CachePoint to include in the tool configuration.
-    @std.Json(rename: "cachePoint", omit_empty: true)
-    pub cache_point: Option<CachePointBlock> = .None
+    CachePoint(CachePointBlock),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for Tool {
+    fn default() -> Tool { .Unknown("") }
+}
+
+impl std.Json for Tool {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .ToolSpec(v) => aws.internal.json_one<ToolSpecification>(mut out, mut at, "toolSpec", v),
+            .SystemTool(v) => aws.internal.json_one<SystemTool>(mut out, mut at, "systemTool", v),
+            .CachePoint(v) => aws.internal.json_one<CachePointBlock>(mut out, mut at, "cachePoint", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "Tool", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Tool fails { std.json.Bad } {
+        Tool.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Tool fails { std.json.Bad } {
+        let out: Tool = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "toolSpec" => out = .ToolSpec(aws.internal.json_value<ToolSpecification>(bytes, mut at, depth, key)?),
+                "systemTool" => out = .SystemTool(aws.internal.json_value<SystemTool>(bytes, mut at, depth, key)?),
+                "cachePoint" => out = .CachePoint(aws.internal.json_value<CachePointBlock>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> Tool fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Tool", found: .Missing }
+    }
 }
 
 /// A content block for adding a tool to the available tool set mid-conversation. Each block
@@ -2752,20 +3828,62 @@ pub struct ToolAdditionBlock {
 /// Determines which tools the model should request in a call to Converse or ConverseStream. For
 /// more information, see Call a tool with the Converse API in the Amazon Bedrock User Guide.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ToolChoice {
+/// A union: a value is one variant, the member that is set.
+pub enum ToolChoice {
     /// (Default). The Model automatically decides if a tool should be called or whether to generate
     /// text instead.
-    @std.Json(rename: "auto", omit_empty: true)
-    pub auto: Option<AutoToolChoice> = .None
+    Auto(AutoToolChoice),
     /// The model must request at least one tool (no text is generated).
-    @std.Json(rename: "any", omit_empty: true)
-    pub any: Option<AnyToolChoice> = .None
+    Any(AnyToolChoice),
     /// The Model must request the specified tool. Only supported by Anthropic Claude 3 and Amazon
     /// Nova models.
-    @std.Json(rename: "tool", omit_empty: true)
-    pub tool: Option<SpecificToolChoice> = .None
+    Tool(SpecificToolChoice),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ToolChoice {
+    fn default() -> ToolChoice { .Unknown("") }
+}
+
+impl std.Json for ToolChoice {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Auto(v) => aws.internal.json_one<AutoToolChoice>(mut out, mut at, "auto", v),
+            .Any(v) => aws.internal.json_one<AnyToolChoice>(mut out, mut at, "any", v),
+            .Tool(v) => aws.internal.json_one<SpecificToolChoice>(mut out, mut at, "tool", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ToolChoice", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ToolChoice fails { std.json.Bad } {
+        ToolChoice.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ToolChoice fails { std.json.Bad } {
+        let out: ToolChoice = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "auto" => out = .Auto(aws.internal.json_value<AutoToolChoice>(bytes, mut at, depth, key)?),
+                "any" => out = .Any(aws.internal.json_value<AnyToolChoice>(bytes, mut at, depth, key)?),
+                "tool" => out = .Tool(aws.internal.json_value<SpecificToolChoice>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ToolChoice fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ToolChoice", found: .Missing }
+    }
 }
 
 /// Configuration information for the tools that you pass to a model. For more information, see Tool
@@ -2783,12 +3901,52 @@ pub struct ToolConfiguration {
 /// The schema for the tool. The top level schema type must be object. For more information, see
 /// Call a tool with the Converse API in the Amazon Bedrock User Guide.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ToolInputSchema {
+/// A union: a value is one variant, the member that is set.
+pub enum ToolInputSchema {
     /// The JSON schema for the tool. For more information, see JSON Schema Reference.
-    @std.Json(rename: "json", omit_empty: true)
-    pub json: Option<std.json.Value> = .None
+    Json(std.json.Value),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ToolInputSchema {
+    fn default() -> ToolInputSchema { .Unknown("") }
+}
+
+impl std.Json for ToolInputSchema {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Json(v) => aws.internal.json_one<std.json.Value>(mut out, mut at, "json", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ToolInputSchema", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ToolInputSchema fails { std.json.Bad } {
+        ToolInputSchema.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ToolInputSchema fails { std.json.Bad } {
+        let out: ToolInputSchema = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "json" => out = .Json(aws.internal.json_value<std.json.Value>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ToolInputSchema fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ToolInputSchema", found: .Missing }
+    }
 }
 
 /// A reference to a tool in the tool configuration. Used with ToolAdditionBlock and
@@ -2838,15 +3996,56 @@ pub struct ToolResultBlock {
 /// Contains incremental updates to tool results information during streaming responses. This allows
 /// clients to build up tool results data progressively as the response is generated.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ToolResultBlockDelta {
+/// A union: a value is one variant, the member that is set.
+pub enum ToolResultBlockDelta {
     /// The reasoning the model used to return the output.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
     /// The JSON schema for the tool result content block. see JSON Schema Reference.
-    @std.Json(rename: "json", omit_empty: true)
-    pub json: Option<std.json.Value> = .None
+    Json(std.json.Value),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ToolResultBlockDelta {
+    fn default() -> ToolResultBlockDelta { .Unknown("") }
+}
+
+impl std.Json for ToolResultBlockDelta {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Json(v) => aws.internal.json_one<std.json.Value>(mut out, mut at, "json", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ToolResultBlockDelta", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ToolResultBlockDelta fails { std.json.Bad } {
+        ToolResultBlockDelta.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ToolResultBlockDelta fails { std.json.Bad } {
+        let out: ToolResultBlockDelta = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "json" => out = .Json(aws.internal.json_value<std.json.Value>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ToolResultBlockDelta fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ToolResultBlockDelta", found: .Missing }
+    }
 }
 
 /// The start of a tool result block. For more information, see Call a tool with the Converse API in
@@ -2867,27 +4066,72 @@ pub struct ToolResultBlockStart {
 /// The tool result content block. For more information, see Call a tool with the Converse API in
 /// the Amazon Bedrock User Guide.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct ToolResultContentBlock {
+/// A union: a value is one variant, the member that is set.
+pub enum ToolResultContentBlock {
     /// A tool result that is JSON format data.
-    @std.Json(rename: "json", omit_empty: true)
-    pub json: Option<std.json.Value> = .None
+    Json(std.json.Value),
     /// A tool result that is text.
-    @std.Json(rename: "text", omit_empty: true)
-    pub text: Option<str> = .None
+    Text(str),
     /// A tool result that is an image.
-    @std.Json(rename: "image", omit_empty: true)
-    pub image: Option<ImageBlock> = .None
+    Image(ImageBlock),
     /// A tool result that is a document.
-    @std.Json(rename: "document", omit_empty: true)
-    pub document: Option<DocumentBlock> = .None
+    Document(DocumentBlock),
     /// A tool result that is video.
-    @std.Json(rename: "video", omit_empty: true)
-    pub video: Option<VideoBlock> = .None
+    Video(VideoBlock),
     /// A tool result that is a search result.
-    @std.Json(rename: "searchResult", omit_empty: true)
-    pub search_result: Option<SearchResultBlock> = .None
+    SearchResult(SearchResultBlock),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ToolResultContentBlock {
+    fn default() -> ToolResultContentBlock { .Unknown("") }
+}
+
+impl std.Json for ToolResultContentBlock {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Json(v) => aws.internal.json_one<std.json.Value>(mut out, mut at, "json", v),
+            .Text(v) => aws.internal.json_one<str>(mut out, mut at, "text", v),
+            .Image(v) => aws.internal.json_one<ImageBlock>(mut out, mut at, "image", v),
+            .Document(v) => aws.internal.json_one<DocumentBlock>(mut out, mut at, "document", v),
+            .Video(v) => aws.internal.json_one<VideoBlock>(mut out, mut at, "video", v),
+            .SearchResult(v) => aws.internal.json_one<SearchResultBlock>(mut out, mut at, "searchResult", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "ToolResultContentBlock", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ToolResultContentBlock fails { std.json.Bad } {
+        ToolResultContentBlock.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ToolResultContentBlock fails { std.json.Bad } {
+        let out: ToolResultContentBlock = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "json" => out = .Json(aws.internal.json_value<std.json.Value>(bytes, mut at, depth, key)?),
+                "text" => out = .Text(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "image" => out = .Image(aws.internal.json_value<ImageBlock>(bytes, mut at, depth, key)?),
+                "document" => out = .Document(aws.internal.json_value<DocumentBlock>(bytes, mut at, depth, key)?),
+                "video" => out = .Video(aws.internal.json_value<VideoBlock>(bytes, mut at, depth, key)?),
+                "searchResult" => out = .SearchResult(aws.internal.json_value<SearchResultBlock>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> ToolResultContentBlock fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ToolResultContentBlock", found: .Missing }
+    }
 }
 
 /// The specification for the tool. For more information, see Call a tool with the Converse API in
@@ -2964,16 +4208,57 @@ pub struct VideoBlock {
 /// A video source. You can upload a smaller video as a base64-encoded string as long as the encoded
 /// file is less than 25MB. You can also transfer videos up to 1GB in size from an S3 bucket.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct VideoSource {
+/// A union: a value is one variant, the member that is set.
+pub enum VideoSource {
     /// Video content encoded in base64.
-    @std.Json(rename: "bytes", omit_empty: true)
-    pub bytes: Option<aws.Blob> = .None
+    Bytes(aws.Blob),
     /// The location of a video object in an Amazon S3 bucket. To see which models support S3
     /// uploads, see Supported models and features for Converse.
-    @std.Json(rename: "s3Location", omit_empty: true)
-    pub s3_location: Option<S3Location> = .None
+    S3Location(S3Location),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for VideoSource {
+    fn default() -> VideoSource { .Unknown("") }
+}
+
+impl std.Json for VideoSource {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Bytes(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "bytes", v),
+            .S3Location(v) => aws.internal.json_one<S3Location>(mut out, mut at, "s3Location", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "VideoSource", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> VideoSource fails { std.json.Bad } {
+        VideoSource.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> VideoSource fails { std.json.Bad } {
+        let out: VideoSource = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "bytes" => out = .Bytes(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                "s3Location" => out = .S3Location(aws.internal.json_value<S3Location>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> VideoSource fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "VideoSource", found: .Missing }
+    }
 }
 
 /// Provides the URL and domain information for the website that was cited when performing a web

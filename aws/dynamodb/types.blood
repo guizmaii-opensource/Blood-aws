@@ -30,39 +30,88 @@ pub struct AttributeDefinition {
 
 /// Represents the data for an attribute.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct AttributeValue {
+/// A union: a value is one variant, the member that is set.
+pub enum AttributeValue {
     /// An attribute of type String.
-    @std.Json(rename: "S", omit_empty: true)
-    pub s: Option<str> = .None
+    S(str),
     /// An attribute of type Number.
-    @std.Json(rename: "N", omit_empty: true)
-    pub n: Option<str> = .None
+    N(str),
     /// An attribute of type Binary.
-    @std.Json(rename: "B", omit_empty: true)
-    pub b: Option<aws.Blob> = .None
+    B(aws.Blob),
     /// An attribute of type String Set.
-    @std.Json(rename: "SS", omit_empty: true)
-    pub ss: Option<Vec<str>> = .None
+    SS(Vec<str>),
     /// An attribute of type Number Set.
-    @std.Json(rename: "NS", omit_empty: true)
-    pub ns: Option<Vec<str>> = .None
+    NS(Vec<str>),
     /// An attribute of type Binary Set.
-    @std.Json(rename: "BS", omit_empty: true)
-    pub bs: Option<Vec<aws.Blob>> = .None
+    BS(Vec<aws.Blob>),
     /// An attribute of type Map.
-    @std.Json(rename: "M", omit_empty: true)
-    pub m: Option<Map<str, AttributeValue>> = .None
+    M(Map<str, AttributeValue>),
     /// An attribute of type List.
-    @std.Json(rename: "L", omit_empty: true)
-    pub l: Option<Vec<AttributeValue>> = .None
+    L(Vec<AttributeValue>),
     /// An attribute of type Null.
-    @std.Json(rename: "NULL", omit_empty: true)
-    pub null: Option<bool> = .None
+    NULL(bool),
     /// An attribute of type Boolean.
-    @std.Json(rename: "BOOL", omit_empty: true)
-    pub bool: Option<bool> = .None
+    BOOL(bool),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for AttributeValue {
+    fn default() -> AttributeValue { .Unknown("") }
+}
+
+impl std.Json for AttributeValue {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .S(v) => aws.internal.json_one<str>(mut out, mut at, "S", v),
+            .N(v) => aws.internal.json_one<str>(mut out, mut at, "N", v),
+            .B(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "B", v),
+            .SS(v) => aws.internal.json_one<Vec<str>>(mut out, mut at, "SS", v),
+            .NS(v) => aws.internal.json_one<Vec<str>>(mut out, mut at, "NS", v),
+            .BS(v) => aws.internal.json_one<Vec<aws.Blob>>(mut out, mut at, "BS", v),
+            .M(v) => aws.internal.json_one<Map<str, AttributeValue>>(mut out, mut at, "M", v),
+            .L(v) => aws.internal.json_one<Vec<AttributeValue>>(mut out, mut at, "L", v),
+            .NULL(v) => aws.internal.json_one<bool>(mut out, mut at, "NULL", v),
+            .BOOL(v) => aws.internal.json_one<bool>(mut out, mut at, "BOOL", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "AttributeValue", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> AttributeValue fails { std.json.Bad } {
+        AttributeValue.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> AttributeValue fails { std.json.Bad } {
+        let out: AttributeValue = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "S" => out = .S(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "N" => out = .N(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "B" => out = .B(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                "SS" => out = .SS(aws.internal.json_value<Vec<str>>(bytes, mut at, depth, key)?),
+                "NS" => out = .NS(aws.internal.json_value<Vec<str>>(bytes, mut at, depth, key)?),
+                "BS" => out = .BS(aws.internal.json_value<Vec<aws.Blob>>(bytes, mut at, depth, key)?),
+                "M" => out = .M(aws.internal.json_value<Map<str, AttributeValue>>(bytes, mut at, depth, key)?),
+                "L" => out = .L(aws.internal.json_value<Vec<AttributeValue>>(bytes, mut at, depth, key)?),
+                "NULL" => out = .NULL(aws.internal.json_value<bool>(bytes, mut at, depth, key)?),
+                "BOOL" => out = .BOOL(aws.internal.json_value<bool>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> AttributeValue fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "AttributeValue", found: .Missing }
+    }
 }
 
 /// For the UpdateItem operation, represents the attributes to be modified, the action to perform on

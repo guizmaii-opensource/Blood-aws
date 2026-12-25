@@ -29,6 +29,7 @@ priv fn query_form(api: aws.Api, operation: str) -> aws.query.Writer {
 priv fn query_body<I: aws.Query>(api: aws.Api, operation: str, token: str, input: I) -> Vec<u8> needs { aws.Call } fails { aws.Error } {
     let w = query_form(api, operation)
     I.to_query(input, "", mut w)
+    if !w.refused().is_empty() { fail unsendable(w.refused()) }
     if !token.is_empty() && !w.has(token) { w.pair(token, aws.Call.token()?) }
     std.bytes.of_str(w.finish())
 }

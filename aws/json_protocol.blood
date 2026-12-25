@@ -42,7 +42,7 @@ priv fn decode_body<O: std.Json>(resp: aws.HttpResponse) -> O fails { aws.Error 
 /// for an operation that has none: when the caller left that member unset, it is added with
 /// a fresh token from `aws.Call.token`.
 priv fn json_body<I: std.Json>(input: I, token: str) -> Vec<u8> needs { aws.Call } fails { aws.Error } {
-    let text = std.json.encode(input)
+    let text = json_text<I>(input)?
     let body = std.bytes.of_str(text)
     if token.is_empty() || !text.ends_with("}") { return body }
     let given = try { std.json.Cursor.new(body).opt_field(token)? is .Some(_) } catch {

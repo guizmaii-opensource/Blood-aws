@@ -38,12 +38,10 @@ priv fn lambda_told(mut answer: aws.Events<aws.lambda.InvokeWithResponseStreamRe
         let next = try answer.next()
         match next {
             .Ok(.Some(event)) => {
-                if event.payload_chunk is .Some(chunk) {
-                    out.push("chunk ${std.text.from_utf8_lossy((chunk.payload ?? aws.Blob { bytes: [] }).bytes)}|")
-                } else if event.invoke_complete is .Some(done) {
-                    out.push("complete ${done.error_code ?? "-"} ${done.log_result ?? "-"}|")
-                } else {
-                    out.push("nothing|")
+                match event {
+                    .PayloadChunk(chunk) => out.push("chunk ${std.text.from_utf8_lossy((chunk.payload ?? aws.Blob { bytes: [] }).bytes)}|"),
+                    .InvokeComplete(done) => out.push("complete ${done.error_code ?? "-"} ${done.log_result ?? "-"}|"),
+                    .Unknown(_) => out.push("nothing|"),
                 }
             },
             .Ok(.None) => {
@@ -105,16 +103,11 @@ test "a Lambda stream that the function fails in says so in its last event" {
         assert answer.output.executed_version is .None
         let first = answer.next()?
         assert first is .Some(_)
-        let .Some(last) = answer.next()? else {
-            assert false
-            return
-        }
-        let .Some(done) = last.invoke_complete else {
+        let .Some(.InvokeComplete(done)) = answer.next()? else {
             assert false
             return
         }
         assert done.error_code == .Some("Runtime.ExitError") && done.error_details == .Some("exit status 1") && done.log_result is .None
-        assert last.payload_chunk is .None
     }
 }
 
@@ -159,20 +152,19 @@ priv fn select_told(mut answer: aws.Events<aws.s3.SelectObjectContentOutput, aws
         let next = try answer.next()
         match next {
             .Ok(.Some(event)) => {
-                if event.records is .Some(records) {
-                    out.push("records ${std.text.from_utf8_lossy((records.payload ?? aws.Blob { bytes: [] }).bytes)}|")
-                } else if event.stats is .Some(stats) {
-                    let details = stats.details ?? aws.s3.Stats {}
-                    out.push("stats ${details.bytes_scanned ?? -1}/${details.bytes_processed ?? -1}/${details.bytes_returned ?? -1}|")
-                } else if event.progress is .Some(progress) {
-                    let details = progress.details ?? aws.s3.Progress {}
-                    out.push("progress ${details.bytes_scanned ?? -1}|")
-                } else if event.cont is .Some(_) {
-                    out.push("cont|")
-                } else if event.end is .Some(_) {
-                    out.push("end|")
-                } else {
-                    out.push("nothing|")
+                match event {
+                    .Records(records) => out.push("records ${std.text.from_utf8_lossy((records.payload ?? aws.Blob { bytes: [] }).bytes)}|"),
+                    .Stats(stats) => {
+                        let details = stats.details ?? aws.s3.Stats {}
+                        out.push("stats ${details.bytes_scanned ?? -1}/${details.bytes_processed ?? -1}/${details.bytes_returned ?? -1}|")
+                    },
+                    .Progress(progress) => {
+                        let details = progress.details ?? aws.s3.Progress {}
+                        out.push("progress ${details.bytes_scanned ?? -1}|")
+                    },
+                    .Cont(_) => out.push("cont|"),
+                    .End(_) => out.push("end|"),
+                    .Unknown(_) => out.push("nothing|"),
                 }
             },
             .Ok(.None) => {
@@ -323,7 +315,7 @@ priv fn bedrock_asks(question: str) -> aws.bedrockruntime.ConverseStreamRequest 
         model_id: "amazon.nova-lite-v1:0",
         messages: .Some([aws.bedrockruntime.Message {
             role: aws.bedrockruntime.ConversationRole.USER,
-            content: [aws.bedrockruntime.ContentBlock { text: .Some(question.clone()) }],
+            content: [aws.bedrockruntime.ContentBlock.Text(question.clone())],
         }]),
         inference_config: .Some(aws.bedrockruntime.InferenceConfiguration { max_tokens: .Some(64) }),
     }
@@ -336,18 +328,16 @@ priv fn bedrock_told(mut answer: aws.Events<aws.bedrockruntime.ConverseStreamRes
         let next = try answer.next()
         match next {
             .Ok(.Some(event)) => {
-                if event.message_start is .Some(start) {
-                    out.push("start ${start.role.value}|")
-                } else if event.content_block_delta is .Some(block) {
-                    out.push("delta ${block.content_block_index} ${block.delta.text ?? "-"}|")
-                } else if event.content_block_stop is .Some(block) {
-                    out.push("stop ${block.content_block_index}|")
-                } else if event.message_stop is .Some(stop) {
-                    out.push("end ${stop.stop_reason.value}|")
-                } else if event.metadata is .Some(told) {
-                    out.push("usage ${told.usage.input_tokens}+${told.usage.output_tokens}=${told.usage.total_tokens} in ${told.metrics.latency_ms} ms|")
-                } else {
-                    out.push("nothing|")
+                match event {
+                    .MessageStart(start) => out.push("start ${start.role.value}|"),
+                    .ContentBlockDelta(block) => {
+                        let text = if block.delta is .Text(text) { text.clone() } else { "-" }
+                        out.push("delta ${block.content_block_index} ${text}|")
+                    },
+                    .ContentBlockStop(block) => out.push("stop ${block.content_block_index}|"),
+                    .MessageStop(stop) => out.push("end ${stop.stop_reason.value}|"),
+                    .Metadata(told) => out.push("usage ${told.usage.input_tokens}+${told.usage.output_tokens}=${told.usage.total_tokens} in ${told.metrics.latency_ms} ms|"),
+                    _ => out.push("nothing|"),
                 }
             },
             .Ok(.None) => {
@@ -470,7 +460,7 @@ test "Bedrock invoke_model_with_response_stream hands the model's own answer ove
         let told = ""
         loop {
             let .Some(event) = answer.next()? else { break }
-            let .Some(part) = event.chunk else {
+            let .Chunk(part) = event else {
                 assert false
                 break
             }
@@ -484,15 +474,13 @@ test "Bedrock invoke_model_with_response_stream hands the model's own answer ove
 }
 
 test "Bedrock invoke_model_with_bidirectional_stream sends each chunk as the JSON of its event" {
-    let chunk = aws.bedrockruntime.InvokeModelWithBidirectionalStreamInput {
-        chunk: .Some(aws.bedrockruntime.BidirectionalInputPayloadPart { bytes: .Some(aws.Blob.from_text("{\"event\":{}}")) }),
-    }
+    let chunk = aws.bedrockruntime.InvokeModelWithBidirectionalStreamInput.Chunk(aws.bedrockruntime.BidirectionalInputPayloadPart { bytes: .Some(aws.Blob.from_text("{\"event\":{}}")) })
     let message = aws.EventInput.to_message(chunk)?
     assert message.text(":message-type") == .Some("event") && message.text(":event-type") == .Some("chunk")
     assert message.text(":content-type") == .Some("application/json")
     // The bytes of a chunk are a member of a JSON document, where bytes are base64.
     assert std.text.from_utf8_lossy(message.payload) == "{\"bytes\":\"eyJldmVudCI6e319\"}"
-    let unset = try aws.EventInput.to_message(aws.bedrockruntime.InvokeModelWithBidirectionalStreamInput {})
+    let unset = try aws.EventInput.to_message(aws.bedrockruntime.InvokeModelWithBidirectionalStreamInput.Unknown(""))
     assert unset is .Err(e) && e.kind == .Config && e.code == "InvalidRequest"
 
     // The call goes both ways: an `aws.Call` that takes a body whole cannot begin it, and says so.

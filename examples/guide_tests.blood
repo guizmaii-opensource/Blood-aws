@@ -297,7 +297,8 @@ test "blobs, timestamps, enums and unions" {
 
     assert show(text("a")) == "a"
     assert show(number(7)) == "7"
-    assert show(aws.dynamodb.AttributeValue { bool: .Some(true) }) == "true"
+    assert show(aws.dynamodb.AttributeValue.BOOL(true)) == "true"
+    assert show(aws.dynamodb.AttributeValue.Unknown("NEW")) == "a NEW?"
     assert std.json.encode(number(7)) == "{\"N\":\"7\"}"
 
     assert body_of(aws.sqs.Message { body: .Some("b") }) == "b"
@@ -703,9 +704,9 @@ priv layer TwoChunks: aws.lambda.Lambda needs { aws.lambda.Lambda } {
         input: aws.lambda.InvokeWithResponseStreamRequest,
     ) -> aws.Events<aws.lambda.InvokeWithResponseStreamResponse, aws.lambda.InvokeWithResponseStreamResponseEvent> fails { aws.Error } {
         aws.Events.of_events(aws.lambda.InvokeWithResponseStreamResponse { status_code: .Some(200) }, [
-            aws.lambda.InvokeWithResponseStreamResponseEvent { payload_chunk: .Some(aws.lambda.InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_text("Hello, ")) }) },
-            aws.lambda.InvokeWithResponseStreamResponseEvent { payload_chunk: .Some(aws.lambda.InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_text(input.function_name)) }) },
-            aws.lambda.InvokeWithResponseStreamResponseEvent { invoke_complete: .Some(aws.lambda.InvokeWithResponseStreamCompleteEvent {}) },
+            aws.lambda.InvokeWithResponseStreamResponseEvent.PayloadChunk(aws.lambda.InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_text("Hello, ")) }),
+            aws.lambda.InvokeWithResponseStreamResponseEvent.PayloadChunk(aws.lambda.InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_text(input.function_name)) }),
+            aws.lambda.InvokeWithResponseStreamResponseEvent.InvokeComplete(aws.lambda.InvokeWithResponseStreamCompleteEvent {}),
         ])
     }
     ..
@@ -795,7 +796,7 @@ priv fn chunks_with_patience(tries: u64) -> str needs { aws.lambda.Lambda, aws.C
     let out = ""
     loop {
         let .Some(event) = next_patiently(mut answer, tries)? else { break }
-        if event.payload_chunk is .Some(part) {
+        if event is .PayloadChunk(part) {
             out.push("${std.text.from_utf8_lossy((part.payload ?? aws.Blob { bytes: [] }).bytes)}|")
         }
     }

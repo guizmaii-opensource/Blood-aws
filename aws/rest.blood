@@ -48,6 +48,8 @@ pub struct HttpParts {
     pub token: str = ""
     /// The input has an idempotency token, the caller gave none and neither does `token`.
     pub wants_token: bool = false
+    /// Why the input cannot be sent: it holds a union that is `Unknown`. Empty when it can.
+    pub refused: str = ""
 }
 
 /// What `@aws.Http(...)` may say.
@@ -78,8 +80,8 @@ pub struct HttpAttrs {
     /// structure in the protocol's body format. A structure that is not set sends `{}` in
     /// JSON, and nothing in XML.
     pub payload: str = ""
-    /// With `payload: "data"`: the structure stands for a union. Not set, it sends no body in
-    /// JSON either.
+    /// With `payload: "data"`: the member is a union. Not set, it sends no body in JSON
+    /// either.
     pub union: bool = false
     /// The member's name in a body that several members share: a JSON key or an XML element.
     /// With `payload: "data"` in XML, the root element.
@@ -320,6 +322,11 @@ pub fn or_token(mut parts: aws.HttpParts, value: Option<str>) -> Option<str> {
     .Some(parts.token.clone())
 }
 
+/// Keeps the first reason the input cannot be sent for; `reason` is empty when a member can.
+priv fn note_refused(mut parts: aws.HttpParts, reason: str) {
+    if parts.refused.is_empty() && !reason.is_empty() { parts.refused = reason.clone() }
+}
+
 /// Opens the JSON object the body members of an input share. An input that has such members
 /// sends the object even when none of them is set.
 pub fn begin_json(mut parts: aws.HttpParts) {
@@ -329,6 +336,7 @@ pub fn begin_json(mut parts: aws.HttpParts) {
 /// One member of the shared JSON body; an absent one is left out.
 pub fn put_json<T: std.Json>(mut parts: aws.HttpParts, name: str, value: T) {
     let text = std.json.encode(value)
+    note_refused(mut parts, json_refused(text))
     if text == "null" { return }
     if parts.json.len() > 1 { parts.json.push(",") }
     parts.json.push(std.json.encode(name))
@@ -364,6 +372,7 @@ pub fn put_payload_raw<P: aws.Payload>(mut parts: aws.HttpParts, value: P, media
 /// A payload written as JSON that is a union or a document: one that is not set sends no body.
 pub fn put_payload_json<T: std.Json>(mut parts: aws.HttpParts, value: T) {
     let text = std.json.encode(value)
+    note_refused(mut parts, json_refused(text))
     if text == "null" { return }
     parts.body = std.bytes.of_str(text)
     parts.content_type = "application/json"
@@ -373,6 +382,7 @@ pub fn put_payload_json<T: std.Json>(mut parts: aws.HttpParts, value: T) {
 /// restJson1 has it.
 pub fn put_payload_json_struct<T: std.Json>(mut parts: aws.HttpParts, value: T) {
     let text = std.json.encode(value)
+    note_refused(mut parts, json_refused(text))
     parts.body = std.bytes.of_str(if text == "null" { "{}" } else { text })
     parts.content_type = "application/json"
 }
@@ -387,6 +397,7 @@ pub fn begin_xml(mut parts: aws.HttpParts, root: str) {
 
 pub fn end_xml(mut parts: aws.HttpParts) {
     let w = std.mem.replace(mut parts.xml, aws.xml.Writer.new())
+    note_refused(mut parts, w.refused())
     parts.body = std.bytes.of_str(w.finish())
     parts.content_type = "application/xml"
 }
@@ -397,6 +408,7 @@ pub fn put_payload_xml<T: aws.Xml>(mut parts: aws.HttpParts, root: str, value: T
     w.open(root)
     if !parts.xml_namespace.is_empty() { w.attr("xmlns", parts.xml_namespace) }
     T.to_xml(value, mut w)
+    note_refused(mut parts, w.refused())
     parts.body = std.bytes.of_str(w.finish())
     parts.content_type = "application/xml"
 }
@@ -715,6 +727,7 @@ priv fn new_parts(api: aws.Api, move token: str) -> aws.HttpParts {
 priv fn bound<I: aws.RestInput>(api: aws.Api, input: I) -> aws.HttpParts needs { aws.Call } fails { aws.Error } {
     let parts = new_parts(api, "")
     I.bind(input, mut parts)
+    if !parts.refused.is_empty() { fail unsendable(parts.refused) }
     if !parts.wants_token { return parts }
     let again = new_parts(api, aws.Call.token()?)
     I.bind(input, mut again)

@@ -20,21 +20,25 @@ priv struct EvChunk {
 @derive(std.Json, Default)
 priv struct EvDone {}
 
-/// A union: exactly one member is set. The union of the model has two errors as well, `tooFast`
-/// and `broken`; they are not events, and so not members here.
-@derive(Default)
-priv struct EvFeed {
-    tick: Option<EvTick> = .None
-    chunk: Option<EvChunk> = .None
-    done: Option<EvDone> = .None
+/// A union, as the generator writes one. The union of the model has two errors as well,
+/// `tooFast` and `broken`; they are not events, and so not variants here.
+priv enum EvFeed {
+    Tick(EvTick),
+    Chunk(EvChunk),
+    Done(EvDone),
+    Unknown(str),
+}
+
+impl std.Default for EvFeed {
+    fn default() -> EvFeed { .Unknown("") }
 }
 
 impl EventUnion for EvFeed {
     fn of_event(name: str, payload: [u8]) -> Option<EvFeed> fails { Error } {
         match name {
-            "tick" => .Some(EvFeed { tick: .Some(aws.internal.event_json<EvTick>(payload)?) }),
-            "chunk" => .Some(EvFeed { chunk: .Some(EvChunk { bytes: .Some(Blob { bytes: payload.to_vec() }) }) }),
-            "done" => .Some(EvFeed { done: .Some(aws.internal.event_json<EvDone>(payload)?) }),
+            "tick" => .Some(.Tick(aws.internal.event_json<EvTick>(payload)?)),
+            "chunk" => .Some(.Chunk(EvChunk { bytes: .Some(Blob { bytes: payload.to_vec() }) })),
+            "done" => .Some(.Done(aws.internal.event_json<EvDone>(payload)?)),
             _ => .None,
         }
     }
@@ -78,15 +82,15 @@ priv struct EvCborTick {
     note: Option<str> = .None
 }
 
-@derive(Default)
-priv struct EvCborFeed {
-    tick: Option<EvCborTick> = .None
+priv enum EvCborFeed {
+    Tick(EvCborTick),
+    Unknown(str),
 }
 
 impl EventUnion for EvCborFeed {
     fn of_event(name: str, payload: [u8]) -> Option<EvCborFeed> fails { Error } {
         match name {
-            "tick" => .Some(EvCborFeed { tick: .Some(aws.internal.event_cbor<EvCborTick>(payload)?) }),
+            "tick" => .Some(.Tick(aws.internal.event_cbor<EvCborTick>(payload)?)),
             _ => .None,
         }
     }
@@ -273,16 +277,16 @@ priv fn ev_api(protocol: str) -> Api {
 }
 
 priv fn ev_shown(e: EvFeed) -> str {
-    if e.tick is .Some(tick) {
-        let out = "tick ${tick.n ?? -1}"
-        if tick.note is .Some(note) { out.push(" ${note}") }
-        return out
+    match e {
+        .Tick(tick) => {
+            let out = "tick ${tick.n ?? -1}"
+            if tick.note is .Some(note) { out.push(" ${note}") }
+            out
+        },
+        .Chunk(chunk) => "chunk ${std.enc.hex_str((chunk.bytes ?? Blob { bytes: [] }).bytes)}",
+        .Done(_) => "done",
+        .Unknown(_) => "nothing",
     }
-    if e.chunk is .Some(chunk) {
-        return "chunk ${std.enc.hex_str((chunk.bytes ?? Blob { bytes: [] }).bytes)}"
-    }
-    if e.done is .Some(_) { return "done" }
-    "nothing"
 }
 
 /// What `feed` hands over until it ends or fails: the events, and then a full stop or the
@@ -572,10 +576,8 @@ priv fn ev_cbor_listen(operation: str) -> str needs { Call } fails { Error } {
     loop {
         let next = try feed.next()
         match next {
-            .Ok(.Some(e)) => {
-                let tick = e.tick ?? EvCborTick {}
-                out.push("tick ${tick.n ?? -1} ${tick.note ?? "-"}|")
-            },
+            .Ok(.Some(.Tick(tick))) => out.push("tick ${tick.n ?? -1} ${tick.note ?? "-"}|"),
+            .Ok(.Some(.Unknown(_))) => out.push("tick -1 -|"),
             .Ok(.None) => {
                 out.push(".")
                 break
@@ -677,7 +679,7 @@ test "the payload of an XML event is read whatever its root is called" {
 priv fn ev_fake() -> Events<EvStarted, EvFeed> {
     Events.of_events(
         EvStarted { session_id: .Some("fake") },
-        [EvFeed { tick: .Some(EvTick { n: .Some(1) }) }, EvFeed { tick: .Some(EvTick { n: .Some(2) }) }, EvFeed { done: .Some(EvDone {}) }],
+        [EvFeed.Tick(EvTick { n: .Some(1) }), EvFeed.Tick(EvTick { n: .Some(2) }), EvFeed.Done(EvDone {})],
     )
 }
 

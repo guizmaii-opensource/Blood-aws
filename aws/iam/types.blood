@@ -4442,23 +4442,38 @@ pub struct PolicyGroup {
 /// or InlinePolicyIdentifier to identify policies by their type, by Amazon Resource Name (ARN), or
 /// by the name of an inline policy and the entity it is attached to.
 ///
-/// A union: exactly one member is set.
-@derive(aws.Query, Default)
-pub struct PolicyIdentifier {
+/// A union: a value is one variant, the member that is set.
+pub enum PolicyIdentifier {
     /// The policy type to identify. All policies of the specified type are matched.
-    @aws.Query(name: "PolicyType")
-    pub policy_type: Option<PolicyIdentifierPolicyType> = .None
+    PolicyType(PolicyIdentifierPolicyType),
     /// The Amazon Resource Name (ARN) of an Amazon Web Services managed policy or a customer
     /// managed policy that is attached to an IAM user, group, or role. Wildcard characters are
     /// supported in the resource name portion of the ARN to match multiple managed policies: use at
     /// most one * (matches any sequence of characters, including none), and any number of ? (each
     /// matches exactly one character).
-    @aws.Query(name: "PolicyArn")
-    pub policy_arn: Option<str> = .None
+    PolicyArn(str),
     /// An inline policy identifier consisting of a policy name and the entity it is attached to.
     /// Wildcard characters (* and ?) in the entity name can match multiple entities.
-    @aws.Query(name: "InlinePolicyIdentifier")
-    pub inline_policy_identifier: Option<InlinePolicyIdentifierType> = .None
+    InlinePolicyIdentifier(InlinePolicyIdentifierType),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for PolicyIdentifier {
+    fn default() -> PolicyIdentifier { .Unknown("") }
+}
+
+impl aws.Query for PolicyIdentifier {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        match x {
+            .PolicyType(v) => aws.internal.put_form<PolicyIdentifierPolicyType>(mut w, key, "PolicyType", v),
+            .PolicyArn(v) => aws.internal.put_form<str>(mut w, key, "PolicyArn", v),
+            .InlinePolicyIdentifier(v) => aws.internal.put_form<InlinePolicyIdentifierType>(mut w, key, "InlinePolicyIdentifier", v),
+            .Unknown(name) => aws.internal.form_unknown(mut w, "PolicyIdentifier", name),
+        }
+    }
 }
 
 /// Contains information about a policy parameter used to customize delegated permissions.
@@ -6314,27 +6329,76 @@ pub struct WorkloadIdentityJwtSignerConfiguration {
 /// CreateWorkloadIdentityProviderOutboundSigner, UpdateWorkloadIdentityProviderOutboundSigner and
 /// DeleteWorkloadIdentityProviderOutboundSigner operations.
 ///
-/// A union: exactly one member is set.
-@derive(aws.Query, aws.Xml, Default)
-pub struct WorkloadIdentityOutboundSignerConfiguration {
+/// A union: a value is one variant, the member that is set.
+pub enum WorkloadIdentityOutboundSignerConfiguration {
     /// The Amazon Web Services Private CA certificate authority of the X.509 signer.
-    @aws.Query(name: "X509")
-    @aws.Xml(name: "X509")
-    pub x509: Option<WorkloadIdentityPrivateCa> = .None
+    X509(WorkloadIdentityPrivateCa),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for WorkloadIdentityOutboundSignerConfiguration {
+    fn default() -> WorkloadIdentityOutboundSignerConfiguration { .Unknown("") }
+}
+
+impl aws.Query for WorkloadIdentityOutboundSignerConfiguration {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        match x {
+            .X509(v) => aws.internal.put_form<WorkloadIdentityPrivateCa>(mut w, key, "X509", v),
+            .Unknown(name) => aws.internal.form_unknown(mut w, "WorkloadIdentityOutboundSignerConfiguration", name),
+        }
+    }
+}
+
+impl aws.Xml for WorkloadIdentityOutboundSignerConfiguration {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        match x {
+            .X509(v) => aws.internal.put_xml<WorkloadIdentityPrivateCa>(mut w, "X509", "", "", v),
+            .Unknown(name) => aws.internal.xml_unknown(mut w, "WorkloadIdentityOutboundSignerConfiguration", name),
+        }
+    }
+
+    fn from_xml(node: aws.xml.Node) -> WorkloadIdentityOutboundSignerConfiguration fails { aws.Error } {
+        if aws.internal.get_xml_opt<WorkloadIdentityPrivateCa>(node, "X509")? is .Some(m) { return .X509(m) }
+        .Unknown(aws.internal.xml_union_child(node))
+    }
 }
 
 /// Contains the authority of a listed outbound signer.
 ///
-/// A union: exactly one member is set.
-@derive(aws.Xml, Default)
-pub struct WorkloadIdentityOutboundSignerDetailConfiguration {
+/// A union: a value is one variant, the member that is set.
+pub enum WorkloadIdentityOutboundSignerDetailConfiguration {
     /// The Amazon Web Services Private CA certificate authority of the signer. Set when SignerType
     /// is X509.
-    @aws.Xml(name: "X509")
-    pub x509: Option<WorkloadIdentityPrivateCa> = .None
+    X509(WorkloadIdentityPrivateCa),
     /// The IAM-managed signing key of the signer. Set when SignerType is JWT.
-    @aws.Xml(name: "Jwt")
-    pub jwt: Option<WorkloadIdentityJwtSignerConfiguration> = .None
+    Jwt(WorkloadIdentityJwtSignerConfiguration),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for WorkloadIdentityOutboundSignerDetailConfiguration {
+    fn default() -> WorkloadIdentityOutboundSignerDetailConfiguration { .Unknown("") }
+}
+
+impl aws.Xml for WorkloadIdentityOutboundSignerDetailConfiguration {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) {
+        match x {
+            .X509(v) => aws.internal.put_xml<WorkloadIdentityPrivateCa>(mut w, "X509", "", "", v),
+            .Jwt(v) => aws.internal.put_xml<WorkloadIdentityJwtSignerConfiguration>(mut w, "Jwt", "", "", v),
+            .Unknown(name) => aws.internal.xml_unknown(mut w, "WorkloadIdentityOutboundSignerDetailConfiguration", name),
+        }
+    }
+
+    fn from_xml(node: aws.xml.Node) -> WorkloadIdentityOutboundSignerDetailConfiguration fails { aws.Error } {
+        if aws.internal.get_xml_opt<WorkloadIdentityPrivateCa>(node, "X509")? is .Some(m) { return .X509(m) }
+        if aws.internal.get_xml_opt<WorkloadIdentityJwtSignerConfiguration>(node, "Jwt")? is .Some(m) { return .Jwt(m) }
+        .Unknown(aws.internal.xml_union_child(node))
+    }
 }
 
 /// Contains information about one outbound signer of a workload identity provider.

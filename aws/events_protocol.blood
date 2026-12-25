@@ -46,14 +46,14 @@ pub fn event_xml<T: aws.Xml + std.Default>(payload: [u8]) -> T fails { aws.Error
 }
 
 /// The payload of an event a program sends that is a structure, in JSON.
-pub fn sent_json<T: std.Json>(value: T) -> Vec<u8> {
-    std.bytes.of_str(std.json.encode(value))
+pub fn sent_json<T: std.Json>(value: T) -> Vec<u8> fails { aws.Error } {
+    std.bytes.of_str(json_text<T>(value)?)
 }
 
 /// The same for a member that may be unset: a structure with no member set, as `event_json`
 /// reads it back.
-pub fn sent_json_opt<T: std.Json>(value: Option<T>) -> Vec<u8> {
-    if value is .Some(set) { return sent_json<T>(set) }
+pub fn sent_json_opt<T: std.Json>(value: Option<T>) -> Vec<u8> fails { aws.Error } {
+    if value is .Some(set) { return sent_json<T>(set)? }
     std.bytes.of_str("{}")
 }
 
@@ -77,12 +77,6 @@ pub fn sent_text(value: str) -> Vec<u8> {
 pub fn sent_text_opt(value: Option<str>) -> Vec<u8> {
     if value is .Some(set) { return std.bytes.of_str(set) }
     []
-}
-
-/// The failure to send a value of the union `union` of which no member is set: it is no
-/// event.
-pub fn no_event(union: str) -> aws.Error {
-    aws.Error { kind: .Config, code: "InvalidRequest", message: "an event of `${union}` has no member set: there is nothing to send" }
 }
 
 /// `e`, the failure of a read, as the failure of a read of the response whose request was

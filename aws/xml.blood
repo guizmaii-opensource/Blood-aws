@@ -418,6 +418,8 @@ pub struct Writer {
     priv out: str = ""
     /// The elements still open, outermost first.
     priv open: Vec<Started> = []
+    /// Why what was written cannot be sent: a union that is `Unknown` was to be written.
+    priv refused: str = ""
 }
 
 /// What the character at `text[i]` is written as, and how many bytes it takes in `text`. The
@@ -466,6 +468,16 @@ priv fn seal(mut w: Writer) {
 
 pub fn Writer.new() -> Writer {
     Writer {}
+}
+
+/// Says that the document cannot be sent, and why. The first reason is kept.
+pub fn Writer.refuse(mut w: Writer, reason: str) {
+    if w.refused.is_empty() { w.refused = reason.clone() }
+}
+
+/// Why the document cannot be sent; empty when it can.
+pub fn Writer.refused(w: Writer) -> str {
+    w.refused.clone()
 }
 
 /// Starts the element `name` inside the innermost open element.

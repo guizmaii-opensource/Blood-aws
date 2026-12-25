@@ -180,21 +180,24 @@ priv fn on_demand() -> aws.dynamodb.BillingMode {
 // #endregion call-enum
 
 // #region call-union
-/// A union is a structure of optional members: set the one you mean.
+/// A union is an `enum` with one variant for each member: write the one you mean.
 priv fn text(value: str) -> aws.dynamodb.AttributeValue {
-    aws.dynamodb.AttributeValue { s: .Some(value.clone()) }
+    .S(value.clone())
 }
 
 priv fn number(value: i64) -> aws.dynamodb.AttributeValue {
-    aws.dynamodb.AttributeValue { n: .Some("${value}") }
+    .N("${value}")
 }
 
-/// And read the one that is set.
+/// And read the one it is. `Unknown` is a member the service has and this client does not.
 priv fn show(value: aws.dynamodb.AttributeValue) -> str {
-    if value.s is .Some(s) { return s.clone() }
-    if value.n is .Some(n) { return n.clone() }
-    if value.bool is .Some(b) { return "${b}" }
-    "?"
+    match value {
+        .S(s) => s.clone(),
+        .N(n) => n.clone(),
+        .BOOL(b) => "${b}",
+        .Unknown(name) => "a ${name}?",
+        _ => "?",
+    }
 }
 // #endregion call-union
 
@@ -204,7 +207,7 @@ priv fn put_language(table: str) needs { aws.dynamodb.DynamoDb } fails { aws.Err
     let item: Map<str, aws.dynamodb.AttributeValue> = Map.new()
     item.insert("pk", text("language#blood"))
     item.insert("year", number(2026))
-    item.insert("tags", aws.dynamodb.AttributeValue { ss: .Some(["effects", "derivers"]) })
+    item.insert("tags", aws.dynamodb.AttributeValue.SS(["effects", "derivers"]))
     let _ = aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput { table_name: table.clone(), item })?
 }
 // #endregion call-map
@@ -633,16 +636,19 @@ priv fn follow(function: str, input: str) -> u64 needs { aws.lambda.Lambda, aws.
     let chunks: u64 = 0
     loop {
         let .Some(event) = answer.next()? else { break }
-        // An event is a structure of which exactly one member is set.
-        if event.payload_chunk is .Some(chunk) {
-            std.sys.Stdio.write_out(std.text.from_utf8_lossy((chunk.payload ?? aws.Blob { bytes: [] }).bytes)) ?? ()
-            chunks += 1
-        }
-        // A function that fails after it began to answer says so in the last event.
-        if event.invoke_complete is .Some(done) {
-            if done.error_code is .Some(code) {
-                fail aws.Error { kind: .Service, code: code.clone(), message: done.error_details ?? "" }
-            }
+        // An event is one variant of the union of the stream.
+        match event {
+            .PayloadChunk(chunk) => {
+                std.sys.Stdio.write_out(std.text.from_utf8_lossy((chunk.payload ?? aws.Blob { bytes: [] }).bytes)) ?? ()
+                chunks += 1
+            },
+            // A function that fails after it began to answer says so in the last event.
+            .InvokeComplete(done) => {
+                if done.error_code is .Some(code) {
+                    fail aws.Error { kind: .Service, code: code.clone(), message: done.error_details ?? "" }
+                }
+            },
+            .Unknown(_) => (),
         }
     }
     chunks
@@ -657,7 +663,7 @@ priv fn ask(model: str, question: str) -> i32 needs { aws.bedrockruntime.Bedrock
         model_id: model.clone(),
         messages: .Some([aws.bedrockruntime.Message {
             role: aws.bedrockruntime.ConversationRole.USER,
-            content: [aws.bedrockruntime.ContentBlock { text: .Some(question.clone()) }],
+            content: [aws.bedrockruntime.ContentBlock.Text(question.clone())],
         }]),
     })?
     defer answer.close()
@@ -665,10 +671,13 @@ priv fn ask(model: str, question: str) -> i32 needs { aws.bedrockruntime.Bedrock
     let tokens: i32 = 0
     loop {
         let .Some(event) = answer.next()? else { break }
-        if event.content_block_delta is .Some(block) {
-            std.sys.Stdio.write_out(block.delta.text ?? "") ?? ()
+        match event {
+            .ContentBlockDelta(block) => {
+                if block.delta is .Text(piece) { std.sys.Stdio.write_out(piece) ?? () }
+            },
+            .Metadata(told) => tokens = told.usage.output_tokens,
+            _ => (),
         }
-        if event.metadata is .Some(told) { tokens = told.usage.output_tokens }
     }
     tokens
 }

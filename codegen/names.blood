@@ -195,6 +195,40 @@ priv fn unique_snake(name: str, taken: Set<str>) -> str {
     }
 }
 
+/// The variant a union member called `name` is: the name as written with a capital first
+/// letter, so `s3Location` is `S3Location` and `NULL` stays `NULL`. What is no ASCII letter
+/// or digit is dropped, and the letter after it is a capital.
+priv fn variant_name(name: str) -> str {
+    let out = ""
+    let up = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(is_upper(c) || is_lower(c) || is_digit(c)) {
+            up = true
+            continue
+        }
+        let one: str = name[i..i + 1].clone()
+        out.push(if up { std.text.ascii_upper_str(one) } else { one })
+        up = false
+    }
+    if out.is_empty() || is_digit(out.byte(0)) { return "V${out}" }
+    out
+}
+
+/// The first name not in `taken`: `name`, then `nameMember`, `nameMember2`, ... `taken`
+/// starts with `Unknown`, the variant every generated union has besides its members, and
+/// `Self`, which is no name.
+priv fn unique_variant(name: str, taken: Set<str>) -> str {
+    if !taken.contains(name) { return name.clone() }
+    let first = "${name}Member"
+    if !taken.contains(first) { return first }
+    loop (n: u64 = 2) {
+        let candidate = "${name}Member${n}"
+        if !taken.contains(candidate) { break candidate }
+        continue(n + 1)
+    }
+}
+
 /// The type name for a shape called `name`: itself, unless that would shadow a name generated
 /// code relies on or repeat one already given out; then `Shape` is appended (`OptionShape`,
 /// and `OptionShape2` should that be taken too).

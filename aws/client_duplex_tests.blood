@@ -47,25 +47,29 @@ priv struct DxUnit {}
 
 /// What the generator writes for the union of a stream that is sent and read: the model of
 /// `codegen/duplex_tests.blood`, with the names of this file.
-@derive(Default)
-priv struct DxSaid {
-    note: Option<DxNote> = .None
-    audio_event: Option<DxAudio> = .None
-    clip: Option<DxClip> = .None
-    line: Option<DxLine> = .None
-    detail: Option<DxDetail> = .None
-    stop: Option<DxUnit> = .None
+priv enum DxSaid {
+    Note(DxNote),
+    AudioEvent(DxAudio),
+    Clip(DxClip),
+    Line(DxLine),
+    Detail(DxDetail),
+    Stop(DxUnit),
+    Unknown(str),
+}
+
+impl std.Default for DxSaid {
+    fn default() -> DxSaid { .Unknown("") }
 }
 
 impl aws.EventUnion for DxSaid {
     fn of_event(name: str, payload: [u8]) -> Option<DxSaid> fails { aws.Error } {
         match name {
-            "note" => .Some(DxSaid { note: .Some(aws.internal.event_json<DxNote>(payload)?) }),
-            "AudioEvent" => .Some(DxSaid { audio_event: .Some(DxAudio { chunk: .Some(aws.Blob.from_bytes(payload)) }) }),
-            "clip" => .Some(DxSaid { clip: .Some(DxClip { bytes: aws.Blob.from_bytes(payload) }) }),
-            "line" => .Some(DxSaid { line: .Some(DxLine { text: .Some(std.text.from_utf8_lossy(payload)) }) }),
-            "detail" => .Some(DxSaid { detail: .Some(DxDetail { topic: .Some(aws.internal.event_json<DxTopic>(payload)?) }) }),
-            "stop" => .Some(DxSaid { stop: .Some(DxUnit {}) }),
+            "note" => .Some(.Note(aws.internal.event_json<DxNote>(payload)?)),
+            "AudioEvent" => .Some(.AudioEvent(DxAudio { chunk: .Some(aws.Blob.from_bytes(payload)) })),
+            "clip" => .Some(.Clip(DxClip { bytes: aws.Blob.from_bytes(payload) })),
+            "line" => .Some(.Line(DxLine { text: .Some(std.text.from_utf8_lossy(payload)) })),
+            "detail" => .Some(.Detail(DxDetail { topic: .Some(aws.internal.event_json<DxTopic>(payload)?) })),
+            "stop" => .Some(.Stop(DxUnit {})),
             _ => .None,
         }
     }
@@ -77,25 +81,15 @@ impl aws.EventUnion for DxSaid {
 
 impl aws.EventInput for DxSaid {
     fn to_message(event: DxSaid) -> aws.eventstream.Message fails { aws.Error } {
-        if event.note is .Some(e) {
-            return aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<DxNote>(e))
+        match event {
+            .Note(e) => aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<DxNote>(e)?),
+            .AudioEvent(e) => aws.eventstream.Message.event("AudioEvent", "application/octet-stream", aws.internal.sent_blob_opt(e.chunk)),
+            .Clip(e) => aws.eventstream.Message.event("clip", "application/octet-stream", aws.internal.sent_blob(e.bytes)),
+            .Line(e) => aws.eventstream.Message.event("line", "text/plain", aws.internal.sent_text_opt(e.text)),
+            .Detail(e) => aws.eventstream.Message.event("detail", "application/json", aws.internal.sent_json_opt<DxTopic>(e.topic)?),
+            .Stop(_) => aws.eventstream.Message.event("stop", "", []),
+            .Unknown(name) => fail aws.internal.unknown_event("DxSaid", name),
         }
-        if event.audio_event is .Some(e) {
-            return aws.eventstream.Message.event("AudioEvent", "application/octet-stream", aws.internal.sent_blob_opt(e.chunk))
-        }
-        if event.clip is .Some(e) {
-            return aws.eventstream.Message.event("clip", "application/octet-stream", aws.internal.sent_blob(e.bytes))
-        }
-        if event.line is .Some(e) {
-            return aws.eventstream.Message.event("line", "text/plain", aws.internal.sent_text_opt(e.text))
-        }
-        if event.detail is .Some(e) {
-            return aws.eventstream.Message.event("detail", "application/json", aws.internal.sent_json_opt<DxTopic>(e.topic))
-        }
-        if event.stop is .Some(_) {
-            return aws.eventstream.Message.event("stop", "", [])
-        }
-        fail aws.internal.no_event("DxSaid")
     }
 }
 
@@ -119,12 +113,12 @@ priv shareable service DxJsonDemo {
 /// A fake of the client: it answers a call that goes both ways with events of its own.
 priv layer DxFake: DxRestDemo {
     fn talk(input: EvRestAsk) -> Duplex<DxSaid, EvRestStarted, EvFeed> fails { Error } {
-        Duplex.of_events(EvRestStarted { session: .Some(input.feed.clone()) }, [EvFeed { tick: .Some(EvTick { n: .Some(5) }) }])
+        Duplex.of_events(EvRestStarted { session: .Some(input.feed.clone()) }, [EvFeed.Tick(EvTick { n: .Some(5) })])
     }
 }
 
 priv fn dx_note(text: str) -> DxSaid {
-    DxSaid { note: .Some(DxNote { text: text.clone(), loud: .Some(true) }) }
+    .Note(DxNote { text: text.clone(), loud: .Some(true) })
 }
 
 /// The message of `event` as it goes over the wire and comes back: encoded, and decoded.
@@ -158,52 +152,53 @@ test "a union written as the generator writes one makes the message of the membe
     assert std.text.from_utf8_lossy(note.payload) == "{\"Text\":\"hi\",\"Loud\":true}"
 
     // A member that is the payload goes as it is: bytes, a text, or a structure in JSON.
-    let audio = dx_wired(DxSaid { audio_event: .Some(DxAudio { chunk: .Some(Blob.from_text("abc")) }) })?
+    let audio = dx_wired(DxSaid.AudioEvent(DxAudio { chunk: .Some(Blob.from_text("abc")) }))?
     assert dx_head(audio) == "event AudioEvent application/octet-stream 3" && audio.payload == std.bytes.of_str("abc")
-    let clip = dx_wired(DxSaid { clip: .Some(DxClip { bytes: Blob { bytes: [0, 255, 7] } }) })?
+    let clip = dx_wired(DxSaid.Clip(DxClip { bytes: Blob { bytes: [0, 255, 7] } }))?
     assert dx_head(clip) == "event clip application/octet-stream 3" && clip.payload == [0, 255, 7]
-    let line = dx_wired(DxSaid { line: .Some(DxLine { text: .Some("né") }) })?
+    let line = dx_wired(DxSaid.Line(DxLine { text: .Some("né") }))?
     assert dx_head(line) == "event line text/plain 3" && std.text.from_utf8_lossy(line.payload) == "né"
-    let detail = dx_wired(DxSaid { detail: .Some(DxDetail { topic: .Some(DxTopic { name: .Some("t") }) }) })?
+    let detail = dx_wired(DxSaid.Detail(DxDetail { topic: .Some(DxTopic { name: .Some("t") }) }))?
     assert dx_head(detail) == "event detail application/json 3" && std.text.from_utf8_lossy(detail.payload) == "{\"Name\":\"t\"}"
 
     // One that is not set sends nothing, or a structure with nothing in it.
-    let silent = dx_wired(DxSaid { audio_event: .Some(DxAudio {}) })?
+    let silent = dx_wired(DxSaid.AudioEvent(DxAudio {}))?
     assert dx_head(silent) == "event AudioEvent application/octet-stream 3" && silent.payload.is_empty()
-    let wordless = dx_wired(DxSaid { line: .Some(DxLine {}) })?
+    let wordless = dx_wired(DxSaid.Line(DxLine {}))?
     assert dx_head(wordless) == "event line text/plain 3" && wordless.payload.is_empty()
-    let vague = dx_wired(DxSaid { detail: .Some(DxDetail {}) })?
+    let vague = dx_wired(DxSaid.Detail(DxDetail {}))?
     assert std.text.from_utf8_lossy(vague.payload) == "{}"
 
     // An event that carries nothing has no payload, and does not say what one would be.
-    let stop = dx_wired(DxSaid { stop: .Some(DxUnit {}) })?
+    let stop = dx_wired(DxSaid.Stop(DxUnit {}))?
     assert dx_head(stop) == "event stop - 2" && stop.payload.is_empty()
 }
 
 test "what such a union writes is what it reads" {
     let note = dx_back(dx_note("hi"))?
-    assert note.note is .Some(n) && n.text == "hi" && n.loud == .Some(true)
-    assert note.audio_event is .None && note.clip is .None && note.stop is .None
-    let audio = dx_back(DxSaid { audio_event: .Some(DxAudio { chunk: .Some(Blob.from_text("abc")) }) })?
-    assert audio.audio_event is .Some(a) && a.chunk == .Some(Blob.from_text("abc"))
-    let clip = dx_back(DxSaid { clip: .Some(DxClip { bytes: Blob { bytes: [0, 255, 7] } }) })?
-    assert clip.clip is .Some(c) && c.bytes.bytes == [0, 255, 7]
-    let line = dx_back(DxSaid { line: .Some(DxLine { text: .Some("né") }) })?
-    assert line.line is .Some(l) && l.text == .Some("né")
-    let detail = dx_back(DxSaid { detail: .Some(DxDetail { topic: .Some(DxTopic { name: .Some("t") }) }) })?
-    assert detail.detail is .Some(d) && d.topic is .Some(t) && t.name == .Some("t")
-    let stop = dx_back(DxSaid { stop: .Some(DxUnit {}) })?
-    assert stop.stop is .Some(_) && stop.note is .None
+    assert note is .Note(n) && n.text == "hi" && n.loud == .Some(true)
+    let audio = dx_back(DxSaid.AudioEvent(DxAudio { chunk: .Some(Blob.from_text("abc")) }))?
+    assert audio is .AudioEvent(a) && a.chunk == .Some(Blob.from_text("abc"))
+    let clip = dx_back(DxSaid.Clip(DxClip { bytes: Blob { bytes: [0, 255, 7] } }))?
+    assert clip is .Clip(c) && c.bytes.bytes == [0, 255, 7]
+    let line = dx_back(DxSaid.Line(DxLine { text: .Some("né") }))?
+    assert line is .Line(l) && l.text == .Some("né")
+    let detail = dx_back(DxSaid.Detail(DxDetail { topic: .Some(DxTopic { name: .Some("t") }) }))?
+    assert detail is .Detail(d) && d.topic is .Some(t) && t.name == .Some("t")
+    let stop = dx_back(DxSaid.Stop(DxUnit {}))?
+    assert stop is .Stop(_)
 }
 
 test "a value with no member set is no event" {
-    let unset = try DxSaid.to_message(DxSaid {})
-    assert unset is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && e.message == "an event of `DxSaid` has no member set: there is nothing to send"
+    let unset = try DxSaid.to_message(DxSaid.Unknown(""))
+    assert unset is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && e.message == "a value of the union `DxSaid` has no member set: there is nothing to send"
+    let unknown = try DxSaid.to_message(DxSaid.Unknown("shout"))
+    assert unknown is .Err(e) && e.code == "InvalidRequest" && e.message == "the member `shout` of the union `DxSaid` is one this client does not know: it cannot be sent"
     // The call says so, and sends nothing.
     provide { DxFake, Call.Offline } {
         let call = DxRestDemo.talk(EvRestAsk { feed: "f" })?
         defer call.close()
-        let refused = try call.send(DxSaid {})
+        let refused = try call.send(DxSaid.Unknown(""))
         assert refused is .Err(e) && e.code == "InvalidRequest"
         assert call.sent() == 0
     }
@@ -223,8 +218,8 @@ test "a derived client begins a call that goes both ways, and sends its events" 
         let call = DxRestDemo.talk(EvRestAsk { feed: "f 1" })?
         defer call.close()
         call.send(dx_note("hi"))?
-        call.send(DxSaid { clip: .Some(DxClip { bytes: Blob.from_text("abc") }) })?
-        call.send(DxSaid { stop: .Some(DxUnit {}) })?
+        call.send(DxSaid.Clip(DxClip { bytes: Blob.from_text("abc") }))?
+        call.send(DxSaid.Stop(DxUnit {}))?
         call.end()?
         assert call.sent() == 3
 

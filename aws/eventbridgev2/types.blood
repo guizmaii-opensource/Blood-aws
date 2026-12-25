@@ -596,21 +596,43 @@ pub struct EventBusV2SystemMetadata {
 
 /// Discriminated EventSource configuration. Exactly one variant must be set.
 ///
-/// A union: exactly one member is set.
-@derive(aws.Cbor, Default)
-pub struct EventSourceConfiguration {
+/// A union: a value is one variant, the member that is set.
+pub enum EventSourceConfiguration {
     /// Configuration for forwarding a single AWS service's events from the account's default event
     /// bus.
-    @aws.Cbor(name: "AwsServiceEventsConfiguration")
-    pub aws_service_events_configuration: Option<AwsServiceEventsSourceConfiguration> = .None
+    AwsServiceEventsConfiguration(AwsServiceEventsSourceConfiguration),
     /// Configuration for forwarding a partner event source's events through a managed partner event
     /// bus.
-    @aws.Cbor(name: "PartnerEventsConfiguration")
-    pub partner_events_configuration: Option<PartnerEventsSourceConfiguration> = .None
+    PartnerEventsConfiguration(PartnerEventsSourceConfiguration),
     /// Configuration for receiving events that a third-party provider sends to an HTTPS webhook
     /// URL.
-    @aws.Cbor(name: "WebhookEventsConfiguration")
-    pub webhook_events_configuration: Option<WebhookEventsSourceConfiguration> = .None
+    WebhookEventsConfiguration(WebhookEventsSourceConfiguration),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for EventSourceConfiguration {
+    fn default() -> EventSourceConfiguration { .Unknown("") }
+}
+
+impl aws.Cbor for EventSourceConfiguration {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        match x {
+            .AwsServiceEventsConfiguration(v) => aws.internal.put_cbor_one<AwsServiceEventsSourceConfiguration>(mut out, "AwsServiceEventsConfiguration", v),
+            .PartnerEventsConfiguration(v) => aws.internal.put_cbor_one<PartnerEventsSourceConfiguration>(mut out, "PartnerEventsConfiguration", v),
+            .WebhookEventsConfiguration(v) => aws.internal.put_cbor_one<WebhookEventsSourceConfiguration>(mut out, "WebhookEventsConfiguration", v),
+            .Unknown(name) => aws.internal.cbor_unknown(mut out, "EventSourceConfiguration", name),
+        }
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> EventSourceConfiguration fails { aws.Error } {
+        if aws.internal.get_cbor_opt<AwsServiceEventsSourceConfiguration>(v, "AwsServiceEventsConfiguration")? is .Some(m) { return .AwsServiceEventsConfiguration(m) }
+        if aws.internal.get_cbor_opt<PartnerEventsSourceConfiguration>(v, "PartnerEventsConfiguration")? is .Some(m) { return .PartnerEventsConfiguration(m) }
+        if aws.internal.get_cbor_opt<WebhookEventsSourceConfiguration>(v, "WebhookEventsConfiguration")? is .Some(m) { return .WebhookEventsConfiguration(m) }
+        .Unknown(aws.internal.cbor_union_key(v)?)
+    }
 }
 
 /// Values EventBridge generated for an EventSource that depend on its type. Only the member for the
@@ -1834,18 +1856,40 @@ pub struct UpdateSubscriberResponse {
 
 /// How the provider authenticates its webhook requests. Exactly one variant must be set.
 ///
-/// A union: exactly one member is set.
-@derive(aws.Cbor, Default)
-pub struct WebhookAuthConfiguration {
+/// A union: a value is one variant, the member that is set.
+pub enum WebhookAuthConfiguration {
     /// The provider sends a static token in an HTTP header.
-    @aws.Cbor(name: "StaticTokenAuthConfiguration")
-    pub static_token_auth_configuration: Option<WebhookStaticTokenAuthConfiguration> = .None
+    StaticTokenAuthConfiguration(WebhookStaticTokenAuthConfiguration),
     /// The provider uses HTTP Basic authentication.
-    @aws.Cbor(name: "BasicHttpAuthConfiguration")
-    pub basic_http_auth_configuration: Option<WebhookBasicHttpAuthConfiguration> = .None
+    BasicHttpAuthConfiguration(WebhookBasicHttpAuthConfiguration),
     /// The provider signs each request with an HMAC of the secret.
-    @aws.Cbor(name: "HmacAuthConfiguration")
-    pub hmac_auth_configuration: Option<WebhookHmacAuthConfiguration> = .None
+    HmacAuthConfiguration(WebhookHmacAuthConfiguration),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for WebhookAuthConfiguration {
+    fn default() -> WebhookAuthConfiguration { .Unknown("") }
+}
+
+impl aws.Cbor for WebhookAuthConfiguration {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        match x {
+            .StaticTokenAuthConfiguration(v) => aws.internal.put_cbor_one<WebhookStaticTokenAuthConfiguration>(mut out, "StaticTokenAuthConfiguration", v),
+            .BasicHttpAuthConfiguration(v) => aws.internal.put_cbor_one<WebhookBasicHttpAuthConfiguration>(mut out, "BasicHttpAuthConfiguration", v),
+            .HmacAuthConfiguration(v) => aws.internal.put_cbor_one<WebhookHmacAuthConfiguration>(mut out, "HmacAuthConfiguration", v),
+            .Unknown(name) => aws.internal.cbor_unknown(mut out, "WebhookAuthConfiguration", name),
+        }
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> WebhookAuthConfiguration fails { aws.Error } {
+        if aws.internal.get_cbor_opt<WebhookStaticTokenAuthConfiguration>(v, "StaticTokenAuthConfiguration")? is .Some(m) { return .StaticTokenAuthConfiguration(m) }
+        if aws.internal.get_cbor_opt<WebhookBasicHttpAuthConfiguration>(v, "BasicHttpAuthConfiguration")? is .Some(m) { return .BasicHttpAuthConfiguration(m) }
+        if aws.internal.get_cbor_opt<WebhookHmacAuthConfiguration>(v, "HmacAuthConfiguration")? is .Some(m) { return .HmacAuthConfiguration(m) }
+        .Unknown(aws.internal.cbor_union_key(v)?)
+    }
 }
 
 /// The provider sends HTTP Basic authentication credentials: an Authorization header with the value
@@ -1865,20 +1909,42 @@ pub struct WebhookBasicHttpAuthConfiguration {
 
 /// A new webhook credential. Exactly one variant must be set.
 ///
-/// A union: exactly one member is set.
-@derive(aws.Cbor, Default)
-pub struct WebhookCredential {
+/// A union: a value is one variant, the member that is set.
+pub enum WebhookCredential {
     /// The new token for static token authentication.
-    @aws.Cbor(name: "StaticTokenSecretValue")
-    pub static_token_secret_value: Option<str> = .None
+    StaticTokenSecretValue(str),
     /// The new password for HTTP Basic authentication. The username does not change.
-    @aws.Cbor(name: "BasicHttpPassword")
-    pub basic_http_password: Option<str> = .None
+    BasicHttpPassword(str),
     /// The new HMAC secret, in the SecretEncoding of the EventSource. With BASE64, EventBridge
     /// removes a leading "whsec_". The key must be 16 to 512 bytes; with BASE64 SecretEncoding,
     /// this is measured after decoding.
-    @aws.Cbor(name: "HmacSecretValue")
-    pub hmac_secret_value: Option<str> = .None
+    HmacSecretValue(str),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for WebhookCredential {
+    fn default() -> WebhookCredential { .Unknown("") }
+}
+
+impl aws.Cbor for WebhookCredential {
+    fn to_cbor(x: Self, mut out: Vec<u8>) {
+        match x {
+            .StaticTokenSecretValue(v) => aws.internal.put_cbor_one<str>(mut out, "StaticTokenSecretValue", v),
+            .BasicHttpPassword(v) => aws.internal.put_cbor_one<str>(mut out, "BasicHttpPassword", v),
+            .HmacSecretValue(v) => aws.internal.put_cbor_one<str>(mut out, "HmacSecretValue", v),
+            .Unknown(name) => aws.internal.cbor_unknown(mut out, "WebhookCredential", name),
+        }
+    }
+
+    fn from_cbor(v: aws.cbor.Value) -> WebhookCredential fails { aws.Error } {
+        if aws.internal.get_cbor_opt<str>(v, "StaticTokenSecretValue")? is .Some(m) { return .StaticTokenSecretValue(m) }
+        if aws.internal.get_cbor_opt<str>(v, "BasicHttpPassword")? is .Some(m) { return .BasicHttpPassword(m) }
+        if aws.internal.get_cbor_opt<str>(v, "HmacSecretValue")? is .Some(m) { return .HmacSecretValue(m) }
+        .Unknown(aws.internal.cbor_union_key(v)?)
+    }
 }
 
 /// Deduplication settings for a webhook EventSource's events.

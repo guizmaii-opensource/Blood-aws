@@ -3146,22 +3146,30 @@ pub struct InvokeWithResponseStreamResponse {
 /// An object that includes a chunk of the response payload. When the stream has ended, Lambda
 /// includes a InvokeComplete object.
 ///
-/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
-/// is set. An error the model has in this union ends the stream as the failure of `next`.
-@derive(Default)
-pub struct InvokeWithResponseStreamResponseEvent {
+/// The events of a stream, as an `aws.Events` hands them over: each is one variant. An
+/// error the model has in this union ends the stream as the failure of `next`, and an
+/// event this client does not know is passed over.
+pub enum InvokeWithResponseStreamResponseEvent {
     /// A chunk of the streamed response payload.
-    pub payload_chunk: Option<InvokeResponseStreamUpdate> = .None
+    PayloadChunk(InvokeResponseStreamUpdate),
     /// An object that's returned when the stream has ended and all the payload chunks have been
     /// returned.
-    pub invoke_complete: Option<InvokeWithResponseStreamCompleteEvent> = .None
+    InvokeComplete(InvokeWithResponseStreamCompleteEvent),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for InvokeWithResponseStreamResponseEvent {
+    fn default() -> InvokeWithResponseStreamResponseEvent { .Unknown("") }
 }
 
 impl aws.EventUnion for InvokeWithResponseStreamResponseEvent {
     fn of_event(name: str, payload: [u8]) -> Option<InvokeWithResponseStreamResponseEvent> fails { aws.Error } {
         match name {
-            "PayloadChunk" => .Some(InvokeWithResponseStreamResponseEvent { payload_chunk: .Some(InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_bytes(payload)) }) }),
-            "InvokeComplete" => .Some(InvokeWithResponseStreamResponseEvent { invoke_complete: .Some(aws.internal.event_json<InvokeWithResponseStreamCompleteEvent>(payload)?) }),
+            "PayloadChunk" => .Some(.PayloadChunk(InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_bytes(payload)) })),
+            "InvokeComplete" => .Some(.InvokeComplete(aws.internal.event_json<InvokeWithResponseStreamCompleteEvent>(payload)?)),
             _ => .None,
         }
     }

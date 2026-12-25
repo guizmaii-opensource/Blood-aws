@@ -16,7 +16,7 @@ priv const MOST_TOKENS: i32 = 200
 priv fn question() -> Vec<aws.bedrockruntime.Message> {
     [aws.bedrockruntime.Message {
         role: aws.bedrockruntime.ConversationRole.USER,
-        content: [aws.bedrockruntime.ContentBlock { text: .Some(QUESTION) }],
+        content: [aws.bedrockruntime.ContentBlock.Text(QUESTION)],
     }]
 }
 
@@ -38,15 +38,18 @@ priv fn converse(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call
     loop {
         let .Some(event) = answer.next()? else { break }
         events = events + 1
-        if event.message_start is .Some(start) { examples.say("${start.role.value}:") }
-        if event.content_block_delta is .Some(block) {
-            let piece = block.delta.text ?? ""
-            // Written as it comes: this is what a reader of the answer sees.
-            std.sys.Stdio.write_out(piece) ?? ()
-            text.push(piece)
+        match event {
+            .MessageStart(start) => examples.say("${start.role.value}:"),
+            .ContentBlockDelta(block) => {
+                let piece = if block.delta is .Text(piece) { piece.clone() } else { "" }
+                // Written as it comes: this is what a reader of the answer sees.
+                std.sys.Stdio.write_out(piece) ?? ()
+                text.push(piece)
+            },
+            .MessageStop(stop) => stopped = stop.stop_reason.value.clone(),
+            .Metadata(told) => tokens = told.usage.output_tokens,
+            _ => (),
         }
-        if event.message_stop is .Some(stop) { stopped = stop.stop_reason.value.clone() }
-        if event.metadata is .Some(told) { tokens = told.usage.output_tokens }
     }
     examples.say("")
     examples.say("ConverseStream: ${events} events, stopped for ${stopped}, ${tokens} tokens")
@@ -77,7 +80,7 @@ priv fn invoke(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call, 
     let bytes: u64 = 0
     loop {
         let .Some(event) = answer.next()? else { break }
-        if event.chunk is .Some(part) {
+        if event is .Chunk(part) {
             chunks = chunks + 1
             if part.bytes is .Some(blob) { bytes = bytes + blob.bytes.len() }
         }

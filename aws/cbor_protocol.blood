@@ -47,6 +47,8 @@ priv fn cbor_has(v: aws.cbor.Value, key: str) -> bool {
 priv fn cbor_body<I: aws.Cbor>(input: I, token: str) -> Vec<u8> needs { aws.Call } fails { aws.Error } {
     let body: Vec<u8> = []
     I.to_cbor(input, mut body)
+    let reason = cbor_refused(body)
+    if !reason.is_empty() { fail unsendable(reason) }
     if token.is_empty() { return body }
     // What `@derive(aws.Cbor)` wrote is a map of indefinite length: `0xbf`, the pairs and a
     // break. Anything else is not a structure, and has no member to add.

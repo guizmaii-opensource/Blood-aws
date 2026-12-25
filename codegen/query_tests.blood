@@ -357,14 +357,29 @@ pub struct Entry {
 }
 "#
     assert render_struct(the_struct(p, "ListEntriesResult")).contains("    @aws.Xml(name: \"entrySet\", list: \"item\")\n    pub entries: Option<Vec<Entry>> = .None\n")
-    // A union is a structure of optional members here too.
-    assert render_struct(the_struct(p, "Source")) == r#"/// A union: exactly one member is set.
-@derive(aws.Query, Default)
-pub struct Source {
-    @aws.Query(name: "Url")
-    pub url: Option<str> = .None
-    @aws.Query(name: "Mirror")
-    pub mirror: Option<EntryRef> = .None
+    // A union writes the pairs of the member that is set under its own key.
+    assert render_struct(the_struct(p, "Source")) == r#"/// A union: a value is one variant, the member that is set.
+pub enum Source {
+    Url(str),
+    Mirror(EntryRef),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for Source {
+    fn default() -> Source { .Unknown("") }
+}
+
+impl aws.Query for Source {
+    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
+        match x {
+            .Url(v) => aws.internal.put_form<str>(mut w, key, "Url", v),
+            .Mirror(v) => aws.internal.put_form<EntryRef>(mut w, key, "Mirror", v),
+            .Unknown(name) => aws.internal.form_unknown(mut w, "Source", name),
+        }
+    }
 }
 "#
 }

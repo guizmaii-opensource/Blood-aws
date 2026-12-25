@@ -426,7 +426,7 @@ priv fn render_events(d: StructDef) -> str {
     out.push("    fn of_event(name: str, payload: [u8]) -> Option<${d.name}> fails { aws.Error } {\n")
     out.push("        match name {\n")
     for e in d.events {
-        out.push("            ${string_literal(e.wire)} => .Some(${d.name} { ${e.field}: .Some(${event_value(e, read)}) }),\n")
+        out.push("            ${string_literal(e.wire)} => .Some(.${e.variant}(${event_value(e, read)})),\n")
     }
     out.push("            _ => .None,\n")
     out.push("        }\n")
@@ -463,51 +463,227 @@ priv fn render_events(d: StructDef) -> str {
 /// message says it is: empty for an event without one.
 priv fn event_payload(e: EventDef, value: str) -> (str, str) {
     if e.payload_kind == "unit" { return ("", "[]") }
-    if e.payload_field.is_empty() { return ("application/json", "aws.internal.sent_json<${e.ty}>(${value})") }
+    if e.payload_field.is_empty() { return ("application/json", "aws.internal.sent_json<${e.ty}>(${value})?") }
     // A member on a cycle of structures is behind its box.
     let owner = if e.ty.starts_with("aws.Boxed<") { "${value}.view()" } else { value.clone() }
     let part = "${owner}.${e.payload_field}"
     let opt = if e.payload_required { "" } else { "_opt" }
     if e.payload_kind == "blob" { return ("application/octet-stream", "aws.internal.sent_blob${opt}(${part})") }
     if e.payload_kind == "text" { return ("text/plain", "aws.internal.sent_text${opt}(${part})") }
-    ("application/json", "aws.internal.sent_json${opt}<${e.payload_ty}>(${part})")
+    ("application/json", "aws.internal.sent_json${opt}<${e.payload_ty}>(${part})?")
 }
 
 /// `impl aws.EventInput` for the union of an event stream a program sends: the message of the
-/// member that is set, called what the model calls the member, with the payload `of_event`
+/// variant an event is, called what the model calls the member, with the payload `of_event`
 /// would read it from.
 priv fn render_sends(d: StructDef) -> str {
     let out = "\nimpl aws.EventInput for ${d.name} {\n"
     out.push("    fn to_message(event: ${d.name}) -> aws.eventstream.Message fails { aws.Error } {\n")
+    out.push("        match event {\n")
     for e in d.events {
         let (content_type, payload) = event_payload(e, "e")
         // An event that carries nothing has nothing to look at.
         let bound = if e.payload_kind == "unit" { "_" } else { "e" }
-        out.push("        if event.${e.field} is .Some(${bound}) {\n")
-        out.push("            return aws.eventstream.Message.event(${string_literal(e.wire)}, ${string_literal(content_type)}, ${payload})\n")
-        out.push("        }\n")
+        out.push("            .${e.variant}(${bound}) => aws.eventstream.Message.event(${string_literal(e.wire)}, ${string_literal(content_type)}, ${payload}),\n")
     }
-    out.push("        fail aws.internal.no_event(${string_literal(d.name)})\n")
+    out.push("            .Unknown(name) => fail aws.internal.unknown_event(${string_literal(d.name)}, name),\n")
+    out.push("        }\n")
     out.push("    }\n")
     out.push("}\n")
     out
 }
 
-priv fn render_struct(d: StructDef) -> str {
+/// What the member `f` of a union is over in the functions that write and read it in XML or
+/// in a form: `list` with the type of its items, `map` with the type of its values, or
+/// `plain` with its own type.
+priv fn member_over(f: Field) -> (str, str) {
+    if f.ty.starts_with("Vec<") { return ("list", f.ty[4..f.ty.len() - 1].clone()) }
+    if f.ty.starts_with("Map<str, ") { return ("map", f.ty[9..f.ty.len() - 1].clone()) }
+    ("plain", f.ty.clone())
+}
+
+priv fn or_default(text: str, default: str) -> str {
+    if text.is_empty() { default.clone() } else { text.clone() }
+}
+
+/// `impl std.Json` for a union: an object with one member, the variant's.
+priv fn render_union_json(d: StructDef) -> str {
+    let out = "\nimpl std.Json for ${d.name} {\n"
+    out.push("    fn to_json(x: Self, mut out: [u8], mut at: u64) {\n")
+    out.push("        match x {\n")
+    for f in d.fields {
+        let write = if f.float { "json_float_one" } else { "json_one" }
+        out.push("            .${f.variant}(v) => aws.internal.${write}<${f.ty}>(mut out, mut at, ${string_literal(f.wire)}, v),\n")
+    }
+    out.push("            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, ${string_literal(d.name)}, name),\n")
+    out.push("        }\n")
+    out.push("    }\n\n")
+    out.push("    fn from_json(bytes: [u8], mut at: u64) -> ${d.name} fails { std.json.Bad } {\n")
+    out.push("        ${d.name}.from_json_at(bytes, mut at, 0)?\n")
+    out.push("    }\n\n")
+    out.push("    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ${d.name} fails { std.json.Bad } {\n")
+    out.push("        let out: ${d.name} = .Unknown(\"\")\n")
+    out.push("        aws.internal.json_open(bytes, mut at, depth)?\n")
+    out.push("        let first = true\n")
+    out.push("        loop {\n")
+    out.push("            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }\n")
+    out.push("            match key {\n")
+    for f in d.fields {
+        let read = if f.float { "json_float_value" } else { "json_value" }
+        out.push("                ${string_literal(f.wire)} => out = .${f.variant}(aws.internal.${read}<${f.ty}>(bytes, mut at, depth, key)?),\n")
+    }
+    // A member the client knows wins over one it does not, wherever they stand.
+    out.push("                _ => {\n")
+    out.push("                    aws.internal.json_skip(bytes, mut at, depth)?\n")
+    out.push("                    if out is .Unknown(\"\") { out = .Unknown(key) }\n")
+    out.push("                },\n")
+    out.push("            }\n")
+    out.push("        }\n")
+    out.push("        out\n")
+    out.push("    }\n\n")
+    out.push("    fn absent() -> ${d.name} fails { std.json.Bad } {\n")
+    out.push("        fail std.json.Bad { at: 0, field: .None, expected: ${string_literal(d.name)}, found: .Missing }\n")
+    out.push("    }\n")
+    out.push("}\n")
+    out
+}
+
+/// `impl aws.Cbor` for a union: a map with one pair, the variant's.
+priv fn render_union_cbor(d: StructDef) -> str {
+    let out = "\nimpl aws.Cbor for ${d.name} {\n"
+    out.push("    fn to_cbor(x: Self, mut out: Vec<u8>) {\n")
+    out.push("        match x {\n")
+    for f in d.fields {
+        out.push("            .${f.variant}(v) => aws.internal.put_cbor_one<${f.ty}>(mut out, ${string_literal(f.wire)}, v),\n")
+    }
+    out.push("            .Unknown(name) => aws.internal.cbor_unknown(mut out, ${string_literal(d.name)}, name),\n")
+    out.push("        }\n")
+    out.push("    }\n\n")
+    out.push("    fn from_cbor(v: aws.cbor.Value) -> ${d.name} fails { aws.Error } {\n")
+    for f in d.fields {
+        out.push("        if aws.internal.get_cbor_opt<${f.ty}>(v, ${string_literal(f.wire)})? is .Some(m) { return .${f.variant}(m) }\n")
+    }
+    out.push("        .Unknown(aws.internal.cbor_union_key(v)?)\n")
+    out.push("    }\n")
+    out.push("}\n")
+    out
+}
+
+/// `impl aws.Xml` for a union: the element of the variant inside the union's own, laid out
+/// as `@derive(aws.Xml)` lays the member of a structure out.
+priv fn render_union_xml(d: StructDef) -> str {
+    let out = "\nimpl aws.Xml for ${d.name} {\n"
+    out.push("    fn to_xml(x: Self, mut w: aws.xml.Writer) {\n")
+    out.push("        match x {\n")
+    for f in d.fields {
+        let (kind, over) = member_over(f)
+        let name = string_literal(f.wire)
+        let put = if kind == "list" && f.xml_flattened {
+            "put_xml_flat<${over}>(mut w, ${name}, v)"
+        } else if kind == "list" {
+            "put_xml_list<${over}>(mut w, ${name}, ${string_literal(or_default(f.xml_list, "member"))}, v)"
+        } else if kind == "map" {
+            "put_xml_map<${over}>(mut w, ${name}, ${string_literal(or_default(f.xml_key, "key"))}, ${string_literal(or_default(f.xml_value, "value"))}, ${f.xml_flattened}, v)"
+        } else {
+            "put_xml<${over}>(mut w, ${name}, ${string_literal(f.xml_ns_prefix)}, ${string_literal(f.xml_ns_uri)}, v)"
+        }
+        out.push("            .${f.variant}(v) => aws.internal.${put},\n")
+    }
+    out.push("            .Unknown(name) => aws.internal.xml_unknown(mut w, ${string_literal(d.name)}, name),\n")
+    out.push("        }\n")
+    out.push("    }\n\n")
+    out.push("    fn from_xml(node: aws.xml.Node) -> ${d.name} fails { aws.Error } {\n")
+    for f in d.fields {
+        let (kind, over) = member_over(f)
+        let name = string_literal(f.wire)
+        let get = if kind == "list" && f.xml_flattened {
+            "get_xml_opt_flat<${over}>(node, ${name})"
+        } else if kind == "list" {
+            "get_xml_opt_list<${over}>(node, ${name}, ${string_literal(or_default(f.xml_list, "member"))})"
+        } else if kind == "map" {
+            "get_xml_opt_map<${over}>(node, ${name}, ${string_literal(or_default(f.xml_key, "key"))}, ${string_literal(or_default(f.xml_value, "value"))}, ${f.xml_flattened})"
+        } else {
+            "get_xml_opt<${over}>(node, ${name})"
+        }
+        out.push("        if aws.internal.${get}? is .Some(m) { return .${f.variant}(m) }\n")
+    }
+    out.push("        .Unknown(aws.internal.xml_union_child(node))\n")
+    out.push("    }\n")
+    out.push("}\n")
+    out
+}
+
+/// `impl aws.Query` for a union: the pairs of the variant under the union's key, laid out
+/// as `@derive(aws.Query)` lays the member of a structure out.
+priv fn render_union_query(d: StructDef) -> str {
+    let out = "\nimpl aws.Query for ${d.name} {\n"
+    out.push("    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {\n")
+    out.push("        match x {\n")
+    for f in d.fields {
+        let (kind, over) = member_over(f)
+        let name = string_literal(f.query)
+        // In ec2Query a list says nothing more of its keys.
+        let item = if d.ec2 { "member" } else { or_default(f.xml_list, "member") }
+        let flattened = !d.ec2 && f.xml_flattened
+        let put = if kind == "list" {
+            "put_form_list<${over}>(mut w, key, ${name}, ${string_literal(item)}, ${flattened}, v)"
+        } else if kind == "map" {
+            "put_form_map<${over}>(mut w, key, ${name}, ${flattened}, ${string_literal(or_default(f.xml_key, "key"))}, ${string_literal(or_default(f.xml_value, "value"))}, v)"
+        } else {
+            "put_form<${over}>(mut w, key, ${name}, v)"
+        }
+        out.push("            .${f.variant}(v) => aws.internal.${put},\n")
+    }
+    out.push("            .Unknown(name) => aws.internal.form_unknown(mut w, ${string_literal(d.name)}, name),\n")
+    out.push("        }\n")
+    out.push("    }\n")
+    out.push("}\n")
+    out
+}
+
+/// A union: an `enum` with one variant for each member, which carries the member's value,
+/// and `Unknown`. Blood's derivers write no format for an enum with values, so the `impl` of
+/// each format the union travels in is written out, as is its default.
+priv fn render_union(d: StructDef) -> str {
     let out = doc_comment(d.doc, "")
+    if !out.is_empty() { out.push("///\n") }
     if d.is_sent {
-        if !out.is_empty() { out.push("///\n") }
-        out.push("/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: of\n")
-        out.push("/// each, exactly one member is set.\n")
+        out.push("/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: each\n")
+        out.push("/// is one variant.\n")
     }
     if d.is_events {
-        if !out.is_empty() { out.push("///\n") }
-        out.push("/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member\n")
-        out.push("/// is set. An error the model has in this union ends the stream as the failure of `next`.\n")
-    } else if d.is_union && !d.is_sent {
-        if !out.is_empty() { out.push("///\n") }
-        out.push("/// A union: exactly one member is set.\n")
+        if d.is_sent { out.push("///\n") }
+        out.push("/// The events of a stream, as an `aws.Events` hands them over: each is one variant. An\n")
+        out.push("/// error the model has in this union ends the stream as the failure of `next`, and an\n")
+        out.push("/// event this client does not know is passed over.\n")
+    } else if !d.is_sent {
+        out.push("/// A union: a value is one variant, the member that is set.\n")
     }
+    out.push("pub enum ${d.name} {\n")
+    for f in d.fields {
+        out.push(doc_comment(f.doc, "    "))
+        out.push("    ${f.variant}(${f.ty}),\n")
+    }
+    out.push("    /// A member this client does not know, by its name: the service has it and the model\n")
+    out.push("    /// this was generated from does not. Empty for a value of which no member is set,\n")
+    out.push("    /// which is the default. It cannot be sent: a call whose input holds one fails.\n")
+    out.push("    Unknown(str),\n")
+    out.push("}\n\n")
+    out.push("impl std.Default for ${d.name} {\n")
+    out.push("    fn default() -> ${d.name} { .Unknown(\"\") }\n")
+    out.push("}\n")
+    if d.query { out.push(render_union_query(d)) }
+    if d.in_body && d.xml { out.push(render_union_xml(d)) }
+    if d.cbor { out.push(render_union_cbor(d)) }
+    if d.in_body && !d.xml && !d.cbor { out.push(render_union_json(d)) }
+    if d.is_events { out.push(render_events(d)) }
+    if d.is_sent { out.push(render_sends(d)) }
+    out
+}
+
+priv fn render_struct(d: StructDef) -> str {
+    if d.is_union { return render_union(d) }
+    let out = doc_comment(d.doc, "")
     let derives: Vec<str> = []
     if d.query { derives.push("aws.Query") }
     if d.in_body && d.xml { derives.push("aws.Xml") }
@@ -526,8 +702,6 @@ priv fn render_struct(d: StructDef) -> str {
     }
     if d.fields.is_empty() {
         out.push("pub struct ${d.name} {}\n")
-        if d.is_events { out.push(render_events(d)) }
-        if d.is_sent { out.push(render_sends(d)) }
         return out
     }
     out.push("pub struct ${d.name} {\n")
@@ -536,8 +710,6 @@ priv fn render_struct(d: StructDef) -> str {
     }
     out.push("}\n")
     if d.wide || d.floats { out.push(render_json(d)) }
-    if d.is_events { out.push(render_events(d)) }
-    if d.is_sent { out.push(render_sends(d)) }
     out
 }
 

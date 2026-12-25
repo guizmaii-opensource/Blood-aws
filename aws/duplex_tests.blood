@@ -4,22 +4,20 @@ namespace aws
 // events, how each is signed after the one before, what comes back, and what a caller may
 // not do.
 
-/// What the program sends: a union, of which one member is set.
-@derive(Default)
-priv struct EvSay {
-    tick: Option<EvTick> = .None
-    chunk: Option<EvChunk> = .None
+/// What the program sends: a union, as the generator writes one.
+priv enum EvSay {
+    Tick(EvTick),
+    Chunk(EvChunk),
+    Unknown(str),
 }
 
 impl EventInput for EvSay {
     fn to_message(event: EvSay) -> aws.eventstream.Message fails { Error } {
-        if event.tick is .Some(tick) {
-            return aws.eventstream.Message.event("tick", "application/json", std.bytes.of_str(std.json.encode(tick)))
+        match event {
+            .Tick(tick) => aws.eventstream.Message.event("tick", "application/json", std.bytes.of_str(std.json.encode(tick))),
+            .Chunk(chunk) => aws.eventstream.Message.event("chunk", "application/octet-stream", (chunk.bytes ?? Blob { bytes: [] }).bytes),
+            .Unknown(name) => fail aws.internal.unknown_event("EvSay", name),
         }
-        if event.chunk is .Some(chunk) {
-            return aws.eventstream.Message.event("chunk", "application/octet-stream", (chunk.bytes ?? Blob { bytes: [] }).bytes)
-        }
-        fail Error { kind: .Config, code: "InvalidRequest", message: "an event of EvSay has no member set" }
     }
 }
 
@@ -139,7 +137,7 @@ priv fn answer_failure(mut call: Duplex<EvSay, EvRestStarted, EvFeed>) -> Option
 }
 
 priv fn tick(n: i64) -> EvSay {
-    EvSay { tick: .Some(EvTick { n: .Some(n) }) }
+    .Tick(EvTick { n: .Some(n) })
 }
 
 priv fn encoded(m: aws.eventstream.Message) -> Vec<u8> {
@@ -178,7 +176,7 @@ test "a call that goes both ways sends its events signed, each after the one bef
         let call = talk(AUTH_SIGV4)?
         defer call.close()
         call.send(tick(1))?
-        call.send(EvSay { chunk: .Some(EvChunk { bytes: .Some(Blob.from_text("abc")) }) })?
+        call.send(EvSay.Chunk(EvChunk { bytes: .Some(Blob.from_text("abc")) }))?
         call.end()?
         call.end()?
         assert call.sent() == 2
@@ -316,7 +314,7 @@ test "a call that goes both ways needs a transport that takes a body piece by pi
 
 test "a fake answers a call that goes both ways with events of its own" {
     provide { Call.Offline } {
-        let call: Duplex<EvSay, EvRestStarted, EvFeed> = Duplex.of_events(EvRestStarted { session: .Some("fake") }, [EvFeed { tick: .Some(EvTick { n: .Some(1) }) }, EvFeed { done: .Some(EvDone {}) }])
+        let call: Duplex<EvSay, EvRestStarted, EvFeed> = Duplex.of_events(EvRestStarted { session: .Some("fake") }, [EvFeed.Tick(EvTick { n: .Some(1) }), EvFeed.Done(EvDone {})])
         defer call.close()
         call.send(tick(1))?
         call.send(tick(2))?

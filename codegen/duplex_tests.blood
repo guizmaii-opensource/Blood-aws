@@ -161,17 +161,17 @@ test "the union of the events a program sends says how each is written into a me
     assert said.is_sent && !said.is_events && !said.in_body && !said.is_input && said.event_format == "json"
     assert said.exceptions.is_empty()
     assert events_of(said) == [
-        "note=note: Note",
-        "AudioEvent=audio_event: Audio (chunk: blob aws.Blob)",
-        "clip=clip: Clip (bytes: blob aws.Blob, required)",
-        "line=line: Line (text: text str)",
-        "detail=detail: Detail (topic: data Topic)",
-        "stop=stop: Unit (nothing)",
+        "note=Note: Note",
+        "AudioEvent=AudioEvent: Audio (chunk: blob aws.Blob)",
+        "clip=Clip: Clip (bytes: blob aws.Blob, required)",
+        "line=Line: Line (text: text str)",
+        "detail=Detail: Detail (topic: data Topic)",
+        "stop=Stop: Unit (nothing)",
     ]
     // What answers is read as the events of any answer are, and is not sent.
     let heard = the_struct(p, "Heard")
     assert heard.is_events && !heard.is_sent
-    assert events_of(heard) == ["note=note: Note", "AudioEvent=audio_event: Audio (chunk: blob aws.Blob)"]
+    assert events_of(heard) == ["note=Note: Note", "AudioEvent=AudioEvent: Audio (chunk: blob aws.Blob)"]
     assert exceptions_of(heard) == ["Gone=Gone 410"]
     assert !render_struct(heard).contains("aws.EventInput")
     // An event is a structure of the body format: as a whole it is sent as JSON.
@@ -179,39 +179,36 @@ test "the union of the events a program sends says how each is written into a me
 
     assert render_struct(said) == r#"/// What a speaker says.
 ///
-/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: of
-/// each, exactly one member is set.
-@derive(Default)
-pub struct Said {
-    pub note: Option<Note> = .None
-    pub audio_event: Option<Audio> = .None
-    pub clip: Option<Clip> = .None
-    pub line: Option<Line> = .None
-    pub detail: Option<Detail> = .None
-    pub stop: Option<Unit> = .None
+/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: each
+/// is one variant.
+pub enum Said {
+    Note(Note),
+    AudioEvent(Audio),
+    Clip(Clip),
+    Line(Line),
+    Detail(Detail),
+    Stop(Unit),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for Said {
+    fn default() -> Said { .Unknown("") }
 }
 
 impl aws.EventInput for Said {
     fn to_message(event: Said) -> aws.eventstream.Message fails { aws.Error } {
-        if event.note is .Some(e) {
-            return aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<Note>(e))
+        match event {
+            .Note(e) => aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<Note>(e)?),
+            .AudioEvent(e) => aws.eventstream.Message.event("AudioEvent", "application/octet-stream", aws.internal.sent_blob_opt(e.chunk)),
+            .Clip(e) => aws.eventstream.Message.event("clip", "application/octet-stream", aws.internal.sent_blob(e.bytes)),
+            .Line(e) => aws.eventstream.Message.event("line", "text/plain", aws.internal.sent_text_opt(e.text)),
+            .Detail(e) => aws.eventstream.Message.event("detail", "application/json", aws.internal.sent_json_opt<Topic>(e.topic)?),
+            .Stop(_) => aws.eventstream.Message.event("stop", "", []),
+            .Unknown(name) => fail aws.internal.unknown_event("Said", name),
         }
-        if event.audio_event is .Some(e) {
-            return aws.eventstream.Message.event("AudioEvent", "application/octet-stream", aws.internal.sent_blob_opt(e.chunk))
-        }
-        if event.clip is .Some(e) {
-            return aws.eventstream.Message.event("clip", "application/octet-stream", aws.internal.sent_blob(e.bytes))
-        }
-        if event.line is .Some(e) {
-            return aws.eventstream.Message.event("line", "text/plain", aws.internal.sent_text_opt(e.text))
-        }
-        if event.detail is .Some(e) {
-            return aws.eventstream.Message.event("detail", "application/json", aws.internal.sent_json_opt<Topic>(e.topic))
-        }
-        if event.stop is .Some(_) {
-            return aws.eventstream.Message.event("stop", "", [])
-        }
-        fail aws.internal.no_event("Said")
     }
 }
 "#
@@ -225,10 +222,10 @@ test "a union that is sent and read is written both ways" {
     let said = the_struct(p, "Said")
     assert said.is_sent && said.is_events && said.events.len() == 6
     let text = render_struct(said)
-    assert text.starts_with("/// What a speaker says.\n///\n/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: of\n/// each, exactly one member is set.\n///\n/// The events of a stream, as an `aws.Events` hands them over:")
+    assert text.starts_with("/// What a speaker says.\n///\n/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: each\n/// is one variant.\n///\n/// The events of a stream, as an `aws.Events` hands them over:")
     assert text.contains("\nimpl aws.EventUnion for Said {\n") && text.contains("\nimpl aws.EventInput for Said {\n")
-    assert text.contains("            \"clip\" => .Some(Said { clip: .Some(Clip { bytes: aws.Blob.from_bytes(payload) }) }),\n")
-    assert text.contains("            return aws.eventstream.Message.event(\"clip\", \"application/octet-stream\", aws.internal.sent_blob(e.bytes))\n")
+    assert text.contains("            \"clip\" => .Some(.Clip(Clip { bytes: aws.Blob.from_bytes(payload) })),\n")
+    assert text.contains("            .Clip(e) => aws.eventstream.Message.event(\"clip\", \"application/octet-stream\", aws.internal.sent_blob(e.bytes)),\n")
     assert !struct_names(p).contains("Heard")
 }
 

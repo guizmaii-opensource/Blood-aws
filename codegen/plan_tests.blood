@@ -256,14 +256,20 @@ test "a member is required unless the client may leave it out" {
     assert !request.fields[0].document
 }
 
-test "a union is a structure of optional members, one of which may carry no data" {
+test "a union has a variant for each member, one of which may carry no data" {
     let p = sample_plan()
     let value = the_struct(p, "Value")
     assert value.is_union
     assert !the_struct(p, "Wrapper").is_union
+    // A member is a variant with the member's type, not an optional field.
+    let variants: Vec<str> = []
     for f in value.fields {
         assert !f.required
+        variants.push(f.variant.clone())
     }
+    assert variants == ["S", "B", "L", "M", "Nothing", "Wrapped"]
+    // The field of a structure is no variant.
+    assert the_struct(p, "Wrapper").fields[0].variant == ""
     assert field_of(p, "Value", "S") == "?s: str"
     assert field_of(p, "Value", "B") == "?b: aws.Blob"
     assert field_of(p, "Value", "Nothing") == "?nothing: Unit"

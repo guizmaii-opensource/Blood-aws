@@ -267,22 +267,67 @@ pub struct Unit {}
 
 /// A value of one of several types.
 ///
-/// A union: exactly one member is set.
-@derive(std.Json, Default)
-pub struct Value {
+/// A union: a value is one variant, the member that is set.
+pub enum Value {
     /// A string.
-    @std.Json(rename: "S", omit_empty: true)
-    pub s: Option<str> = .None
-    @std.Json(rename: "B", omit_empty: true)
-    pub b: Option<aws.Blob> = .None
-    @std.Json(rename: "L", omit_empty: true)
-    pub l: Option<Vec<Value>> = .None
-    @std.Json(rename: "M", omit_empty: true)
-    pub m: Option<Map<str, Value>> = .None
-    @std.Json(rename: "Nothing", omit_empty: true)
-    pub nothing: Option<Unit> = .None
-    @std.Json(rename: "Wrapped", omit_empty: true)
-    pub wrapped: Option<aws.Boxed<Wrapper>> = .None
+    S(str),
+    B(aws.Blob),
+    L(Vec<Value>),
+    M(Map<str, Value>),
+    Nothing(Unit),
+    Wrapped(aws.Boxed<Wrapper>),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for Value {
+    fn default() -> Value { .Unknown("") }
+}
+
+impl std.Json for Value {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .S(v) => aws.internal.json_one<str>(mut out, mut at, "S", v),
+            .B(v) => aws.internal.json_one<aws.Blob>(mut out, mut at, "B", v),
+            .L(v) => aws.internal.json_one<Vec<Value>>(mut out, mut at, "L", v),
+            .M(v) => aws.internal.json_one<Map<str, Value>>(mut out, mut at, "M", v),
+            .Nothing(v) => aws.internal.json_one<Unit>(mut out, mut at, "Nothing", v),
+            .Wrapped(v) => aws.internal.json_one<aws.Boxed<Wrapper>>(mut out, mut at, "Wrapped", v),
+            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, "Value", name),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Value fails { std.json.Bad } {
+        Value.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Value fails { std.json.Bad } {
+        let out: Value = .Unknown("")
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_union_key(bytes, mut at, mut first, depth)? else { break }
+            match key {
+                "S" => out = .S(aws.internal.json_value<str>(bytes, mut at, depth, key)?),
+                "B" => out = .B(aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?),
+                "L" => out = .L(aws.internal.json_value<Vec<Value>>(bytes, mut at, depth, key)?),
+                "M" => out = .M(aws.internal.json_value<Map<str, Value>>(bytes, mut at, depth, key)?),
+                "Nothing" => out = .Nothing(aws.internal.json_value<Unit>(bytes, mut at, depth, key)?),
+                "Wrapped" => out = .Wrapped(aws.internal.json_value<aws.Boxed<Wrapper>>(bytes, mut at, depth, key)?),
+                _ => {
+                    aws.internal.json_skip(bytes, mut at, depth)?
+                    if out is .Unknown("") { out = .Unknown(key) }
+                },
+            }
+        }
+        out
+    }
+
+    fn absent() -> Value fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Value", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)

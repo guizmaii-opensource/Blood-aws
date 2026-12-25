@@ -9,11 +9,20 @@ namespace examples.dynamodb
 priv const TABLE: str = "blood-aws-example"
 
 priv fn text(value: str) -> aws.dynamodb.AttributeValue {
-    aws.dynamodb.AttributeValue { s: .Some(value.clone()) }
+    .S(value.clone())
 }
 
 priv fn number(value: i64) -> aws.dynamodb.AttributeValue {
-    aws.dynamodb.AttributeValue { n: .Some("${value}") }
+    .N("${value}")
+}
+
+/// What an attribute that is a string or a number holds.
+priv fn shown(value: aws.dynamodb.AttributeValue) -> str {
+    match value {
+        .S(s) => s.clone(),
+        .N(n) => n.clone(),
+        _ => "?",
+    }
 }
 
 /// Polls until the table can take writes, as the `TableExists` waiter of the model does: a
@@ -45,7 +54,7 @@ priv fn run() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fail
     item.insert("pk", text("language#blood"))
     item.insert("name", text("Blood"))
     item.insert("year", number(2026))
-    item.insert("tags", aws.dynamodb.AttributeValue { ss: .Some(["effects", "derivers"]) })
+    item.insert("tags", aws.dynamodb.AttributeValue.SS(["effects", "derivers"]))
     aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput { table_name: TABLE, item })?
     examples.say("put one item")
 
@@ -59,8 +68,8 @@ priv fn run() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fail
     let .Some(found) = got.item else {
         fail aws.Error { kind: .Service, code: "ItemMissing", message: "the item that was just put is not there" }
     }
-    let name = (found.get("name") ?? text("?")).s ?? "?"
-    let year = (found.get("year") ?? number(0)).n ?? "?"
+    let name = shown(found.get("name") ?? text("?"))
+    let year = shown(found.get("year") ?? number(0))
     examples.say("got it back: ${name}, ${year}, ${found.len()} attributes")
 
     // A conditional write that must fail: the item exists.
