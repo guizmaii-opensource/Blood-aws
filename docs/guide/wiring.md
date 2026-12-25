@@ -31,7 +31,7 @@ and standard output that these layers use.
 
 <<< @/.vitepress/excerpts/crt-layers.blood
 
-`aws.crt.Live` starts one CRT for the block: its event loops, a DNS cache, a TLS context, a pool of
+`aws.crt.Live` starts one CRT for the block: its event loops, a DNS cache, a TLS context, pools of
 connections for each endpoint and the default credential provider chain. It closes it when the block
 ends. Its `Options` are these:
 

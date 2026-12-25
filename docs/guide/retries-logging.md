@@ -55,7 +55,8 @@ calls and an adaptive mode, are not there. And an error that Amazon S3 sends aft
 fails the call but is not sent again: the layer has seen a 200.
 
 Nor does it put an answer back together that is [read as it arrives](/guide/streams). Such a call is
-sent again until its response has begun. What fails after that fails a read, which no layer sees.
+sent again until its response has begun. What fails after that fails a read, and the layer leaves
+reads alone: it wraps the sending of a call, and nothing can send half an answer again.
 
 ## Logging
 

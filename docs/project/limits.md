@@ -69,7 +69,7 @@ An answer can be read as it arrives: a body of any size, and a stream of events.
   <CoverageNumbers show="skips" />
 
   Those with an event stream in the request are the four of Amazon Transcribe Streaming, Bedrock
-  Runtime `InvokeModelWithBidirectionalStream`, SageMaker Runtime
+  Runtime `InvokeModelWithBidirectionalStream`, SageMaker Runtime HTTP2
   `InvokeEndpointWithBidirectionalStream`, Lex Runtime V2 `StartConversation`, Polly
   `StartSpeechSynthesisStream`, Amazon Q Business `Chat` and Connect Health
   `StartMedicalScribeListeningSession`. Kinesis `SubscribeToShard` only receives, but Kinesis sends

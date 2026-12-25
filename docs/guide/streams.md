@@ -97,7 +97,7 @@ The same with a model on Amazon Bedrock, which answers `ConverseStream` a few wo
 | An error the model does not have | Fails with `kind: .Service` and the code the service gave. The stream is over |
 | An event whose payload cannot be read | Fails as `MalformedEvent`. The events after it can still be asked for |
 | Bytes that are no event stream, or a damaged frame | Fails as `MalformedEvent`, and so does every `next` after it |
-| Nothing more, and the connection closed as it should be | `.None` |
+| Nothing more: the body ended as it should | `.None` |
 
 Every failure of a stream carries the request id of the response it came in.
 

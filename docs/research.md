@@ -452,7 +452,7 @@ request into a start, a wait and a take. The points that needed care:
 
 - The wait for a response is not inside a C call, which would keep a worker of Blood's task
   pool for as long as AWS takes. The shim gives each request a descriptor that it writes to
-  once, at the end of the exchange, and the task waits on it with `std.sys.Poll`, which
+  at the end of the exchange, and the task waits on it with `std.sys.Poll`, which
   Blood's scheduler knows about. On Blood 0.0.22 and four processors, 48 requests to a local
   server that answers none before it has read them all are answered after 0.1 seconds; with
   the wait inside C the same takes 17 seconds, because the pool starts a thread for a task

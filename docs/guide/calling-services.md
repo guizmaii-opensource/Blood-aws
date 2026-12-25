@@ -103,8 +103,10 @@ All four have `from_time`, `to_time`, `from_epoch_seconds` and `epoch_seconds`: 
 
 <<< @/../examples/guide.blood#call-blob{blood}
 
-A blob is whole in memory. Where a blob is the body of an answer, as the object is in S3's `GetObject`,
-the operation has a second function that hands it over piece by piece: see [Streams](/guide/streams).
+A blob is whole in memory. Where the model marks the body of an answer as a stream of bytes, as it
+does for the object in S3's `GetObject`, the operation has a second function that hands it over piece
+by piece: see [Streams](/guide/streams). Any other blob comes whole, the payload of Lambda's `Invoke`
+for one.
 
 ### Structures that hold themselves
 
