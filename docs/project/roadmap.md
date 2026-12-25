@@ -42,6 +42,11 @@ With those, the operations the generator still leaves out can be generated:
 
 <CoverageNumbers show="skips" />
 
+What the reviews of 0.3.0 found and left is on that list too: a limit on
+[a line that a server never ends](/project/limits#streaming) behind the head of an answer that is read as
+it arrives, which takes a second patch to aws-c-http, and tests that call a generated client for the
+two forms of event streams that no checked-in client has.
+
 ### Typed errors, unions and defaults
 
 *0.5.0.* Each operation lists its errors in the model. Blood's `fails { }` rows could carry them for
