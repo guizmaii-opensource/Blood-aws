@@ -1,0 +1,708 @@
+/// Operations that answer with events, against a service that plays back a tape of messages:
+/// the awsJson, rpcv2Cbor and REST ways to start a stream, the errors a stream ends with, and
+/// what a caller sees of a response that is cut, slow, or no event stream at all.
+namespace aws
+
+@derive(std.Json, Default)
+priv struct EvTick {
+    @std.Json(rename: "n", omit_empty: true)
+    n: Option<i64> = .None
+    @std.Json(rename: "note", omit_empty: true)
+    note: Option<str> = .None
+}
+
+/// An event whose payload is its one member, as it is.
+@derive(Default)
+priv struct EvChunk {
+    bytes: Option<Blob> = .None
+}
+
+@derive(std.Json, Default)
+priv struct EvDone {}
+
+/// A union: exactly one member is set. The union of the model has two errors as well, `tooFast`
+/// and `broken`; they are not events, and so not members here.
+@derive(Default)
+priv struct EvFeed {
+    tick: Option<EvTick> = .None
+    chunk: Option<EvChunk> = .None
+    done: Option<EvDone> = .None
+}
+
+impl EventUnion for EvFeed {
+    fn of_event(name: str, payload: [u8]) -> Option<EvFeed> fails { Error } {
+        match name {
+            "tick" => .Some(EvFeed { tick: .Some(aws.internal.event_json<EvTick>(payload)?) }),
+            "chunk" => .Some(EvFeed { chunk: .Some(EvChunk { bytes: .Some(Blob { bytes: payload.to_vec() }) }) }),
+            "done" => .Some(EvFeed { done: .Some(aws.internal.event_json<EvDone>(payload)?) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        match name {
+            "tooFast" => "ThrottlingException",
+            "broken" => "StreamBrokenException",
+            _ => name.clone(),
+        }
+    }
+}
+
+@derive(std.Json, Default)
+priv struct EvAsk {
+    @std.Json(rename: "topic", omit_empty: true)
+    topic: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+priv struct EvStarted {
+    @std.Json(rename: "sessionId", omit_empty: true)
+    session_id: Option<str> = .None
+}
+
+// The same in CBOR.
+
+@derive(aws.Cbor, Default)
+priv struct EvCborTick {
+    n: Option<i64> = .None
+    note: Option<str> = .None
+}
+
+@derive(Default)
+priv struct EvCborFeed {
+    tick: Option<EvCborTick> = .None
+}
+
+impl EventUnion for EvCborFeed {
+    fn of_event(name: str, payload: [u8]) -> Option<EvCborFeed> fails { Error } {
+        match name {
+            "tick" => .Some(EvCborFeed { tick: .Some(aws.internal.event_cbor<EvCborTick>(payload)?) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        match name {
+            "tooFast" => "ThrottlingException",
+            _ => name.clone(),
+        }
+    }
+}
+
+@derive(aws.Cbor, Default)
+priv struct EvCborAsk {
+    topic: Option<str> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct EvCborStarted {
+    session: Option<str> = .None
+}
+
+// And with the bindings of a REST protocol: the output is in the headers of the response.
+
+@derive(aws.RestInput, Default)
+priv struct EvRestAsk {
+    @aws.Http(label: "Feed")
+    feed: str
+    @aws.Http(body: "topic")
+    topic: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+priv struct EvRestStarted {
+    @aws.Http(header: "x-session")
+    session: Option<str> = .None
+    @aws.Http(status: true)
+    status: Option<i32> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct EvStats {
+    @aws.Xml(name: "BytesScanned")
+    bytes_scanned: Option<i64> = .None
+}
+
+priv struct Spool {
+    /// What is left of the body of the response.
+    left: Vec<u8>
+    sent: Vec<Request>
+    reads: u64
+    closed: u64
+}
+
+priv shareable service SpoolCtl {
+    fn sent() -> Vec<Request>
+    fn reads() -> u64
+    fn closed() -> u64
+}
+
+/// The number the spool gives its open response.
+priv const SPOOL: u64 = 11
+
+/// The state of a spool whose response has the bytes `hex` stands for. A layer hands its
+/// parameter on as it is: what is worked out of it is worked out here.
+priv fn new_spool(hex: str) -> std.sync.Mutex<Spool> {
+    let left: Vec<u8> = []
+    let _ = left.push_hex_decoded(hex) ?? 0
+    std.sync.Mutex.new(Spool { left, sent: [], reads: 0, closed: 0 })
+}
+
+/// What a read of `most` bytes gets from the spool: `piece` bytes at a time at most. Every
+/// `stall_every`th read comes back with nothing but a timeout, and once `cut` bytes are left,
+/// where that is not 0, the connection is gone.
+priv fn spool_read(mut t: Spool, most: u64, piece: u64, stall_every: u64, cut: u64) -> Result<Vec<u8>, Error> {
+    t.reads += 1
+    if stall_every != 0 && t.reads % stall_every == 0 {
+        return .Err(Error { kind: .Transport, code: "Timeout", message: "nothing came of the response" })
+    }
+    if cut != 0 && t.left.len() <= cut {
+        return .Err(Error { kind: .Transport, code: "ConnectionError", message: "the connection broke", retryable: true })
+    }
+    let n = if most < piece { most } else { piece }
+    if cut != 0 && t.left.len() - cut < n { n = t.left.len() - cut }
+    if n > t.left.len() { n = t.left.len() }
+    let out = t.left[0..n].to_vec()
+    t.left = t.left[n..t.left.len()].to_vec()
+    .Ok(out)
+}
+
+/// A `Call` that answers every call with the bytes `hex` stands for: as an open response that
+/// comes `piece` bytes at a time, or whole when `piece` is 0. The operation `Mute` is answered
+/// without the header an rpcv2Cbor answer has.
+priv layer Spooled(hex: str, piece: u64, stall_every: u64, cut: u64): Call, SpoolCtl {
+    let tape: std.sync.Mutex<Spool> = new_spool(hex)
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        tape.with { mut t => t.sent.push(req.clone()) }
+        let headers: Vec<Header> = [
+            Header { name: "x-amzn-requestid", value: "req-1" },
+            Header { name: "content-type", value: "application/vnd.amazon.eventstream" },
+            Header { name: "x-session", value: "s-9" },
+        ]
+        if req.operation != "Mute" { headers.push(Header { name: "smithy-protocol", value: "rpc-v2-cbor" }) }
+        if piece != 0 && req.streamed { return HttpResponse { status: 200, headers, stream: SPOOL } }
+        HttpResponse { status: 200, headers, body: tape.with { mut t => std.mem.take(mut t.left) } }
+    }
+
+    fn token() -> str fails { Error } {
+        "token"
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { Error } {
+        if stream != SPOOL { fail Error { kind: .Config, code: "ResponseClosed", message: "no response ${stream} is open" } }
+        let got = tape.with { mut t => spool_read(mut t, most, piece, stall_every, cut) }
+        match got {
+            .Ok(bytes) => bytes,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn close(stream: u64) {
+        tape.with { mut t => t.closed += 1 }
+    }
+
+    fn sent() -> Vec<Request> {
+        tape.with { mut t => t.sent.clone() }
+    }
+
+    fn reads() -> u64 {
+        tape.with { mut t => t.reads }
+    }
+
+    fn closed() -> u64 {
+        tape.with { mut t => t.closed }
+    }
+}
+
+priv fn ev_header(name: str, value: str) -> aws.eventstream.Header {
+    aws.eventstream.Header { name: name.clone(), value: aws.eventstream.Value.Text { value: value.clone() } }
+}
+
+/// The bytes of a message with the text headers `pairs` holds, name and value in turn.
+priv fn ev_message(pairs: Vec<str>, payload: [u8]) -> Vec<u8> {
+    let headers: Vec<aws.eventstream.Header> = []
+    let i: u64 = 0
+    while i + 1 < pairs.len() {
+        headers.push(ev_header(pairs[i], pairs[i + 1]))
+        i += 2
+    }
+    aws.eventstream.encode(aws.eventstream.Message { headers, payload: payload.to_vec() }) ?? []
+}
+
+/// The event `name` as a service sends it, with a payload of JSON.
+priv fn ev_event(name: str, payload: str) -> Vec<u8> {
+    ev_message([":message-type", "event", ":event-type", name.clone(), ":content-type", "application/json"], std.bytes.of_str(payload))
+}
+
+/// The error `name` of the model, sent in the stream.
+priv fn ev_exception(name: str, payload: str) -> Vec<u8> {
+    ev_message([":message-type", "exception", ":exception-type", name.clone(), ":content-type", "application/json"], std.bytes.of_str(payload))
+}
+
+/// An error the model does not have.
+priv fn ev_error(code: str, message: str) -> Vec<u8> {
+    ev_message([":message-type", "error", ":error-code", code.clone(), ":error-message", message.clone()], [])
+}
+
+/// The tape of `messages`, one after the other: what `Spooled` takes.
+priv fn ev_tape(messages: Vec<Vec<u8>>) -> str {
+    let all: Vec<u8> = []
+    for m in messages {
+        all.push_bytes(m)
+    }
+    std.enc.hex_str(all)
+}
+
+priv fn ev_api(protocol: str) -> Api {
+    Api { sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: protocol.clone(), version: "2020-01-01", target_prefix: "Demo" }
+}
+
+priv fn ev_shown(e: EvFeed) -> str {
+    if e.tick is .Some(tick) {
+        let out = "tick ${tick.n ?? -1}"
+        if tick.note is .Some(note) { out.push(" ${note}") }
+        return out
+    }
+    if e.chunk is .Some(chunk) {
+        return "chunk ${std.enc.hex_str((chunk.bytes ?? Blob { bytes: [] }).bytes)}"
+    }
+    if e.done is .Some(_) { return "done" }
+    "nothing"
+}
+
+/// What `feed` hands over until it ends or fails: the events, and then a full stop or the
+/// failure.
+priv fn ev_told<O>(mut feed: Events<O, EvFeed>) -> str needs { Call } {
+    let out = ""
+    loop {
+        let next = try feed.next()
+        match next {
+            .Ok(.Some(e)) => out.push("${ev_shown(e)}|"),
+            .Ok(.None) => {
+                out.push(".")
+                break
+            },
+            .Err(e) => {
+                out.push("!${e.code}: ${e.message}")
+                break
+            },
+        }
+    }
+    out
+}
+
+/// Calls the awsJson operation `Listen` and says what its stream handed over, after the
+/// session the output named.
+priv fn ev_listen() -> str needs { Call } fails { Error } {
+    let feed = aws.internal.call_json_events<EvAsk, EvStarted, EvFeed>(ev_api("awsJson1_1"), "Listen", "", "", EvAsk { topic: .Some("t") })?
+    defer feed.close()
+    "${feed.output.session_id ?? "-"}>${ev_told<EvStarted>(mut feed)}"
+}
+
+priv fn ev_json_tape() -> str {
+    ev_tape([
+        ev_event("initial-response", "{\"sessionId\":\"s-1\"}"),
+        ev_event("tick", "{\"n\":1}"),
+        ev_event("tick", "{\"n\":2,\"note\":\"x\"}"),
+        ev_message([":message-type", "event", ":event-type", "chunk", ":content-type", "application/octet-stream"], [0xff, 0x00, 0x7f]),
+        ev_event("done", ""),
+    ])
+}
+
+test "an awsJson operation hands over the output its first message says, and then its events" {
+    provide { Spooled(ev_json_tape(), 7, 0, 0) } {
+        assert ev_listen()? == "s-1>tick 1|tick 2 x|chunk ff007f|done|."
+        // The response was open, was read to its end and closed once.
+        assert SpoolCtl.closed() == 1
+        let sent = SpoolCtl.sent()
+        assert sent.len() == 1
+        assert sent[0].streamed
+        assert sent[0].operation == "Listen"
+        assert (find_header(sent[0].headers, "x-amz-target") ?? "") == "Demo.Listen"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"topic\":\"t\"}"
+    }
+}
+
+test "the events are the same however the response is cut into pieces" {
+    for piece in [1u64, 2, 3, 5, 16, 17, 64, 4096] {
+        provide { Spooled(ev_json_tape(), piece, 0, 0) } {
+            assert ev_listen()? == "s-1>tick 1|tick 2 x|chunk ff007f|done|."
+        }
+    }
+    // A `Call` that answers whole, as a fake does: the events are read from memory.
+    provide { Spooled(ev_json_tape(), 0, 0, 0) } {
+        assert ev_listen()? == "s-1>tick 1|tick 2 x|chunk ff007f|done|."
+        assert SpoolCtl.reads() == 0
+        assert SpoolCtl.closed() == 0
+    }
+}
+
+test "a stream that says nothing of the output starts with its first event" {
+    provide { Spooled(ev_tape([ev_event("tick", "{\"n\":1}"), ev_event("done", "{}")]), 9, 0, 0) } {
+        assert ev_listen()? == "->tick 1|done|."
+    }
+    // A stream of nothing at all is an output with nothing set, and no event.
+    provide { Spooled("", 9, 0, 0) } {
+        assert ev_listen()? == "->."
+        assert SpoolCtl.closed() == 1
+    }
+}
+
+test "an event this client does not know is passed over" {
+    let tape = ev_tape([
+        ev_event("initial-response", "{}"),
+        ev_event("tick", "{\"n\":1}"),
+        ev_event("brandNew", "{\"anything\":[1,2,3]}"),
+        // A message that says neither what it is nor what it is called.
+        ev_message([], std.bytes.of_str("?")),
+        ev_event("done", ""),
+    ])
+    provide { Spooled(tape, 6, 0, 0) } {
+        assert ev_listen()? == "->tick 1|done|."
+    }
+}
+
+/// Calls `Listen` and asks its stream for `asks` events, however each ask ends.
+priv fn ev_asked(asks: u64) -> str needs { Call } fails { Error } {
+    let feed = aws.internal.call_json_events<EvAsk, EvStarted, EvFeed>(ev_api("awsJson1_0"), "Listen", "", "", EvAsk {})?
+    defer feed.close()
+    let out = ""
+    for _ in 0..asks {
+        let next = try feed.next()
+        match next {
+            .Ok(.Some(e)) => out.push("${ev_shown(e)}|"),
+            .Ok(.None) => out.push(".|"),
+            .Err(e) => out.push("!${e.kind.name()} ${e.code}: ${e.message} [${e.request_id}] status=${e.status} retryable=${e.retryable}|"),
+        }
+    }
+    out
+}
+
+test "an error of the model ends the stream as the failure of next" {
+    let tape = ev_tape([
+        ev_event("tick", "{\"n\":1}"),
+        ev_exception("tooFast", "{\"message\":\"slow down\"}"),
+        // Nothing after the error is read: the stream is over.
+        ev_event("tick", "{\"n\":2}"),
+    ])
+    provide { Spooled(tape, 8, 0, 0) } {
+        let failure = "!service ThrottlingException: slow down [req-1] status=0 retryable=true|"
+        // And asked again, it fails the same way: an error is not an end.
+        assert ev_asked(3)? == "tick 1|${failure}${failure}"
+    }
+    // An error the union does not have keeps the name the service gave it.
+    provide { Spooled(ev_tape([ev_exception("somethingNew", "{\"Message\":\"new\"}")]), 8, 0, 0) } {
+        assert ev_asked(1)? == "!service somethingNew: new [req-1] status=0 retryable=false|"
+    }
+    provide { Spooled(ev_tape([ev_exception("broken", "not json")]), 8, 0, 0) } {
+        assert ev_asked(1)? == "!service StreamBrokenException:  [req-1] status=0 retryable=false|"
+    }
+}
+
+test "an error the model does not have says its code and message in headers" {
+    let tape = ev_tape([ev_event("tick", "{\"n\":1}"), ev_error("InternalError", "something went wrong")])
+    provide { Spooled(tape, 8, 0, 0) } {
+        let failure = "!service InternalError: something went wrong [req-1] status=0 retryable=true|"
+        assert ev_asked(3)? == "tick 1|${failure}${failure}"
+    }
+    provide { Spooled(ev_tape([ev_message([":message-type", "error"], [])]), 8, 0, 0) } {
+        assert ev_asked(1)? == "!service UnknownError:  [req-1] status=0 retryable=false|"
+    }
+}
+
+test "an event whose payload cannot be read fails, and the next one is still there" {
+    let tape = ev_tape([
+        ev_event("tick", "{\"n\":\"one\"}"),
+        ev_event("tick", "{\"n\":2}"),
+    ])
+    provide { Spooled(tape, 8, 0, 0) } {
+        let told = ev_asked(3)?
+        assert told.starts_with("!serialization MalformedEvent: event `tick`: its payload is not the JSON the model describes: expected ")
+        assert told.ends_with(" [req-1] status=0 retryable=false|tick 2|.|")
+    }
+}
+
+test "a response that ends inside a message fails, as often as it is asked" {
+    let whole = ev_tape([ev_event("tick", "{\"n\":1}"), ev_event("tick", "{\"n\":2}")])
+    // Ten bytes of the second message are missing.
+    let short = whole[0..whole.len() - 20].clone()
+    provide { Spooled(short, 8, 0, 0) } {
+        let told = ev_asked(3)?
+        let failure = "!serialization MalformedEvent: the response ended inside a message, "
+        assert told.starts_with("tick 1|${failure}")
+        assert told.ends_with(" bytes into it [] status=0 retryable=false|")
+        assert std.text.count(told, failure) == 2
+    }
+}
+
+test "a response that is no event stream fails the call, and is closed" {
+    // What a proxy answers 200 with.
+    provide { Spooled(std.enc.hex_str(std.bytes.of_str("<html>please log in</html>")), 8, 0, 0) } {
+        let called = try ev_listen()
+        assert called is .Err(e) && e.kind == .Serialization && e.code == "MalformedEvent" && e.message == "the response is not the event stream it should be: the checksum of the lengths does not match them (byte 8 of a message)" && e.status == 200 && e.request_id == "req-1"
+        assert SpoolCtl.closed() == 1
+    }
+    // An initial response that is not the output of the model.
+    provide { Spooled(ev_tape([ev_event("initial-response", "{\"sessionId\":7}")]), 8, 0, 0) } {
+        let called = try ev_listen()
+        assert called is .Err(e) && e.code == "MalformedEvent" && e.message.starts_with("event `initial-response`: its payload is not the JSON the model describes: expected ") && e.status == 200
+        assert SpoolCtl.closed() == 1
+    }
+}
+
+/// Calls `Listen` and reads its stream to the end, asking again after each timeout. Says what
+/// came, and how many times it waited in vain.
+priv fn ev_patiently() -> str needs { Call } fails { Error } {
+    let feed = aws.internal.call_json_events<EvAsk, EvStarted, EvFeed>(ev_api("awsJson1_1"), "Listen", "", "", EvAsk {})?
+    defer feed.close()
+    let out = ""
+    let waits: u64 = 0
+    loop {
+        let next = try feed.next()
+        match next {
+            .Ok(.Some(e)) => out.push("${ev_shown(e)}|"),
+            .Ok(.None) => break,
+            .Err(e) => {
+                if e.code != "Timeout" { fail e }
+                waits += 1
+            },
+        }
+    }
+    "${out}waits=${waits}"
+}
+
+test "a timeout leaves the stream where it was" {
+    // The first message is whole before the first timeout, so the call itself returns; every
+    // third read after that comes back empty-handed, in the middle of a message more often
+    // than not.
+    let tape = ev_tape([ev_event("tick", "{\"n\":1}"), ev_event("tick", "{\"n\":2,\"note\":\"late\"}"), ev_event("done", "")])
+    provide { Spooled(tape, 64, 3, 0) } {
+        let told = ev_patiently()?
+        assert told.starts_with("tick 1|tick 2 late|done|waits=")
+        assert told != "tick 1|tick 2 late|done|waits=0"
+    }
+    provide { Spooled(tape, 5, 3, 0) } {
+        // A timeout before the first message is the failure of the call: there is no output yet
+        // to return, and the response is closed.
+        let called = try ev_patiently()
+        assert called is .Err(e) && e.code == "Timeout" && e.status == 200 && e.request_id == "req-1"
+        assert SpoolCtl.closed() == 1
+    }
+}
+
+test "a connection that breaks is the failure of next, after what came before" {
+    let tape = ev_tape([ev_event("tick", "{\"n\":1}"), ev_event("tick", "{\"n\":2}"), ev_event("done", "")])
+    provide { Spooled(tape, 8, 0, 30) } {
+        let told = ev_asked(3)?
+        assert told.starts_with("tick 1|")
+        assert told.ends_with("!transport ConnectionError: the connection broke [] status=0 retryable=true|")
+    }
+}
+
+test "closing before the last event ends the exchange" {
+    let tape = ev_tape([ev_event("tick", "{\"n\":1}"), ev_event("tick", "{\"n\":2}"), ev_event("done", "")])
+    provide { Spooled(tape, 4, 0, 0) } {
+        assert ev_asked(1)? == "tick 1|"
+        assert SpoolCtl.closed() == 1
+        // No more was read than the first event needed.
+        assert SpoolCtl.reads() < (tape.len() / 2) / 4
+    }
+}
+
+priv fn ev_cbor(tick: EvCborTick) -> Vec<u8> {
+    let out: Vec<u8> = []
+    EvCborTick.to_cbor(tick, mut out)
+    out
+}
+
+priv fn ev_cbor_listen(operation: str) -> str needs { Call } fails { Error } {
+    let feed = aws.internal.call_cbor_events<EvCborAsk, EvCborStarted, EvCborFeed>(ev_api("rpcv2Cbor"), operation, "", "", EvCborAsk { topic: .Some("t") })?
+    defer feed.close()
+    let out = "${feed.output.session ?? "-"}>"
+    loop {
+        let next = try feed.next()
+        match next {
+            .Ok(.Some(e)) => {
+                let tick = e.tick ?? EvCborTick {}
+                out.push("tick ${tick.n ?? -1} ${tick.note ?? "-"}|")
+            },
+            .Ok(.None) => {
+                out.push(".")
+                break
+            },
+            .Err(e) => {
+                out.push("!${e.code}: ${e.message} retryable=${e.retryable}")
+                break
+            },
+        }
+    }
+    out
+}
+
+test "an rpcv2Cbor operation asks for events by their media type and reads them as CBOR" {
+    let started: Vec<u8> = []
+    EvCborStarted.to_cbor(EvCborStarted { session: .Some("s-2") }, mut started)
+    let slow: Vec<u8> = []
+    aws.cbor.put_map_open(mut slow)
+    aws.internal.put_cbor<str>(mut slow, "message", "slow down")
+    aws.cbor.put_break(mut slow)
+    let tape = ev_tape([
+        ev_message([":message-type", "event", ":event-type", "initial-response", ":content-type", "application/cbor"], started),
+        ev_message([":message-type", "event", ":event-type", "tick", ":content-type", "application/cbor"], ev_cbor(EvCborTick { n: .Some(1) })),
+        ev_message([":message-type", "event", ":event-type", "tick", ":content-type", "application/cbor"], ev_cbor(EvCborTick { n: .Some(2), note: .Some("x") })),
+        // An event of nothing is a tick with nothing set.
+        ev_message([":message-type", "event", ":event-type", "tick"], []),
+        ev_message([":message-type", "exception", ":exception-type", "tooFast", ":content-type", "application/cbor"], slow),
+    ])
+    provide { Spooled(tape, 10, 0, 0) } {
+        assert ev_cbor_listen("Listen")? == "s-2>tick 1 -|tick 2 x|tick -1 -|!ThrottlingException: slow down retryable=true"
+        let sent = SpoolCtl.sent()
+        assert sent[0].streamed
+        assert sent[0].path == "/service/Demo/operation/Listen"
+        assert (find_header(sent[0].headers, "accept") ?? "") == "application/vnd.amazon.eventstream"
+        assert (find_header(sent[0].headers, "smithy-protocol") ?? "") == "rpc-v2-cbor"
+        assert (find_header(sent[0].headers, "content-type") ?? "") == "application/cbor"
+        assert SpoolCtl.closed() == 1
+    }
+    // An answer that does not say it is one of the protocol is not read, and it is closed.
+    provide { Spooled(tape, 10, 0, 0) } {
+        let called = try ev_cbor_listen("Mute")
+        assert called is .Err(e) && e.code == "MalformedResponse" && e.status == 200 && e.request_id == "req-1"
+        assert SpoolCtl.reads() == 0
+        assert SpoolCtl.closed() == 1
+    }
+    // A payload that is not the CBOR of the event.
+    provide { Spooled(ev_tape([ev_message([":message-type", "event", ":event-type", "tick"], [0x01])]), 10, 0, 0) } {
+        assert ev_cbor_listen("Listen")?.starts_with("->!MalformedEvent: event `tick`: its payload is not the CBOR the model describes: ")
+    }
+}
+
+priv fn ev_rest_listen() -> str needs { Call } fails { Error } {
+    let op = RestOp { name: "Listen", method: "POST", uri: "/feeds/{Feed}/listen" }
+    let feed = aws.internal.call_rest_events<EvRestAsk, EvRestStarted, EvFeed>(ev_api("restJson1"), op, EvRestAsk { feed: "f 1", topic: .Some("t") })?
+    defer feed.close()
+    "${feed.output.session ?? "-"} ${feed.output.status ?? 0}>${ev_told<EvRestStarted>(mut feed)}"
+}
+
+test "a REST operation reads its output from the head of the response and its events from the body" {
+    let tape = ev_tape([
+        // Not what a REST service sends, and no reason to fail: it is passed over.
+        ev_event("initial-response", "{\"sessionId\":\"ignored\"}"),
+        ev_event("tick", "{\"n\":1}"),
+        ev_event("done", ""),
+    ])
+    provide { Spooled(tape, 12, 0, 0) } {
+        assert ev_rest_listen()? == "s-9 200>tick 1|done|."
+        let sent = SpoolCtl.sent()
+        assert sent[0].streamed
+        assert sent[0].method == "POST"
+        assert sent[0].path == "/feeds/f%201/listen"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"topic\":\"t\"}"
+        assert SpoolCtl.closed() == 1
+    }
+    // The first message of a REST stream can be its error: the call has returned by then.
+    provide { Spooled(ev_tape([ev_exception("tooFast", "{\"message\":\"slow down\"}")]), 12, 0, 0) } {
+        assert ev_rest_listen()? == "s-9 200>!ThrottlingException: slow down"
+    }
+}
+
+test "the payload of an XML event is read whatever its root is called" {
+    let stats = aws.internal.event_xml<EvStats>(std.bytes.of_str("<Stats xmlns=\"\"><BytesScanned>512</BytesScanned></Stats>"))?
+    assert stats.bytes_scanned == .Some(512)
+    // An event of nothing is a structure with nothing set.
+    assert aws.internal.event_xml<EvStats>([])?.bytes_scanned is .None
+    assert aws.internal.event_xml<EvStats>(std.bytes.of_str(" \n"))?.bytes_scanned is .None
+    let bad = try aws.internal.event_xml<EvStats>(std.bytes.of_str("<Stats><BytesScanned>"))
+    assert bad is .Err(e) && e.code == "MalformedEvent" && e.message.starts_with("its payload is not XML: ")
+    let wrong = try aws.internal.event_xml<EvStats>(std.bytes.of_str("<Stats><BytesScanned>many</BytesScanned></Stats>"))
+    assert wrong is .Err(e) && e.code == "MalformedEvent" && e.message.starts_with("its payload is not the XML the model describes: ")
+
+    // The message of an error is read in the format of the protocol.
+    let xml = aws.internal.event_exception("restXml", "NoSuchThing", std.bytes.of_str("<NoSuchThing><Message>gone</Message></NoSuchThing>"), "r")
+    assert xml.code == "NoSuchThing" && xml.message == "gone" && xml.request_id == "r" && xml.kind == .Service
+    let json = aws.internal.event_exception("restJson1", "", std.bytes.of_str("{\"errorMessage\":\"odd\"}"), "")
+    assert json.code == "UnknownError" && json.message == "odd"
+}
+
+priv fn ev_fake() -> Events<EvStarted, EvFeed> {
+    Events.of_events(
+        EvStarted { session_id: .Some("fake") },
+        [EvFeed { tick: .Some(EvTick { n: .Some(1) }) }, EvFeed { tick: .Some(EvTick { n: .Some(2) }) }, EvFeed { done: .Some(EvDone {}) }],
+    )
+}
+
+test "a fake answers with events of its own" {
+    // Nothing is asked of the service: a `Call` that reaches none is enough to read them.
+    provide { Call.Offline } {
+        let feed = ev_fake()
+        defer feed.close()
+        assert (feed.output.session_id ?? "") == "fake"
+        assert ev_told<EvStarted>(mut feed) == "tick 1|tick 2|done|."
+
+        let body = Body.of_bytes(std.bytes.of_str("bytes of a fake"))
+        assert std.text.from_utf8_lossy(body.rest()?) == "bytes of a fake"
+
+        let sent = try Call.send(Request { api: ev_api("restJson1"), operation: "Listen", method: "GET", path: "/", headers: [], body: [] })
+        assert sent is .Err(e) && e.kind == .Config && e.code == "Offline" && e.message == "`aws.Call.Offline` sends nothing, and Demo Listen was called"
+        assert (try Call.token()) is .Err(e) && e.code == "Offline"
+    }
+}
+
+priv fn ev_rest_of(move feed: Events<EvStarted, EvFeed>) -> str needs { Call } fails { Error } {
+    let out = ""
+    for e in feed.rest()? {
+        out.push("${ev_shown(e)}|")
+    }
+    out
+}
+
+test "the rest of a stream is its events in memory, and the answer closed" {
+    provide { Call.Offline } {
+        assert ev_rest_of(ev_fake())? == "tick 1|tick 2|done|"
+    }
+    let tape = ev_tape([ev_event("initial-response", "{}"), ev_event("tick", "{\"n\":1}"), ev_event("tick", "{\"n\":2}"), ev_event("done", "")])
+    provide { Spooled(tape, 9, 0, 0) } {
+        let feed = aws.internal.call_json_events<EvAsk, EvStarted, EvFeed>(ev_api("awsJson1_1"), "Listen", "", "", EvAsk {})?
+        assert ev_rest_of(move feed)? == "tick 1|tick 2|done|"
+        assert SpoolCtl.closed() == 1
+    }
+    // A stream that ends with an error has no rest: the error is all there is, and the answer
+    // is closed all the same.
+    provide { Spooled(ev_tape([ev_event("tick", "{\"n\":1}"), ev_error("InternalError", "gone")]), 9, 0, 0) } {
+        let feed = aws.internal.call_json_events<EvAsk, EvStarted, EvFeed>(ev_api("awsJson1_1"), "Listen", "", "", EvAsk {})?
+        let rest = try ev_rest_of(move feed)
+        assert rest is .Err(e) && e.code == "InternalError"
+        assert SpoolCtl.closed() == 1
+    }
+}
+
+/// The messages of `bytes`, read with a reader of their own: their event types, and the end.
+priv fn ev_types(bytes: [u8]) -> str needs { Call } {
+    let messages = aws.eventstream.Reader.of(Body.of_bytes(bytes))
+    defer messages.close()
+    let out = ""
+    for _ in 0..4u64 {
+        let next = try messages.next()
+        match next {
+            .Ok(.Some(m)) => out.push("${m.text(":event-type") ?? "?"}|"),
+            .Ok(.None) => out.push(".|"),
+            .Err(e) => out.push("!${e.code}|"),
+        }
+    }
+    out
+}
+
+test "a reader hands over the messages of a body as they are" {
+    provide { Spooled("", 1, 0, 0) } {
+        let two: Vec<u8> = []
+        two.push_bytes(ev_event("a", "{}"))
+        two.push_bytes(ev_event("b", ""))
+        assert ev_types(two) == "a|b|.|.|"
+        assert ev_types([]) == ".|.|.|.|"
+        // Cut inside the second message, and then damaged in the first.
+        assert ev_types(two[0..two.len() - 1]) == "a|!MalformedEvent|!MalformedEvent|!MalformedEvent|"
+        two[20] = two[20] ^ 0xff
+        assert ev_types(two) == "!MalformedEvent|!MalformedEvent|!MalformedEvent|!MalformedEvent|"
+    }
+}

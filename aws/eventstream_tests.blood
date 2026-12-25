@@ -1,0 +1,297 @@
+namespace aws.eventstream
+
+// The messages below named after a file are the test vectors the AWS SDKs share
+// (aws-sdk-go-v2, aws/protocol/eventstream/testdata, Apache-2.0), and those named after a
+// test are the ones aws-c-event-stream checks its own decoder with (tests/*.c, Apache-2.0).
+
+priv fn hex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let _ = out.push_hex_decoded(text) ?? 0
+    out
+}
+
+priv const EMPTY_MESSAGE: str = "000000100000000005c248eb7d98c8ff"
+priv const PAYLOAD_NO_HEADERS: str = "0000001d00000000fd528c5a7b27666f6f273a27626172277dc3653936"
+priv const PAYLOAD_ONE_STR_HEADER: str = "0000003d0000002007fd83960c636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b27666f6f273a27626172277d8d9c08b1"
+priv const INT32_HEADER: str = "0000002d0000001041c424b80a6576656e742d74797065040000a00c7b27666f6f273a27626172277d36f480a0"
+priv const ALL_HEADERS: str = "000000cc000000af0fae64ca0a6576656e742d74797065040000a00c0c636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e0a626f6f6c2066616c73650109626f6f6c207472756500046279746502cf08627974652062756606001449276d2061206c6974746c6520746561706f74210974696d657374616d70080000000000845fed05696e74313603002a05696e7436340500000000028757b20475756964090102030405060708090a0b0c0d0e0f107b27666f6f273a27626172277daba5f10c"
+
+priv const CORRUPTED_HEADER_LEN: str = "0000003d0000002107fd83960c636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b27666f6f273a27626172277d8d9c08b1"
+priv const CORRUPTED_HEADERS: str = "0000003d0000002007fd83960c636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b61666f6f273a27626172277d8d9c08b1"
+priv const CORRUPTED_LENGTH: str = "0000003e0000002007fd83960c636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b27666f6f273a27626172277d8d9c08b1"
+priv const CORRUPTED_PAYLOAD: str = "0000001d00000000fd528c5a5b27666f6f273a27626172277dc3653936"
+
+// aws-c-event-stream, tests/message_streaming_decoder_test.c.
+priv const ONE_INT32_HEADER_PAIR: str = "0000001b0000000be5c0a072056576656e74040000002004a1d47c"
+priv const EMPTY_LENGTH_PAIRS: str = "00000022000000122d9ad245046275666606000006737472696e67070000c84cf853"
+priv const ONE_BOOL_HEADER_PAIR: str = "000000170000000729860158056576656e74004b4d2be7"
+priv const ILLEGAL_HEADER_LENGTH: str = "0000001400000008fe996619000000000000000000"
+priv const MESSAGE_TOO_SHORT: str = "0000000c00000000a0d2326800"
+
+/// One header as text: its name, the type as the wire numbers it, and its value.
+priv fn shown(h: Header) -> str {
+    match h.value {
+        Value.Bool { value } => if value { "${h.name}=0:true" } else { "${h.name}=1:false" },
+        Value.Byte { value } => "${h.name}=2:${value}",
+        Value.Short { value } => "${h.name}=3:${value}",
+        Value.Int { value } => "${h.name}=4:${value}",
+        Value.Long { value } => "${h.name}=5:${value}",
+        Value.Bytes { value } => "${h.name}=6:${std.text.from_utf8_lossy(value)}",
+        Value.Text { value } => "${h.name}=7:${value}",
+        Value.Timestamp { millis } => "${h.name}=8:${millis}",
+        Value.Uuid { bytes } => "${h.name}=9:${std.enc.hex_str(bytes)}",
+    }
+}
+
+priv fn headers_shown(m: Message) -> str {
+    let out = ""
+    for h in m.headers {
+        if !out.is_empty() { out.push(" | ") }
+        out.push(shown(h))
+    }
+    out
+}
+
+priv fn payload_text(m: Message) -> str {
+    std.text.from_utf8_lossy(m.payload)
+}
+
+test "a message with nothing in it is its frame" {
+    let m = decode(hex(EMPTY_MESSAGE))?
+    assert m.headers.is_empty()
+    assert m.payload.is_empty()
+}
+
+test "a payload comes back as it was sent" {
+    let m = decode(hex(PAYLOAD_NO_HEADERS))?
+    assert m.headers.is_empty()
+    assert payload_text(m) == "{'foo':'bar'}"
+}
+
+test "a text header is read with its payload" {
+    let m = decode(hex(PAYLOAD_ONE_STR_HEADER))?
+    assert headers_shown(m) == "content-type=7:application/json"
+    assert payload_text(m) == "{'foo':'bar'}"
+    assert (m.text("content-type") ?? "") == "application/json"
+    assert m.text("event-type") is .None
+}
+
+test "a number in a header is a number, and no text" {
+    let m = decode(hex(INT32_HEADER))?
+    assert headers_shown(m) == "event-type=4:40972"
+    assert payload_text(m) == "{'foo':'bar'}"
+    // Asked for as a text, a header of another type is not there.
+    assert m.text("event-type") is .None
+}
+
+test "every type of header is read" {
+    let m = decode(hex(ALL_HEADERS))?
+    assert headers_shown(m) == "event-type=4:40972 | content-type=7:application/json | bool false=1:false | bool true=0:true | byte=2:-49 | byte buf=6:I'm a little teapot! | timestamp=8:8675309 | int16=3:42 | int64=5:42424242 | uuid=9:0102030405060708090a0b0c0d0e0f10"
+    assert payload_text(m) == "{'foo':'bar'}"
+}
+
+test "the vectors of aws-c-event-stream read as its own decoder reads them" {
+    assert headers_shown(decode(hex(ONE_INT32_HEADER_PAIR))?) == "event=4:32"
+    assert headers_shown(decode(hex(ONE_BOOL_HEADER_PAIR))?) == "event=0:true"
+    // A run of bytes and a text of no bytes at all.
+    let empty = decode(hex(EMPTY_LENGTH_PAIRS))?
+    assert headers_shown(empty) == "buff=6: | string=7:"
+    assert empty.payload.is_empty()
+}
+
+test "what is written is what the SDKs write" {
+    for vector in [EMPTY_MESSAGE, PAYLOAD_NO_HEADERS, PAYLOAD_ONE_STR_HEADER, INT32_HEADER, ALL_HEADERS, ONE_INT32_HEADER_PAIR, EMPTY_LENGTH_PAIRS, ONE_BOOL_HEADER_PAIR] {
+        let bytes = hex(vector)
+        let again = try encode(decode(bytes)?)
+        assert again is .Ok(written) && std.enc.hex_str(written) == vector
+    }
+}
+
+priv fn refused(text: str) -> str {
+    match try decode(hex(text)) {
+        .Ok(_) => "read",
+        .Err(why) => "${why.at}: ${why.reason}",
+    }
+}
+
+test "a damaged message is refused by the checksum that covers the damage" {
+    // The lengths are covered by the first checksum, the rest by the second.
+    assert refused(CORRUPTED_HEADER_LEN) == "8: the checksum of the lengths does not match them"
+    assert refused(CORRUPTED_LENGTH) == "8: the checksum of the lengths does not match them"
+    assert refused(CORRUPTED_HEADERS) == "57: the checksum of the message does not match it"
+    assert refused(CORRUPTED_PAYLOAD) == "25: the checksum of the message does not match it"
+}
+
+/// A message around `headers` and `payload` as they are, with checksums that match: what a
+/// peer whose headers are wrong would send.
+priv fn framed(headers: [u8], payload: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_be(mut out, 16 + headers.len() + payload.len(), 4)
+    put_be(mut out, headers.len(), 4)
+    let first = std.hash.crc32(out).to_u64()
+    put_be(mut out, first, 4)
+    out.push_bytes(headers)
+    out.push_bytes(payload)
+    let second = std.hash.crc32(out).to_u64()
+    put_be(mut out, second, 4)
+    out
+}
+
+priv fn refused_headers(text: str) -> str {
+    match try decode(framed(hex(text), [])) {
+        .Ok(_) => "read",
+        .Err(why) => "${why.at}: ${why.reason}",
+    }
+}
+
+test "headers that do not add up are refused, with the place" {
+    // `a` of a type the format does not have.
+    assert refused_headers("01610a") == "14: `a` has a value of type 10, which the format does not have"
+    // No name.
+    assert refused_headers("0000") == "12: a header without a name"
+    // A name that is longer than what is left.
+    assert refused_headers("0561") == "12: the headers end inside the name of a header"
+    // A name, and then nothing: not even the type of the value.
+    assert refused_headers("0161") == "12: the headers end inside the name of a header"
+    // An int32 of three bytes, a text shorter than it says, half a UUID.
+    assert refused_headers("016104000000") == "15: the headers end inside the value of `a`"
+    assert refused_headers("0161070005616263") == "17: the headers end inside the value of `a`"
+    assert refused_headers("0161090102030405060708") == "15: the headers end inside the value of `a`"
+    // A second header that is cut, after a first one that is whole.
+    assert refused_headers("0161000162") == "15: the headers end inside the name of a header"
+    // Bytes that are no UTF-8, in a name and in a text.
+    assert refused_headers("01ff00") == "13: a header whose name is not UTF-8"
+    assert refused_headers("0161070001ff") == "17: the text of `a` is not UTF-8"
+}
+
+test "a header value longer than one may be written is still read" {
+    // name `t`, a text of 40,000 bytes: more than the format allows, and nothing to stumble on.
+    let headers = hex("0174079c40")
+    headers.push_bytes(std.bytes.of_str(std.text.repeat("x", 40_000)))
+    let m = decode(framed(headers, []))?
+    assert (m.text("t") ?? "").len() == 40_000
+}
+
+test "a frame that cannot be is refused" {
+    // Headers of 8 bytes in a message that has room for 4, and a message shorter than its frame:
+    // both with lengths whose checksum is right.
+    assert refused(ILLEGAL_HEADER_LENGTH) == "4: headers of 8 bytes in a message of 20"
+    assert refused(MESSAGE_TOO_SHORT) == "0: 13 bytes are less than the frame of a message"
+    assert refused("") == "0: 0 bytes are less than the frame of a message"
+    // More bytes than the message says it has, and fewer.
+    assert refused("${EMPTY_MESSAGE}00") == "0: a message of 16 bytes in 17 bytes"
+    assert refused(PAYLOAD_NO_HEADERS[0..56]) == "0: a message of 29 bytes in 28 bytes"
+}
+
+/// What a decoder says of `bytes`, fed `step` at a time: each message, and how it ended.
+priv fn decoded_in_steps(bytes: [u8], step: u64) -> str {
+    let d = Decoder.new()
+    let out = ""
+    let at: u64 = 0
+    loop {
+        loop {
+            match try d.next() {
+                .Ok(.Some(m)) => out.push("[${headers_shown(m)}|${payload_text(m)}]"),
+                .Ok(.None) => break,
+                .Err(why) => {
+                    out.push("!${why.reason}")
+                    return out
+                },
+            }
+        }
+        if at >= bytes.len() { break }
+        let end = if bytes.len() - at > step { at + step } else { bytes.len() }
+        d.feed(bytes[at..end])
+        at = end
+    }
+    if d.pending() > 0 { out.push("+${d.pending()}") }
+    out
+}
+
+test "a decoder hands over the same messages however the bytes are cut" {
+    let stream = hex("${EMPTY_MESSAGE}${PAYLOAD_ONE_STR_HEADER}${ALL_HEADERS}${PAYLOAD_NO_HEADERS}")
+    let whole = decoded_in_steps(stream, stream.len())
+    assert whole.starts_with("[|][content-type=7:application/json|{'foo':'bar'}][event-type=4:40972 | ")
+    assert whole.ends_with("[|{'foo':'bar'}]")
+    for step in [1u64, 2, 3, 7, 11, 12, 13, 16, 61, 100] {
+        assert decoded_in_steps(stream, step) == whole
+    }
+    // The two messages aws-c-event-stream feeds its decoder in one buffer.
+    assert decoded_in_steps(hex("${EMPTY_MESSAGE}${PAYLOAD_ONE_STR_HEADER}"), 5) == "[|][content-type=7:application/json|{'foo':'bar'}]"
+}
+
+test "a decoder says what it still holds of a message that is not whole" {
+    let bytes = hex(PAYLOAD_ONE_STR_HEADER)
+    assert decoded_in_steps(bytes[0..60], 7) == "+60"
+    assert decoded_in_steps(bytes[0..5], 7) == "+5"
+    assert decoded_in_steps(hex("${EMPTY_MESSAGE}0000"), 7) == "[|]+2"
+    assert decoded_in_steps([], 7) == ""
+}
+
+test "a decoder refuses a frame as soon as its lengths are there" {
+    // The vectors of aws-c-event-stream: headers longer than the message, and a message
+    // shorter than a frame. Neither waits for bytes that would never make it right.
+    assert decoded_in_steps(hex(ILLEGAL_HEADER_LENGTH), 1) == "!headers of 8 bytes in a message of 20"
+    assert decoded_in_steps(hex(MESSAGE_TOO_SHORT), 1) == "!a message of 12 bytes, which is less than its own frame"
+
+    // A message that says it is one byte over the limit is refused on its first twelve bytes.
+    let huge: Vec<u8> = []
+    put_be(mut huge, MAX_MESSAGE + 1, 4)
+    put_be(mut huge, 0, 4)
+    let sum = std.hash.crc32(huge).to_u64()
+    put_be(mut huge, sum, 4)
+    assert decoded_in_steps(huge, 12) == "!a message of 1073741825 bytes, which is more than the 1073741824 a message may have"
+
+    // And one at the limit is waited for.
+    let large: Vec<u8> = []
+    put_be(mut large, MAX_MESSAGE, 4)
+    put_be(mut large, 0, 4)
+    let sum_of_large = std.hash.crc32(large).to_u64()
+    put_be(mut large, sum_of_large, 4)
+    assert decoded_in_steps(large, 12) == "+12"
+}
+
+test "a decoder that refused something refuses from then on" {
+    let d = Decoder.new()
+    d.feed(hex(CORRUPTED_PAYLOAD))
+    let first = try d.next()
+    assert first is .Err(why) && why.reason == "the checksum of the message does not match it"
+    // A whole and sound message behind the damage is not looked for: where it starts is a guess.
+    d.feed(hex(EMPTY_MESSAGE))
+    let second = try d.next()
+    assert second is .Err(why) && why.reason == "the checksum of the message does not match it"
+}
+
+test "a message is written only when the format has room for it" {
+    let no_name = try encode(Message { headers: [Header { name: "", value: Value.Bool { value: true } }] })
+    assert no_name is .Err(why) && why.what == "the name of a header is 0 bytes, not 1 to 255"
+    let long_name = try encode(Message { headers: [Header { name: std.text.repeat("n", 256), value: Value.Bool { value: true } }] })
+    assert long_name is .Err(why) && why.what == "the name of a header is 256 bytes, not 1 to 255"
+    let long_text = try encode(Message { headers: [Header { name: "t", value: Value.Text { value: std.text.repeat("x", 32_768) } }] })
+    assert long_text is .Err(why) && why.what == "the value of `t` is 32768 bytes, more than 32767"
+    let long_bytes = try encode(Message { headers: [Header { name: "b", value: Value.Bytes { value: std.Vec.zeroed_u8(32_768) } }] })
+    assert long_bytes is .Err(why) && why.what == "the value of `b` is 32768 bytes, more than 32767"
+    let short_uuid = try encode(Message { headers: [Header { name: "u", value: Value.Uuid { bytes: [1, 2, 3] } }] })
+    assert short_uuid is .Err(why) && why.what == "the UUID of `u` is 3 bytes, not 16"
+
+    // The longest name and the longest text there is room for come back as they went.
+    let widest = Message {
+        headers: [
+            Header { name: std.text.repeat("n", 255), value: Value.Text { value: std.text.repeat("x", 32_767) } },
+            Header { name: "least", value: Value.Long { value: -9_223_372_036_854_775_807 - 1 } },
+            Header { name: "short", value: Value.Short { value: -2 } },
+            Header { name: "int", value: Value.Int { value: -3 } },
+            Header { name: "when", value: Value.Timestamp { millis: -1 } },
+        ],
+        payload: std.bytes.of_str("payload"),
+    }
+    let back = decode(encode(widest) ?? [])?
+    assert back.headers.len() == 5
+    assert back.headers[0].name.len() == 255
+    assert (back.text(std.text.repeat("n", 255)) ?? "").len() == 32_767
+    assert shown(back.headers[1]) == "least=5:-9223372036854775808"
+    assert shown(back.headers[2]) == "short=3:-2"
+    assert shown(back.headers[3]) == "int=4:-3"
+    assert shown(back.headers[4]) == "when=8:-1"
+    assert payload_text(back) == "payload"
+}

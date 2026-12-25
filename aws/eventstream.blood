@@ -1,0 +1,401 @@
+/// The framing of an event stream (`application/vnd.amazon.eventstream`): what a service
+/// sends when an operation answers with events instead of one document. A body is a run of
+/// messages, each with headers of its own, a payload and two checksums:
+///
+/// ```text
+/// total length (4) | headers length (4) | CRC-32 of those 8 bytes (4)
+/// headers | payload | CRC-32 of everything before it (4)
+/// ```
+///
+/// `Decoder` takes the bytes as they come and hands over whole messages, `Reader` does that for
+/// the body of a response, and `encode` writes a message, for a test that plays the service.
+/// What the messages of an operation mean is `aws.Events`' to say: a generated client hands
+/// those over, not these.
+namespace aws.eventstream
+
+/// The most a message may be on the wire, in bytes: 1 GiB, which is what the transport takes of
+/// a response that comes whole. A message that announces more is refused before a byte of it is
+/// kept.
+///
+/// Services send far less: 24 MiB of payload and 128 KiB of headers at most. The format's
+/// specification asks clients not to hold them to that, so that the limit can move; this one is
+/// only what a decoder is ready to keep in memory of a single message.
+pub const MAX_MESSAGE: u64 = 1_073_741_824
+
+/// The most a text or a run of bytes in a header may be, in bytes, when one is written.
+pub const MAX_HEADER_VALUE: u64 = 32_767
+
+/// What a message is at least: its two lengths and its two checksums.
+priv const PRELUDE: u64 = 12
+priv const TRAILER: u64 = 4
+
+/// Why some bytes were refused: where in the message, and a short reason.
+@derive(Eq)
+pub struct Bad {
+    pub at: u64
+    pub reason: str
+}
+
+/// The value of a header: one of the ten types the format has, two of them for a boolean.
+pub enum Value {
+    Bool { value: bool },
+    Byte { value: i8 },
+    Short { value: i16 },
+    Int { value: i32 },
+    Long { value: i64 },
+    Bytes { value: Vec<u8> },
+    Text { value: str },
+    /// Milliseconds since 1970-01-01T00:00:00Z.
+    Timestamp { millis: i64 },
+    /// The 16 bytes of a UUID.
+    Uuid { bytes: Vec<u8> },
+}
+
+pub struct Header {
+    pub name: str
+    pub value: Value
+}
+
+/// One message: its headers in the order they were sent, and its payload.
+pub struct Message {
+    pub headers: Vec<Header> = []
+    pub payload: Vec<u8> = []
+}
+
+/// The text of the first header called `name`; `.None` when there is none, or it is no text.
+/// The headers that say what a message is (`:message-type`, `:event-type`, `:content-type`,
+/// `:exception-type`, `:error-code`, `:error-message`) are all texts.
+pub fn Message.text(m: Message, name: str) -> Option<str> {
+    for h in m.headers {
+        if h.name != name { continue }
+        match h.value {
+            Value.Text { value } => return .Some(value.clone()),
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn bad(at: u64, reason: str) -> Bad {
+    Bad { at, reason: reason.clone() }
+}
+
+priv fn be32(bytes: [u8], at: u64) -> u64 {
+    (bytes[at].to_u64() << 24) | (bytes[at + 1].to_u64() << 16) | (bytes[at + 2].to_u64() << 8) | bytes[at + 3].to_u64()
+}
+
+/// The next `width` bytes as one number, most significant byte first; `at` moves past them.
+priv fn number(bytes: [u8], mut at: u64, width: u64, name: str) -> u64 fails { Bad } {
+    if bytes.len() - at < width { fail bad(at, "the headers end inside the value of `${name}`") }
+    let n: u64 = 0
+    for i in 0..width {
+        n = (n << 8) | bytes[at + i].to_u64()
+    }
+    at += width
+    n
+}
+
+/// The next bytes, as many as the two bytes in front of them say.
+priv fn counted(bytes: [u8], mut at: u64, name: str) -> Vec<u8> fails { Bad } {
+    let n = number(bytes, mut at, 2, name)?
+    if bytes.len() - at < n { fail bad(at, "the headers end inside the value of `${name}`") }
+    let out = bytes[at..at + n].to_vec()
+    at += n
+    out
+}
+
+/// The headers `bytes` holds, which is the header block of one message and nothing else.
+/// `base` is where the block starts in its message, for what `Bad.at` says.
+priv fn headers_of(bytes: [u8], base: u64) -> Vec<Header> fails { Bad } {
+    let out: Vec<Header> = []
+    let at: u64 = 0
+    let n = bytes.len()
+    while at < n {
+        let start = at
+        let name_len = bytes[at].to_u64()
+        at += 1
+        if name_len == 0 { fail bad(base + start, "a header without a name") }
+        // The name, and the byte that says what the value is.
+        if n - at < name_len + 1 { fail bad(base + start, "the headers end inside the name of a header") }
+        let name = try { std.text.from_utf8(bytes[at..at + name_len].to_vec())? } catch {
+            std.Malformed { .. } => fail bad(base + at, "a header whose name is not UTF-8"),
+        }
+        at += name_len
+        let kind = bytes[at]
+        at += 1
+        let value = try {
+            match kind {
+                0 => Value.Bool { value: true },
+                1 => Value.Bool { value: false },
+                2 => Value.Byte { value: number(bytes, mut at, 1, name)?.to_u8().to_i8() },
+                3 => Value.Short { value: number(bytes, mut at, 2, name)?.to_u16().to_i16() },
+                4 => Value.Int { value: number(bytes, mut at, 4, name)?.to_u32().to_i32() },
+                5 => Value.Long { value: number(bytes, mut at, 8, name)?.to_i64() },
+                6 => Value.Bytes { value: counted(bytes, mut at, name)? },
+                7 => {
+                    let from = at + 2
+                    let raw = counted(bytes, mut at, name)?
+                    try { Value.Text { value: std.text.from_utf8(raw)? } } catch {
+                        std.Malformed { .. } => fail bad(from, "the text of `${name}` is not UTF-8"),
+                    }
+                },
+                8 => Value.Timestamp { millis: number(bytes, mut at, 8, name)?.to_i64() },
+                9 => {
+                    if n - at < 16 { fail bad(at, "the headers end inside the value of `${name}`") }
+                    let uuid = bytes[at..at + 16].to_vec()
+                    at += 16
+                    Value.Uuid { bytes: uuid }
+                },
+                // Nothing says how long a value of an unknown type is: the rest cannot be read.
+                _ => fail bad(at - 1, "`${name}` has a value of type ${kind}, which the format does not have"),
+            }
+        } catch {
+            // Where it went wrong, counted from the start of the message.
+            Bad { at: inside, reason } => fail Bad { at: base + inside, reason },
+        }
+        out.push(Header { name, value })
+    }
+    out
+}
+
+/// Checks the first twelve bytes of a message and says how long the whole message is.
+priv fn total_of(bytes: [u8]) -> u64 fails { Bad } {
+    let total = be32(bytes, 0)
+    let headers = be32(bytes, 4)
+    // The checksum comes first: lengths that were damaged on the way are not worth a word.
+    if std.hash.crc32(bytes[0..8]).to_u64() != be32(bytes, 8) {
+        fail bad(8, "the checksum of the lengths does not match them")
+    }
+    if total < PRELUDE + TRAILER { fail bad(0, "a message of ${total} bytes, which is less than its own frame") }
+    if total > MAX_MESSAGE { fail bad(0, "a message of ${total} bytes, which is more than the ${MAX_MESSAGE} a message may have") }
+    if headers > total - PRELUDE - TRAILER { fail bad(4, "headers of ${headers} bytes in a message of ${total}") }
+    total
+}
+
+/// Reads `bytes`, which is one whole message and nothing else.
+pub fn decode(bytes: [u8]) -> Message fails { Bad } {
+    if bytes.len() < PRELUDE + TRAILER { fail bad(0, "${bytes.len()} bytes are less than the frame of a message") }
+    let total = total_of(bytes[0..PRELUDE])?
+    if total != bytes.len() { fail bad(0, "a message of ${total} bytes in ${bytes.len()} bytes") }
+    let body_end = total - TRAILER
+    if std.hash.crc32(bytes[0..body_end]).to_u64() != be32(bytes, body_end) {
+        fail bad(body_end, "the checksum of the message does not match it")
+    }
+    let headers_end = PRELUDE + be32(bytes, 4)
+    Message {
+        headers: headers_of(bytes[PRELUDE..headers_end], PRELUDE)?,
+        payload: bytes[headers_end..body_end].to_vec(),
+    }
+}
+
+priv fn put_be(mut out: Vec<u8>, n: u64, width: u64) {
+    for i in 0..width {
+        out.push((n >> (8 * (width - 1 - i))).to_u8())
+    }
+}
+
+/// Why a message cannot be written: a header name or a header value that the format has no
+/// room for, or a message that would pass `MAX_MESSAGE`.
+@derive(Eq)
+pub struct TooLarge {
+    pub what: str
+}
+
+/// The bytes of `m` on the wire. The name of a header is 1 to 255 bytes, a text or a run of
+/// bytes in one at most `MAX_HEADER_VALUE`, and a UUID is 16 bytes.
+pub fn encode(m: Message) -> Vec<u8> fails { TooLarge } {
+    let headers: Vec<u8> = []
+    for h in m.headers {
+        let name = std.bytes.of_str(h.name)
+        if name.is_empty() || name.len() > 255 { fail TooLarge { what: "the name of a header is ${name.len()} bytes, not 1 to 255" } }
+        headers.push(name.len().to_u8())
+        headers.push_bytes(name)
+        match h.value {
+            Value.Bool { value } => headers.push(if value { 0u8 } else { 1u8 }),
+            Value.Byte { value } => {
+                headers.push(2)
+                headers.push(value.to_u8())
+            },
+            Value.Short { value } => {
+                headers.push(3)
+                put_be(mut headers, value.to_u16().to_u64(), 2)
+            },
+            Value.Int { value } => {
+                headers.push(4)
+                put_be(mut headers, value.to_u32().to_u64(), 4)
+            },
+            Value.Long { value } => {
+                headers.push(5)
+                put_be(mut headers, value.to_u64(), 8)
+            },
+            Value.Bytes { value } => {
+                if value.len() > MAX_HEADER_VALUE { fail TooLarge { what: "the value of `${h.name}` is ${value.len()} bytes, more than ${MAX_HEADER_VALUE}" } }
+                headers.push(6)
+                put_be(mut headers, value.len(), 2)
+                headers.push_bytes(value)
+            },
+            Value.Text { value } => {
+                let text = std.bytes.of_str(value)
+                if text.len() > MAX_HEADER_VALUE { fail TooLarge { what: "the value of `${h.name}` is ${text.len()} bytes, more than ${MAX_HEADER_VALUE}" } }
+                headers.push(7)
+                put_be(mut headers, text.len(), 2)
+                headers.push_bytes(text)
+            },
+            Value.Timestamp { millis } => {
+                headers.push(8)
+                put_be(mut headers, millis.to_u64(), 8)
+            },
+            Value.Uuid { bytes } => {
+                if bytes.len() != 16 { fail TooLarge { what: "the UUID of `${h.name}` is ${bytes.len()} bytes, not 16" } }
+                headers.push(9)
+                headers.push_bytes(bytes)
+            },
+        }
+    }
+    let total = PRELUDE + headers.len() + m.payload.len() + TRAILER
+    if total > MAX_MESSAGE { fail TooLarge { what: "the message is ${total} bytes, more than the ${MAX_MESSAGE} a message may have" } }
+    let out: Vec<u8> = Vec.with_capacity<u8>(total)
+    put_be(mut out, total, 4)
+    put_be(mut out, headers.len(), 4)
+    let of_lengths = std.hash.crc32(out).to_u64()
+    put_be(mut out, of_lengths, 4)
+    out.push_bytes(headers)
+    out.push_bytes(m.payload)
+    let of_message = std.hash.crc32(out).to_u64()
+    put_be(mut out, of_message, 4)
+    out
+}
+
+/// Takes the bytes of a body as they come, in pieces of any size, and hands over the messages
+/// they hold.
+///
+/// ```blood
+/// let decoder = aws.eventstream.Decoder.new()
+/// decoder.feed(piece)
+/// loop {
+///     let .Some(message) = decoder.next()? else { break }
+///     ...
+/// }
+/// ```
+///
+/// A decoder that refused something is done: where the next message starts is not known any
+/// more, and `next` refuses again.
+pub struct Decoder {
+    /// What was fed and not handed over yet starts at `at`.
+    priv held: Vec<u8> = []
+    priv at: u64 = 0
+    /// How long the message at `at` is, once its first twelve bytes were there; 0 before.
+    priv total: u64 = 0
+    priv broken: Option<Bad> = .None
+}
+
+pub fn Decoder.new() -> Decoder {
+    Decoder {}
+}
+
+/// Adds `piece` to what the decoder holds.
+pub fn Decoder.feed(mut d: Decoder, piece: [u8]) {
+    if piece.is_empty() { return }
+    // What was handed over leaves the front once it is most of what is held.
+    if d.at > 0 && d.at >= d.held.len() - d.at {
+        let left = d.held.len() - d.at
+        d.held.copy_within(0, d.at, left)
+        d.held.truncate(left)
+        d.at = 0
+    }
+    d.held.push_bytes(piece)
+}
+
+/// How many bytes are held of a message that is not whole yet.
+pub fn Decoder.pending(d: Decoder) -> u64 {
+    d.held.len() - d.at
+}
+
+/// The next whole message; `.None` when the bytes fed so far end before one does.
+pub fn Decoder.next(mut d: Decoder) -> Option<Message> fails { Bad } {
+    if d.broken is .Some(why) { fail why.clone() }
+    let have = d.held.len() - d.at
+    if d.total == 0 {
+        if have < PRELUDE { return .None }
+        let read = try total_of(d.held[d.at..d.at + PRELUDE])
+        match read {
+            .Ok(total) => d.total = total,
+            .Err(why) => {
+                d.broken = .Some(why.clone())
+                fail why
+            },
+        }
+    }
+    if have < d.total { return .None }
+    let read = try decode(d.held[d.at..d.at + d.total])
+    match read {
+        .Ok(message) => {
+            d.at += d.total
+            d.total = 0
+            .Some(message)
+        },
+        .Err(why) => {
+            d.broken = .Some(why.clone())
+            fail why
+        },
+    }
+}
+
+/// What a response that is no sound event stream fails with.
+priv fn malformed(message: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: "MalformedEvent", message: message.clone() }
+}
+
+/// The messages of the body of a response, read as they arrive: what `aws.Events` reads its
+/// events from, and a way to the messages themselves for an answer no generated client reads.
+///
+/// ```blood
+/// let messages = aws.eventstream.Reader.of(aws.Body.of(move resp))
+/// defer messages.close()
+/// loop {
+///     let .Some(message) = messages.next()? else { break }
+///     ...
+/// }
+/// ```
+///
+/// It is linear, as the body it reads is: close it on every path.
+pub linear struct Reader {
+    priv body: aws.Body
+    priv decoder: Decoder
+}
+
+/// The messages of `body`. Closing the reader closes the body.
+pub fn Reader.of(move body: aws.Body) -> Reader {
+    Reader { body, decoder: Decoder.new() }
+}
+
+/// The next message: `.None` when the body is over.
+///
+/// It waits as `aws.Body.next` does, and fails as `Timeout` when nothing came for as long as
+/// the transport waits: the reader has kept what it has of the next message, and reading again
+/// waits again. A body that is no event stream, or that ends inside a message, fails as
+/// `MalformedEvent`, and so does every read after it.
+pub fn Reader.next(mut r: Reader) -> Option<Message> needs { aws.Call } fails { aws.Error } {
+    loop {
+        let read = try r.decoder.next()
+        match read {
+            .Ok(.Some(message)) => return .Some(message),
+            .Ok(.None) => {},
+            .Err(why) => fail malformed("the response is not the event stream it should be: ${why.reason} (byte ${why.at} of a message)"),
+        }
+        match r.body.next()? {
+            .Some(piece) => r.decoder.feed(piece),
+            .None => {
+                let left = r.decoder.pending()
+                if left > 0 { fail malformed("the response ended inside a message, ${left} bytes into it") }
+                return .None
+            },
+        }
+    }
+}
+
+/// Closes the reader and its body. Before the end of the body, the exchange ends here.
+pub fn Reader.close(move r: Reader) needs { aws.Call } {
+    let Reader { body, .. } = r
+    body.close()
+}

@@ -429,7 +429,7 @@ pub fn get_status<T: aws.HttpValue>(resp: aws.HttpResponse) -> T fails { aws.Err
     T.from_http(texts, .Header)?
 }
 
-priv fn blank(body: Vec<u8>) -> bool {
+priv fn blank(body: [u8]) -> bool {
     for b in body {
         if !(b == ' ' || b == '\n' || b == '\r' || b == '\t') { return false }
     }
