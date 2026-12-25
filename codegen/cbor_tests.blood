@@ -126,11 +126,15 @@ priv const CBOR_MODEL: str = r#"{
         },
         "com.example#WatchResult": {
             "type": "structure",
-            "members": {"Changes": {"target": "com.example#Changes"}}
+            "members": {"Cursor": {"target": "smithy.api#String"}, "Changes": {"target": "com.example#Changes"}}
         },
         "com.example#Changes": {
             "type": "union",
-            "members": {"Changed": {"target": "com.example#Entry"}},
+            "members": {
+                "Changed": {"target": "com.example#Entry"},
+                "Dropped": {"target": "com.example#EntryRef"},
+                "limit": {"target": "com.example#LimitExceeded"}
+            },
             "traits": {"smithy.api#streaming": {}}
         },
         "com.example#EntryExists": {
@@ -170,10 +174,12 @@ test "an rpcv2Cbor service is planned as CBOR maps both ways" {
     assert p.target_prefix == "LedgerService"
     assert p.service == "Ledger" && p.package == "aws.ledger"
     assert p.signing_name == "ledger" && p.endpoint_prefix == "ledger" && p.auth == "sigv4"
-    assert generated_ops(p) == 5
+    assert generated_ops(p) == 6
 
-    // Every structure travels in a body, and none is taken apart over an HTTP message.
+    // Every structure travels in a body, and none is taken apart over an HTTP message. The
+    // union of a stream of events is the one that is in no body: `stream_tests.blood`.
     for d in p.structs {
+        if d.is_events { continue }
         assert d.cbor && d.in_body && !d.xml && !d.query && !d.is_input && !d.is_output && !d.wide
     }
     // A member is called what the model calls it: the protocol does not look at a JSON name.
@@ -208,9 +214,9 @@ test "an rpcv2Cbor service is planned as CBOR maps both ways" {
     assert the_op(p, "PutEntry").input == "PutEntryRequest" && the_op(p, "PutEntry").output == "PutEntryResult"
     assert the_op(p, "Reset").input == "" && the_op(p, "Reset").output == ""
 
-    // What flows is not generated.
-    assert the_op(p, "Watch").skipped == "its output member `Changes` is an event stream (`Changes`)"
-    assert struct_names(p).contains("Entry") && !struct_names(p).contains("WatchResult")
+    // What flows is read as it arrives: the answer of `Watch` is its first message.
+    assert the_op(p, "Watch").skipped == "" && the_op(p, "Watch").answer == "events"
+    assert struct_names(p).contains("Entry") && struct_names(p).contains("WatchResult")
 
     // An error is known by the name of its shape, which is what `__type` ends with.
     assert the_error(p, "ENTRY_EXISTS") == "EntryExists"
@@ -312,7 +318,7 @@ test "an rpcv2Cbor client says the name its paths call the service by" {
     assert derived.contains("    @aws.op(name: \"PutEntry\", host_prefix: \"write.\", token: \"ClientToken\")\n    fn put_entry(input: PutEntryRequest) -> PutEntryResult fails { aws.Error }\n")
     assert derived.contains("    @aws.op(name: \"GetEntry\")\n    fn get_entry(input: EntryRef) -> Entry fails { aws.Error }\n")
     assert derived.contains("    @aws.op(name: \"Reset\")\n    fn reset() fails { aws.Error }\n")
-    assert derived.contains("    // skipped: Watch: its output member `Changes` is an event stream (`Changes`)\n")
+    assert derived.contains("    @aws.op(name: \"Watch\")\n    fn watch(input: EntryRef) -> aws.Events<WatchResult, Changes> fails { aws.Error }\n")
     assert !derived.contains("method:") && !derived.contains("uri:")
 
     // The client written out for a service too large to derive calls what the derive would.
@@ -324,6 +330,7 @@ test "an rpcv2Cbor client says the name its paths call the service by" {
     assert written.contains("        aws.internal.call_cbor_unit<EntryRef>(Ledger.api(), \"DropEntry\", \"\", \"\", input)?\n")
     assert written.contains("        aws.internal.call_cbor_empty<DescribeResult>(Ledger.api(), \"Describe\", \"\")?\n")
     assert written.contains("        aws.internal.call_cbor_bare(Ledger.api(), \"Reset\", \"\")?\n")
+    assert written.contains("        aws.internal.call_cbor_events<EntryRef, WatchResult, Changes>(Ledger.api(), \"Watch\", \"\", \"\", input)?\n")
     assert !written.contains("call_json") && !written.contains("@aws.op")
 }
 
@@ -334,8 +341,11 @@ test "what CBOR cannot carry, or the generator does not write, is refused" {
     // Inside a list or a map as well.
     assert plan_error(cbor_with("\"value\": {\"target\": \"smithy.api#Integer\"}", "\"value\": {\"target\": \"smithy.api#Document\"}")) == "`com.example#Amounts` is a document, which the rpcv2Cbor protocol cannot carry"
     assert plan_error(cbor_with("\"com.example#Gaps\": {\"type\": \"list\", \"member\": {\"target\": \"smithy.api#String\"}", "\"com.example#Gaps\": {\"type\": \"list\", \"member\": {\"target\": \"smithy.api#BigInteger\"}")) == "`com.example#Gaps` is a big number, which is not supported in a CBOR body"
-    // What no generated operation reaches is nobody's trouble.
+    // What no generated operation reaches is nobody's trouble: an event that is a document
+    // skips its operation.
     assert plan_error(cbor_with("\"Changed\": {\"target\": \"com.example#Entry\"}", "\"Changed\": {\"target\": \"smithy.api#Document\"}")) == "no error"
+    // An event is in a body of its own, and held to what CBOR carries.
+    assert plan_error(cbor_with("\"Dropped\": {\"target\": \"com.example#EntryRef\"}", "\"Dropped\": {\"target\": \"com.example#Odd\"}").replace("\"com.example#EntryExists\": {", "\"com.example#Odd\": {\"type\": \"structure\", \"members\": {\"Any\": {\"target\": \"smithy.api#Document\"}}},\n        \"com.example#EntryExists\": {")) == "`com.example#Odd$$Any` is a document, which the rpcv2Cbor protocol cannot carry"
     // The other protocols carry a document, and take a big number for the nearest type.
     let json = cbor_with("\"smithy.protocols#rpcv2Cbor\": {}", "\"aws.protocols#awsJson1_0\": {}")
     assert plan_error(std.text.replace(json, "\"Ratio\": {\"target\": \"smithy.api#Double\"}", "\"Ratio\": {\"target\": \"smithy.api#Document\"}")) == "no error"

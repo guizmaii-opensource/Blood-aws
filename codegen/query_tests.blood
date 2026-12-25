@@ -546,9 +546,12 @@ test "a written-out client speaks awsJson and REST as the derive does" {
     assert json.contains("    fn send_thing(input: SendThingRequest) -> SendThingResult fails { aws.Error } {\n        aws.internal.call_json<SendThingRequest, SendThingResult>(SampleQueue.api(), \"SendThing\", \"\", \"\", input)?\n    }\n")
     // An operation that is skipped is in neither the service nor its layer.
     assert json.contains("    // skipped: ")
-    assert std.text.count(json, "    fn ") == 2 * generated_ops(sample_plan())
+    assert std.text.count(json, "    fn ") == 2 * generated_fns(sample_plan())
 
     let rest = render_service_as(rest_plan(), false)
     assert rest.contains("        aws.internal.call_rest<PutThingRequest, PutThingResult>(ShelfStore.api(), aws.RestOp { name: \"PutThing\", method: \"PUT\", uri: \"/shelves/{Shelf}/things/{Name+}?kind=thing\", host_prefix: \"\", bucket: \"\", checksum: true }, input)?\n")
-    assert std.text.count(rest, "    fn ") == 2 * generated_ops(rest_plan())
+    // Every function of the client is there twice, the variant that reads its answer as it
+    // arrives too.
+    assert std.text.count(rest, "    fn ") == 2 * generated_fns(rest_plan())
+    assert generated_fns(rest_plan()) == generated_ops(rest_plan()) + 1
 }

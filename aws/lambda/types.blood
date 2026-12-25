@@ -3047,6 +3047,99 @@ pub struct InvokeAsyncResponse {
     pub status: Option<i32> = .None
 }
 
+/// A chunk of the streamed response payload.
+@derive(std.Json, Default)
+pub struct InvokeResponseStreamUpdate {
+    /// Data returned by your Lambda function.
+    @std.Json(rename: "Payload", omit_empty: true)
+    pub payload: Option<aws.Blob> = .None
+}
+
+/// A response confirming that the event stream is complete.
+@derive(std.Json, Default)
+pub struct InvokeWithResponseStreamCompleteEvent {
+    /// An error code.
+    @std.Json(rename: "ErrorCode", omit_empty: true)
+    pub error_code: Option<str> = .None
+    /// The details of any returned error.
+    @std.Json(rename: "ErrorDetails", omit_empty: true)
+    pub error_details: Option<str> = .None
+    /// The last 4 KB of the execution log, which is base64-encoded.
+    @std.Json(rename: "LogResult", omit_empty: true)
+    pub log_result: Option<str> = .None
+}
+
+@derive(aws.RestInput, Default)
+pub struct InvokeWithResponseStreamRequest {
+    /// The name or ARN of the Lambda function.
+    @aws.Http(label: "FunctionName")
+    pub function_name: str
+    /// Set to Tail to include the execution log in the response. Applies to synchronously invoked
+    /// functions only.
+    @aws.Http(header: "X-Amz-Log-Type")
+    pub log_type: Option<LogType> = .None
+    /// Up to 3,583 bytes of base64-encoded data about the invoking client to pass to the function
+    /// in the context object.
+    @aws.Http(header: "X-Amz-Client-Context")
+    pub client_context: Option<str> = .None
+    /// The alias name.
+    @aws.Http(query: "Qualifier")
+    pub qualifier: Option<str> = .None
+    /// The JSON that you want to provide to your Lambda function as input.
+    @aws.Http(payload: "blob")
+    pub payload: Option<aws.Blob> = .None
+    /// The identifier of the tenant in a multi-tenant Lambda function.
+    @aws.Http(header: "X-Amz-Tenant-Id")
+    pub tenant_id: Option<str> = .None
+    /// Use one of the following options:
+    @aws.Http(header: "X-Amz-Invocation-Type")
+    pub invocation_type: Option<ResponseStreamingInvocationType> = .None
+}
+
+@derive(aws.RestOutput, Default)
+pub struct InvokeWithResponseStreamResponse {
+    /// For a successful request, the HTTP status code is in the 200 range. For the RequestResponse
+    /// invocation type, this status code is 200. For the DryRun invocation type, this status code
+    /// is 204.
+    @aws.Http(status: true)
+    pub status_code: Option<i32> = .None
+    /// The version of the function that executed. When you invoke a function with an alias, this
+    /// indicates which version the alias resolved to.
+    @aws.Http(header: "X-Amz-Executed-Version")
+    pub executed_version: Option<str> = .None
+    /// The type of data the stream is returning.
+    @aws.Http(header: "Content-Type")
+    pub response_stream_content_type: Option<str> = .None
+}
+
+/// An object that includes a chunk of the response payload. When the stream has ended, Lambda
+/// includes a InvokeComplete object.
+///
+/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
+/// is set. An error the model has in this union ends the stream as the failure of `next`.
+@derive(Default)
+pub struct InvokeWithResponseStreamResponseEvent {
+    /// A chunk of the streamed response payload.
+    pub payload_chunk: Option<InvokeResponseStreamUpdate> = .None
+    /// An object that's returned when the stream has ended and all the payload chunks have been
+    /// returned.
+    pub invoke_complete: Option<InvokeWithResponseStreamCompleteEvent> = .None
+}
+
+impl aws.EventUnion for InvokeWithResponseStreamResponseEvent {
+    fn of_event(name: str, payload: [u8]) -> Option<InvokeWithResponseStreamResponseEvent> fails { aws.Error } {
+        match name {
+            "PayloadChunk" => .Some(InvokeWithResponseStreamResponseEvent { payload_chunk: .Some(InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_bytes(payload)) }) }),
+            "InvokeComplete" => .Some(InvokeWithResponseStreamResponseEvent { invoke_complete: .Some(aws.internal.event_json<InvokeWithResponseStreamCompleteEvent>(payload)?) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        name.clone()
+    }
+}
+
 /// Specific access configuration settings that tell Lambda how to authenticate with your schema
 /// registry.
 @derive(std.Json, Default)

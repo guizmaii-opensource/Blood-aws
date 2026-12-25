@@ -465,7 +465,31 @@ pub shareable service Lambda {
     @aws.op(name: "InvokeAsync", method: "POST", uri: "/2014-11-13/functions/{FunctionName}/invoke-async")
     fn invoke_async(input: InvokeAsyncRequest) -> InvokeAsyncResponse fails { aws.Error }
 
-    // skipped: InvokeWithResponseStream: its output member `EventStream` is an event stream (`InvokeWithResponseStreamResponseEvent`)
+    /// Configure your Lambda Event Functions to stream response payloads back to clients. For more
+    /// information, see Configuring a Lambda function to stream responses.
+    ///
+    /// The answer is a stream of events, an `aws.Events`: `next` hands them over one at a time, as
+    /// the service sends them, and the answer has to be closed.
+    ///
+    /// Errors: `CodeArtifactUserDeletedException`, `CodeArtifactUserFailedException`,
+    /// `CodeArtifactUserPendingException`, `EC2AccessDeniedException`, `EC2ThrottledException`,
+    /// `EC2UnexpectedException`, `EFSIOException`, `EFSMountConnectivityException`,
+    /// `EFSMountFailureException`, `EFSMountTimeoutException`, `ENILimitReachedException`,
+    /// `InvalidParameterValueException`, `InvalidRequestContentException`,
+    /// `InvalidRuntimeException`, `InvalidSecurityGroupIDException`, `InvalidSubnetIDException`,
+    /// `InvalidZipFileException`, `KMSAccessDeniedException`, `KMSDisabledException`,
+    /// `KMSInvalidStateException`, `KMSNotFoundException`, `NoPublishedVersionException`,
+    /// `RecursiveInvocationException`, `RequestTooLargeException`, `ResourceConflictException`,
+    /// `ResourceNotFoundException`, `ResourceNotReadyException`, `RuntimeAliasDeletedException`,
+    /// `RuntimeVersionDeletedException`, `S3FilesMountConnectivityException`,
+    /// `S3FilesMountFailureException`, `S3FilesMountTimeoutException`,
+    /// `SerializedRequestEntityTooLargeException`, `ServiceException`,
+    /// `ServiceQuotaExceededException`, `SnapStartException`, `SnapStartNotReadyException`,
+    /// `SnapStartRegenerationFailureException`, `SnapStartTimeoutException`,
+    /// `SubnetIPAddressLimitReachedException`, `TooManyRequestsException`,
+    /// `UnsupportedMediaTypeException`.
+    @aws.op(name: "InvokeWithResponseStream", method: "POST", uri: "/2021-11-15/functions/{FunctionName}/response-streaming-invocations")
+    fn invoke_with_response_stream(input: InvokeWithResponseStreamRequest) -> aws.Events<InvokeWithResponseStreamResponse, InvokeWithResponseStreamResponseEvent> fails { aws.Error }
 
     /// Returns a list of aliases for a Lambda Event Function.
     ///

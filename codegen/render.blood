@@ -61,9 +61,21 @@ priv fn discovery_line(op: OpDef) -> str {
     "The model says the regional endpoint does not handle this operation: it has to go to an address that ${how}. The client does not look it up; give it as `aws.Config.endpoint_url`."
 }
 
+/// What the doc of an operation says of an answer that does not come whole.
+priv fn answer_line(op: OpDef) -> str {
+    if op.answer == "events" {
+        return "The answer is a stream of events, an `aws.Events`: `next` hands them over one at a time, as the service sends them, and the answer has to be closed."
+    }
+    "`${op.whole}` with its answer as it arrives, an `aws.Streamed`: the payload is read piece by piece and is not kept in memory, and `${op.payload_field}` stays unset in the output. The answer has to be closed."
+}
+
 /// The operation's documentation, with the errors it can fail with.
 priv fn op_doc(op: OpDef) -> str {
     let out = doc_comment(op.doc, "    ")
+    if !op.answer.is_empty() {
+        if !out.is_empty() { out.push("    ///\n") }
+        out.push(doc_lines(answer_line(op), "    "))
+    }
     if !op.errors.is_empty() {
         if !out.is_empty() { out.push("    ///\n") }
         out.push(doc_lines(errors_line(op.errors), "    "))
@@ -76,9 +88,21 @@ priv fn op_doc(op: OpDef) -> str {
 }
 
 /// `fn send_message(input: SendMessageRequest) -> SendMessageResult fails { aws.Error }`
+///
+/// An answer that does not come whole is the output inside what reads the rest:
+/// `-> aws.Events<ConverseStreamResponse, ConverseStreamOutput>`,
+/// `-> aws.Streamed<GetObjectOutput>`.
 priv fn op_signature(op: OpDef) -> str {
     let input = if op.input.is_empty() { "" } else { "input: ${op.input}" }
-    let output = if op.output.is_empty() { "" } else { " -> ${op.output}" }
+    let output = if op.answer == "events" {
+        " -> aws.Events<${op.output}, ${op.events}>"
+    } else if op.answer == "bytes" {
+        " -> aws.Streamed<${op.output}>"
+    } else if op.output.is_empty() {
+        ""
+    } else {
+        " -> ${op.output}"
+    }
     "fn ${op.name}(${input})${output} fails { aws.Error }"
 }
 
@@ -107,7 +131,7 @@ priv fn render_op(op: OpDef, derived: bool = true) -> str {
 /// How much of a service `@derive(aws.Client)` has to look at: its operations, and every
 /// structure, member and enum they reach.
 priv fn client_size(p: Plan) -> u64 {
-    let n = generated_ops(p) + p.structs.len() + p.enums.len()
+    let n = generated_fns(p) + p.structs.len() + p.enums.len()
     for d in p.structs {
         n = n + d.fields.len()
     }
@@ -134,13 +158,20 @@ priv fn op_call(p: Plan, op: OpDef) -> str {
     let types = if both { "<${op.input}, ${op.output}>" } else if !op.input.is_empty() { "<${op.input}>" } else if !op.output.is_empty() { "<${op.output}>" } else { "" }
     let shape = if both { "" } else if !op.input.is_empty() { "_unit" } else if !op.output.is_empty() { "_empty" } else { "_bare" }
     let input = if op.input.is_empty() { "" } else { ", input" }
+    // An answer that is read as it arrives: such an operation has an input and an output.
+    let events = "<${op.input}, ${op.output}, ${op.events}>"
     if is_rest(p.protocol) {
         let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum} }"
+        if op.answer == "events" { return "aws.internal.call_rest_events${events}(${api}, ${how}, input)?" }
+        if op.answer == "bytes" { return "aws.internal.call_rest_stream${types}(${api}, ${how}, input)?" }
         return "aws.internal.call_rest${shape}${types}(${api}, ${how}${input})?"
     }
     let family = if is_query(p.protocol) { "query" } else if is_cbor(p.protocol) { "cbor" } else { "json" }
     // Only an operation with an input can have a token in it.
     let token = if op.input.is_empty() { "" } else { ", ${string_literal(op.token)}" }
+    if op.answer == "events" {
+        return "aws.internal.call_${family}_events${events}(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}, input)?"
+    }
     "aws.internal.call_${family}${shape}${types}(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}${input})?"
 }
 
@@ -302,9 +333,70 @@ priv fn has_body_member(d: StructDef) -> bool {
     false
 }
 
+/// `ty` without the `aws.Boxed` a member on a cycle of structures is held in.
+priv fn unboxed(ty: str) -> str {
+    if ty.starts_with("aws.Boxed<") { ty[10..ty.len() - 1].clone() } else { ty.clone() }
+}
+
+/// The event `e` as it is read from the payload of its message by the function `read`.
+priv fn event_value(e: EventDef, read: str) -> str {
+    let value = if e.payload_kind == "unit" {
+        // The event carries nothing: whatever its payload holds is not looked at.
+        "${unboxed(e.ty)} {}"
+    } else if e.payload_field.is_empty() {
+        "${read}<${unboxed(e.ty)}>(payload)?"
+    } else {
+        let part = if e.payload_kind == "blob" {
+            "aws.Blob.from_bytes(payload)"
+        } else if e.payload_kind == "text" {
+            "std.text.from_utf8_lossy(payload)"
+        } else {
+            "${read}<${unboxed(e.payload_ty)}>(payload)?"
+        }
+        if e.payload_ty.starts_with("aws.Boxed<") { part = "aws.Boxed.new(${part})" }
+        if !e.payload_required { part = ".Some(${part})" }
+        "${unboxed(e.ty)} { ${e.payload_field}: ${part} }"
+    }
+    if e.ty.starts_with("aws.Boxed<") { "aws.Boxed.new(${value})" } else { value }
+}
+
+/// `impl aws.EventUnion` for the union of an event stream: which member a message is by the
+/// name of its event, and which error of the model by the name of its exception.
+priv fn render_events(d: StructDef) -> str {
+    let read = "aws.internal.event_${d.event_format}"
+    let out = "\nimpl aws.EventUnion for ${d.name} {\n"
+    out.push("    fn of_event(name: str, payload: [u8]) -> Option<${d.name}> fails { aws.Error } {\n")
+    out.push("        match name {\n")
+    for e in d.events {
+        out.push("            ${string_literal(e.wire)} => .Some(${d.name} { ${e.field}: .Some(${event_value(e, read)}) }),\n")
+    }
+    out.push("            _ => .None,\n")
+    out.push("        }\n")
+    out.push("    }\n\n")
+    out.push("    fn error_code(name: str) -> str {\n")
+    if d.exceptions.is_empty() {
+        // The model has no error in the stream: whatever ends it is called what it calls itself.
+        out.push("        name.clone()\n")
+    } else {
+        out.push("        match name {\n")
+        for x in d.exceptions {
+            out.push("            ${string_literal(x.name)} => ${string_literal(x.value)},\n")
+        }
+        out.push("            _ => name.clone(),\n")
+        out.push("        }\n")
+    }
+    out.push("    }\n")
+    out.push("}\n")
+    out
+}
+
 priv fn render_struct(d: StructDef) -> str {
     let out = doc_comment(d.doc, "")
-    if d.is_union {
+    if d.is_events {
+        if !out.is_empty() { out.push("///\n") }
+        out.push("/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member\n")
+        out.push("/// is set. An error the model has in this union ends the stream as the failure of `next`.\n")
+    } else if d.is_union {
         if !out.is_empty() { out.push("///\n") }
         out.push("/// A union: exactly one member is set.\n")
     }
@@ -326,6 +418,7 @@ priv fn render_struct(d: StructDef) -> str {
     }
     if d.fields.is_empty() {
         out.push("pub struct ${d.name} {}\n")
+        if d.is_events { out.push(render_events(d)) }
         return out
     }
     out.push("pub struct ${d.name} {\n")
@@ -334,6 +427,7 @@ priv fn render_struct(d: StructDef) -> str {
     }
     out.push("}\n")
     if d.wide { out.push(render_json(d)) }
+    if d.is_events { out.push(render_events(d)) }
     out
 }
 
@@ -495,7 +589,8 @@ priv fn render_endpoint_rules(p: Plan) -> str {
     // their own so that they cannot meet the name of a type.
     let first = true
     for op in p.ops {
-        if op.params_fn.is_empty() { continue }
+        // The variant of an operation gives the rules what the operation does: its function.
+        if op.params_fn.is_empty() || op.answer == "bytes" { continue }
         if first { out.push("\nnamespace ${p.package}.endpoint\n") }
         first = false
         out.push("\n")

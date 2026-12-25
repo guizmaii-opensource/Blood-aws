@@ -134,20 +134,36 @@ priv const REST_MODEL: str = r#"{
         },
         "com.example#Listen": {
             "type": "operation",
-            "input": {"target": "smithy.api#Unit"},
+            "input": {"target": "com.example#ShelfRef"},
             "output": {"target": "com.example#ListenResult"},
-            "traits": {"smithy.api#http": {"method": "GET", "uri": "/events"}}
+            "errors": [{"target": "com.example#Gone"}],
+            "traits": {"smithy.api#http": {"method": "POST", "uri": "/{Shelf}/events"}}
         },
         "com.example#ListenResult": {
             "type": "structure",
-            "members": {"Events": {"target": "com.example#Events", "traits": {"smithy.api#httpPayload": {}}}}
+            "members": {
+                "Session": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "x-session"}},
+                "Events": {"target": "com.example#Events", "traits": {"smithy.api#httpPayload": {}}}
+            }
         },
         "com.example#Events": {
             "type": "union",
-            "members": {"Tick": {"target": "com.example#Tick"}},
-            "traits": {"smithy.api#streaming": {}}
+            "members": {
+                "Tick": {"target": "com.example#Tick"},
+                "chunk": {"target": "com.example#Chunk"},
+                "Line": {"target": "com.example#Line"},
+                "Detail": {"target": "com.example#Detail"},
+                "Idle": {"target": "smithy.api#Unit"},
+                "lost": {"target": "com.example#Lost"},
+                "Gone": {"target": "com.example#Gone"}
+            },
+            "traits": {"smithy.api#documentation": "<p>What a shelf tells.</p>", "smithy.api#streaming": {}}
         },
         "com.example#Tick": {"type": "structure", "members": {"At": {"target": "smithy.api#Timestamp"}}},
+        "com.example#Chunk": {"type": "structure", "members": {"Bytes": {"target": "smithy.api#Blob", "traits": {"smithy.api#eventPayload": {}}}}},
+        "com.example#Line": {"type": "structure", "members": {"Text": {"target": "smithy.api#String", "traits": {"smithy.api#eventPayload": {}, "smithy.api#required": {}}}}},
+        "com.example#Detail": {"type": "structure", "members": {"Thing": {"target": "com.example#Thing", "traits": {"smithy.api#eventPayload": {}}}}},
+        "com.example#Lost": {"type": "structure", "members": {"message": {"target": "smithy.api#String"}}, "traits": {"smithy.api#error": "server"}},
         "com.example#Attach": {
             "type": "operation",
             "input": {"target": "com.example#AttachRequest"},
@@ -413,12 +429,11 @@ test "a required document of an input or an output is generated as optional" {
 test "an operation whose members cannot travel where the model puts them is skipped" {
     let p = rest_plan()
     assert the_op(p, "Attach").skipped == "its input member `Policy` is a header that lists documents (`application/json`)"
-    assert the_op(p, "Listen").skipped == "its output member `Events` is an event stream (`Events`)"
     assert the_op(p, "Untracked").skipped == "it has no `smithy.api#http` trait: no method and no path"
     // What only a skipped operation reaches is not generated.
     let names = struct_names(p)
-    assert !names.contains("AttachRequest") && !names.contains("ListenResult") && !names.contains("Tick")
-    assert generated_ops(p) == 6
+    assert !names.contains("AttachRequest") && names.contains("ListenResult")
+    assert generated_ops(p) == 7
 
     let label = "\"Version\": {\"target\": \"smithy.api#Integer\", \"traits\": {\"smithy.api#httpQuery\": \"version\"}}"
     let cases: Vec<(str, str)> = [
@@ -442,12 +457,12 @@ test "an operation whose members cannot travel where the model puts them is skip
 
 test "a union that is the payload is marked: not set, it sends no body" {
     // `Events` without its stream is a union like any other, and the payload of `ListenResult`.
-    let stream = "{\"Tick\": {\"target\": \"com.example#Tick\"}},\n            \"traits\": {\"smithy.api#streaming\": {}}"
-    let .Ok(p) = plan_text(rest_with(stream, "{\"Tick\": {\"target\": \"com.example#Tick\"}}")) else {
+    let told = "\"smithy.api#documentation\": \"<p>What a shelf tells.</p>\""
+    let .Ok(p) = plan_text(rest_with("${told}, \"smithy.api#streaming\": {}", told)) else {
         assert false
         return
     }
-    assert the_op(p, "Listen").skipped == ""
+    assert the_op(p, "Listen").skipped == "" && the_op(p, "Listen").answer == ""
     let choice = the_field(p, "ListenResult", "Events")
     assert choice.place == "payload" && choice.place_name == "data" && choice.union
     assert render_field(choice, the_struct(p, "ListenResult")) == "    @aws.Http(payload: \"data\", union: true)\n    pub events: Option<Events> = .None\n"
@@ -500,11 +515,24 @@ pub shareable service ShelfStore {
     @aws.op(name: "GetThingData", method: "GET", uri: "/shelves/{Shelf}/things/{Name+}/data")
     fn get_thing_data(input: ThingRef) -> ThingData fails { aws.Error }
 
+    /// `get_thing_data` with its answer as it arrives, an `aws.Streamed`: the payload is read piece
+    /// by piece and is not kept in memory, and `data` stays unset in the output. The answer has to
+    /// be closed.
+    ///
+    /// Errors: `Gone`, `NoSuchThing`.
+    @aws.op(name: "GetThingData", method: "GET", uri: "/shelves/{Shelf}/things/{Name+}/data")
+    fn get_thing_data_stream(input: ThingRef) -> aws.Streamed<ThingData> fails { aws.Error }
+
     /// Errors: `NoSuchThing`.
     @aws.op(name: "ListThings", method: "GET", uri: "/{Shelf}?list-type=2")
     fn list_things(input: ShelfRef) fails { aws.Error }
 
-    // skipped: Listen: its output member `Events` is an event stream (`Events`)
+    /// The answer is a stream of events, an `aws.Events`: `next` hands them over one at a time, as
+    /// the service sends them, and the answer has to be closed.
+    ///
+    /// Errors: `Gone`, `Lost`, `NoSuchThing`.
+    @aws.op(name: "Listen", method: "POST", uri: "/{Shelf}/events")
+    fn listen(input: ShelfRef) -> aws.Events<ListenResult, Events> fails { aws.Error }
 
     /// Errors: `NoSuchThing`.
     @aws.op(name: "PutConfig", method: "PUT", uri: "/config", checksum: true)
@@ -531,10 +559,68 @@ test "the types file of a REST service says where each member travels" {
     assert rest_file("types.blood") == r#"// Generated by aws.codegen from shelves.json. Do not edit.
 namespace aws.shelfstore
 
+@derive(std.Json, Default)
+pub struct Chunk {
+    @std.Json(rename: "Bytes", omit_empty: true)
+    pub bytes: Option<aws.Blob> = .None
+}
+
 @derive(aws.RestInput, Default)
 pub struct ConfigRequest {
     @aws.Http(payload: "data")
     pub config: Option<Thing> = .None
+}
+
+@derive(std.Json, Default)
+pub struct Detail {
+    @std.Json(rename: "Thing", omit_empty: true)
+    pub thing: Option<Thing> = .None
+}
+
+/// What a shelf tells.
+///
+/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
+/// is set. An error the model has in this union ends the stream as the failure of `next`.
+@derive(Default)
+pub struct Events {
+    pub tick: Option<Tick> = .None
+    pub chunk: Option<Chunk> = .None
+    pub line: Option<Line> = .None
+    pub detail: Option<Detail> = .None
+    pub idle: Option<Unit> = .None
+}
+
+impl aws.EventUnion for Events {
+    fn of_event(name: str, payload: [u8]) -> Option<Events> fails { aws.Error } {
+        match name {
+            "Tick" => .Some(Events { tick: .Some(aws.internal.event_json<Tick>(payload)?) }),
+            "chunk" => .Some(Events { chunk: .Some(Chunk { bytes: .Some(aws.Blob.from_bytes(payload)) }) }),
+            "Line" => .Some(Events { line: .Some(Line { text: std.text.from_utf8_lossy(payload) }) }),
+            "Detail" => .Some(Events { detail: .Some(Detail { thing: .Some(aws.internal.event_json<Thing>(payload)?) }) }),
+            "Idle" => .Some(Events { idle: .Some(Unit {}) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        match name {
+            "lost" => "Lost",
+            "Gone" => "Gone",
+            _ => name.clone(),
+        }
+    }
+}
+
+@derive(std.Json, Default)
+pub struct Line {
+    @std.Json(rename: "Text", default: true)
+    pub text: str
+}
+
+@derive(aws.RestOutput, Default)
+pub struct ListenResult {
+    @aws.Http(header: "x-session")
+    pub session: Option<str> = .None
 }
 
 @derive(aws.RestInput, aws.RestOutput, Default)
@@ -623,6 +709,16 @@ pub struct ThingRef {
     @std.Json(rename: "Range", omit_empty: true)
     pub range: Option<str> = .None
 }
+
+@derive(std.Json, Default)
+pub struct Tick {
+    @std.Json(rename: "At", omit_empty: true)
+    pub at: Option<aws.Timestamp> = .None
+}
+
+/// The value of a union member that carries no data. On the wire it is an empty object.
+@derive(std.Json, Default)
+pub struct Unit {}
 "#
 }
 
@@ -648,7 +744,7 @@ impl std.Json for Mode {
 }
 
 test "the summary of a REST service names its protocol" {
-    assert summary(rest_plan()) == "aws.shelfstore: service ShelfStore (Shelf Store 2021-01-01), protocol restJson1, 6 operations, 8 structures, 1 enum, 2 errors, 3 skipped (Attach, Listen, Untracked)"
+    assert summary(rest_plan()) == "aws.shelfstore: service ShelfStore (Shelf Store 2021-01-01), protocol restJson1, 7 operations, 15 structures, 1 enum, 3 errors, 2 skipped (Attach, Untracked)"
 }
 
 test "a REST input marks its idempotency token, wherever it travels" {

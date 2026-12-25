@@ -57,6 +57,27 @@ priv struct Field {
     priv query: str = ""
 }
 
+/// One event of a stream: a member of the stream's union that is no error.
+priv struct EventDef {
+    /// What a message calls the event, which is the member's name in the model:
+    /// `contentBlockDelta`.
+    priv wire: str
+    /// The member as the union's structure has it: `content_block_delta`.
+    priv field: str
+    /// The type of the event: `ContentBlockDeltaEvent`.
+    priv ty: str
+    /// The member of the event that is the payload of its message (`smithy.api#eventPayload`):
+    /// its field, and its kind, `blob`, `text`, or `data` for a structure in the body format
+    /// of the protocol. Both empty for an event that is the payload as a whole, in that format.
+    /// An event that carries nothing (`smithy.api#Unit`) has no such member, and the kind
+    /// `unit`.
+    priv payload_field: str = ""
+    priv payload_kind: str = ""
+    /// The type of that member, and whether the event has it without an `Option`.
+    priv payload_ty: str = ""
+    priv payload_required: bool = false
+}
+
 priv struct StructDef {
     priv name: str
     /// HTML.
@@ -84,6 +105,15 @@ priv struct StructDef {
     priv wide: bool = false
     /// The service's bodies are CBOR.
     priv cbor: bool = false
+    /// It is the union of an event stream: what an operation answers with, one event at a
+    /// time. It travels in no body, so it derives no format. `events` says how each member is
+    /// read from a message, in `event_format` (`json`, `cbor` or `xml`), and `exceptions`
+    /// which errors of the model end the stream: the member's name in the model, and the
+    /// error's code.
+    priv is_events: bool = false
+    priv events: Vec<EventDef> = []
+    priv exceptions: Vec<ConstDef> = []
+    priv event_format: str = ""
 }
 
 /// A string constant: an enum value or an error code.
@@ -154,6 +184,16 @@ priv struct OpDef {
     priv discovered: bool = false
     /// The operation that gives that address, as the client calls it: `describe_endpoints`.
     priv discovery: str = ""
+    /// How the answer is read when it does not come whole: `events` for an operation that
+    /// answers with events (`aws.Events`), `bytes` for the variant of an operation that hands
+    /// its payload over as it arrives (`aws.Streamed`). Empty for an answer that comes whole.
+    priv answer: str = ""
+    /// With `events`: the type of the stream's union, `ResponseStream`.
+    priv events: str = ""
+    /// With `bytes`: the operation this one is a variant of, as the client calls it
+    /// (`get_object`), and the field of the output that is its payload (`body`).
+    priv whole: str = ""
+    priv payload_field: str = ""
 }
 
 priv struct Plan {
@@ -197,8 +237,18 @@ priv struct Plan {
     priv errors: Vec<ConstDef>
 }
 
-/// How many operations of `p` are generated, not skipped.
+/// How many operations of the model `p` generates, not skipped. The variant of an operation
+/// that hands its payload over as it arrives is the same operation a second time.
 priv fn generated_ops(p: Plan) -> u64 {
+    let n: u64 = 0
+    for op in p.ops {
+        if op.skipped.is_empty() && op.answer != "bytes" { n += 1 }
+    }
+    n
+}
+
+/// How many functions the service of `p` has: its operations and their variants.
+priv fn generated_fns(p: Plan) -> u64 {
     let n: u64 = 0
     for op in p.ops {
         if op.skipped.is_empty() { n += 1 }
@@ -424,8 +474,9 @@ priv fn push_shape(model: Model, id: str, by: str, mut stack: Vec<u64>) fails { 
     stack.push(at)
 }
 
-/// Which shapes `roots` reach through members, list elements, map keys and map values.
-priv fn reach(model: Model, roots: Vec<u64>) -> Vec<bool> fails { Error } {
+/// Which shapes `roots` reach through members, list elements, map keys and map values. The
+/// members in `dropped`, as `member_key`s, are not generated and lead nowhere.
+priv fn reach(model: Model, roots: Vec<u64>, dropped: Set<u64>) -> Vec<bool> fails { Error } {
     let seen = falses(model.shapes.len())
     let stack = roots.clone()
     while (try stack.pop()).ok() is .Some(at) {
@@ -433,8 +484,9 @@ priv fn reach(model: Model, roots: Vec<u64>) -> Vec<bool> fails { Error } {
         seen[at] = true
         let shape = model.shapes[at]
         if shape.kind == .Structure || shape.kind == .Union {
-            for m in shape.members {
-                push_shape(model, m.target, shape.id, mut stack)?
+            for mi in 0..shape.members.len() {
+                if dropped.contains(member_key(at, mi)) { continue }
+                push_shape(model, shape.members[mi].target, shape.id, mut stack)?
             }
         } else if shape.kind == .List {
             push_shape(model, shape.element, shape.id, mut stack)?
@@ -478,7 +530,8 @@ priv fn sorted_by_name(model: Model, move ats: Vec<u64>) -> Vec<u64> {
     ats
 }
 
-/// Why an operation whose input or output is `id` cannot be generated; empty when it can.
+/// Why an operation whose input or output is `id` cannot be generated; empty when it can. An
+/// event stream in the output is not looked at here: `answer_reason` does.
 priv fn stream_reason(model: Model, id: str, role: str) -> str {
     if id == UNIT { return "" }
     let .Some(at) = find_shape(model, id) else { return "" }
@@ -489,11 +542,86 @@ priv fn stream_reason(model: Model, id: str, role: str) -> str {
         let member = model.shapes[target]
         if !member.streaming { continue }
         if member.kind == .Union {
+            if role == "output" { continue }
             return "its ${role} member `${m.name}` is an event stream (`${member.name}`)"
         }
         return "its ${role} member `${m.name}` is a streaming blob (`${member.name}`)"
     }
     ""
+}
+
+/// The event stream an operation answers with: where its output has it.
+@derive(Copy)
+priv struct StreamAt {
+    /// The places of the output structure in `model.shapes` and of its member that is the
+    /// stream.
+    priv output: u64
+    priv member: u64
+    /// The place of the union of the events.
+    priv union: u64
+}
+
+/// The member of the structure `id` that is an event stream.
+priv fn event_stream_of(model: Model, id: str) -> Option<StreamAt> {
+    let .Some(at) = find_shape(model, id) else { return .None }
+    let shape = model.shapes[at]
+    if shape.kind != .Structure { return .None }
+    for mi in 0..shape.members.len() {
+        let .Some(target) = find_shape(model, shape.members[mi].target) else { continue }
+        if model.shapes[target].streaming && model.shapes[target].kind == .Union {
+            return .Some(StreamAt { output: at, member: mi, union: target })
+        }
+    }
+    .None
+}
+
+/// Whether the member `m` of the union of an event stream is an error of the model, which
+/// ends the stream, and no event.
+priv fn is_exception(model: Model, m: Member) -> bool {
+    shape_at(model, m.target) is .Some(target) && target.error
+}
+
+/// Why the events of the stream whose union is `union` cannot be read; empty when they can.
+/// An event is a structure that is the payload of its message as a whole, or that has one
+/// member which is. A member that travels as a header of the message is not read.
+priv fn events_reason(model: Model, union: Shape) -> str {
+    for m in union.members {
+        if is_exception(model, m) { continue }
+        if prelude_kind(m.target) is .Some(_) { return "its event `${m.name}` is not a structure (`${m.target}`)" }
+        // An event that carries nothing (`smithy.api#Unit`) is read without looking at its
+        // payload. Any other shape the model does not define is reported when its type is
+        // asked for.
+        let .Some(event) = shape_at(model, m.target) else { continue }
+        if event.kind != .Structure { return "its event `${m.name}` is not a structure (`${event.name}`)" }
+        let payloads: u64 = 0
+        for part in event.members {
+            if part.event_header { return "its event `${m.name}` has a member that travels as a header of the message (`${part.name}`)" }
+            if !part.event_payload { continue }
+            payloads += 1
+            let kind = kind_at(model, part.target)
+            if !(kind is .Some(.Blob) || kind is .Some(.String) || kind is .Some(.Structure)) {
+                return "its event `${m.name}` has a payload that is neither a blob, a string nor a structure (`${part.name}`)"
+            }
+        }
+        if payloads > 1 || (payloads == 1 && event.members.len() != 1) {
+            return "its event `${m.name}` has members beside its payload"
+        }
+    }
+    ""
+}
+
+/// Why the operation `op`, which answers with the event stream `stream`, cannot be generated;
+/// empty when it can. `protocol` is the one the client speaks, and `http2_only` says the
+/// service sends the event streams of that protocol over HTTP/2 only.
+priv fn answer_reason(model: Model, op: Shape, stream: StreamAt, protocol: str, http2_only: bool) -> str {
+    let union = model.shapes[stream.union]
+    let member = model.shapes[stream.output].members[stream.member]
+    let what = "its output member `${member.name}` is an event stream"
+    if is_query(protocol) { return "${what}, which ${protocol} has no form for (`${union.name}`)" }
+    if http2_only { return "${what} the service sends over HTTP/2 only (`${union.name}`)" }
+    if is_rest(protocol) && member.http_place != "payload" { return "${what} outside the payload (`${union.name}`)" }
+    if op.input == UNIT { return "${what}, and the operation has no input (`${union.name}`)" }
+    events_reason(model, union)
 }
 
 /// Why an operation whose input or output (`role`) is the shape `id` cannot be generated;
@@ -559,7 +687,11 @@ priv fn binding_reason(model: Model, m: Member, role: str, xml: bool) -> str {
     let what = "its ${role} member `${m.name}`"
     let target = shape_at(model, m.target)
     if target is .Some(shape) && shape.streaming {
-        if kind == .Union { return "${what} is an event stream (`${shape.name}`)" }
+        if kind == .Union {
+            // What an operation answers with is looked at with the operation: `answer_reason`.
+            if role == "output" { return "" }
+            return "${what} is an event stream (`${shape.name}`)"
+        }
         if m.http_place != "payload" { return "${what} is a stream outside the payload (`${shape.name}`)" }
     }
     if m.http_place == "label" {
@@ -817,16 +949,20 @@ priv fn check_cbor(model: Model, reached: Vec<bool>) fails { Error } {
     }
 }
 
-priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, at: u64, role: Role) -> StructDef fails { Error } {
+/// The structure for the shape at `at`. A member in `dropped` is no field of it: the event
+/// stream of an output, which the operation hands over apart, and in the union of a stream
+/// the errors, which end it.
+priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u64>, at: u64, role: Role) -> StructDef fails { Error } {
     let shape = model.shapes[at]
     let top = role.is_input || role.is_output
     let fields: Vec<Field> = []
     let taken: Set<str> = []
     for mi in 0..shape.members.len() {
         let m = shape.members[mi]
+        let key = member_key(at, mi)
+        if dropped.contains(key) { continue }
         let name = unique_snake(field_name(m.name), taken)
         let _ = taken.insert(name.clone())
-        let key = member_key(at, mi)
         let ty = type_ref(model, names, role.times, m.target, shape.id, 0)?
         // Only what travels in the XML body has to fit XML: a header may be a map. What a
         // form can carry is what XML can.
@@ -1027,6 +1163,86 @@ priv fn join_names(names: Vec<str>) -> str {
     std.text.join(names, ", ")
 }
 
+/// The place in `structs` of the structure called `name`.
+priv fn find_struct(structs: Vec<StructDef>, name: str) -> Option<u64> {
+    for i in 0..structs.len() {
+        if structs[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// The format the payloads of a protocol's events are in.
+priv fn event_format(protocol: str) -> str {
+    if is_cbor(protocol) { return "cbor" }
+    if protocol == "restXml" { "xml" } else { "json" }
+}
+
+/// Makes the structure of the union at `union` the events of a stream: says how each of its
+/// members is read from a message, and which errors end the stream. The fields of a structure
+/// are in the order of the members it was made from, less those in `dropped`.
+priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64, protocol: str, mut structs: Vec<StructDef>) fails { Error } {
+    let shape = model.shapes[union]
+    let .Some(at) = find_struct(structs, names[union]) else { return }
+    if structs[at].is_events { return }
+    let events: Vec<EventDef> = []
+    let exceptions: Vec<ConstDef> = []
+    let fi: u64 = 0
+    for mi in 0..shape.members.len() {
+        let m = shape.members[mi]
+        if dropped.contains(member_key(union, mi)) {
+            let .Some(error_at) = find_shape(model, m.target) else { fail missing(m.target, shape.id) }
+            exceptions.push(ConstDef { name: m.name.clone(), value: error_code(model.shapes[error_at], protocol == "awsQuery"), doc: "" })
+            continue
+        }
+        let field = structs[at].fields[fi]
+        fi += 1
+        let event = EventDef { wire: m.name.clone(), field: field.name.clone(), ty: field.ty.clone() }
+        if m.target == UNIT { event.payload_kind = "unit" }
+        if find_shape(model, m.target) is .Some(event_at) {
+            let target = model.shapes[event_at]
+            for pi in 0..target.members.len() {
+                if !target.members[pi].event_payload { continue }
+                let .Some(def) = find_struct(structs, names[event_at]) else { continue }
+                let part = structs[def].fields[pi]
+                event.payload_field = part.name.clone()
+                event.payload_kind = payload_kind(model, target.members[pi].target)
+                event.payload_ty = part.ty.clone()
+                event.payload_required = part.required
+            }
+        }
+        events.push(event)
+    }
+    // It is in no body: nothing of a format is derived for it, or said of its members.
+    structs[at].in_body = false
+    structs[at].xml = false
+    structs[at].cbor = false
+    structs[at].query = false
+    structs[at].is_events = true
+    structs[at].events = events
+    structs[at].exceptions = exceptions
+    structs[at].event_format = event_format(protocol)
+}
+
+/// The ids of the errors that end the stream whose union is at `union`.
+priv fn exception_ids(model: Model, union: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in model.shapes[union].members {
+        if is_exception(model, m) { out.push(m.target.clone()) }
+    }
+    out
+}
+
+/// Whether the answer whose structure is `id` holds a stream of bytes. In the answer of a REST
+/// operation that is generated, such a member is the payload: `binding_reason` refuses it
+/// anywhere else.
+priv fn answers_bytes(model: Model, id: str) -> bool {
+    let .Some(shape) = shape_at(model, id) else { return false }
+    for m in shape.members {
+        if shape_at(model, m.target) is .Some(target) && target.streaming && target.kind == .Blob { return true }
+    }
+    false
+}
+
 /// Decides what to generate for `model`, which was read from the file called `source`.
 priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     if model.services.is_empty() { fail refuse("it defines no service") }
@@ -1096,13 +1312,32 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let is_input = falses(model.shapes.len())
     let is_output = falses(model.shapes.len())
     let unwrapped = falses(model.shapes.len())
+    // The event stream each generated operation answers with, and the members that are no
+    // fields for it: the stream in the output, and the errors in the union of the stream.
+    let streams: Vec<Option<StreamAt>> = []
+    let dropped: Set<u64> = []
+    let http2_events = traits.http2_events.contains(protocol)
     for at in op_ats {
         let op = model.shapes[at]
+        let stream = event_stream_of(model, op.output)
         let reason = if rest { rest_skip_reason(model, op, xml) } else { skip_reason(model, op) }
+        if reason.is_empty() && stream is .Some(found) { reason = answer_reason(model, op, found, protocol, http2_events) }
         if reason.is_empty() && op.auth_given && !op.auth.is_empty() && auth_of(op.auth).is_empty() {
             reason = "it authenticates with ${join_names(op.auth)}, which is not supported"
         }
+        streams.push(if reason.is_empty() { stream } else { .None })
         if reason.is_empty() {
+            if stream is .Some(found) {
+                let _ = dropped.insert(member_key(found.output, found.member))
+                let union = model.shapes[found.union]
+                for mi in 0..union.members.len() {
+                    if is_exception(model, union.members[mi]) {
+                        let _ = dropped.insert(member_key(found.union, mi))
+                    }
+                }
+                // The output no longer leads to the events: they are types all the same.
+                roots.push(found.union)
+            }
             push_shape(model, op.input, op.id, mut roots)?
             push_shape(model, op.output, op.id, mut roots)?
             if query {
@@ -1125,10 +1360,10 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         }
         reasons.push(reason)
     }
-    let reached = reach(model, roots)?
+    let reached = reach(model, roots, dropped)?
     if cbor { check_cbor(model, reached)? }
-    let in_body = if rest { reach(model, inner_roots)? } else if query { reach(model, answered_roots)? } else { reached.clone() }
-    let sent = if query { reach(model, sent_roots)? } else { falses(model.shapes.len()) }
+    let in_body = if rest { reach(model, inner_roots, dropped)? } else if query { reach(model, answered_roots, dropped)? } else { reached.clone() }
+    let sent = if query { reach(model, sent_roots, dropped)? } else { falses(model.shapes.len()) }
 
     // Type names, given out in name order so that the same model always gets the same ones.
     let typed: Vec<u64> = []
@@ -1179,7 +1414,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
                 is_output: is_output[at],
                 unwrapped: unwrapped[at],
             }
-            structs.push(struct_def(model, names, breaks, at, role)?)
+            structs.push(struct_def(model, names, breaks, dropped, at, role)?)
         }
     }
     if needs_unit {
@@ -1201,8 +1436,11 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     }
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for stream in streams {
+        if stream is .Some(found) { note_events(model, names, dropped, found.union, protocol, mut structs)? }
+    }
     for d in mut structs {
-        d.wide = d.in_body && !d.xml && !d.cbor && d.fields.len() > MAX_JSON_MEMBERS
+        d.wide = d.in_body && !d.is_events && !d.xml && !d.cbor && d.fields.len() > MAX_JSON_MEMBERS
     }
 
     // Operations and the errors of the generated ones.
@@ -1221,6 +1459,10 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         let error_names: Vec<str> = []
         if reasons[k].is_empty() {
             note_errors(model, op.errors, op.id, protocol == "awsQuery", mut error_names, mut error_ids, mut error_ats)?
+            // The errors a stream of events can end with are errors of the operation.
+            if streams[k] is .Some(found) {
+                note_errors(model, exception_ids(model, found.union), op.id, protocol == "awsQuery", mut error_names, mut error_ids, mut error_ats)?
+            }
             note_errors(model, service_shape.errors, op.id, protocol == "awsQuery", mut error_names, mut error_ids, mut error_ats)?
         }
         if reasons[k].is_empty() && !op.static_params.is_empty() {
@@ -1253,6 +1495,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
             auth: if op_auth == service_auth { "" } else { op_auth },
             discovered: reasons[k].is_empty() && op.discovered,
+            answer: if streams[k] is .Some(_) { "events" } else { "" },
+            events: if streams[k] is .Some(found) { names[found.union].clone() } else { "" },
         })
     }
     // The operation that tells where the others go is known once every name is.
@@ -1265,6 +1509,36 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     }
     for k in 0..ops.len() {
         if ops[k].discovered { ops[k].discovery = finder.clone() }
+    }
+
+    // An operation of a REST service whose answer has a stream of bytes for its payload is
+    // there a second time, to hand the payload over as it arrives. The variants are named
+    // once every operation has its name, so that none takes the name of an operation.
+    let whole_ops = ops
+    ops = []
+    for k in 0..whole_ops.len() {
+        let whole = whole_ops[k]
+        ops.push(whole.clone())
+        // A skipped operation has no variant, and neither has one without an input: the
+        // function that reads an answer as it arrives takes one.
+        if !rest || !whole.skipped.is_empty() || whole.input.is_empty() { continue }
+        if !answers_bytes(model, model.shapes[op_ats[k]].output) { continue }
+        let .Some(def) = find_struct(structs, whole.output) else { continue }
+        // An answer has one payload.
+        let payload_field = ""
+        for f in structs[def].fields {
+            if f.place == "payload" { payload_field = f.name.clone() }
+        }
+        if payload_field.is_empty() { continue }
+        let base: str = if whole.name.starts_with("r#") { whole.name[2..].clone() } else { whole.name.clone() }
+        let name = unique_snake("${base}_stream", fn_names)
+        let _ = fn_names.insert(name.clone())
+        let variant = whole.clone()
+        variant.name = name
+        variant.answer = "bytes"
+        variant.whole = whole.name.clone()
+        variant.payload_field = payload_field
+        ops.push(variant)
     }
 
     error_ats = sorted_by_name(model, move error_ats)
