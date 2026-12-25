@@ -16,11 +16,11 @@ verifies every signature with the signer of the AWS SDK for Rust. A read-only pr
 `examples.list.main`, run with real credentials would close that gap. See
 [What is tested](/project/testing#not-verified).
 
-A stream of events has met no service at all, not even the emulator, which does not serve the one
-such operation that was tried there, Amazon S3 `SelectObjectContent`. The codec reads the test
-vectors the AWS SDKs share, and the clients read events from a scripted server over a real
-connection. A body read as it arrives has met the emulator: see
-[What is tested](/project/testing#end-to-end).
+A stream of events has met the emulator for one service: Amazon Bedrock Runtime, whose
+`ConverseStream` and `InvokeModelWithResponseStream` the Bedrock example reads there. For every
+other service the codec reads the test vectors the AWS SDKs share, and the clients read events from
+a scripted server over a real connection. A body read as it arrives has met the emulator as well:
+see [What is tested](/project/testing#end-to-end).
 
 ## Blood is pre-alpha {#blood}
 
@@ -34,10 +34,9 @@ proven than the others:
 
 - **rpcv2Cbor has met no service.** Its CBOR reader and writer pass the examples of RFC 8949 and the
   cases of Smithy's protocol tests, and the EventBridgeV2 client is called against a scripted
-  transport. But no request of this protocol has been sent to AWS, and AWS Emulator has none of the
-  {{ $word($facts.coverage.protocols.find((x) => x.name === 'rpcv2Cbor').services) }} services that
-  speak nothing else. Each of the other protocols is spoken to the emulator by at least one of the
-  [examples](/guide/examples).
+  transport. But no request of this protocol has been answered by a service: none has been sent to
+  AWS, and none of the [examples](/guide/examples) speaks it to AWS Emulator. Each of the other
+  protocols is spoken to the emulator by at least one of them.
 - **No big numbers in CBOR.** The generator refuses a model with a `bigInteger` or a `bigDecimal` in a
   CBOR body. No model has one today. A document cannot travel in this protocol at all, by its
   specification.

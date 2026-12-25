@@ -51,11 +51,17 @@ It also enforces what the services enforce, and that found real gaps:
 - SNS there delivers to no queue whose policy does not let the topic send.
 - STS lets nobody assume a role that does not trust them.
 
-Of the answers that are read as they arrive, the bytes have met the emulator and the events have
-not. The S3 example reads an object of five megabytes back piece by piece over TLS and compares its
-SHA-256 with what it sent. Amazon S3 `SelectObjectContent` is answered with `405 MethodNotAllowed`
-there, and no other operation that answers with events has been sent to it: a stream of events has
-met a scripted server on a real connection, and no service.
+Answers that are read as they arrive have met the emulator in both forms. The S3 example reads an
+object of five megabytes back piece by piece over TLS and compares its SHA-256 with what it sent.
+The Bedrock example reads the events of `ConverseStream` and of `InvokeModelWithResponseStream`:
+the emulator runs no model, and frames a text of its own in the events of the service.
+
+Those two operations of Amazon Bedrock Runtime are the only ones with events that a service has
+answered. Amazon S3 `SelectObjectContent` is refused there with `405 MethodNotAllowed`, as S3
+refuses it to an account that S3 Select is closed to. No operation of the awsJson and rpcv2Cbor
+protocols, where the output of the call comes in a first message, has been sent to it. For those,
+and for a stream that falls silent or fails half way, the events have met a scripted server on a
+real connection, and no service.
 
 ## Endpoint rules {#endpoints}
 
