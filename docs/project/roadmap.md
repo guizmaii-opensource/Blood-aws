@@ -127,10 +127,10 @@ libraries with a package. [In a project of your own](/guide/your-project) is wha
 
 A signed request accepted by AWS itself, which has never happened: the project has no credentials.
 And rpcv2Cbor against a service. The protocol is written and tested against Smithy's protocol tests,
-and has never met one: AWS Emulator has none of the
+and has never met one: none of the examples speaks it. One call to EventBridgeV2, one of the
 {{ $word($facts.coverage.protocols.find((x) => x.name === 'rpcv2Cbor').services) }} services that
-speak nothing else. One read-only call to EventBridgeV2 with real credentials would say whether the
-two agree. See [Limits](/project/limits#protocols).
+speak nothing else, would say whether the two agree: a read-only one with real credentials, or one
+to an emulator that serves it. See [Limits](/project/limits#protocols).
 
 Then what a promise takes: a program that has run on it for a while, fuzzing of everything that reads
 bytes from the network, a review of the public API, and a written policy on what a version may change.
