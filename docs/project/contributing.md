@@ -68,8 +68,10 @@ excerpt of the sources. To change a snippet, change the code. See
 - Generated packages are checked in, so that a program builds without the models or the generator.
 - The numbers in the documentation are computed from the sources or read from
   `docs/data/coverage.json` and `docs/data/conformance.json`. The few that no program settles are in
-  `docs/data/facts.json`, each with where it was measured; the research write-up and the preview
-  picture (`docs/assets/social-card.html`) carry their own.
+  `docs/data/facts.json`, each with where it was measured; the research write-up carries its own.
+- The picture a link to the website is shown with, `docs/public/social.png`, shows three of those
+  numbers. `node docs/scripts/card.mjs` draws it, and the site does not build with a picture that
+  was drawn from other numbers.
 
 ## CI {#ci}
 

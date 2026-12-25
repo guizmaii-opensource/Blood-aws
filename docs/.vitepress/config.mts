@@ -192,7 +192,7 @@ export default defineConfig({
     ['meta', { property: 'og:site_name', content: 'blood-aws' }],
     ['meta', { property: 'og:title', content: socialTitle }],
     ['meta', { property: 'og:description', content: socialDescription }],
-    // docs/public/social.png, drawn from docs/assets/social-card.html.
+    // docs/public/social.png, drawn from docs/assets/social-card.html by docs/scripts/card.mjs.
     ['meta', { property: 'og:image', content: socialImage }],
     ['meta', { property: 'og:image:type', content: 'image/png' }],
     ['meta', { property: 'og:image:width', content: '1200' }],

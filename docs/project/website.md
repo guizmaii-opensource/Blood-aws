@@ -112,12 +112,12 @@ Those pages are not checked in.
 | `docs/guide/`, `docs/services/`, `docs/reference/`, `docs/project/` | The hand-written pages |
 | `docs/research.md` | The research write-up, as it is in the repository |
 | `docs/data/` | `coverage.json`, `conformance.json` and `facts.json` |
-| `docs/scripts/` | `pages.mjs`, `excerpts.mjs`, `coverage.mjs`, `conformance.mjs`, and what they share |
+| `docs/scripts/` | `pages.mjs`, `excerpts.mjs`, `coverage.mjs`, `conformance.mjs`, `card.mjs`, and what they share |
 | `docs/.vitepress/config.mts` | Navigation, search, highlighting, and the imports every page gets |
 | `docs/.vitepress/theme/` | The theme: colours, the landing page, the components the pages use |
 | `docs/.vitepress/languages/` | Blood's grammar for the highlighter |
 | `docs/public/` | The logo, the icon and the preview picture |
-| `docs/assets/` | The banners the README shows, and the page the preview picture is drawn from |
+| `docs/assets/` | The banners the README shows, and the page the preview picture is drawn from, by `card.mjs` |
 
 ## Publishing {#publishing}
 

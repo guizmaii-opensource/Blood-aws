@@ -1,9 +1,9 @@
 <!doctype html>
 <!-- The picture a link to the website is shown with: docs/public/social.png is this page at
-     1200 by 630 pixels. To draw it again (it carries three numbers of the coverage), run
-     `npm ci` in docs/ for the font, open this file in a browser window of that size and take a
-     screenshot of it. The bottom of the picture is left empty: X writes the page's title over
-     its lower left corner. -->
+     1200 by 630 pixels. `node docs/scripts/card.mjs` draws it, and writes three numbers of
+     docs/data/coverage.json into the places marked data-fact: opened in a browser, this file
+     shows none. The bottom of the picture is left empty: X writes the page's title over its
+     lower left corner. -->
 <meta charset="utf-8">
 <style>
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 100 900; src: url("../node_modules/vitepress/dist/client/theme-default/fonts/inter-roman-latin.woff2") format("woff2"); }
@@ -17,14 +17,14 @@ body {
     radial-gradient(820px 460px at 96% 112%, rgba(220, 31, 58, 0.26), transparent 70%),
     #0d1117;
   display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
-  padding-top: 38px;
+  padding-top: 30px;
 }
-.mark { width: 92px; height: 92px; margin-bottom: 14px; }
+.mark { width: 92px; height: 92px; margin-bottom: 10px; }
 h1 { margin: 0; font-size: 116px; line-height: 1.03; font-weight: 800; letter-spacing: -5px; text-align: center; }
 .aws { background: linear-gradient(90deg, #ff9900 0%, #f9562f 50%, #dc1f3a 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .blood { color: #dc1f3a; }
-.what { margin: 24px 0 0; font-size: 33px; font-weight: 500; color: #c9d1d9; letter-spacing: -0.3px; }
-.facts { margin: 24px 0 0; display: flex; gap: 14px; }
+.what { margin: 20px 0 0; font-size: 33px; font-weight: 500; color: #c9d1d9; letter-spacing: -0.3px; }
+.facts { margin: 22px 0 0; display: flex; gap: 14px; }
 .facts span { padding: 9px 20px; border: 1px solid rgba(240, 246, 252, 0.16); border-radius: 999px; font-size: 24px; font-weight: 600; color: #f0f6fc; background: rgba(240, 246, 252, 0.04); }
 .facts b { font-weight: 800; color: #ff9900; }
 </style>
@@ -45,7 +45,7 @@ h1 { margin: 0; font-size: 116px; line-height: 1.03; font-weight: 800; letter-sp
 <h1><span class="aws">AWS, native</span><br>in <span class="blood">Blood</span>.</h1>
 <p class="what">An unofficial AWS SDK for the Blood language</p>
 <div class="facts">
-  <span><b>459</b> services</span>
-  <span><b>20,945</b> operations</span>
-  <span><b>7</b> protocols in pure Blood</span>
+  <span><b data-fact="services"></b> services</span>
+  <span><b data-fact="operations"></b> operations</span>
+  <span><b data-fact="protocols"></b> protocols in pure Blood</span>
 </div>
