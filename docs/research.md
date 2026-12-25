@@ -147,14 +147,14 @@ else:
 
 | Protocol | Services | Operations | Generated here |
 |---|---:|---:|---|
-| restJson1 | 274 (59.7%) | 10,755 (51.3%) | **274 services, 10,745 operations** |
-| awsJson1_1 | 102 (22.2%) | 5,655 (27.0%) | **102 services, 5,654 operations** |
+| restJson1 | 274 (59.7%) | 10,755 (51.3%) | **274 services, 10,754 operations** |
+| awsJson1_1 | 102 (22.2%) | 5,655 (27.0%) | **102 services, 5,655 operations** |
 | awsJson1_0 | 55 (12.0%) | 1,720 (8.2%) | **55 services, 1,720 operations** |
 | restXml | 4 (0.9%) | 462 (2.2%) | **4 services, 462 operations** |
 | awsQuery | 15 (3.3%) | 1,197 (5.7%) | **15 services, 1,197 operations** |
 | ec2Query | 1 (0.2%) | 869 (4.1%) | **1 service, 869 operations** |
 | rpcv2Cbor only | 8 (1.7%) | 320 (1.5%) | **8 services, 320 operations** |
-| **All** | **459** | **20,978** | **459 services, 20,967 operations (99.9%)** |
+| **All** | **459** | **20,978** | **459 services, 20,977 operations (all but one)** |
 
 The two awsJson protocols are one protocol with two content types: every operation is a
 `POST /` with an `X-Amz-Target` header and a JSON body. The two REST protocols share everything
@@ -174,9 +174,12 @@ The newest is rpcv2Cbor, Smithy's own RPC protocol: a `POST` to
 header or the query string. 49 services offer it, 41 of them next to awsJson, and the eight
 that speak nothing else are new ones: EventBridgeV2, CloudWatch Omni, AWS Context.
 
-The 11 operations that are not generated need what the transport does not do yet: ten send
-a stream of events, and one, Kinesis `SubscribeToShard`, receives its stream over HTTP/2
-only. A stream of events in an answer is read, in all of the protocols that have one.
+The one operation that is not generated is SageMaker Runtime HTTP/2
+`InvokeEndpointWithBidirectionalStream`: the events it is sent carry a member in the headers of
+their message, which the client does not write. A stream of events in an answer is read, in
+all of the protocols that have one, and the nine other operations that are sent events while
+they answer are generated as calls that go both ways, over HTTP/2. None of those nine has
+been sent to a service.
 
 ## The design
 
@@ -431,8 +434,12 @@ reads a Smithy model and writes the package above. Its choices, briefly:
   an operation has a second function too, `put_object_upload` next to `put_object`, that
   takes an `aws.UploadOptions` next to the input and returns an `aws.Upload`: the request
   goes out with what the input says, and the body is written to the upload piece by piece.
-- What the generator cannot get right it does not write: an operation that sends a stream of
-  events is skipped, and a model it cannot serve is refused, each with the reason.
+- An operation that the model gives a stream of events both ways returns an `aws.Duplex`:
+  the request goes out with what the input says, over HTTP/2, `send` writes one event, signed
+  after the one before it, and `answer` gives the output and the events of the service as an
+  `aws.Events`, while the sending goes on.
+- What the generator cannot get right it does not write: an operation whose events it cannot
+  write is skipped, and a model it cannot serve is refused, each with the reason.
 
 ### Mapping to zio-aws
 
@@ -447,6 +454,8 @@ reads a Smithy model and writes the package above. Its choices, briefly:
 | `AwsError` | `aws.Error` with kind, code, message, HTTP status, request id, retryable flag |
 | `ZStream` for the bytes of an answer | `aws.Streamed<Output>`: the bytes as they arrive, with `next()` or `read(most)` in a loop |
 | `ZStream` for the events of an answer | `aws.Events<Output, Event>`: one event at a time, with `next()` in a loop |
+| `ZStream` for the bytes of a request | `aws.Upload<Output>`: the body piece by piece, with `write(piece)`, then `finish()` |
+| `ZStream` for the events of a request | `aws.Duplex<Sent, Output, Event>`: one event at a time, with `send(event)`, while `answer()` gives the events of the service |
 | a stub service for tests | any other layer of the service, or a fake `aws.Call` underneath every service |
 
 ### The C boundary
@@ -494,7 +503,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 609 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 654 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the eleven generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -568,8 +577,8 @@ Eleven clients are checked in. `scripts/generate.sh --all` generates every servi
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
-- **All 459 services generate**: 20,967 operations, 69,705 structures and unions, 12,692
-  enums and 6,049 error codes, in 1.63 million lines of Blood. Going through all 459 models,
+- **All 459 services generate**: 20,977 operations, 69,832 structures and unions, 12,719
+  enums and 6,051 error codes, in 1.63 million lines of Blood. Going through all 459 models,
   187 MB of JSON, takes a few seconds.
 - **All 459 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
@@ -583,11 +592,17 @@ above:
   SageMaker and Connect are near it. Past 6,000 operations, structures, enums and members
   together, the generator writes the `Live` layer itself: the same calls into the runtime
   the deriver would write.
-- **11 operations are skipped** in 8 services: 10 have a stream of events in their input, and
-  Kinesis `SubscribeToShard` answers over HTTP/2 only.
-- **32 services answer as they arrive**: 22 operations in 13 services answer with a stream of
-  events, and 29 operations in 21 services have a second function that hands the bytes of
-  the answer over piece by piece.
+- **One operation is skipped**: SageMaker Runtime HTTP/2
+  `InvokeEndpointWithBidirectionalStream`, whose events carry a member in the headers of
+  their message.
+- **33 services answer as they arrive**: 23 operations in 14 services answer with a stream of
+  events, Kinesis `SubscribeToShard` over HTTP/2, and 29 operations in 21 services have a
+  second function that hands the bytes of the answer over piece by piece.
+- **9 operations in 6 services are sent events while they answer**, over HTTP/2: the four of
+  Amazon Transcribe Streaming, Lex Runtime V2 `StartConversation`, Bedrock Runtime
+  `InvokeModelWithBidirectionalStream`, Polly `StartSpeechSynthesisStream`, Connect Health
+  `StartMedicalScribeListeningSession` and Amazon Q Business `Chat`. They type-check, and
+  none has been called against a service.
 - **14 operations in 10 services take their body as it comes**: each has a second function
   that the bytes of the request are written to piece by piece, Amazon S3 `PutObject` and
   `UploadPart` among them.
@@ -765,13 +780,16 @@ arrive. What remains, in rough order of value:
 1. **A request accepted by AWS.** Nothing here has been run with real credentials. Every
    protocol has met AWS's own emulator, rpcv2Cbor last and for one service, EventBridgeV2:
    an emulator is not AWS. A read-only call for each protocol would settle it.
-2. **The rest of streaming.** An answer is read as it arrives, bytes or events, and a
-   request body that is a stream of bytes is written piece by piece. The 11 operations that
-   send a stream of events or need HTTP/2 are skipped (Amazon Transcribe's streaming,
-   Bedrock Runtime `InvokeModelWithBidirectionalStream`, Kinesis `SubscribeToShard`). The
-   transport has to sign each event of a stream, and speak HTTP/2, which the CRT does. A
-   body that is written piece by piece carries no checksum in a trailer yet. The CRT also
-   has `aws-c-s3` for parallel transfers.
+2. **The rest of streaming.** An answer is read as it arrives, bytes or events, a request
+   body that is a stream of bytes is written piece by piece, and the operations that send a
+   stream of events while they are answered are generated, over HTTP/2 (Amazon Transcribe's
+   streaming, Bedrock Runtime `InvokeModelWithBidirectionalStream`, and Kinesis
+   `SubscribeToShard`, which only receives). What is missing is the proof: no such call has
+   met a service or an emulator, and HTTP/2 has been spoken to scripted peers without TLS
+   only. One operation is still skipped, whose events carry a member in the headers of their
+   message; a connection of HTTP/2 carries one exchange at a time; and the events are signed
+   in Blood, where the CRT has a signer for them. A body that is written piece by piece
+   carries no checksum in a trailer yet. The CRT also has `aws-c-s3` for parallel transfers.
 3. **The rest of endpoint resolution.** SigV4A, which the CRT signs, for Multi-Region
    Access Points, CloudFront KeyValueStore and the global endpoints of EventBridge and SES;
    S3 Express session authentication; the account of the credentials as a parameter of the

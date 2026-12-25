@@ -201,6 +201,7 @@ function skipKind(shapes, opId) {
 
 const SKIP_LABELS = {
   'event-stream-input': 'an event stream in the input',
+  'event-stream-headers': 'an event to send with a member that travels as a header of its message',
   'event-stream-http2': 'an event stream the service sends over HTTP/2 only',
   'event-stream-output': 'an event stream in the output that the generator has no form for',
   stream: 'a stream the client cannot hold in memory',
@@ -209,10 +210,12 @@ const SKIP_LABELS = {
 
 /**
  * The kind of a skipped operation, from the generator's own reason where that says more than
- * the model does: an event stream in an output is read as it arrives, but for one the service
- * sends over HTTP/2 only, and the transport speaks HTTP/1.1.
+ * the model does: an operation that is sent events while it answers is generated, but for one
+ * whose events carry a member in the headers of the message; and an event stream in an output
+ * is read as it arrives, but for one the generator has no HTTP/2 form for.
  */
 function skipKindOf(shapes, opId, reason) {
+  if (/^its input event `[^`]+` has a member that travels as a header of the message /.test(reason ?? '')) return 'event-stream-headers'
   if (/ is an event stream the service sends over HTTP\/2 only /.test(reason ?? '')) return 'event-stream-http2'
   return skipKind(shapes, opId)
 }
@@ -258,7 +261,7 @@ function measurePackage(root, name) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
   }
-  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, events: [], streamed: [], uploaded: [], reasons: new Map() }
+  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
   for (const file of readdirSync(dir).sort()) {
     // The sources alone: `.blood` is also the name of the directory Blood kept its cache in, up to 0.0.22.
     if (!file.endsWith('.blood') || statSync(join(dir, file)).isDirectory()) continue
@@ -284,8 +287,10 @@ function measurePackage(root, name) {
 // What a generated client reads as it arrives, read from the declaration of its service: the
 // operations that answer with events (`-> aws.Events<Output, Events>`), the variants that hand a
 // payload over in pieces (`{operation}_stream`, `-> aws.Streamed<Output>`), the variants that take
-// a body piece by piece (`{operation}_upload`, `-> aws.Upload<Output>`), and the generator's
-// reason next to each operation it left out (`// skipped: Name: reason`).
+// a body piece by piece (`{operation}_upload`, `-> aws.Upload<Output>`), the operations that are
+// sent events while they answer (`-> aws.Duplex<Sent, Output, Events>`), the operations that ask
+// for HTTP/2 without being one of those (`@aws.op(..., http2: true)`), and the generator's reason
+// next to each operation it left out (`// skipped: Name: reason`).
 function streamsOf(text, path) {
   const block = /^pub shareable service \w+ \{$([\s\S]*?)^\}$/m.exec(text)
   if (!block) fail(`${path}: found no \`pub shareable service\` declaration`)
@@ -297,6 +302,8 @@ function streamsOf(text, path) {
     events: named(/^ {4}fn ([\w#]+)\(.*\) -> aws\.Events</gm),
     streamed: named(/^ {4}fn ([\w#]+_stream)\(.*\) -> aws\.Streamed</gm),
     uploaded: named(/^ {4}fn ([\w#]+_upload)\(.*\) -> aws\.Upload</gm),
+    duplex: named(/^ {4}fn ([\w#]+)\(.*\) -> aws\.Duplex</gm),
+    http2: named(/^ {4}@aws\.op\(.*\bhttp2: true.*\)\n {4}fn ([\w#]+)\(/gm),
     reasons,
   }
 }
@@ -390,6 +397,8 @@ function main() {
       if (measured.events.length > 0) entry.event_functions = measured.events
       if (measured.streamed.length > 0) entry.streamed_functions = measured.streamed
       if (measured.uploaded.length > 0) entry.upload_functions = measured.uploaded
+      if (measured.duplex.length > 0) entry.duplex_functions = measured.duplex
+      if (measured.http2.length > 0) entry.http2_functions = measured.http2
       entry.protocol = s.protocol
       entry.package = s.package
       entry.service = s.service
@@ -467,10 +476,16 @@ function main() {
     services_with_streamed_variants: 0,
     upload_variants: 0,
     services_with_upload_variants: 0,
+    // What goes over HTTP/2: the operations that are sent events while they answer, and those
+    // that only answer with events and whose service sends them over nothing else.
+    duplex_operations: 0,
+    services_with_duplex: 0,
+    http2_event_operations: 0,
+    services_with_http2_events: 0,
   }
   const auth = { bearer: [], unsigned: [] }
   const writtenOut = { clients: [], json: [] }
-  const streams = { events: [], streamed: [], uploaded: [] }
+  const streams = { events: [], streamed: [], uploaded: [], duplex: [], http2: [] }
   const perProtocol = new Map()
   const perRefusal = new Map()
   const perSkip = new Map()
@@ -522,6 +537,16 @@ function main() {
         totals.upload_variants += s.upload_functions.length
         totals.services_with_upload_variants += 1
         streams.uploaded.push({ model: s.model, title: s.title, package: s.package, functions: s.upload_functions })
+      }
+      if (s.duplex_functions) {
+        totals.duplex_operations += s.duplex_functions.length
+        totals.services_with_duplex += 1
+        streams.duplex.push({ model: s.model, title: s.title, package: s.package, functions: s.duplex_functions })
+      }
+      if (s.http2_functions) {
+        totals.http2_event_operations += s.http2_functions.length
+        totals.services_with_http2_events += 1
+        streams.http2.push({ model: s.model, title: s.title, package: s.package, functions: s.http2_functions })
       }
       totals.structures += s.structures
       totals.enums += s.enums

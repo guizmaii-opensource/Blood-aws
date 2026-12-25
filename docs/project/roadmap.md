@@ -11,7 +11,7 @@ Each version has an issue in the repository that lists what it holds. None has a
 | Version | What it is about | Issue |
 |---|---|---|
 | 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, done |
-| 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a> |
+| 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, on its branch |
 | 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a> |
 | 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a> |
 | 0.7.0 | The rest of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
@@ -31,21 +31,30 @@ CI; the runs against AWS's own emulator, where an example speaks each protocol; 
 
 ### The other half of streaming {#streaming}
 
-*0.4.0.* What a service sends is read as it arrives. Of what a program sends, the first of three
-parts is done on the branch 0.4.0 is being worked on, and is in no release yet:
+*0.4.0.* What a service sends is read as it arrives. Of what a program sends, the three parts are
+done on the branch 0.4.0 is being worked on, and are in no release yet:
 
 - **Done:** a request body [written piece by piece](/guide/streams#uploads), for an upload to
   Amazon S3 first: request streaming, for the {{ $n($t.upload_variants) }} operations whose input
   holds a stream of bytes;
-- HTTP/2 in the transport, which speaks HTTP/1.1 today;
-- event streams from the program to the service, each event signed in a chain behind the signature
-  of the request.
+- **Done:** [HTTP/2](/guide/streams#http2) in the transport, for the calls that ask for it. It has
+  been spoken to peers the tests play, without TLS, and to no service;
+- **Done:** event streams from the program to the service, each event signed in a chain behind the
+  signature of the request: [calls that go both ways](/guide/streams#duplex), for the
+  {{ $n($t.duplex_operations) }} operations whose input and output are both streams of events, and
+  Kinesis `SubscribeToShard`, which only receives, over HTTP/2.
 
-With the other two, the operations the generator still leaves out can be generated:
+What is left of it before a release can say that it works:
+
+- one such call against a service or an emulator: none has been made, and over TLS, where HTTP/2
+  is asked for in the handshake, the transport has not been run at all;
+- the one operation the generator still leaves out, whose events carry a member in the headers of
+  their message:
 
 <CoverageNumbers show="skips" />
 
-What the reviews of 0.3.0 found and left is on that list too: a limit on
+[Limits](/project/limits#streaming) has the whole list. What the reviews of 0.3.0 found and left
+is still open too: a limit on
 [a line that a server never ends](/project/limits#streaming) behind the head of an answer that is read as
 it arrives, which takes a second patch to aws-c-http, and tests that call a generated client for the
 two forms of event streams that no checked-in client has.

@@ -29,7 +29,7 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | Function | What it does |
 |---|---|
 | `runtime_new`, `runtime_free` | Start and stop one CRT: event loops, DNS cache, TLS context, connection pools, the default credential chain. A runtime is [a number](#handles) |
-| `http_start` | Start one request and return at once, with a call and a descriptor that becomes readable when the exchange is over, or when the head of a [stream](#streams) is there |
+| `http_start` | Start one request and return at once, with a call and a descriptor that becomes readable when the exchange is over, or when the head of a [stream](#streams) is there. Two bits say how: that a response of success is wanted as a stream, and that the exchange is one of [HTTP/2](#http2) or fails |
 | `http_left_ns` | How long the call still has, in nanoseconds |
 | `http_wait` | Wait inside C until the exchange is over or the head of a stream is there, its time is up, or the slice of time it was given has passed: for a caller that has no descriptor |
 | `http_take` | The outcome of a call: the whole response, or the reason there is none. Asked of a call that is still going, it ends it |
@@ -42,12 +42,13 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `stream_close` | Close an open response. Before the end of its body that closes its connection. It closes an exchange that `exchange_begin` began as well, by the same number |
 | `exchange_begin` | Start one request whose [body is written afterwards](#uploads), and return at once with a number for the exchange. The headers say how the body travels: with a `Content-Length`, exactly that many bytes; without one, in chunks |
 | `exchange_write` | Hand over the next piece of the body, or say that the body is over. It answers that the piece was taken, that it is not taken now, that the exchange is over before its body, or why the piece is refused. It never waits |
+| `exchange_write_fd` | The descriptor a writer waits on, which is not the reader's: an exchange that [goes both ways](#http2) has both at once |
 | `exchange_ready` | Whether a piece would be taken now, or whether the exchange has an answer: what a writer asks when the descriptor has spoken |
 | `exchange_wait` | Wait inside C until a piece would be taken or the exchange has an answer, or the slice of time it was given has passed: for a writer that has no descriptor |
 | `exchange_left_ns` | How long the exchange still waits, in nanoseconds: for a connection, since the last piece went out, or for the answer |
-| `exchange_answer` | The answer of an exchange whose body was written: the whole response, or the head of one that is read as it arrives, under the number the exchange had. Asked before there is an answer, it ends the exchange |
+| `exchange_answer` | The answer of an exchange: the whole response, or the head of one that is read as it arrives, under the number the exchange had. Asked before there is an answer, it ends the exchange. Over HTTP/2 the answer can be there, and be taken, while the body is still being written |
 | `clock_ns` | The clock the shim's deadlines are read from, with which the binding bounds each wait for more of a body |
-| `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given. It is bound to `blood_aws_sign_as`, which takes what the signature says of the body where the body is not at hand: its SHA-256 in 64 lowercase hex digits, or `UNSIGNED-PAYLOAD`. With neither, it hashes the body it is given |
+| `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given. It is bound to `blood_aws_sign_as`, which takes what the signature says of the body where the body is not at hand: its SHA-256 in 64 lowercase hex digits, or `UNSIGNED-PAYLOAD`, or `STREAMING-AWS4-HMAC-SHA256-EVENTS` for a body that is a stream of events. With none of them, it hashes the body it is given. It signs requests only: [the events of such a body](#events) are signed in Blood |
 | `credentials_get` | Resolve credentials from the default chain |
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
 | `error_text` | The text of an error code |
@@ -226,6 +227,48 @@ is told what the signature says of the body instead: the SHA-256 the caller gave
 Anything else is refused. The shim adds no framing of its own to the body: no `aws-chunked`, and no
 trailer.
 
+## HTTP/2, and an exchange that goes both ways {#http2}
+
+Every exchange is one of HTTP/1.1 unless `http_start` or `exchange_begin` is told otherwise, with
+the bit `BA_HOW_HTTP2`. This is what `aws.HttpRequest.http2` sets, and what a
+[call that goes both ways](/guide/streams#duplex) is made of.
+
+**HTTP/2 or nothing.** Over TLS the handshake offers `h2` and nothing else (ALPN). Without TLS
+there is no handshake to ask in, and the connection speaks HTTP/2 from its first byte, which is
+called prior knowledge. What the peer agreed to is read off the connection before the request is
+made: a peer, or a proxy on the way, that did not agree to HTTP/2 is not sent the request, and the
+exchange fails, with a message that says the operation needs HTTP/2.
+
+**A pool of their own, and one exchange on a connection.** The connections that speak HTTP/2 are
+pooled apart from the others, for the same endpoint. A connection of that pool carries one exchange
+at a time, as one of HTTP/1.1 does, and is used again when its exchange is over: six exchanges in a
+row take one connection in the shim's check. Nothing is multiplexed. What HTTP/2 is wanted for here
+is an exchange that is read and written at once, not many on one connection.
+
+**The answer before the end of the body.** Over HTTP/1.1 a response that is whole before its
+request [ends the exchange](#uploads). Over HTTP/2 a peer may answer and go on reading: the head
+of a response of success to a *streamed* exchange is handed over by `exchange_answer` while the body
+is still open, its body is read with `stream_read`, and `exchange_write` goes on until the caller
+says that the body is over. This is what `aws.Transport.answer` and `end` are, the two halves of
+`finish`.
+
+**A reader and a writer, each with a descriptor.** Such an exchange is waited on from two sides at
+once, and each side quiets the descriptor it waits on when it finds no news. On one descriptor, the
+one would take the other's news away. So an exchange that is written piece by piece has a second
+one, `exchange_write_fd`, for whoever writes: it speaks when a piece can be handed over, when the
+exchange has something to say first, and when the exchange ends or is closed.
+
+<a id="events"></a>**The events of a body are not the shim's.** A call that sends a stream of events writes each as a
+piece of the body. The shim does not know that they are events. It signs the request,
+with `STREAMING-AWS4-HMAC-SHA256-EVENTS` where the hash of a body would be, which it also sends as
+`X-Amz-Content-Sha256`. The signature of each event is computed in Blood, by `aws.sigv4.sign_event`,
+with the credentials the CRT resolves, and checked against the test vector of the CRT's own signer.
+The CRT's signer for events is not called.
+
+**What has run.** The shim's checks and the tests of `aws.crt` play an HTTP/2 peer on the loopback
+address, without TLS: see [how it is checked](#checked). The handshake that asks for `h2` has been
+made by no check and no test, and no AWS endpoint or emulator has been spoken to over HTTP/2.
+
 ## Conventions
 
 - A pointer and a length are a byte slice. Slices are never NUL-terminated and may be empty.
@@ -312,7 +355,7 @@ with user information or a fragment fails the first call.
 | What is held of a request body that is [written piece by piece](#uploads) | one piece, of at most {{ $size($facts.shim.stream_window_bytes) }}; the next is taken when that one is on the wire |
 | A line behind the head of a response that is read as it arrives | no limit: the size of a chunk or a trailer that a server never ends is held as it grows, until the response is closed. The timeout of a read does not close it |
 | The headers of a response | at most {{ $size($facts.shim.max_headers_bytes) }} all together; more fails as `ResponseTooLarge`. Whole lines are counted: one that a server never ends is bounded by the timeout of the request alone |
-| The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}: for each scheme, host and port, one for the calls that are answered whole and one for those that may be answered [as a stream](#streams); past that, the pool that was asked for longest ago is given up, and its idle connections close |
+| The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}: for each scheme, host and port, one for the calls that are answered whole and one for those that may be answered [as a stream](#streams), and the same two again for the calls over [HTTP/2](#http2); past that, the pool that was asked for longest ago is given up, and its idle connections close |
 | One wait for a connection | a pool ends it after {{ $n($facts.shim.acquire_wait_seconds) }} seconds. A caller that is still there asks again, at the back of the queue; see [below](#leaving) for one that is not |
 | A timeout | at most {{ $n($facts.shim.max_wait_hours) }} hours, whatever it is given |
 | Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's event loops, and as long again for its other threads; then leaves them to finish alone |
@@ -571,6 +614,11 @@ It covers:
   whose answer is what the exchange ends with; a server that does not read, where the writer is
   told to wait long before the body is through; a server that never answers; nobody listening; an
   exchange closed at every moment, and twice; and a runtime that is closed with exchanges open;
+- HTTP/2 without TLS, against a peer the program plays: a request with a body and one without on
+  one connection, bodies written in pieces of every size, a response read as a stream and one that
+  nobody reads, an exchange written and read at once and one closed with its body open, an upload
+  refused with the stream reset, a peer that reads nothing, and HTTP/2 asked of a server that
+  speaks HTTP/1.1;
 - a body and headers at exactly their limit, and one byte past it;
 - URLs: what is sent for each shape, and what is refused;
 - a `Content-Length` that is not the body's, and an interim response before the real one;
@@ -586,9 +634,11 @@ It covers:
 It does not cover TLS: every server in it speaks plain HTTP. `scripts/integration.sh` and
 `scripts/check-real-aws.sh` go through TLS, against AWS Emulator and against AWS, and both verify the
 certificate they are shown. No check makes a handshake fail, and none goes through a proxy over TLS.
+Both speak HTTP/1.1: HTTP/2 over TLS, where the handshake asks for it, is covered by nothing.
 
 CI runs it on every push. The Blood side has its own tests in the package `aws.crt`: against a local
-server, and the CRT's signatures compared with those of the signer written in Blood.
+server, the CRT's signatures compared with those of the signer written in Blood, and HTTP/2 against
+a peer the tests play (<SourceLink path="aws/crt/http2_tests.blood" />).
 
 ## Two signers
 

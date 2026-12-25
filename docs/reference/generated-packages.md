@@ -101,13 +101,48 @@ An operation with a stream of bytes both ways, as Lex Runtime V2 `RecognizeUtter
 variants, `_stream` and `_upload`. The first has its request body whole, and the second its answer.
 [Streams](/guide/streams#uploads) is the guide.
 
+### Operations that are sent events while they answer {#duplex}
+
+An operation of a restJson1 service whose input and output both hold a stream of events is declared
+once, and returns an [`aws.Duplex`](/reference/api/duplex#aws-Duplex) of three types: the union of the events
+the program sends, the output, and the union of the events the service answers with. Its input
+structure is the input of the model without the stream, as its output is:
+
+<<< @/.vitepress/excerpts/generated-service-duplex.blood
+
+No attribute says that the call goes both ways, or that it goes over HTTP/2: the deriver reads both
+off the return type. The union of the events that are sent gets an `impl` of `aws.EventInput`
+[in `types.blood`](#sent-events). On today's models there are {{ $n($t.duplex_operations) }} such
+operations, in {{ $t.services_with_duplex }} services:
+
+<CoverageNumbers show="duplex" />
+
+An operation of an awsJson service that only answers with events, and whose model says that the
+service sends its event streams over HTTP/2 and nothing else, is declared as
+[any that answers with events](#streams), with one more key in its attribute, `http2: true`.
+{{ $n($t.http2_event_operations) }} {{ $t.http2_event_operations === 1 ? 'operation has' : 'operations have' }}
+it, Amazon Kinesis `SubscribeToShard`:
+
+```text
+@aws.op(name: "SubscribeToShard", endpoint_params: aws.kinesis.endpoint.subscribe_to_shard, http2: true)
+```
+
+[Streams](/guide/streams#duplex) is the guide, and says what of this has run: none of these
+operations has been sent to a service.
+
 ### Operations that are left out {#skipped}
 
 An operation the generator leaves out is a comment where it would be, with the reason:
 
 ```text
-// skipped: InvokeModelWithBidirectionalStream: its input member `body` is an event stream (`InvokeModelWithBidirectionalStreamInput`)
+// skipped: InvokeEndpointWithBidirectionalStream: its input event `PayloadPart` has a member that travels as a header of the message (`DataType`)
 ```
+
+The other reasons it has for an event stream, none of which a model at the pinned commit gives it:
+an event stream in the input of a service that does not speak restJson1, outside the payload, or
+with no event stream in the output to answer with; an event that is no structure, or has members
+beside its payload; an error of the model among the events a program would send; and an event
+stream in the output of a REST or rpcv2Cbor service that sends it over HTTP/2 only.
 
 ## `types.blood`
 
@@ -159,6 +194,18 @@ structure, an `impl` of [`aws.EventUnion`](/reference/api/events#aws-EventUnion)
 `of_event` is given the name the message carries and its payload, and answers `.None` for a name it
 does not know, which `aws.Events` passes over. A member that is a blob or a text is the payload as
 it is; a structure is read from it in the protocol of the service.
+
+#### The events a program sends {#sent-events}
+
+The union of the events of an input, which a program sends through an `aws.Duplex`, is written the
+same way, and what writes one into a message is an `impl` of
+[`aws.EventInput`](/reference/api/duplex#aws-EventInput) under it:
+
+<<< @/.vitepress/excerpts/generated-event-input.blood
+
+`to_message` gives the message of the member that is set: its name, what its payload is, and the
+payload, a structure in JSON, or a blob or a text as it is. A value with no member set is no event,
+and fails. A union that is both sent and read gets both `impl`s.
 
 A stream that the model lets end with errors says two more things about them, as the one of Bedrock
 Runtime's `InvokeModelWithResponseStream` does:

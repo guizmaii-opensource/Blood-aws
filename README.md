@@ -125,7 +125,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 
 - **Every AWS service.** A generator written in Blood turns
   [AWS's Smithy models](https://github.com/aws/api-models-aws) into Blood packages: 459 of 459
-  services and 20,967 of 20,978 operations, all of which type-check. Clients for S3, EC2, IAM,
+  services and 20,977 of 20,978 operations. Clients for S3, EC2, IAM,
   STS, SQS, SNS, DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler and EventBridgeV2 are
   checked in, and the others are [one command away](#every-service).
 - **All seven protocols, in pure Blood.** awsJson 1.0 and 1.1, restJson1, restXml, awsQuery,
@@ -138,6 +138,11 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   an upload to S3 of any size with `put_object_upload`, and the same for 14 operations in 10
   services. A slow service slows the writer down. Such an upload is sent once, and never
   retried.
+- **Calls that go both ways, over HTTP/2.** An operation that is sent events while it answers
+  with events returns an `aws.Duplex`: `send`, `end`, `answer`, `close`. Each event is signed
+  after the one before it. Generated for 9 operations in 6 services, Amazon Transcribe's
+  `StartStreamTranscription` among them. On the branch of 0.4.0, in no release, and not yet
+  tried against any service: see [Limits](#limits).
 - **AWS's C runtime underneath.** HTTP, TLS, Signature Version 4 and the default credential
   chain are the AWS Common Runtime, the code under most official AWS SDKs. The whole boundary
   is one C file, with 31 functions for Blood to call.
@@ -150,7 +155,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **Endpoints from the models.** Each client carries the endpoint rule set of its service, and
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket.
-- **Tested.** 609 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **Tested.** 654 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and eleven example programs against
   AWS Emulator on every push.
 
@@ -251,21 +256,22 @@ the models of 2026-12-22:
 
 | Protocol | Services | Operations | Among them |
 |---|---:|---:|---|
-| restJson1 | 274 | 10,745 | Lambda, API Gateway, EKS, Bedrock, IoT, EventBridge Scheduler |
-| awsJson1_1 | 102 | 5,654 | KMS, ECS, Kinesis, Secrets Manager, SSM, CloudWatch Logs |
+| restJson1 | 274 | 10,754 | Lambda, API Gateway, EKS, Bedrock, IoT, EventBridge Scheduler |
+| awsJson1_1 | 102 | 5,655 | KMS, ECS, Kinesis, Secrets Manager, SSM, CloudWatch Logs |
 | awsJson1_0 | 55 | 1,720 | DynamoDB, SQS, Step Functions |
 | awsQuery | 15 | 1,197 | IAM, STS, SNS, RDS, CloudFormation, Auto Scaling, ELB, SES, Redshift, ElastiCache |
 | ec2Query | 1 | 869 | EC2 |
 | restXml | 4 | 462 | S3, S3 Control, CloudFront, Route 53 |
 | rpcv2Cbor | 8 | 320 | EventBridgeV2, CloudWatch Omni, AWS Context, AWS Assurance |
-| **Generated** | **459 of 459** | **20,967 of 20,978** | 1.63 million lines of Blood, all of which type-check |
+| **Generated** | **459 of 459** | **20,977 of 20,978** | 1.63 million lines of Blood |
 
-The 11 operations left out, in 8 services, need the other half of streaming. Ten of them send
-a stream of events, as those of Transcribe Streaming and Bedrock Runtime
-`InvokeModelWithBidirectionalStream` do, and Kinesis `SubscribeToShard` receives one over
-HTTP/2 only. The 22 operations that only receive a stream of events are generated, and so is
-a second function for each of the 29 whose answer is a stream of bytes: see
-[Streams][site-streams]. [The website][site-services] has a searchable table of every
+One operation is left out: SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`,
+whose events carry a member in the headers of their message. The 23 operations that only
+receive a stream of events are generated, Kinesis `SubscribeToShard` over HTTP/2 among them,
+and so are the 9 that send events while they receive them, and a second function for each of
+the 29 whose answer is a stream of bytes and each of the 14 whose request body is one: see
+[Streams][site-streams]. CI type-checks every generated client on every push; generated does
+not mean called. [The website][site-services] has a searchable table of every
 service.
 
 ```sh
@@ -365,11 +371,11 @@ the region and `AWS_ENDPOINT_URL`.
 
 | What | How | What it shows |
 |---|---|---|
-| The runtime | `blood test aws` | The protocols, against Smithy's own protocol tests for awsQuery, ec2Query and rpcv2Cbor; the CBOR reader on the examples of RFC 8949; the event-stream codec on the test vectors the AWS SDKs share; the rules engine on Smithy's tests of its functions; retries, tokens, errors, configuration, answers read as they arrive. All against a scripted transport, with no network |
-| SigV4 | `blood test aws`, `blood test aws/crt` | The signer in Blood and the CRT's both reproduce AWS's published signatures, the Amazon S3 examples included, and agree with each other |
-| The binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input, responses read while the server is still sending |
+| The runtime | `blood test aws` | The protocols, against Smithy's own protocol tests for awsQuery, ec2Query and rpcv2Cbor; the CBOR reader on the examples of RFC 8949; the event-stream codec on the test vectors the AWS SDKs share; the rules engine on Smithy's tests of its functions; retries, tokens, errors, configuration, answers read as they arrive, bodies written piece by piece, calls that send events while they are answered. All against a scripted transport, with no network |
+| SigV4 | `blood test aws`, `blood test aws/crt` | The signer in Blood and the CRT's both reproduce AWS's published signatures, the Amazon S3 examples included, and agree with each other. The signatures of the events of a stream, computed in Blood, are those of the test vector of the CRT's signer |
+| The binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input, responses read while the server is still sending, and HTTP/2 without TLS against a peer the test plays |
 | The generator | `blood test codegen` | Reading models, naming, rendering, and the eleven generated clients called against a fake `aws.Call`, most of them with the requests and responses of their API references |
-| The C shim | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths and through responses read as they arrive, under ASan + UBSan and under TSan. No reports |
+| The C shim | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, through responses read as they arrive and through HTTP/2 without TLS, under ASan + UBSan and under TSan. No reports |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 459 generated services type-check together with the runtime |
 | Endpoints | `blood run aws.conformance.main` | The 14,917 endpoint tests AWS's models carry pass on the models, and again on the rule sets the generated packages carry |
 | End to end | `scripts/integration.sh` | The eleven examples against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. It verifies every signature itself, and has to refuse a request signed with another secret |
@@ -397,11 +403,17 @@ only reads, with real credentials would close that gap.
 - **Not verified against AWS itself**, as said above.
 - **Blood is early pre-alpha** and makes no compatibility promise. A later Blood may not
   compile this.
-- **No events in a request, and no HTTP/2.** An answer can be read as it arrives, and a
-  request body that is a stream of bytes written piece by piece. The 11 operations that send
-  a stream of events, or receive one over HTTP/2, are not generated. The events of a stream
-  have met AWS Emulator for one service, Amazon Bedrock Runtime; for the others they have met
-  scripted servers.
+- **Calls that go both ways, and HTTP/2, have met no service.** The 9 operations that send
+  events while they are answered, and Kinesis `SubscribeToShard`, go over HTTP/2. No such call
+  has been sent to AWS or to AWS Emulator. HTTP/2 has run against scripted peers on the
+  loopback address, without TLS; over TLS it is asked for in the handshake (ALPN `h2`), and
+  that has not been run. A connection of HTTP/2 carries one exchange at a time: nothing is
+  multiplexed. The events are signed in Blood, not by the CRT, and checked against the CRT's
+  test vector. An event with a member in the headers of its message cannot be sent, which
+  leaves one operation out. Such a call is never retried. All of it is on the branch of
+  0.4.0, and in no release.
+- **Events that are only read** have met AWS Emulator for one service, Amazon Bedrock
+  Runtime; for the others they have met scripted servers.
 - **A body written piece by piece gets no checksum from the client**, in a trailer or
   otherwise, and is never retried. Amazon S3 wants its length first; a service that signs the
   body, as Glacier and Lambda do, wants its SHA-256 first.

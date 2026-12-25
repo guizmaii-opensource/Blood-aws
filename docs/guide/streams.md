@@ -1,6 +1,6 @@
 ---
 title: Streams
-description: Reading an answer as it arrives and writing a request body as it comes - an object of any size piece by piece, both ways, and the events of Bedrock, Lambda and the other services that answer with a stream of them.
+description: Reading an answer as it arrives and writing a request as it comes - an object of any size piece by piece, both ways, the events of Bedrock, Lambda and the other services that answer with a stream of them, and calls that send events while they are answered, over HTTP/2.
 ---
 
 # Streams
@@ -16,14 +16,22 @@ moment, and the generated clients have another:
   {{ $t.services_with_event_streams }} services, Amazon Bedrock's `ConverseStream` and Lambda's
   `InvokeWithResponseStream` among them.
 
-Both read what a service **sends**. The same holds the other way for one kind of request:
+Both read what a service **sends**. The same holds the other way, for what a program sends:
 
 - **A request body of any size.** An operation whose input holds a stream of bytes, Amazon S3
   `PutObject` first among them, has a second function that takes the body piece by piece:
   {{ $n($t.upload_variants) }} of them in {{ $t.services_with_upload_variants }} services. Other SDKs
   call this request streaming, or a streaming upload: see [a request body, piece by piece](#uploads).
+- **Events, while the service answers.** An operation whose input and output are both streams of
+  events is a call that goes both ways, over HTTP/2: {{ $n($t.duplex_operations) }} operations in
+  {{ $t.services_with_duplex }} services, Amazon Transcribe's `StartStreamTranscription` among
+  them. Other SDKs call this a bidirectional stream: see [a call that goes both ways](#duplex).
 
-Events that a program sends are not there yet: see [what is not there](#not-there).
+::: warning Not yet met by a service
+The calls that go both ways, and HTTP/2 under them, are on the branch 0.4.0 is being worked on and
+in no release. They have been run against peers the tests play, on the loopback address and without
+TLS, and against no AWS service and no emulator: see [what has run](#duplex-tested).
+:::
 
 ## A body, piece by piece {#bytes}
 
@@ -231,6 +239,159 @@ closed, unfinished. That is the end of the upload, unlike [a read that timed out
 in chunks that was ended there would pass for whole. A task that is cancelled fails its `write` or
 its `finish` as `Cancelled`, and `defer` closes the upload on the way out.
 
+## A call that goes both ways {#duplex}
+
+Some operations take a stream of events and answer with one, at the same time: audio goes up while
+its transcript comes down. HTTP/1.1 cannot carry that, a response there follows its request. Such an
+operation goes over [HTTP/2](#http2), and its function returns an
+`aws.Duplex<Sent, Output, Event>`: the request goes out at once with what the input structure says,
+in its path and its headers, and the events follow.
+
+<<< @/.vitepress/excerpts/duplex.blood
+
+| | |
+|---|---|
+| `call.send(event)` | Sends one event. It returns when the transport has taken it |
+| `call.end()` | Says that there are no more events. The service then finishes its answer. Ending twice does nothing |
+| `call.answer()` | The answer of the service, as an [`aws.Events`](#events): the output of the operation, from the head of the response, and the events as they come. It waits for the service to begin its answer, which some do at once and some after the first events. A call answers once |
+| `call.sent()` | How many events were sent |
+| `call.close()` | Ends the exchange, whatever was sent or read |
+
+The three do not wait for each other: `answer` can be asked for before the first event is sent or
+after the last. This test of the runtime goes through a client declared for it, against a transport
+the test plays, and sends its three events before it asks for the answer:
+
+<<< @/.vitepress/excerpts/test-duplex-client.blood
+
+The test is in the package `aws` itself, so it writes `Duplex`, `Call` and `Error` where a
+program writes `aws.Duplex`, `aws.Call` and `aws.Error`.
+
+**What is sent** is the union of the model for the events of the input, as the generator writes
+every union: a structure of optional members, of which the program sets one. A value with no member
+set is no event: `send` fails as `InvalidRequest`, and nothing goes out.
+
+**Two things have to be closed**: the call, and the `aws.Events` that `answer` returns. Both are
+linear, and a `defer` right after each covers every way out. Closing either ends the exchange, for
+the other as well, so close them when both are done. After `end` and the last event of the answer
+nothing is lost; before, the transport cannot use the connection again. Sending, ending and
+answering all need `aws.Call` next to the client.
+
+**One sender, in one order.** Where the call is signed, each event is
+[signed after the one before it](#event-signing), so the events of one call are sent by one sender.
+After `end`, a `send` fails as `InvalidRequest`, and so does a second `answer`.
+
+**A slow service slows the sender down**, as it does [an upload](#uploads): `send` returns when the
+transport has taken the event, and waits while the connection takes no more. The events of the
+answer are read under the same bound as [any stream](#bytes).
+
+**Nothing is sent twice.** A call that goes both ways is sent once and never again:
+[`aws.Call.Retry`](/guide/retries-logging) passes it on. A failure is the caller's to start again,
+from the first event.
+
+### When the service says no {#duplex-errors}
+
+| What happens | What the program sees |
+|---|---|
+| The service answers with an error, before any event or instead of reading on | `answer` fails with the `aws.Error` of the service. A `send` that finds the exchange over fails with that error too, when the answer was not taken before |
+| The service ends the exchange while events are still being sent, with a success or after its answer was taken | `send` fails as `StreamEnded`, a `Transport` error |
+| The service sends an error in the stream of its answer | `next()` of the answer fails with it, as [for any stream of events](#events) |
+| The endpoint, or a proxy on the way, speaks HTTP/1.1 only | A `Transport` error, and the request is not sent: no other version is settled for |
+| The `aws.Call` in place takes a body whole | The call fails as `NoUploads`, a `Config` error: see [the layers](#duplex-layers) |
+
+### How the events are signed {#event-signing}
+
+The request is signed with `STREAMING-AWS4-HMAC-SHA256-EVENTS` (`aws.STREAMING_EVENTS`) where a
+body's hash would be. Each event then goes out inside a message of its own that carries the time
+and a signature, over the event, the time and the signature before it: that of the request for the
+first event, then that of each event for the next. The stream ends with the signature of an empty
+event, which is what `end` sends.
+
+`aws.sigv4.sign_event` computes this in Blood, and [`aws.Signer`](/reference/api/sigv4) has
+`sign_event` for it. The layers of `aws.crt` sign the request with the CRT, as they sign every
+request, and the events in Blood with the credentials the CRT resolves. The five signatures of the
+test vector of the CRT's own signer (aws-c-auth) come out the same in
+<SourceLink path="aws/sigv4_tests.blood" />. A call under a [bearer token](/guide/credentials#bearer),
+or one the model leaves unsigned, sends its events as they are.
+
+### HTTP/2 {#http2}
+
+A request goes over HTTP/1.1 unless it asks for HTTP/2, and only these ask:
+
+- a call that goes both ways, always;
+- an operation that only answers with events, of an awsJson service whose model says that it sends
+  its event streams over HTTP/2 and nothing else. One such operation is generated: Amazon Kinesis
+  `SubscribeToShard`, which is called and read [as any stream of events](#events).
+
+Over TLS the handshake asks for HTTP/2 and offers nothing else (ALPN `h2`). To an `http://`
+endpoint, HTTP/2 is spoken from the first byte. An endpoint that speaks HTTP/1.1 only fails the
+call: it is not sent the request in a form it was not asked for.
+
+HTTP/2 is used here for what HTTP/1.1 cannot do, an exchange that is read and written at once, and
+not to put many calls on one connection: a connection carries one exchange at a time. See
+[connections](#connections).
+
+### What the layers do with such a call {#duplex-layers}
+
+It does not go through `send`. Besides the operations of [an upload](#upload-layers), `aws.Call`
+has four more for it: `begin_events`, which signs and begins the request and returns what its
+events are signed after, `frame`, which gives the bytes that go out for one event, `end`, which says
+that the body is over, and `answer`, which waits for the response without ending the body. `end`
+and `answer` are the two halves of `finish`, and `aws.Transport` has them too.
+
+| Layer | With a call that goes both ways |
+|---|---|
+| [`aws.Call.Live`](/guide/wiring) | Signs the request, hands it to the transport, and frames each event: signed with `aws.Signer.sign_event` where the call is signed, as it is where it is not |
+| [`aws.Call.Retry`](/guide/retries-logging) | Passes it on. It is sent once |
+| [`aws.Call.Logged`](/guide/retries-logging#logging) | Passes it on, and logs nothing: it logs what goes through `send` |
+| `aws.Call.Bearer` | Puts its token on the request that is begun. The events then go out unsigned |
+| A layer of your own that wraps `aws.Call` or `aws.Transport` and ends in `..` | Does not see the call: the `..` passes `begin_events`, `frame`, `write`, `end`, `answer`, `read` and `close` on |
+| A layer of your own that does not end in `..` | The call fails as `NoUploads`, before anything is sent |
+
+The last row is where this differs from an upload. An upload through a layer that takes a body
+whole keeps its pieces and sends them at the end. A call that goes both ways has no such form: its
+answer comes while it is being sent. So a layer has to pass these operations on, which ending in
+`..` does, and a signer of your own has to give `sign_event`: without it a signed call fails as
+`NoEventSigning` at its first event. A transport of your own has to answer yes to `uploads` and to
+`streams`, give `begin`, `write`, `end`, `answer`, `read` and `close`, and carry a request whose
+`http2` is set over HTTP/2.
+
+### Testing code that makes such a call {#duplex-testing}
+
+A fake of the client answers with `aws.Duplex.of_events`: the output, and the events the program
+is to read. Such a call is on no wire. It takes the events it is sent and drops them, counting them
+in `sent()`, and its `answer` gives the output and the events from memory.
+
+<<< @/.vitepress/excerpts/test-duplex-fake.blood
+
+The code under test still says `needs { aws.Call }`, and the test provides one that is never asked:
+`aws.Call.Offline` here. A fake `aws.Call` that gives `send` alone cannot stand in for the service
+in such a call, since it takes a body whole: fake the client, or play a transport as
+<SourceLink path="aws/duplex_tests.blood" /> does.
+
+### What has run, and what has not {#duplex-tested}
+
+- **Against no AWS service, and no emulator.** No call that goes both ways, and no request over
+  HTTP/2, has met a real service or AWS Emulator. No example program makes one.
+- **Against peers the tests play, without TLS.** The transport's HTTP/2 is checked against a peer
+  on the loopback address that speaks HTTP/2 from its first byte, by the
+  [shim's own checks](/reference/shim#http2) and by the tests of `aws.crt`: an exchange read while
+  it is written, by one task and by two, and an `aws.Duplex` whose signed events come back as the
+  events of its answer. Over TLS, HTTP/2 is asked for in the handshake, and no test has made that
+  handshake.
+- **The signatures of events** are checked against the vector of aws-c-auth, and no service has
+  verified one.
+- **The generated operations** are covered by the generator's tests of a model written for them
+  and by a derived client against a scripted transport. Of the generated clients, Bedrock Runtime
+  is the one that is checked in: a test writes an event of its
+  `invoke_model_with_bidirectional_stream` into a message, and sees the call refused by an
+  `aws.Call` that takes a body whole. No test carries that call through.
+- **Sending from one task while another reads the answer** is tested on the transport, with the
+  numbers of the exchange. With an `aws.Duplex`, the tests send and read from one task, in turn.
+
+The operations, by service:
+
+<CoverageNumbers show="duplex" />
+
 ## Waiting {#waiting}
 
 [`request_timeout_ms`](/guide/configuration#timeouts) bounds one wait, not the whole answer: the wait
@@ -279,6 +440,11 @@ streams to one endpoint can be open at once, and a program that holds them all o
 streamed call to that endpoint wait for one to end. [The C shim](/reference/shim#streams) says why the
 pools are apart.
 
+Calls over [HTTP/2](#http2) have pools of their own again. A connection of theirs carries one
+exchange at a time, as one of HTTP/1.1 does: nothing is multiplexed. So a
+[call that goes both ways](#duplex) holds a connection for as long as it is open, and that many of
+them can be open to one endpoint at once.
+
 ## Testing code that reads a stream {#testing}
 
 Nothing about a fake changes. A fake `aws.Call` answers whole, and the client reads that answer from
@@ -288,11 +454,21 @@ memory; a fake of the client answers with `aws.Streamed.of` or `aws.Events.of_ev
 Nor does it for code that writes a body piece by piece: a fake that gives `send` alone is sent the
 body whole, in one request. See [Testing your code](/guide/testing#uploads).
 
+A call that goes both ways is the exception: a fake of the client answers it with
+`aws.Duplex.of_events`, and a fake `aws.Call` that gives `send` alone cannot carry it. See
+[above](#duplex-testing).
+
 ## What is not there {#not-there}
 
-- **Events in a request.** The {{ $n($t.skipped_operations) }} operations that are still left out
-  all have an event stream the program would have to send, or one the service sends over HTTP/2 only:
-  [Limits](/project/limits#streaming) lists them.
+- **A call that has met a service.** Calls that go both ways, and HTTP/2, have run against
+  [scripted peers only](#duplex-tested).
+- **An event to send with a member in the headers of its message.** The generator writes the events
+  a program sends as a payload alone. {{ $n($t.skipped_operations) }} operation of AWS's models needs
+  more and is left out, SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`:
+  [Limits](/project/limits#streaming) has the rest of what the generator does not take.
+- **Events in a request that gets a plain answer**, or in a request of a protocol other than
+  restJson1. No operation of AWS's models at the pinned commit has either.
+- **Many calls on one HTTP/2 connection.** A connection carries [one exchange at a time](#http2).
 - **A checksum of a body that is written piece by piece.** The client computes none: no trailer
   behind the body (`aws-chunked`), and no `x-amz-checksum-*` or `Content-MD5` of its own making.
   One that the caller knows goes in a header of the input.
@@ -303,4 +479,4 @@ body whole, in one request. See [Testing your code](/guide/testing#uploads).
   from where it stopped if the service takes a range. An upload that breaks is started again from
   its first byte, or [in parts](/guide/s3#multipart-upload), where only the part is.
 
-[Roadmap](/project/roadmap) has the plan for the first.
+[Roadmap](/project/roadmap) has what is planned next.

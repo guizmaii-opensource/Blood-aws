@@ -140,14 +140,16 @@ that makes it waits. To make several calls at once, see
 [Pagination and parallel calls](/guide/pagination-concurrency).
 
 Two kinds of operations return before their answer is whole, and hand over the rest as it arrives: a
-body of any size, and a stream of events. [Streams](/guide/streams) has both.
+body of any size, and a stream of events. Two more take what they send as it comes: a request body
+of any size, and events that are sent while the service answers. [Streams](/guide/streams) has all
+four.
 
 A call fails with an [`aws.Error`](/guide/errors) and, unless a [retry layer](/guide/retries-logging)
 is provided, is sent once.
 
 ## What the generator leaves out
 
-An operation whose request holds a stream of events is not generated, nor is one whose service sends
-its events over HTTP/2 only: {{ $n($t.skipped_operations) }} operations in
-{{ $word($t.services_with_skipped) }} services. A client's page lists the ones it lacks, and
+An operation the generator cannot get right is left out, with its reason, and the rest of its
+service is generated: {{ $n($t.skipped_operations) }} {{ $t.skipped_operations === 1 ? 'operation' : 'operations' }} in {{ $word($t.services_with_skipped) }} {{ $t.services_with_skipped === 1 ? 'service' : 'services' }} today, an operation that sends
+events with a member in the headers of their message. A client's page lists the ones it lacks, and
 [Limits](/project/limits#streaming) has the reasons.

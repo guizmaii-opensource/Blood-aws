@@ -25,7 +25,9 @@ The shape carried over almost one to one, because Blood's services and layers ar
 | `AwsError` | `aws.Error`: kind, code, message, HTTP status, request id, retryable flag |
 | A stub service for tests | Any other layer of the service, or a fake `aws.Call` under every service |
 | `ZStream` for the bytes and the events of an answer | `aws.Streamed<O>` and `aws.Events<O, E>`, read with `next()` in a loop: see [Streams](/guide/streams) |
-| `ZStream` for pagination, and for the bytes and the events of a request | Not there: see below |
+| `ZStream` for the bytes of a request | `aws.Upload<O>`, written with `write(piece)`: see [Streams](/guide/streams#uploads) |
+| `ZStream` for the events of a request | `aws.Duplex<V, O, E>`, sent with `send(event)` while `answer()` gives the events of the service: see [Streams](/guide/streams#duplex) |
+| `ZStream` for pagination | Not there: see below |
 
 ## The same idea, in Blood's words
 
@@ -73,8 +75,10 @@ Calls made at once are spelled out with `std.tasks.for_n_bounded` or `fork`. See
 combinators. Here an answer that arrives in pieces is a linear value with a `next()`, read in a loop
 and closed with `defer`: the bytes of a body, or the events of a stream. A request body that is a
 stream of bytes is a linear value too, an `aws.Upload` with a `write(piece)`, where zio-aws takes a
-`ZStream` of bytes. A paginated operation is called in a loop, and the operations that send events
-are not generated. See [Streams](/guide/streams) and [Limits](/project/limits#streaming).
+`ZStream` of bytes. An operation that sends events while it is answered returns an `aws.Duplex`,
+with a `send(event)` and an `answer()` that gives the events of the service, where zio-aws takes one
+`ZStream` and returns another; such calls have met no service yet. A paginated operation is called
+in a loop. See [Streams](/guide/streams) and [Limits](/project/limits#streaming).
 
 **One error type, matched by code.** `aws.Error` plays the part of `AwsError`. The generated constants
 (`aws.sqs.error.QUEUE_DOES_NOT_EXIST`) name the codes of each service. See [Errors](/guide/errors).

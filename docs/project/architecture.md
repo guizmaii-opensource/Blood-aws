@@ -84,6 +84,18 @@ response back up, where it is decoded as in steps 7 and 8. The wrapping layers o
 it on: nothing sends an upload twice. On a no, the upload keeps its pieces and `finish` sends them
 through `send`, steps 2 to 8 as they are. See [Streams](/guide/streams#uploads).
 
+An operation that returns an `aws.Duplex`, a call that is sent events while it answers, goes the
+way of an upload with three differences. Its request asks for HTTP/2 (`http2`), which is what lets
+a response come while the request is still being written. It is begun with `aws.Call.begin_events`,
+where `aws.Call.Live` has the request signed with `STREAMING-AWS4-HMAC-SHA256-EVENTS` in place of a
+hash of its body, and keeps the signature: each event the caller sends is then encoded as a message
+of an event stream, given to `aws.Call.frame`, which has it signed after the one before it
+(`aws.Signer.sign_event`), and written as a piece of the body. And `finish` is taken apart:
+`aws.Call.answer` brings the response up without ending the body, to be read as the `aws.Events`
+of the paragraph before last, and `aws.Call.end` ends the body when the caller has no more to say.
+There is no way round a no from `aws.Call.uploads()` here: the call fails. See
+[Streams](/guide/streams#duplex).
+
 ## The decisions behind it
 
 ### Generated code is declarations only

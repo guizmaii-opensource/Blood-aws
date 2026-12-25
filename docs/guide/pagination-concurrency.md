@@ -85,7 +85,8 @@ the middle of is waited for before the CRT stops.
 A task that makes a call waits until the answer is whole in memory, or, for an answer that is
 [read as it arrives](/guide/streams), until its first bytes are there and then in each read. A task
 that [writes a body piece by piece](/guide/streams#uploads) waits in each `write` that the
-connection is not ready for, and in `finish`. It does not keep a worker of the pool while it waits. The binding starts the request in the CRT, which is asynchronous, and the task
+connection is not ready for, and in `finish`; one that [sends events](/guide/streams#duplex) waits
+the same way in each `send`. It does not keep a worker of the pool while it waits. The binding starts the request in the CRT, which is asynchronous, and the task
 waits for the end on a descriptor, with `std.sys.Poll`. That is a wait Blood's scheduler knows about:
 the task's thread is parked, and its place in the pool goes to another task. See
 [The C shim](/reference/shim#waiting).

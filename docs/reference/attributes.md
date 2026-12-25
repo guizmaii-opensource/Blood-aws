@@ -45,6 +45,18 @@ written to; `finish` gives the output `O`, or `aws.NoOutput` for an operation th
 `aws.internal.call_rest_upload`. [Generated packages](/reference/generated-packages#uploads) shows
 such declarations, and [Streams](/guide/streams#uploads) what a caller does with one.
 
+The same goes for a call that is sent events while it answers. An operation of a REST service that
+returns an `aws.Duplex<V, O, E>` takes one input structure, which is what the request says before
+the events: `V` is the union of the events the program sends, which implements
+[`aws.EventInput`](/reference/api/duplex#aws-EventInput), and `O` and `E` are what `aws.Events<O, E>` has. The
+deriver writes one call for it, to `aws.internal.call_rest_duplex`, and the call goes over HTTP/2.
+This is the client the runtime's tests declare for it:
+
+<<< @/.vitepress/excerpts/test-duplex-client.blood
+
+[Generated packages](/reference/generated-packages#duplex) shows what the generator writes, and
+[Streams](/guide/streams#duplex) what a caller does with one.
+
 ### `@aws.api(...)` on the service {#api}
 
 <!--@include: @/.vitepress/excerpts/keys-api.md-->
@@ -63,6 +75,16 @@ hash of the body it has, with the key or without. A service whose signing name i
 
 `checksum: true` does nothing for an upload either way: a `Content-MD5` takes the whole body.
 
+`http2: true` is the one key that says how a call travels. It is for an operation of an awsJson
+service that answers with events and whose model says that the service sends its event streams over
+HTTP/2 and nothing else: the deriver then writes the call of `aws.internal.call_json_events_h2` in
+place of `call_json_events`, and the request [asks for HTTP/2](/guide/streams#http2). The first
+operation of this service, declared for a test of the runtime, has it, and the second has not:
+
+<<< @/.vitepress/excerpts/test-http2-op.blood
+
+Of the generated clients, Amazon Kinesis `SubscribeToShard` is the one operation that carries it.
+
 ### What it refuses
 
 The deriver checks the declaration and fails the build with a message when it cannot write a correct
@@ -78,7 +100,10 @@ client. Among its messages:
 - an operation that returns an `aws.Upload` does not take exactly its input structure and an
   `aws.UploadOptions`, or is not in a REST service;
 - an operation whose answer is read as it arrives takes no input, returns an `aws.Streamed` outside
-  the two REST protocols, or returns an `aws.Events` in a query protocol.
+  the two REST protocols, or returns an `aws.Events` in a query protocol;
+- an operation that returns an `aws.Duplex` does not take exactly one input structure, or is not in
+  a REST service;
+- `http2` is on an operation that is not one of an awsJson service that answers with events.
 
 ## `aws.RestInput` and `aws.RestOutput` {#rest}
 

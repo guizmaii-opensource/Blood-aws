@@ -228,6 +228,15 @@ function writtenOut(lines, from, service) {
   }
 }
 
+/**
+ * The operations of the model a generated service has, as distinct from its functions: a
+ * variant (`{operation}_stream`, `{operation}_upload`) is one more function of the operation
+ * before it and names the same operation, so it is counted once.
+ */
+export function modelOperations(operations) {
+  return new Set(operations.map((op) => op.name)).size
+}
+
 export function parseService(text) {
   const lines = text.split('\n')
   const service = { generated_from: '', namespace: '', name: '', doc: '', api: {}, operations: [], skipped: [], written_out: false }
@@ -291,6 +300,7 @@ export function parseService(text) {
         bucket: o.bucket || '',
         checksum: o.checksum === true,
         unsigned_payload: o.unsigned_payload === true,
+        http2: o.http2 === true,
         endpoint_params: o.endpoint_params || '',
         auth: o.auth || '',
         token: o.token === true ? 'in the request' : o.token || '',

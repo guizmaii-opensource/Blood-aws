@@ -179,6 +179,27 @@ on the `aws.Call` in scope, and by nothing else, so a layer that stands in for t
 upload of its own to answer `put_object_upload` with. Test code that writes an upload under the
 real client, over a fake `aws.Call`.
 
+## Code that makes a call that goes both ways {#duplex}
+
+For a call that is [sent events while it answers](/guide/streams#duplex) it is the other way
+round. A layer that stands in for the client answers with `aws.Duplex.of_events(output, events)`:
+a call on no wire, which drops the events it is sent, counts them in `sent()`, and answers with
+the output and the events it was given. This is the runtime's own test of it, with the fake above
+it:
+
+<<< @/.vitepress/excerpts/test-duplex-fake.blood
+
+The test is in the package `aws` itself, so it writes `Duplex`, `Call` and `Error` where a
+program writes `aws.Duplex`, `aws.Call` and `aws.Error`.
+
+The code under test still `needs { aws.Call }`, and `aws.Call.Offline` does: such a call asks it
+for nothing.
+
+A fake `aws.Call` that gives `send` alone cannot carry such a call. There is no whole form of it to
+fall back on, so the real client over that fake fails as `NoUploads`. To see what goes out, the
+events and their signatures, play a transport that takes a body piece by piece and gives `end` and
+`answer`, as <SourceLink path="aws/duplex_tests.blood" /> does with its `Talker`.
+
 ## The environment
 
 `std.sys.Env.Test` is an environment a test fills in:

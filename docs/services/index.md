@@ -57,13 +57,13 @@ The generator refuses a model it cannot serve whole, and says why.
 
 ## Operations that are skipped
 
-An operation that sends a stream of events, or receives one over HTTP/2, is left out, and the rest of
-its service is generated. The table above lists them service by service: choose *Generated, with
-skipped operations*.
+An operation the generator cannot get right is left out, and the rest of its service is generated:
+{{ $n($t.skipped_operations) }} {{ $t.skipped_operations === 1 ? 'operation' : 'operations' }} in {{ $word($t.services_with_skipped) }} {{ $t.services_with_skipped === 1 ? 'service' : 'services' }}. The table above lists them service by service: choose
+*Generated, with skipped operations*.
 
 <CoverageNumbers show="skips" />
 
-[Roadmap](/project/roadmap#streaming) says what each gap would take to close.
+[Limits](/project/limits#streaming) says what is behind it.
 
 ## Operations that answer as they arrive {#streams}
 
@@ -86,8 +86,22 @@ second function for it, `<name>_upload`, that returns an `aws.Upload`.
 
 <CoverageNumbers show="uploads" />
 
-An operation that would send a stream of events is not among them: those are
-[skipped](#operations-that-are-skipped).
+## Operations that are sent events while they answer {#duplex}
+
+Where the model says that the input and the output of an operation are both streams of events, in
+a restJson1 service, the operation is [a call that goes both ways](/guide/streams#duplex), over
+HTTP/2: {{ $n($t.duplex_operations) }} operations in {{ $t.services_with_duplex }} services return
+an `aws.Duplex`.
+
+<CoverageNumbers show="duplex" />
+
+{{ $n($t.http2_event_operations) }} more {{ $t.http2_event_operations === 1 ? 'operation asks' : 'operations ask' }}
+for HTTP/2 without sending events, because the service sends its events over nothing else:
+<template v-for="(s, at) in $facts.coverage.streams.http2" :key="s.model"><template v-if="at > 0">, </template>{{ s.title }} <template v-for="(name, i) in s.functions" :key="name"><template v-if="i > 0">, </template><code>{{ name }}</code></template></template>.
+
+Generated means that the package type-checks against the runtime. None of these operations has
+been sent to a service or to an emulator, and HTTP/2 has been spoken to peers the tests play,
+without TLS, and to nothing else: see [Limits](/project/limits#streaming).
 
 ## Where these numbers come from
 

@@ -15,7 +15,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { DOCS, clients, examples, exists, read, runtimeSources } from './lib/repo.mjs'
-import { docToMarkdown, escapeHtml, firstSentence, scanSource } from './lib/blood.mjs'
+import { docToMarkdown, escapeHtml, firstSentence, modelOperations, scanSource } from './lib/blood.mjs'
 import { excerpts } from './excerpts.mjs'
 import { cardProblem } from './card.mjs'
 
@@ -216,12 +216,16 @@ function clientPage(client) {
   // The example programs that call this client; the one named after it is shown whole.
   const users = examples().filter((e) => read(e.path).includes(`${pkg}.`))
   const first = service.operations.find((op) => op.input !== '') || service.operations[0]
+  // The operations of the model, which a `_stream` or an `_upload` variant adds no one to: the
+  // functions of the service are the operations and their variants.
+  const operationCount = modelOperations(service.operations)
+  const variantCount = service.operations.length - operationCount
 
   const out = []
   out.push(
     '---',
     `title: ${yaml(client.title)}`,
-    `description: ${yaml(`The generated client ${pkg}: ${service.operations.length} operations of ${client.title}.`)}`,
+    `description: ${yaml(`The generated client ${pkg}: ${operationCount} operations of ${client.title}.`)}`,
     // The outline names each operation of a small client. A large one has the filter instead.
     service.operations.length > OUTLINED_OPERATIONS ? 'outline: 2' : 'outline: [2, 3]',
     MARK,
@@ -235,7 +239,7 @@ function clientPage(client) {
     `<div><span>Service</span><code>${escapeHtml(`${pkg}.${service.name}`)}</code></div>`,
     `<div><span>Protocol</span><code>${escapeHtml(api.protocol || '')}</code></div>`,
     `<div><span>API version</span><code>${escapeHtml(api.version || '')}</code></div>`,
-    `<div><span>Operations</span><b>${number(service.operations.length)}</b></div>`,
+    `<div><span>Operations</span><b>${number(operationCount)}</b></div>`,
     `<div><span>Structures</span><b>${number(client.structures)}</b></div>`,
     `<div><span>Enums</span><b>${number(client.enums)}</b></div>`,
     `<div><span>Error codes</span><b>${number(client.errors)}</b></div>`,
@@ -291,12 +295,12 @@ function clientPage(client) {
   }
   out.push('')
   if (api.endpoint_rules !== undefined && client.rules) {
-    const handing = service.operations.filter((op) => op.endpoint_params !== '').length
+    const handing = modelOperations(service.operations.filter((op) => op.endpoint_params !== ''))
     out.push(
       `Where a call goes is not in that table: \`${api.endpoint_rules}\` returns the endpoint rule set of the model, a JSON document, ` +
         `and \`aws.Call.Live\` evaluates it for every call. It is in <SourceLink path="${client.rules.path}" /> (${number(Math.round(client.rules.bytes / 1024))} KB)` +
         (handing > 0
-          ? `, with the functions through which ${plural(handing, 'operation')} of the ${number(service.operations.length)} hand the rules members of their input`
+          ? `, with the functions through which ${plural(handing, 'operation')} of the ${number(operationCount)} hand the rules members of their input`
           : '') +
         '. See [Where a call goes](../guide/endpoints).',
       '',
@@ -321,17 +325,28 @@ function clientPage(client) {
       const stored = upload[1] === 'aws.NoOutput' ? '<code>aws.NoOutput</code>, since the operation has no output' : type(upload[1])
       return `an <code>aws.Upload</code>, which takes the body <a href="../guide/streams#uploads">piece by piece</a> and has to be closed; its <code>finish</code> gives ${stored}`
     }
+    const duplex = /^aws\.Duplex<(\w+), (\w+), (\w+)>$/.exec(output)
+    if (duplex) {
+      return `an <code>aws.Duplex</code>, which is <a href="../guide/streams#duplex">sent events</a>, each a ${type(duplex[1])}, while the service answers, and has to be closed; its <code>answer</code> gives ${type(duplex[2])} and the events of the service as they arrive, each a ${type(duplex[3])}`
+    }
     if (output.startsWith('aws.')) throw new Error(`pages.mjs: an operation of ${pkg} returns ${output}, which this script cannot describe`)
     return type(output)
   }
 
   out.push(`## Operations {#operations}`, '')
   out.push(
-    `${plural(service.operations.length, 'operation')}` +
+    `${plural(operationCount, 'operation')}` +
+      (variantCount > 0 ? `, in ${plural(service.operations.length, 'function')}` : '') +
       (service.skipped.length > 0 ? `, and ${plural(service.skipped.length, 'operation')} of the model the generator [leaves out](#skipped)` : '') +
       '. Each is a function of the service: it takes one request structure, or nothing, and fails with `aws.Error`.' +
+      (variantCount > 0
+        ? ` ${plural(variantCount, 'function')} of them ${variantCount === 1 ? 'is a variant' : 'are variants'}: an operation once more, under a name that ends in \`_stream\` or \`_upload\`, and no operation of its own.`
+        : '') +
       (service.operations.some((op) => op.options !== '')
-        ? ' A function whose name ends in `_upload` takes an `aws.UploadOptions` as well: it is the operation before it once more, with its body [written piece by piece](../guide/streams#uploads).'
+        ? ' A function whose name ends in `_upload` takes an `aws.UploadOptions` as well, and has its body [written piece by piece](../guide/streams#uploads).'
+        : '') +
+      (service.operations.some((op) => /^aws\.Duplex</.test(op.output))
+        ? ' A function that returns an `aws.Duplex` is [sent events while it answers](../guide/streams#duplex).'
         : ''),
     '',
   )
@@ -359,6 +374,11 @@ function clientPage(client) {
     out.push(`<dt>Request</dt><dd>${op.input !== '' ? `<code>${escapeHtml(`${pkg}.${op.input}`)}</code>` : 'none'}</dd>`)
     if (op.options !== '') {
       out.push('<dt>Body</dt><dd>written to the upload piece by piece; <code>aws.UploadOptions</code> says its length and, where the service signs the body, its SHA-256</dd>')
+    }
+    if (/^aws\.Duplex</.test(op.output)) {
+      out.push('<dt>Body</dt><dd>the events the program sends, one event-stream message each, over HTTP/2</dd>')
+    } else if (op.http2) {
+      out.push('<dt>HTTP version</dt><dd>HTTP/2, which the service sends its events over and nothing else</dd>')
     }
     out.push(`<dt>Response</dt><dd>${responseOf(pkg, op.output)}</dd>`)
     const token = op.token !== '' ? op.token : tokens.get(op.input) || ''

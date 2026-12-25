@@ -233,7 +233,11 @@ The models also name protocols the runtime does not speak:
   REST protocols, and a stream of events in every protocol that has one: [Streams](/guide/streams).
 - **Request streaming.** A request body that is a stream of bytes can be
   [written piece by piece](/guide/streams#uploads) in the two REST protocols, the only ones that
-  have such a body. A stream of events cannot be sent: [Limits](/project/limits#streaming).
+  have such a body.
+- **Events sent while the service answers.** An operation of a restJson1 service whose input and
+  output are both streams of events is [a call that goes both ways](/guide/streams#duplex), over
+  HTTP/2. No other protocol has such an operation in AWS's models, and none is generated for one.
+  These calls have met no service yet: [Limits](/project/limits#streaming).
 
 The tests of each protocol include Smithy's own protocol test cases for awsQuery, ec2Query and
 rpcv2Cbor, and answers recorded in botocore's test suite: see [What is tested](/project/testing).

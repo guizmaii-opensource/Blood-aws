@@ -13,7 +13,8 @@ Amazon Web Services or Anomaly. It uses AWS's public API models and AWS's open-s
 ## Can I use it in production?
 
 No. Blood is early pre-alpha and makes no compatibility promise, and this library is young: a
-signed request has not been verified against AWS itself, and a program cannot send a stream of events.
+signed request has not been verified against AWS itself, and the calls that send a stream of events,
+over HTTP/2, have met no service at all.
 [Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) the versions between
 here and 1.0.0.
 
@@ -46,8 +47,9 @@ derivers write the implementation when it is compiled. See [Generating a service
 {{ $n($t.generated_services) }} of {{ $n($t.services) }}. The runtime speaks {{ $list($spoken) }},
 which is every protocol of AWS's models, and the generator writes a client for every model it can
 serve whole: on today's models, {{ $t.refused_services === 0 ? 'all of them' : 'all but ' + $n($t.refused_services) }}.
-What is left out is single operations: the {{ $n($t.skipped_operations) }} that send a stream of
-events, or receive one over HTTP/2.
+What is left out is {{ $n($t.skipped_operations) }} operation: SageMaker Runtime HTTP/2
+`InvokeEndpointWithBidirectionalStream`, whose events carry a member in the headers of their
+message. Generated is not the same as tried: see [What is tested](/project/testing).
 {{ $facts.clients.length }} clients are checked into the repository, and any other can be
 [generated](/guide/generating). [Coverage](/services/) has the table.
 

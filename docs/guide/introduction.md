@@ -64,9 +64,11 @@ It is young, and the language under it is early pre-alpha:
 
 - Blood makes no compatibility promise before 1.0. This was written against Blood
   {{ $facts.blood_version }}, and a later Blood may not compile it.
-- Streaming is not complete. An answer can be [read as it arrives](/guide/streams), and a request
-  body that is a stream of bytes [written piece by piece](/guide/streams#uploads). An operation
-  that sends a stream of events is not generated yet, and the transport speaks HTTP/1.1.
+- Streaming is not proven. An answer can be [read as it arrives](/guide/streams), and a request
+  body that is a stream of bytes [written piece by piece](/guide/streams#uploads): both have met
+  AWS Emulator. An operation that sends a stream of events while it is answered is generated, and
+  goes over HTTP/2: [such calls](/guide/streams#duplex) have met scripted peers only, without TLS,
+  and no service.
 - No request accepted by AWS itself has been verified with real credentials. The signatures rest on
   AWS's published test vectors and on AWS Emulator, which verifies every request it is sent.
 - It runs on Linux and macOS. On Windows it builds and passes its tests inside a clone of this

@@ -169,6 +169,22 @@ export const SOURCES = {
     () => testSource(read('aws/upload_tests.blood'), 'a transport that takes a body whole is sent the pieces at the end, in one request'),
   ],
   'test-upload-pieces.blood': [comment('aws/upload_tests.blood'), decl('aws/upload_tests.blood', 'layer', 'Taker')],
+  // A call that goes both ways: the handle with its documentation, and what the runtime's tests
+  // of a client declared for them pin down of it.
+  'duplex.blood': [decl('aws/duplex.blood', 'struct', 'Duplex')],
+  'event-input.blood': [decl('aws/duplex.blood', 'trait', 'EventInput')],
+  'test-duplex-client.blood': [
+    comment('aws/client_duplex_tests.blood'),
+    decl('aws/client_duplex_tests.blood', 'service', 'DxRestDemo'),
+    () => testSource(read('aws/client_duplex_tests.blood'), 'a derived client begins a call that goes both ways, and sends its events'),
+  ],
+  'test-duplex-fake.blood': [
+    comment('aws/client_duplex_tests.blood'),
+    decl('aws/client_duplex_tests.blood', 'layer', 'DxFake'),
+    () => testSource(read('aws/client_duplex_tests.blood'), 'a fake of a derived client answers a call that goes both ways'),
+  ],
+  // An awsJson operation that asks for its events over HTTP/2.
+  'test-http2-op.blood': [comment('aws/client_duplex_tests.blood'), decl('aws/client_duplex_tests.blood', 'service', 'DxJsonDemo')],
   'boxed.blood': [decl('aws/boxed.blood', 'struct', 'Boxed')],
   'client-deriver.blood': [decl('aws/client.blood', 'trait', 'api'), decl('aws/client.blood', 'trait', 'op'), decl('aws/client.blood', 'trait', 'Client')],
   'crt-options.blood': [decl('aws/crt/crt.blood', 'struct', 'Options'), decl('aws/crt/crt.blood', 'fn', 'Options.from_env')],
@@ -191,6 +207,14 @@ export const SOURCES = {
     service('aws/s3/service.blood', ['put_object', 'put_object_upload', 'write_get_object_response_upload']),
   ],
   'generated-service-events.blood': [comment('aws/bedrockruntime/service.blood'), service('aws/bedrockruntime/service.blood', ['converse_stream'])],
+  'generated-service-duplex.blood': [
+    comment('aws/bedrockruntime/service.blood'),
+    service('aws/bedrockruntime/service.blood', ['invoke_model_with_bidirectional_stream']),
+  ],
+  'generated-event-input.blood': [
+    decl('aws/bedrockruntime/types.blood', 'struct', 'InvokeModelWithBidirectionalStreamInput'),
+    impl('aws/bedrockruntime/types.blood', 'aws.EventInput', 'InvokeModelWithBidirectionalStreamInput'),
+  ],
   'generated-event-union.blood': [
     decl('aws/lambda/types.blood', 'struct', 'InvokeWithResponseStreamResponseEvent'),
     impl('aws/lambda/types.blood', 'aws.EventUnion', 'InvokeWithResponseStreamResponseEvent'),
@@ -331,6 +355,7 @@ export const TABLES = {
     notes: { method: 'The HTTP method of a REST operation: `GET`, `PUT`.' },
     more: [
       ['token', 'text', 'In an awsJson, awsQuery, ec2Query or rpcv2Cbor service: the key of the input member that is the idempotency token. A REST input marks the member itself, with `@aws.Http(token: true)`.'],
+      ['http2', '`true`', 'On an operation of an awsJson service that answers with events: the service sends them over HTTP/2 only (`eventStreamHttp: ["h2"]` in the model), so the call asks for HTTP/2. An operation that returns an `aws.Duplex` goes over HTTP/2 without it.'],
       ['auth', 'text', 'How the operation is authenticated when that is not the service\'s way: `auth: "none"` for one sent without a signature. See `auth` of `@aws.api`.'],
       [
         'endpoint_params',

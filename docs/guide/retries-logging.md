@@ -65,6 +65,10 @@ the upload on to the layer underneath. A `write` or a `finish` that fails says w
 upload could get past it, in `retryable`, and starting that one is the caller's. The plain
 operation, `put_object` beside `put_object_upload`, has its body in memory and is retried as ever.
 
+Nor does it retry a call that [goes both ways](/guide/streams#duplex), which is sent events while
+it answers. It is sent once, and one that breaks is the caller's to start again from its first
+event.
+
 ## Logging
 
 `aws.Call.Logged` writes one line for each call through `std.Log`:
@@ -94,11 +98,13 @@ Among wrapping layers, the one written last is outermost. Whether `Logged` is wr
 
 A wrapping layer implements `send` and leaves the other operations of `aws.Call` to the layer
 underneath with `..`: `token`, the two that read and close a response that is still open,
-`streams`, which says whether one may be asked for, and the four of an upload, `uploads`, `begin`,
-`write` and `finish`. A layer without the `..` compiles all the same, since all but `send` and
+`streams`, which says whether one may be asked for, the four of an upload, `uploads`, `begin`,
+`write` and `finish`, and the four more of a call that goes both ways, `begin_events`, `frame`,
+`end` and `answer`. A layer without the `..` compiles all the same, since all but `send` and
 `token` have bodies in `aws.Call`; every call through it is then
-[answered whole](/guide/streams#whole-through-a-layer), and every upload
-[sent whole](/guide/streams#upload-layers). This one reports every call to a service of your own:
+[answered whole](/guide/streams#whole-through-a-layer), every upload
+[sent whole](/guide/streams#upload-layers), and a call that goes both ways
+[fails](/guide/streams#duplex-layers), since it cannot be sent whole. This one reports every call to a service of your own:
 
 <<< @/../examples/guide.blood#own-layer{blood}
 
@@ -113,7 +119,8 @@ A layer can change the request too. This one adds a header to every call, before
 Neither of these two sees a call whose body is [written piece by piece](/guide/streams#uploads):
 such a call goes through `begin`, not `send`, and the `..` passes it on untouched. A layer that is
 to count uploads, or to put its header on them, gives `begin` as well, the way `aws.Call.Bearer`
-does (<SourceLink path="aws/call.blood" />).
+does (<SourceLink path="aws/call.blood" />). The same holds for a call that
+[goes both ways](/guide/streams#duplex), with `begin_events`.
 
 Things a layer of this shape can do: count calls, measure them, trace them, refuse some operations in
 a test environment, record requests, or cache answers that never change. Only a whole answer is one

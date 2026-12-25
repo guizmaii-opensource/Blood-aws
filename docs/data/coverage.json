@@ -4,14 +4,14 @@
     "services": 459,
     "operations": 20978,
     "generated_services": 459,
-    "generated_operations": 20967,
-    "skipped_operations": 11,
-    "services_with_skipped": 8,
+    "generated_operations": 20977,
+    "skipped_operations": 1,
+    "services_with_skipped": 1,
     "refused_services": 0,
     "refused_operations": 0,
-    "structures": 69705,
-    "enums": 12692,
-    "errors": 6049,
+    "structures": 69832,
+    "enums": 12719,
+    "errors": 6051,
     "shapes": 154086,
     "paginated_operations": 4088,
     "waitable_operations": 262,
@@ -23,24 +23,28 @@
     "required_members_with_default": 30,
     "services_with_such_defaults": 17,
     "model_bytes": 186716630,
-    "generated_lines": 1628094,
-    "generated_bytes": 86628046,
+    "generated_lines": 1631486,
+    "generated_bytes": 86814108,
     "endpoint_rule_sets": 459,
     "endpoint_tests": 14917,
     "generated_endpoint_tests": 14917,
-    "generated_endpoint_rules_bytes": 2088933,
+    "generated_endpoint_rules_bytes": 2089392,
     "bearer_services": 2,
     "unsigned_operations": 49,
     "services_with_unsigned": 6,
     "written_out_clients": 4,
     "wide_json_structures": 1,
     "services_with_wide_json": 1,
-    "event_stream_operations": 22,
-    "services_with_event_streams": 13,
+    "event_stream_operations": 23,
+    "services_with_event_streams": 14,
     "streamed_variants": 29,
     "services_with_streamed_variants": 21,
     "upload_variants": 14,
-    "services_with_upload_variants": 10
+    "services_with_upload_variants": 10,
+    "duplex_operations": 9,
+    "services_with_duplex": 6,
+    "http2_event_operations": 1,
+    "services_with_http2_events": 1
   },
   "protocols": [
     {
@@ -58,8 +62,8 @@
       "offered_by": 102,
       "operations": 5655,
       "generated_services": 102,
-      "generated_operations": 5654,
-      "skipped_operations": 1
+      "generated_operations": 5655,
+      "skipped_operations": 0
     },
     {
       "name": "restJson1",
@@ -67,8 +71,8 @@
       "offered_by": 274,
       "operations": 10755,
       "generated_services": 274,
-      "generated_operations": 10745,
-      "skipped_operations": 10
+      "generated_operations": 10754,
+      "skipped_operations": 1
     },
     {
       "name": "restXml",
@@ -110,14 +114,8 @@
   "refusals": [],
   "skips": [
     {
-      "kind": "event-stream-input",
-      "label": "an event stream in the input",
-      "operations": 10,
-      "services": 7
-    },
-    {
-      "kind": "event-stream-http2",
-      "label": "an event stream the service sends over HTTP/2 only",
+      "kind": "event-stream-headers",
+      "label": "an event to send with a member that travels as a header of its message",
       "operations": 1,
       "services": 1
     }
@@ -278,6 +276,14 @@
         "package": "aws.iotsitewise",
         "functions": [
           "invoke_assistant"
+        ]
+      },
+      {
+        "model": "kinesis",
+        "title": "Amazon Kinesis",
+        "package": "aws.kinesis",
+        "functions": [
+          "subscribe_to_shard"
         ]
       },
       {
@@ -574,6 +580,69 @@
           "put_object_annotation_upload",
           "upload_part_upload",
           "write_get_object_response_upload"
+        ]
+      }
+    ],
+    "duplex": [
+      {
+        "model": "bedrock-runtime",
+        "title": "Amazon Bedrock Runtime",
+        "package": "aws.bedrockruntime",
+        "functions": [
+          "invoke_model_with_bidirectional_stream"
+        ]
+      },
+      {
+        "model": "connecthealth",
+        "title": "Connect Health",
+        "package": "aws.connecthealth",
+        "functions": [
+          "start_medical_scribe_listening_session"
+        ]
+      },
+      {
+        "model": "lex-runtime-v2",
+        "title": "Amazon Lex Runtime V2",
+        "package": "aws.lexruntimev2",
+        "functions": [
+          "start_conversation"
+        ]
+      },
+      {
+        "model": "polly",
+        "title": "Amazon Polly",
+        "package": "aws.polly",
+        "functions": [
+          "start_speech_synthesis_stream"
+        ]
+      },
+      {
+        "model": "qbusiness",
+        "title": "QBusiness",
+        "package": "aws.qbusiness",
+        "functions": [
+          "chat"
+        ]
+      },
+      {
+        "model": "transcribe-streaming",
+        "title": "Amazon Transcribe Streaming Service",
+        "package": "aws.transcribestreaming",
+        "functions": [
+          "start_call_analytics_stream_transcription",
+          "start_medical_scribe_stream",
+          "start_medical_stream_transcription",
+          "start_stream_transcription"
+        ]
+      }
+    ],
+    "http2": [
+      {
+        "model": "kinesis",
+        "title": "Amazon Kinesis",
+        "package": "aws.kinesis",
+        "functions": [
+          "subscribe_to_shard"
         ]
       }
     ]
@@ -1781,18 +1850,16 @@
         "converse_stream",
         "invoke_model_with_response_stream"
       ],
+      "duplex_functions": [
+        "invoke_model_with_bidirectional_stream"
+      ],
       "package": "aws.bedrockruntime",
       "service": "BedrockRuntime",
-      "generated": 10,
-      "structures": 175,
+      "generated": 11,
+      "structures": 181,
       "enums": 45,
       "errors": 12,
-      "skipped": [
-        {
-          "operation": "InvokeModelWithBidirectionalStream",
-          "kind": "event-stream-input"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "billing",
@@ -2917,18 +2984,16 @@
       ],
       "operations": 23,
       "status": "generated",
+      "duplex_functions": [
+        "start_medical_scribe_listening_session"
+      ],
       "package": "aws.connecthealth",
       "service": "ConnectHealth",
-      "generated": 22,
-      "structures": 77,
-      "enums": 21,
+      "generated": 23,
+      "structures": 105,
+      "enums": 26,
       "errors": 7,
-      "skipped": [
-        {
-          "operation": "StartMedicalScribeListeningSession",
-          "kind": "event-stream-input"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "connectparticipant",
@@ -5085,18 +5150,19 @@
       ],
       "operations": 57,
       "status": "generated",
+      "event_functions": [
+        "subscribe_to_shard"
+      ],
+      "http2_functions": [
+        "subscribe_to_shard"
+      ],
       "package": "aws.kinesis",
       "service": "Kinesis",
-      "generated": 56,
-      "structures": 157,
+      "generated": 57,
+      "structures": 162,
       "enums": 22,
       "errors": 18,
-      "skipped": [
-        {
-          "operation": "SubscribeToShard",
-          "kind": "event-stream-http2"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "kinesis-analytics",
@@ -5462,18 +5528,16 @@
       "upload_functions": [
         "recognize_utterance_upload"
       ],
+      "duplex_functions": [
+        "start_conversation"
+      ],
       "package": "aws.lexruntimev2",
       "service": "LexRuntimeV2",
-      "generated": 5,
-      "structures": 29,
-      "enums": 8,
+      "generated": 6,
+      "structures": 45,
+      "enums": 11,
       "errors": 8,
-      "skipped": [
-        {
-          "operation": "StartConversation",
-          "kind": "event-stream-input"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "license-manager",
@@ -7133,18 +7197,16 @@
       "streamed_functions": [
         "synthesize_speech_stream"
       ],
+      "duplex_functions": [
+        "start_speech_synthesis_stream"
+      ],
       "package": "aws.polly",
       "service": "Polly",
-      "generated": 15,
-      "structures": 39,
+      "generated": 16,
+      "structures": 48,
       "enums": 12,
       "errors": 29,
-      "skipped": [
-        {
-          "operation": "StartSpeechSynthesisStream",
-          "kind": "event-stream-input"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "pricing",
@@ -7233,18 +7295,16 @@
       ],
       "operations": 83,
       "status": "generated",
+      "duplex_functions": [
+        "chat"
+      ],
       "package": "aws.qbusiness",
       "service": "QBusiness",
-      "generated": 82,
-      "structures": 301,
-      "enums": 58,
+      "generated": 83,
+      "structures": 316,
+      "enums": 59,
       "errors": 10,
-      "skipped": [
-        {
-          "operation": "Chat",
-          "kind": "event-stream-input"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "qconnect",
@@ -8093,7 +8153,7 @@
       "skipped": [
         {
           "operation": "InvokeEndpointWithBidirectionalStream",
-          "kind": "event-stream-input"
+          "kind": "event-stream-headers"
         }
       ]
     },
@@ -9132,30 +9192,19 @@
       ],
       "operations": 5,
       "status": "generated",
+      "duplex_functions": [
+        "start_call_analytics_stream_transcription",
+        "start_medical_scribe_stream",
+        "start_medical_stream_transcription",
+        "start_stream_transcription"
+      ],
       "package": "aws.transcribestreaming",
       "service": "TranscribeStreaming",
-      "generated": 1,
-      "structures": 9,
-      "enums": 7,
-      "errors": 4,
-      "skipped": [
-        {
-          "operation": "StartCallAnalyticsStreamTranscription",
-          "kind": "event-stream-input"
-        },
-        {
-          "operation": "StartMedicalScribeStream",
-          "kind": "event-stream-input"
-        },
-        {
-          "operation": "StartMedicalStreamTranscription",
-          "kind": "event-stream-input"
-        },
-        {
-          "operation": "StartStreamTranscription",
-          "kind": "event-stream-input"
-        }
-      ]
+      "generated": 5,
+      "structures": 57,
+      "enums": 25,
+      "errors": 6,
+      "skipped": []
     },
     {
       "model": "transfer",

@@ -56,7 +56,8 @@ A count that the sources, the models or a program settle is not typed into a pag
   the models and with the packages next to it, and writes
   <SourceLink path="docs/data/coverage.json" />: every service, its protocol, its operations, what the
   generator made of it, the functions whose answer is read as it arrives, those whose body is written
-  piece by piece, and how much it wrote. That
+  piece by piece, those that are sent events while they answer, those that ask for HTTP/2, and how
+  much it wrote. That
   file is checked in, so the site builds without the models.
 
   ```sh

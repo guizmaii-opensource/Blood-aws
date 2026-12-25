@@ -8,12 +8,13 @@
 //   <CoverageNumbers show="unsupported" /> the protocols nothing is generated for
 //   <CoverageNumbers show="streams" />     the operations whose answer is read as it arrives
 //   <CoverageNumbers show="uploads" />     the operations whose body is written piece by piece
+//   <CoverageNumbers show="duplex" />      the operations that are sent events while they answer
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
 import { data as facts } from '../data/facts.data'
 import { share as shareOf } from '../share'
 
-const props = defineProps<{ show: 'protocols' | 'refusals' | 'skips' | 'unsupported' | 'streams' | 'uploads' }>()
+const props = defineProps<{ show: 'protocols' | 'refusals' | 'skips' | 'unsupported' | 'streams' | 'uploads' | 'duplex' }>()
 const number = new Intl.NumberFormat('en-US')
 const n = (value: number) => number.format(value)
 const coverage = facts.coverage
@@ -44,6 +45,8 @@ const streaming = computed(() => {
 })
 // One row for each service with an operation whose body is written piece by piece.
 const uploading = computed(() => [...coverage.streams.uploaded].sort((a: any, b: any) => (a.package < b.package ? -1 : 1)))
+// One row for each service with an operation that is sent events while it answers.
+const twoWay = computed(() => [...coverage.streams.duplex].sort((a: any, b: any) => (a.package < b.package ? -1 : 1)))
 const filtered = (protocol: string) => withBase(`/services/?protocol=${encodeURIComponent(protocol)}`)
 </script>
 
@@ -222,6 +225,36 @@ const filtered = (protocol: string) => withBase(`/services/?protocol=${encodeURI
       <tr>
         <th>{{ n(uploading.length) }} services</th>
         <th>{{ n(totals.upload_variants) }} operations</th>
+      </tr>
+    </tfoot>
+  </table>
+
+  <table v-else-if="props.show === 'duplex'" class="streams">
+    <colgroup>
+      <col style="width: 40%" />
+      <col style="width: 60%" />
+    </colgroup>
+    <thead>
+      <tr>
+        <th>Package</th>
+        <th>Events sent while the service answers, through an <code>aws.Duplex</code></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr v-for="s in twoWay" :key="s.model">
+        <td>
+          <code>{{ s.package }}</code><br />
+          <span class="title">{{ s.title }}</span>
+        </td>
+        <td class="wrap">
+          <template v-for="(name, at) in s.functions" :key="name"><code>{{ name }}</code><template v-if="at + 1 < s.functions.length">, </template></template>
+        </td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr>
+        <th>{{ n(twoWay.length) }} services</th>
+        <th>{{ n(totals.duplex_operations) }} operations</th>
       </tr>
     </tfoot>
   </table>

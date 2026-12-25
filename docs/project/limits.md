@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, sending a stream of events, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
+description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, calls that go both ways and HTTP/2 that have met no service, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
 ---
 
 # Limits
@@ -66,20 +66,56 @@ An answer can be read as it arrives: a body of any size, and a stream of events.
 that is a stream of bytes can be [written piece by piece](/guide/streams#uploads): request
 streaming, for the {{ $n($t.upload_variants) }} operations in
 {{ $t.services_with_upload_variants }} services whose model has one, Amazon S3 `PutObject` and
-`UploadPart` among them. [Streams](/guide/streams) shows each. What a program sends cannot be a
-stream of events:
+`UploadPart` among them. And a program can send a stream of events while the service answers with
+one, over HTTP/2: [a call that goes both ways](/guide/streams#duplex), for the
+{{ $n($t.duplex_operations) }} operations in {{ $t.services_with_duplex }} services whose model has
+both. [Streams](/guide/streams) shows each.
 
-- **No events in a request, and none over HTTP/2.** The generator skips the operations it cannot get
-  right, {{ $n($t.skipped_operations) }} in {{ $word($t.services_with_skipped) }} services:
+The calls that go both ways and HTTP/2 are on the branch 0.4.0 is being worked on, and in no
+release yet. What they do not do, or have not done:
+
+- **They have met no service.** No call that goes both ways, and no request over HTTP/2, has been
+  sent to AWS or to AWS Emulator, and no example program makes one. What has run is the transport
+  against peers the tests play, and the clients against scripted transports:
+  [Streams](/guide/streams#duplex-tested) lists it. The four operations of Amazon Transcribe
+  Streaming, Lex Runtime V2 `StartConversation`, Polly `StartSpeechSynthesisStream`, Amazon Q
+  Business `Chat`, Connect Health `StartMedicalScribeListeningSession` and Kinesis `SubscribeToShard`
+  are generated and type-checked, and nothing more: no package of theirs is checked in. Bedrock
+  Runtime `InvokeModelWithBidirectionalStream` is checked in: a test writes one of its events into
+  a message and sees the call refused where it cannot be made, and none carries it through.
+- **HTTP/2 has been spoken without TLS only.** The peers of the tests are on the loopback address
+  and speak HTTP/2 from the first byte. Over TLS the transport asks for HTTP/2 in the handshake
+  (ALPN `h2`), which is how every AWS endpoint would be reached, and no test has made that
+  handshake.
+- **One exchange on a connection.** A connection of HTTP/2 carries one call at a time, as one of
+  HTTP/1.1 does: nothing is multiplexed, and a call that goes both ways holds its connection for as
+  long as it is open. HTTP/2 is asked for by the calls that need it, and by no other.
+- **Events are signed in Blood, not by the CRT.** The request of such a call is signed by the CRT,
+  as every request is. The signature of each event is computed by `aws.sigv4.sign_event`, in Blood,
+  and checked against the test vector of the CRT's own signer; no service has verified one.
+- **An event the program sends is a payload, and no more.** A member of an event that travels as
+  a header of its message is not written, and the generator leaves out the one operation that has
+  one, SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`:
 
   <CoverageNumbers show="skips" />
 
-  Those with an event stream in the request are the four of Amazon Transcribe Streaming, Bedrock
-  Runtime `InvokeModelWithBidirectionalStream`, SageMaker Runtime HTTP2
-  `InvokeEndpointWithBidirectionalStream`, Lex Runtime V2 `StartConversation`, Polly
-  `StartSpeechSynthesisStream`, Amazon Q Business `Chat` and Connect Health
-  `StartMedicalScribeListeningSession`. Kinesis `SubscribeToShard` only receives, but Kinesis sends
-  its events over HTTP/2 alone, and the transport speaks HTTP/1.1.
+  It is the only operation of the {{ $n($t.services) }} services that is not generated. The same
+  holds for an event that is read: none of the events the generated clients read has such a member,
+  or its operation would be skipped too.
+- **Other forms the generator does not take**, each skipped with its reason should a model bring
+  one: an event stream in the input of a protocol other than restJson1, outside the payload, or
+  without one in the output to answer with; and an operation of a REST or rpcv2Cbor service that
+  only answers with events, over HTTP/2 alone. No model at the pinned commit has any of them.
+- **A call that goes both ways is sent once.** [`aws.Call.Retry`](/guide/retries-logging) passes
+  it on, and a call that breaks is the caller's to start again from its first event.
+- **It needs every layer to pass it on.** Through a layer of your own that wraps `aws.Call` or
+  `aws.Transport` and does not end in `..`, such a call fails before anything is sent, as
+  `NoUploads`: there is no way to send it whole. With a signer of your own that only signs
+  requests, a signed call fails at its first event, as `NoEventSigning`.
+  [Streams](/guide/streams#duplex-layers) says what a layer has to pass on.
+- **One sender.** The events of a call are signed in a chain, so they go out in one order from
+  one place. Reading the answer from one task while another sends is tested on the transport, and
+  not with an `aws.Duplex`.
 
 What writing a body piece by piece does not do:
 
@@ -99,7 +135,7 @@ What writing a body piece by piece does not do:
 - **Only a payload is written that way.** An operation has an `_upload` variant when it belongs to
   a REST service and its input holds a stream of bytes. Every other request body is whole in
   memory, an `aws.Blob` in a JSON document included.
-- **HTTP/1.1 only**, like every request here.
+- **Over HTTP/1.1.** An upload does not ask for HTTP/2.
 - **A layer has to pass the writing on.** Through a layer of your own that wraps `aws.Call` or
   `aws.Transport` and does not end in `..`, an upload keeps its pieces and sends them whole, up to
   {{ $size(1073741824) }}: [Streams](/guide/streams#upload-layers) says why.
@@ -366,8 +402,8 @@ A host that `NO_PROXY` lists is reached directly, and none of this applies to it
 
 ## One response for each request {#http}
 
-Every connection speaks HTTP/1.1, where nothing but its place in the stream says which request a
-response answers. A peer that answers one request twice, as a proxy that is broken can, is found out
+Every connection but those of the calls that [ask for HTTP/2](/guide/streams#http2) speaks
+HTTP/1.1, where nothing but its place in the stream says which request a response answers. A peer that answers one request twice, as a proxy that is broken can, is found out
 in most cases and not in all:
 
 - The second response comes while the first exchange is not over, which is likely behind a request

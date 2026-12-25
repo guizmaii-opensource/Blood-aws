@@ -17,9 +17,9 @@ const missing = computed(() => facts.coverage.protocols.filter((p: any) => p.gen
 const speaking = computed(() => spoken.value.reduce((sum: number, p: any) => sum + p.services, 0))
 // Whether the services without a client are exactly those of the protocols not spoken.
 const onlyMissing = computed(() => missing.value.reduce((sum: number, p: any) => sum + p.services, 0) === totals.refused_services)
-// The operations left out for want of the rest of streaming: the ones that send a stream of
-// events, or receive one over HTTP/2.
-const streams = facts.coverage.skips.filter((s: any) => s.kind.startsWith('event-stream')).reduce((sum: number, s: any) => sum + s.operations, 0)
+// The operations that are sent events while they answer, over HTTP/2: generated, and not yet
+// sent to any service.
+const twoWay = totals.duplex_operations
 const millions = (value: number) => `${(value / 1_000_000).toFixed(2)}M`
 
 const stats = computed(() => [
@@ -108,7 +108,7 @@ const features = computed(() => [
   {
     icon: 'stream',
     title: 'Streaming, both ways',
-    text: `An object of any size is read piece by piece and written piece by piece, and a model's answer from Amazon Bedrock comes event by event. Whoever is slow slows the other side down instead of filling memory.`,
+    text: `An object of any size is read piece by piece and written piece by piece, and a model's answer from Amazon Bedrock comes event by event. Whoever is slow slows the other side down instead of filling memory. A call can send events while it is answered, over HTTP/2.`,
     href: withBase('/guide/streams'),
     more: 'Streams',
   },
@@ -351,9 +351,9 @@ const mapping = [
               and a later Blood may not compile it.
             </li>
             <li>
-              <b>No events in a request, and no HTTP/2.</b> An answer can be read as it arrives, and a request body
-              that is a stream of bytes written piece by piece. The {{ n(streams) }} operations that send a stream of events,
-              or receive one over HTTP/2, are not generated.
+              <b>Calls that go both ways have met no service.</b> The {{ n(twoWay) }} operations that are sent events while
+              they answer are generated, and go over HTTP/2. That has run against peers the tests play, without TLS, and
+              against no AWS service and no emulator. It is on the branch of 0.4.0, in no release.
             </li>
             <li v-if="missing.length > 0">
               <b>{{ n(totals.refused_services) }} services have no client yet</b>{{ onlyMissing ? ': the ones that speak' : ', among them the ones that speak' }}

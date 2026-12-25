@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseService } from './blood.mjs'
+import { modelOperations, parseService } from './blood.mjs'
 
 /** The repository root: the directory that holds workspace.blood. */
 function findRoot() {
@@ -77,7 +77,7 @@ const isManifest = (name) => name === 'package.blood'
 export function runtimeSources() {
   const order = [
     'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'http.blood',
-    'stream.blood', 'upload.blood', 'events.blood', 'eventstream.blood',
+    'stream.blood', 'upload.blood', 'duplex.blood', 'events.blood', 'eventstream.blood',
     'types.blood', 'boxed.blood', 'client.blood', 'json_protocol.blood', 'rest.blood', 'http_value.blood',
     'rest_derive.blood', 'xml.blood', 'xml_value.blood', 'xml_derive.blood', 'xml_protocol.blood', 'sigv4.blood',
   ]
@@ -239,9 +239,12 @@ export function repoFacts() {
       protocol: c.service.api.protocol || '',
       // Whether one of the example programs, which run against AWS Emulator, calls the client.
       in_examples: exampleSources.some((text) => text.includes(`${c.package}.`)),
-      operations: c.service.operations.length,
+      // The operations of the model, and the functions of the service: an operation with a
+      // `_stream` or an `_upload` variant has two.
+      operations: modelOperations(c.service.operations),
+      functions: c.service.operations.length,
       // The operations that hand the endpoint rules members of their input.
-      endpoint_params: c.service.operations.filter((op) => op.endpoint_params !== '').length,
+      endpoint_params: modelOperations(c.service.operations.filter((op) => op.endpoint_params !== '')),
       rules_bytes: c.rules ? c.rules.bytes : 0,
       skipped: c.service.skipped.length,
       structures: c.structures,

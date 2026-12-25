@@ -111,13 +111,12 @@ number in a CBOR body. On the models of {{ $facts.measured.models.date }} it ref
 
 **Single operations.** An operation the generator cannot get right is left out, and the rest of the
 service is generated. The service file says so in a comment where the operation would be, and the
-client's page on this site lists them. {{ $n($t.skipped_operations) }} operations in
-{{ $word($t.services_with_skipped) }} services:
+client's page on this site lists them. {{ $n($t.skipped_operations) }} {{ $t.skipped_operations === 1 ? 'operation' : 'operations' }} in {{ $word($t.services_with_skipped) }} {{ $t.services_with_skipped === 1 ? 'service' : 'services' }}:
 
 <CoverageNumbers show="skips" />
 
-[Limits](/project/limits#streaming) lists them, and [Roadmap](/project/roadmap#streaming) says what
-they would take.
+[Limits](/project/limits#streaming) names it, with the other forms of event streams the generator
+would skip if a model had them.
 
 ## Every service at once
 
