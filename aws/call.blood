@@ -121,6 +121,13 @@ pub struct Request {
     /// the call again for. An operation that reads its answer as it arrives leaves this empty,
     /// and `aws.Body` checks at the end of the body.
     pub checksum_answers: str = ""
+    /// The credentials of the session the call is signed with, for a call to a directory
+    /// bucket of S3 Express One Zone, which is signed with those and not with the caller's
+    /// own. `aws.Call.S3Express` sets it. It holds a secret key: a layer that writes requests
+    /// down leaves it out. `Call.Live` looks at it only for an endpoint whose rules ask for
+    /// the signature of a session (`sigv4-s3express`), and refuses such a call without one
+    /// as `NoS3ExpressSession`.
+    pub session: Option<Credentials> = .None
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -352,7 +359,21 @@ pub struct Target {
     pub signing_name: str
     /// Headers the endpoint asks every request to carry.
     pub headers: Vec<Header> = []
+    /// How the endpoint is signed: `sigv4`, Signature Version 4, as almost every endpoint is;
+    /// `sigv4a`, Signature Version 4A, for the regions in `region_set`; or `sigv4-s3express`,
+    /// Signature Version 4 with the credentials of a session of the bucket.
+    pub scheme: str = SCHEME_SIGV4
+    /// Of `sigv4a`: the regions the signature holds in, with commas between them, or `*`.
+    /// `Config.sigv4a_signing_region_set` when it is set, else what the endpoint names.
+    pub region_set: str = ""
 }
+
+priv const SCHEME_SIGV4: str = "sigv4"
+priv const SCHEME_SIGV4A: str = "sigv4a"
+priv const SCHEME_S3EXPRESS: str = "sigv4-s3express"
+
+/// The code of the error of a call to a directory bucket that was given no session.
+pub const NO_S3EXPRESS_SESSION: str = "NoS3ExpressSession"
 
 priv fn text_param(name: str, value: str) -> aws.rules.Param {
     aws.rules.Param { name: name.clone(), value: aws.rules.Value.Text { value: value.clone() } }
@@ -385,9 +406,12 @@ priv fn built_ins_of(config: Config, account: str) -> Vec<aws.rules.Param> {
 }
 
 /// The parameters this call gives the endpoint rules by name.
-priv fn rule_params_of(req: Request) -> Vec<aws.rules.Param> {
+priv fn rule_params_of(config: Config, req: Request) -> Vec<aws.rules.Param> {
     let params = req.api.endpoint_params.clone()
     if !req.bucket.is_empty() { params.push(text_param("Bucket", req.bucket)) }
+    // A parameter of the rules of S3 and no built-in. It is given only to turn sessions off:
+    // given as off it would turn them on for the operations the model turns them off for.
+    if config.s3_disable_express_session_auth { params.push(flag_param("DisableS3ExpressSessionAuth", true)) }
     params
 }
 
@@ -434,7 +458,7 @@ priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, re
     discovery_checked(config, req)?
     let account = ""
     let mode = config.account_id_endpoint_mode
-    let params = rule_params_of(req)
+    let params = rule_params_of(config, req)
     // With an address of your own the rules answer it whatever the account is: nobody is asked.
     if mode != .Disabled && req.api.auth == AUTH_SIGV4 && config.endpoint_url.is_empty() {
         // One look answers the many rule sets that take no account.
@@ -489,7 +513,7 @@ pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
         return Target { url: patterned(config, req)?, signing_region: config.region_name.clone(), signing_name: req.api.signing_name.clone() }
     }
     region_checked(config)?
-    let endpoint = aws.rules.resolve(req.api.endpoint_rules, req.operation, rule_params_of(req), built_ins_of(config, ""))?
+    let endpoint = aws.rules.resolve(req.api.endpoint_rules, req.operation, rule_params_of(config, req), built_ins_of(config, ""))?
     config.aimed(req, endpoint)?
 }
 
@@ -520,9 +544,12 @@ priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint)
     // Only a signature has a scope to learn from the endpoint.
     if req.api.auth != AUTH_SIGV4 { return target }
 
-    // The first way of signing this client knows: Signature Version 4.
+    // The first way of signing this client knows, as the AWS SDKs take it, but for one thing:
+    // Signature Version 4A is taken only where the endpoint offers nothing else that is known.
+    // Signature Version 4 is what every signer has, and it holds in one region.
     let schemes = endpoint.properties.member("authSchemes")
     let offered = ""
+    let other: i64 = -1
     let i: i64 = 0
     loop {
         let scheme = schemes.item(i)
@@ -533,18 +560,53 @@ priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint)
             if scheme.member("signingName").as_text() is .Some(signed_as) { target.signing_name = signed_as }
             return target
         }
+        if name == SCHEME_S3EXPRESS { return config.signed_otherwise(target, scheme)? }
+        if other < 0 && name == SCHEME_SIGV4A { other = i }
         if !offered.is_empty() { offered.push(", ") }
         offered.push(name)
         i += 1
     }
+    if other >= 0 { return config.signed_otherwise(target, schemes.item(other))? }
     if !offered.is_empty() {
         fail Error {
             kind: .Config,
             code: "UnsupportedAuth",
-            message: "${target.url} is signed with ${offered}, and this client signs with sigv4 only",
+            message: "${target.url} is signed with ${offered}, and this client signs with sigv4, sigv4a and sigv4-s3express only",
         }
     }
     target
+}
+
+/// `target` signed the way `scheme` says, an entry of the `authSchemes` of an endpoint that is
+/// `sigv4a` or `sigv4-s3express`.
+priv fn Config.signed_otherwise(config: Config, target: Target, scheme: aws.rules.Value) -> Target fails { Error } {
+    let out = target.clone()
+    out.scheme = scheme.member("name").as_text() ?? ""
+    if scheme.member("signingName").as_text() is .Some(signed_as) { out.signing_name = signed_as }
+    if out.scheme == SCHEME_S3EXPRESS {
+        if scheme.member("signingRegion").as_text() is .Some(signed_for) { out.signing_region = signed_for }
+        return out
+    }
+    // The regions of the settings before those of the endpoint, as the AWS SDKs have it; and
+    // every region where neither names one.
+    let set = config.sigv4a_signing_region_set.clone()
+    if set.is_empty() {
+        let named = scheme.member("signingRegionSet")
+        let j: i64 = 0
+        loop {
+            let .Some(one) = named.item(j).as_text() else { break }
+            if !set.is_empty() { set.push(",") }
+            set.push(one)
+            j += 1
+        }
+    }
+    if set.is_empty() { set = "*" }
+    // It goes into a header that is signed.
+    if !region_set_ok(set) {
+        fail Error { kind: .Config, code: "InvalidRegion", message: "`${set}` is no set of regions to sign for: it is `*`, or region names with commas between them" }
+    }
+    out.region_set = set
+    out
 }
 
 /// The URL the call `req` goes to: `Config.target` without the signing, with the same two
@@ -573,6 +635,23 @@ priv fn bearer_checked(api: Api, http: HttpRequest) fails { Error } {
     }
 }
 
+/// `http`, the request of the call `req`, signed the way its endpoint is signed
+/// (`Target.scheme`).
+priv fn signed_as(target: Target, req: Request, http: HttpRequest) -> HttpRequest needs { Signer } fails { Error } {
+    if target.scheme == SCHEME_SIGV4A { return Signer.sign_v4a(http, target.region_set, target.signing_name)? }
+    if target.scheme == SCHEME_S3EXPRESS {
+        let .Some(session) = req.session else {
+            fail Error {
+                kind: .Config,
+                code: NO_S3EXPRESS_SESSION,
+                message: "${req.api.sdk_id} ${req.operation} goes to a directory bucket, whose calls are signed with the credentials of a session of the bucket, and nobody asked for one: provide `aws.Call.S3Express(config)` after `aws.Call.Live`, or set `Config.s3_disable_express_session_auth`",
+            }
+        }
+        return Signer.sign_s3express(http, target.signing_region, target.signing_name, session)?
+    }
+    Signer.sign(http, target.signing_region, target.signing_name)?
+}
+
 /// The HTTP request of the call `req`: where it goes, with the headers every request carries,
 /// and authenticated as `Api.auth` says.
 priv fn authenticated(config: Config, target: Target, req: Request, streamed: bool) -> HttpRequest needs { Signer } fails { Error } {
@@ -590,7 +669,7 @@ priv fn authenticated(config: Config, target: Target, req: Request, streamed: bo
         bearer_checked(req.api, http)?
         http
     } else if req.api.auth == AUTH_SIGV4 {
-        Signer.sign(http, target.signing_region, target.signing_name)?
+        signed_as(target, req, http)?
     } else {
         fail Error { kind: .Config, code: "UnsupportedAuth", message: "`${req.api.auth}` is no way this client authenticates a request" }
     }
@@ -704,6 +783,11 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let asked = req.clone()
         asked.payload = if req.api.auth == AUTH_SIGV4 { STREAMING_EVENTS } else { "" }
         let target = target_cached(rule_sets, config, asked)?
+        // The events are signed after the request, each with the key of the signer, in the way
+        // of Signature Version 4: an endpoint that is signed another way is not sent them.
+        if req.api.auth == AUTH_SIGV4 && target.scheme != SCHEME_SIGV4 {
+            fail Error { kind: .Config, code: "UnsupportedAuth", message: "${req.api.sdk_id} ${req.operation} sends a stream of events to an endpoint that is signed with ${target.scheme}, and the events of a stream are signed with sigv4 only" }
+        }
         let signed = authenticated(config, target, asked, streamed)?
         signed.body = []
         let chain = EventChain {}
@@ -733,6 +817,12 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
             fail Error { kind: .Config, code: "InvalidRequest", message: "${req.api.sdk_id} ${req.operation} is marked as a call whose body is written piece by piece, is a stream of events or goes over HTTP/2 (`Request.payload`, `Request.http2`), and such a call is not presigned: a presigned request is one whole HTTP/1.1 request" }
         }
         let target = target_cached(rule_sets, config, req)?
+        if target.scheme == SCHEME_S3EXPRESS {
+            fail Error { kind: .Config, code: NO_S3EXPRESS_SESSION, message: "${req.api.sdk_id} ${req.operation} goes to a directory bucket, whose URLs are presigned with the credentials of a session of the bucket: provide `aws.Call.S3Express(config)` after `aws.Call.Live`, or set `Config.s3_disable_express_session_auth`" }
+        }
+        if target.scheme != SCHEME_SIGV4 {
+            fail Error { kind: .Config, code: "UnsupportedAuth", message: "${req.api.sdk_id} ${req.operation} goes to an endpoint that is signed with ${target.scheme}, and a URL is presigned with sigv4 only" }
+        }
         let headers = req.headers.clone()
         add_fixed_headers(req.api, mut headers)
         for wanted in target.headers {

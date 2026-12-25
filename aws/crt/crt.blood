@@ -48,6 +48,12 @@ priv const PENDING: i32 = 2
 /// `Native.exchange_write`: the exchange is over before its body.
 priv const ANSWERED: i32 = 3
 
+/// What `Native.sign` is asked for: Signature Version 4, Signature Version 4A, or Signature
+/// Version 4 with the credentials of an S3 Express session. The numbers of `shim.c`.
+priv const SIGN_V4: u32 = 0
+priv const SIGN_V4A: u32 = 1
+priv const SIGN_S3EXPRESS: u32 = 2
+
 /// The most `shim.c` keeps of a streamed body, and so the most one read can hand over.
 priv const STREAM_WINDOW: u64 = 262_144
 /// The room a read makes when nothing waits to be taken yet.
@@ -173,6 +179,7 @@ pub shareable extern service Native {
 
     priv fn sign(
         runtime: u64,
+        how: u32,
         method: [u8],
         url: [u8],
         headers: [u8],
@@ -188,7 +195,14 @@ pub shareable extern service Native {
         mut code: i32,
         mut err_buf: [u8],
         mut err_len: std.ffi.CSize,
-    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_sign_as"
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_sign_how"
+
+    priv fn sigv4a_verify(
+        string_to_sign: [u8],
+        signature: [u8],
+        pub_x: [u8],
+        pub_y: [u8],
+    ) -> i32 = "blood_aws_sigv4a_verify"
 
     priv fn credentials_get(
         runtime: u64,
@@ -832,8 +846,11 @@ priv fn answer_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse need
     }
 }
 
+/// `req` signed the way `how` says (`SIGN_V4`, `SIGN_V4A`, `SIGN_S3EXPRESS`). For Signature
+/// Version 4A `signing_region` is the set of regions the signature holds in.
 priv fn sign_request(
     h: Handle,
+    how: u32,
     req: aws.HttpRequest,
     signing_region: str,
     signing_name: str,
@@ -850,6 +867,7 @@ priv fn sign_request(
     let code: i32 = 0
     let .Some(result) = Native.sign(
         h.id,
+        how,
         req.method,
         req.url,
         headers,
@@ -895,11 +913,12 @@ pub fn Runtime.sign(
     now: std.time.Timestamp,
     creds: aws.Credentials,
 ) -> aws.HttpRequest needs { Native } fails { aws.Error } {
-    sign_with(rt.handle, req, signing_region, signing_name, now, creds)?
+    sign_with(rt.handle, SIGN_V4, req, signing_region, signing_name, now, creds)?
 }
 
 priv fn sign_with(
     h: Handle,
+    how: u32,
     req: aws.HttpRequest,
     signing_region: str,
     signing_name: str,
@@ -909,11 +928,12 @@ priv fn sign_with(
     if creds.access_key_id.is_empty() {
         fail aws.Error { kind: .Credentials, code: "NoCredentials", message: "the access key id is empty" }
     }
-    sign_request(h, req, signing_region, signing_name, now, creds, 0)?
+    sign_request(h, how, req, signing_region, signing_name, now, creds, 0)?
 }
 
 priv fn sign_with_chain_on(
     h: Handle,
+    how: u32,
     req: aws.HttpRequest,
     signing_region: str,
     signing_name: str,
@@ -922,7 +942,7 @@ priv fn sign_with_chain_on(
 ) -> aws.HttpRequest needs { Native } fails { aws.Error } {
     // An empty access key tells the shim to take the chain's credentials.
     let from_chain = aws.Credentials { access_key_id: "", secret_access_key: "" }
-    sign_request(h, req, signing_region, signing_name, now, from_chain, timeout_ms)?
+    sign_request(h, how, req, signing_region, signing_name, now, from_chain, timeout_ms)?
 }
 
 /// As `Runtime.sign`, with the credentials the default provider chain resolves. The secret key
@@ -936,7 +956,7 @@ pub fn Runtime.sign_with_chain(
     now: std.time.Timestamp,
     timeout_ms: u64,
 ) -> aws.HttpRequest needs { Native } fails { aws.Error } {
-    sign_with_chain_on(rt.handle, req, signing_region, signing_name, now, timeout_ms)?
+    sign_with_chain_on(rt.handle, SIGN_V4, req, signing_region, signing_name, now, timeout_ms)?
 }
 
 /// The credentials the default provider chain resolves: environment, shared config and
@@ -1035,7 +1055,9 @@ pub fn error_text(code: i32) -> str needs { Native } {
 /// The CRT as transport, signer and credentials provider.
 ///
 /// Requests go over HTTP/1.1 on pooled TLS connections, are signed with Signature Version 4 by
-/// aws-c-auth, and the default credential provider chain supplies the keys. A response that was
+/// aws-c-auth, or with Signature Version 4A where an endpoint takes nothing else, and the
+/// default credential provider chain supplies the keys. A call to a directory bucket of S3
+/// Express is signed with the session `aws.Call.S3Express` hands over. A response that was
 /// asked for as it arrives is handed over open, and read in pieces; one that is still open when
 /// the block of the layer ends is closed with the runtime.
 pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error } {
@@ -1083,7 +1105,18 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
-        sign_with_chain_on(handle, req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
+        sign_with_chain_on(handle, SIGN_V4, req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
+    }
+
+    // Signature Version 4A, by aws-c-auth, which derives the P-256 key from the credentials of
+    // the chain for the one signature: like the secret key, it never leaves C.
+    fn sign_v4a(req: aws.HttpRequest, region_set: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        sign_with_chain_on(handle, SIGN_V4A, req, region_set, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
+    }
+
+    // The session is the caller's to give: the chain is not asked.
+    fn sign_s3express(req: aws.HttpRequest, signing_region: str, signing_name: str, session: aws.Credentials) -> aws.HttpRequest fails { aws.Error } {
+        sign_with(handle, SIGN_S3EXPRESS, req, signing_region, signing_name, std.sys.Clock.wall(), session)?
     }
 
     // The account and the key id are no secrets, and are asked for without the secret key.
@@ -1165,7 +1198,16 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?
-        sign_with(handle, req, signing_region, signing_name, std.sys.Clock.wall(), creds)?
+        sign_with(handle, SIGN_V4, req, signing_region, signing_name, std.sys.Clock.wall(), creds)?
+    }
+
+    fn sign_v4a(req: aws.HttpRequest, region_set: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let creds = aws.CredentialsProvider.credentials()?
+        sign_with(handle, SIGN_V4A, req, region_set, signing_name, std.sys.Clock.wall(), creds)?
+    }
+
+    fn sign_s3express(req: aws.HttpRequest, signing_region: str, signing_name: str, session: aws.Credentials) -> aws.HttpRequest fails { aws.Error } {
+        sign_with(handle, SIGN_S3EXPRESS, req, signing_region, signing_name, std.sys.Clock.wall(), session)?
     }
 
     fn account_id() -> str fails { aws.Error } {

@@ -44,6 +44,20 @@ priv layer Taped(script: Vec<Result<HttpResponse, Error>>): Transport, Signer, T
         HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
     }
 
+    fn sign_v4a(req: HttpRequest, region_set: str, signing_name: str) -> HttpRequest fails { Error } {
+        tape.with { mut t => t.signed += 1 }
+        let headers = req.headers.clone()
+        headers.push(Header { name: "x-signed-for", value: "v4a ${region_set}/${signing_name}" })
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+
+    fn sign_s3express(req: HttpRequest, signing_region: str, signing_name: str, session: Credentials) -> HttpRequest fails { Error } {
+        tape.with { mut t => t.signed += 1 }
+        let headers = req.headers.clone()
+        headers.push(Header { name: "x-signed-for", value: "session ${session.access_key_id} ${signing_region}/${signing_name}" })
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+
     fn sent() -> Vec<HttpRequest> {
         tape.with { mut t => t.sent.clone() }
     }
@@ -458,7 +472,26 @@ test "Config.from_env reads the region and the endpoint override" {
         std.sys.Env.Test.set("AWS_USE_DUALSTACK_ENDPOINT", "true")
         let dual = Config.from_env()?
         assert !dual.use_fips && dual.use_dual_stack
+
+        // The regions of a Signature Version 4A, and the switch of the S3 Express sessions.
+        assert dual.sigv4a_signing_region_set.is_empty() && !dual.s3_disable_express_session_auth
+        std.sys.Env.Test.set("AWS_SIGV4A_SIGNING_REGION_SET", "us-east-1,eu-west-1")
+        std.sys.Env.Test.set("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH", "True")
+        let set = Config.from_env()?
+        assert set.sigv4a_signing_region_set == "us-east-1,eu-west-1" && set.s3_disable_express_session_auth
+        std.sys.Env.Test.set("AWS_SIGV4A_SIGNING_REGION_SET", "*")
+        std.sys.Env.Test.set("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH", "0")
+        let every = Config.from_env()?
+        assert every.sigv4a_signing_region_set == "*" && !every.s3_disable_express_session_auth
+        // What would go into a signed header is held to region names.
+        std.sys.Env.Test.set("AWS_SIGV4A_SIGNING_REGION_SET", "us-east-1 eu-west-1")
+        let odd = try Config.from_env()
+        assert odd is .Err(e) && e.kind == .Config && e.code == "InvalidRegion"
+        assert odd is .Err(e) && e.message == "AWS_SIGV4A_SIGNING_REGION_SET is `us-east-1 eu-west-1`, and it can be `*` or region names with commas between them"
     }
+    assert region_set_ok("*") && region_set_ok("us-east-1") && region_set_ok("us-east-1,eu-west-1") && region_set_ok("us-east-1,*")
+    assert !region_set_ok("") && !region_set_ok(",") && !region_set_ok("us-east-1,") && !region_set_ok("us-east-1, eu-west-1")
+    assert !region_set_ok("US-EAST-1") && !region_set_ok("us-east-1\nx: y") && !region_set_ok("us-*")
 }
 
 test "without endpoint rules a FIPS or a dual-stack endpoint is refused, and nothing is sent" {

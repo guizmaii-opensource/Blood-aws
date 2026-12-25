@@ -283,6 +283,21 @@ priv const LEDGER_RULES: str = r#"{"version": "1.0",
     {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "everywhere"]}],
      "endpoint": {"url": "https://ledger.global.{PartitionResult#dualStackDnsSuffix}",
                   "properties": {"authSchemes": [{"name": "sigv4a", "signingRegionSet": ["*"]}]}}, "type": "endpoint"},
+    {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "two-regions"]}],
+     "endpoint": {"url": "https://ledger.pair.{PartitionResult#dualStackDnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv9"}, {"name": "sigv4a", "signingName": "ledger-pair", "signingRegionSet": ["us-east-1", "us-west-2"]}]}}, "type": "endpoint"},
+    {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "no-region"]}],
+     "endpoint": {"url": "https://ledger.any.{PartitionResult#dualStackDnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv4a", "signingRegionSet": []}]}}, "type": "endpoint"},
+    {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "session"]}],
+     "endpoint": {"url": "https://ledger.zone.{PartitionResult#dualStackDnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv4-s3express", "signingName": "ledger-zone", "signingRegion": "{Region}"}]}}, "type": "endpoint"},
+    {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "session-first"]}],
+     "endpoint": {"url": "https://ledger.zone.{PartitionResult#dualStackDnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv4a", "signingRegionSet": ["*"]}, {"name": "sigv4-s3express", "signingName": "ledger-zone"}, {"name": "sigv4", "signingName": "ledger"}]}}, "type": "endpoint"},
+    {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "unknown"]}],
+     "endpoint": {"url": "https://ledger.odd.{PartitionResult#dualStackDnsSuffix}",
+                  "properties": {"authSchemes": [{"name": "sigv9"}, {"name": "sigv5"}]}}, "type": "endpoint"},
     {"conditions": [{"fn": "booleanEquals", "argv": [{"ref": "UseFIPS"}, true]}],
      "endpoint": {"url": "https://ledger-fips.{PartitionResult#dnsSuffix}",
                   "properties": {"authSchemes": [{"name": "sigv4", "signingRegion": "{PartitionResult#implicitGlobalRegion}"}]}}, "type": "endpoint"},
@@ -365,22 +380,135 @@ test "Call.Live sends where the endpoint rules say and signs for what they say" 
     }
 }
 
+/// What one `Ledger.audit` of `plane` with `config` was sent to and signed for, or its error.
+priv fn audit_with(config: Config, plane: str) -> str needs { std.sys.Random } {
+    provide { Taped([reply(200, "{}")]), Call.Live(config), Ledger.Live } {
+        let out = try Ledger.audit(AuditInput { plane: plane.clone() })
+        match out {
+            .Ok(_) => {
+                let sent = TapeCtl.sent()
+                "${sent[0].url} ${sent[0].header("x-signed-for") ?? ""}"
+            },
+            .Err(e) => "${e.kind.name()} ${e.code}: ${e.message}",
+        }
+    }
+}
+
+test "an endpoint that offers sigv4a and no sigv4 is signed with Signature Version 4A, for the regions it names or the settings name" {
+    let south = Config { region_name: "ap-south-1" }
+    provide { std.sys.Random.Fixed } {
+        // Every region, as the endpoint says; the name to sign for is the service's own where
+        // the endpoint names none.
+        assert audit_with(south, "everywhere") == "https://ledger.global.api.aws/ v4a */ledger"
+        // The regions the endpoint names, with commas, and its name; what this client does
+        // not know is passed over.
+        assert audit_with(south, "two-regions") == "https://ledger.pair.api.aws/ v4a us-east-1,us-west-2/ledger-pair"
+        // An endpoint that names no region is signed for all of them, as the AWS SDKs do.
+        assert audit_with(south, "no-region") == "https://ledger.any.api.aws/ v4a */ledger"
+        // The regions of the settings come before those of the endpoint.
+        let narrowed = Config { region_name: "ap-south-1", sigv4a_signing_region_set: "eu-west-1,eu-central-1" }
+        assert audit_with(narrowed, "everywhere") == "https://ledger.global.api.aws/ v4a eu-west-1,eu-central-1/ledger"
+        assert audit_with(narrowed, "two-regions") == "https://ledger.pair.api.aws/ v4a eu-west-1,eu-central-1/ledger-pair"
+        // And change nothing for an endpoint that is signed with Signature Version 4.
+        assert audit_with(narrowed, "data") == "https://data.ledger.ap-south-1.api.aws/ ap-south-1/ledger-data"
+        // What goes into a signed header is held to region names.
+        let odd = Config { region_name: "ap-south-1", sigv4a_signing_region_set: "eu-west-1\r\nx-evil: 1" }
+        assert audit_with(odd, "everywhere").starts_with("config InvalidRegion: ")
+        assert audit_with(Config { region_name: "ap-south-1", sigv4a_signing_region_set: "eu-west-1, eu-west-2" }, "everywhere").starts_with("config InvalidRegion: ")
+
+        // Ways of signing this client does not know are refused before anything is sent.
+        assert audit_with(south, "unknown") == "config UnsupportedAuth: https://ledger.odd.api.aws/ is signed with sigv9, sigv5, and this client signs with sigv4, sigv4a and sigv4-s3express only"
+    }
+    // The pure question says how the endpoint is signed.
+    let req = Request { api: Ledger.api(), operation: "Replicate", method: "POST", path: "/", headers: [], body: [] }
+    let target = south.target(req)?
+    assert target.scheme == "sigv4a" && target.region_set == "*" && target.signing_name == "ledger" && target.signing_region == "ap-south-1"
+    // Of the ways an endpoint offers the first one this client knows is taken, but that
+    // Signature Version 4A is taken last.
+    let zone = req.clone()
+    zone.operation = "Audit"
+    zone.api.endpoint_params = audit_params(AuditInput { plane: "session-first" })
+    let first = south.target(zone)?
+    assert first.scheme == "sigv4-s3express" && first.signing_name == "ledger-zone" && first.signing_region == "ap-south-1"
+    req.operation = "Balance"
+    let plain = south.target(req)?
+    assert plain.scheme == "sigv4" && plain.region_set.is_empty() && plain.signing_region == "us-east-1"
+}
+
+/// A signer that knows Signature Version 4 and nothing else, as one written before 0.6.0.
+priv layer OnlyV4: Transport, Signer {
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        fail Error { kind: .Transport, code: "Sent", message: "a request reached the transport" }
+    }
+
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        req.clone()
+    }
+}
+
+test "a signer without Signature Version 4A fails such a call as NoSigV4A, and the pure-Blood signer is one" {
+    provide { std.sys.Random.Fixed, OnlyV4, Call.Live(Config { region_name: "ap-south-1" }), Ledger.Live } {
+        let out = try Ledger.replicate()
+        assert out is .Err(e) && e.kind == .Config && e.code == "NoSigV4A"
+        assert out is .Err(e) && e.message == "this signer signs with Signature Version 4 and not with 4A, which this endpoint takes alone (POST for ledger in the regions *): the layers of `aws.crt` sign both"
+        // An endpoint that takes either is still signed with Signature Version 4: the call
+        // gets as far as the transport.
+        let either = try Ledger.append()
+        assert either is .Err(e) && e.code == "Sent"
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "secret" }), Signer.SigV4, Transport = OnlyV4, Call.Live(Config { region_name: "ap-south-1" }), Ledger.Live } {
+        // Nothing reached the transport, which would have said so.
+        let out = try Ledger.replicate()
+        assert out is .Err(e) && e.kind == .Config && e.code == "NoSigV4A"
+    }
+}
+
+test "a stream of events and a presigned URL are refused for an endpoint that is not signed with Signature Version 4" {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(Config { region_name: "ap-south-1" }) } {
+        let req = Request { api: Ledger.api(), operation: "Replicate", method: "POST", path: "/", headers: [], body: [] }
+        let events = try Call.begin_events(req)
+        assert events is .Err(e) && e.kind == .Config && e.code == "UnsupportedAuth"
+        assert events is .Err(e) && e.message == "Ledger Replicate sends a stream of events to an endpoint that is signed with sigv4a, and the events of a stream are signed with sigv4 only"
+        let url = try Call.presign(req, 60)
+        assert url is .Err(e) && e.kind == .Config && e.code == "UnsupportedAuth"
+        assert url is .Err(e) && e.message == "Ledger Replicate goes to an endpoint that is signed with sigv4a, and a URL is presigned with sigv4 only"
+
+        // The endpoint of a session: no events, no call without a session, and no URL without
+        // the layer that asks for one.
+        let zone = req.clone()
+        zone.api.endpoint_params = audit_params(AuditInput { plane: "session" })
+        zone.operation = "Audit"
+        let zone_events = try Call.begin_events(zone)
+        assert zone_events is .Err(e) && e.code == "UnsupportedAuth"
+        let sent = try Call.send(zone)
+        assert sent is .Err(e) && e.kind == .Config && e.code == NO_S3EXPRESS_SESSION
+        let zone_url = try Call.presign(zone, 60)
+        assert zone_url is .Err(e) && e.code == NO_S3EXPRESS_SESSION
+        assert TapeCtl.sent().is_empty() && TapeCtl.signed() == 0
+
+        // With a session the call is signed with it, for the region and the name of the endpoint.
+        zone.session = .Some(Credentials { access_key_id: "SESSIONKEY", secret_access_key: "s", session_token: "t" })
+        let _ = Call.send(zone)?
+        assert (TapeCtl.sent()[0].header("x-signed-for") ?? "") == "session SESSIONKEY ap-south-1/ledger-zone"
+        // A session on a call whose endpoint asks for none changes nothing.
+        let plain = req.clone()
+        plain.operation = "Balance"
+        plain.session = zone.session.clone()
+        let _ = Call.send(plain)?
+        assert (TapeCtl.sent()[1].header("x-signed-for") ?? "") == "us-east-1/ledger"
+    }
+}
+
 test "an operation's fixed parameters, its host prefix and the endpoint's headers reach the request" {
     provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(Config { region_name: "ap-south-1" }), Ledger.Live } {
         Ledger.append()?
         let sent = TapeCtl.sent()
         assert sent[0].url == "https://tenant-data.ledger.ap-south-1.api.aws/"
         assert (sent[0].header("host") ?? "") == "tenant-data.ledger.ap-south-1.api.aws"
-        // The first way of signing the client knows is taken: sigv4a is passed over.
+        // Signature Version 4 is taken where the endpoint offers it, after sigv4a too.
         assert (sent[0].header("x-signed-for") ?? "") == "ap-south-1/ledger-data"
         assert (sent[0].header("x-ledger-plane") ?? "") == "data"
         assert (sent[0].header("x-amz-target") ?? "") == "Ledger.Append"
-
-        // An endpoint that offers nothing but sigv4a is refused before anything is sent.
-        let out = try Ledger.replicate()
-        assert out is .Err(e) && e.kind == .Config && e.code == "UnsupportedAuth"
-        assert out is .Err(e) && e.message == "https://ledger.global.api.aws/ is signed with sigv4a, and this client signs with sigv4 only"
-        assert TapeCtl.sent().len() == 1
     }
     // With a custom endpoint the host prefix stays away, as without rules.
     provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(Config { region_name: "ap-south-1", endpoint_url: "http://localhost:9000" }), Ledger.Live } {

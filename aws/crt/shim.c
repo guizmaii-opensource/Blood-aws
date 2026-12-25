@@ -42,6 +42,7 @@
 #include <aws/auth/signing.h>
 #include <aws/auth/signing_config.h>
 #include <aws/auth/signing_result.h>
+#include <aws/cal/ecc.h>
 #include <aws/common/atomics.h>
 #include <aws/common/byte_buf.h>
 #include <aws/common/clock.h>
@@ -1097,14 +1098,17 @@ static bool s_next_line(struct aws_byte_cursor *rest, struct aws_byte_cursor *li
 /*
  * The headers a signature writes; one already on a request to sign is what an earlier signature
  * left, and the CRT refuses a request that still carries it. Mirrors aws.sigv4.written_by_signing.
- * (The CRT also refuses X-Amz-Region-Set, which only Signature Version 4A writes: that one is left
- * for it to refuse.)
+ * X-Amz-Region-Set is written by Signature Version 4A and X-Amz-S3session-Token by the signature
+ * of an S3 Express session, and each is dropped as well: a request that was signed one way can be
+ * signed again another way.
  */
 static bool s_signer_owns(struct aws_byte_cursor name) {
     return aws_byte_cursor_eq_c_str_ignore_case(&name, "authorization") ||
            aws_byte_cursor_eq_c_str_ignore_case(&name, "x-amz-date") ||
            aws_byte_cursor_eq_c_str_ignore_case(&name, "x-amz-security-token") ||
-           aws_byte_cursor_eq_c_str_ignore_case(&name, "x-amz-content-sha256");
+           aws_byte_cursor_eq_c_str_ignore_case(&name, "x-amz-content-sha256") ||
+           aws_byte_cursor_eq_c_str_ignore_case(&name, "x-amz-region-set") ||
+           aws_byte_cursor_eq_c_str_ignore_case(&name, "x-amz-s3session-token");
 }
 
 /* The length of "http://" or "https://" at the start of `url`, in any letter case; 0 for neither. */
@@ -3800,6 +3804,11 @@ int32_t blood_aws_credentials_get(
 /* Signing                                                                                      */
 /* ------------------------------------------------------------------------------------------ */
 
+/* What blood_aws_sign_how is asked for: mirrored by aws.crt in crt.blood. */
+#define BA_SIGN_V4 0u
+#define BA_SIGN_V4A 1u
+#define BA_SIGN_S3EXPRESS 2u
+
 struct ba_sign_call {
     struct aws_allocator *alloc;
     struct aws_atomic_var refs;
@@ -3907,9 +3916,22 @@ static bool s_should_sign(const struct aws_byte_cursor *name, void *user_data) {
  * or UNSIGNED-PAYLOAD for a service that takes a body the signature does not cover. The second
  * is said to the service in x-amz-content-sha256, whichever service it is. Empty, the body given
  * is hashed.
+ *
+ * `how` is the signature that is made:
+ *
+ * - BA_SIGN_V4: Signature Version 4, for the one region `signing_region`.
+ * - BA_SIGN_V4A: Signature Version 4A (AWS4-ECDSA-P256-SHA256), for the regions `signing_region`
+ *   lists, with commas between them, or `*` for all: they travel in X-Amz-Region-Set, and the
+ *   scope of the credential names none. The CRT derives the P-256 key from the credentials for
+ *   this one signature and lets it go with them: nothing of it is kept or copied here.
+ * - BA_SIGN_S3EXPRESS: Signature Version 4 with the credentials of an S3 Express session, whose
+ *   token travels in X-Amz-S3session-Token and not in X-Amz-Security-Token. The session is the
+ *   caller's to give: with an empty access key this fails, because the credentials of the chain
+ *   are not those of a session.
  */
 static void *s_sign(
     struct ba_runtime *rt,
+    uint32_t how,
     const uint8_t *method,
     size_t method_len,
     const uint8_t *url,
@@ -3940,6 +3962,20 @@ static void *s_sign(
     if (signing_region_len == 0 || signing_name_len == 0) {
         s_set_err(err_buf, err_cap, err_len, "the signing region and name must not be empty");
         *out_code = BA_ERR_INVALID_ARG;
+        return NULL;
+    }
+    if (how != BA_SIGN_V4 && how != BA_SIGN_V4A && how != BA_SIGN_S3EXPRESS) {
+        s_set_err(err_buf, err_cap, err_len, "no signature is known under the number %u", (unsigned)how);
+        *out_code = BA_ERR_INVALID_ARG;
+        return NULL;
+    }
+    if (how == BA_SIGN_S3EXPRESS && (access_key_len == 0 || secret_key_len == 0 || token_len == 0)) {
+        s_set_err(
+            err_buf,
+            err_cap,
+            err_len,
+            "a request to S3 Express is signed with the access key, the secret key and the token of a session");
+        *out_code = BA_ERR_CREDENTIALS;
         return NULL;
     }
     struct aws_byte_cursor said = s_cur(payload, payload_len);
@@ -4015,7 +4051,9 @@ static void *s_sign(
     struct aws_signing_config_aws config;
     AWS_ZERO_STRUCT(config);
     config.config_type = AWS_SIGNING_CONFIG_AWS;
-    config.algorithm = AWS_SIGNING_ALGORITHM_V4;
+    config.algorithm = how == BA_SIGN_V4A         ? AWS_SIGNING_ALGORITHM_V4_ASYMMETRIC
+                       : how == BA_SIGN_S3EXPRESS ? AWS_SIGNING_ALGORITHM_V4_S3EXPRESS
+                                                  : AWS_SIGNING_ALGORITHM_V4;
     config.signature_type = AWS_ST_HTTP_REQUEST_HEADERS;
     config.region = s_cur(signing_region, signing_region_len);
     config.service = s_cur(signing_name, signing_name_len);
@@ -4110,8 +4148,9 @@ done:
     return out;
 }
 
-void *blood_aws_sign_as(
+void *blood_aws_sign_how(
     uint64_t runtime,
+    uint32_t how,
     const uint8_t *method,
     size_t method_len,
     const uint8_t *url,
@@ -4151,6 +4190,7 @@ void *blood_aws_sign_as(
     }
     void *result = s_sign(
         open->rt,
+        how,
         method,
         method_len,
         url,
@@ -4179,6 +4219,67 @@ void *blood_aws_sign_as(
         err_len);
     s_leave(open);
     return result;
+}
+
+/* blood_aws_sign_how for Signature Version 4. */
+void *blood_aws_sign_as(
+    uint64_t runtime,
+    const uint8_t *method,
+    size_t method_len,
+    const uint8_t *url,
+    size_t url_len,
+    const uint8_t *headers,
+    size_t headers_len,
+    const uint8_t *body,
+    size_t body_len,
+    const uint8_t *payload,
+    size_t payload_len,
+    const uint8_t *signing_region,
+    size_t signing_region_len,
+    const uint8_t *signing_name,
+    size_t signing_name_len,
+    uint64_t epoch_ms,
+    const uint8_t *access_key,
+    size_t access_key_len,
+    const uint8_t *secret_key,
+    size_t secret_key_len,
+    const uint8_t *token,
+    size_t token_len,
+    uint64_t timeout_ms,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    return blood_aws_sign_how(
+        runtime,
+        BA_SIGN_V4,
+        method,
+        method_len,
+        url,
+        url_len,
+        headers,
+        headers_len,
+        body,
+        body_len,
+        payload,
+        payload_len,
+        signing_region,
+        signing_region_len,
+        signing_name,
+        signing_name_len,
+        epoch_ms,
+        access_key,
+        access_key_len,
+        secret_key,
+        secret_key_len,
+        token,
+        token_len,
+        timeout_ms,
+        out_code,
+        err_buf,
+        err_cap,
+        err_len);
 }
 
 /* blood_aws_sign_as with the body at hand: its hash is what the signature says of it. */
@@ -4237,6 +4338,40 @@ void *blood_aws_sign(
         err_buf,
         err_cap,
         err_len);
+}
+
+/*
+ * For the checks of this shim and of aws.crt, like blood_aws_runtime_pool_count: whether
+ * `signature`, the hex digits a Signature Version 4A leaves in Authorization, is a signature of
+ * `string_to_sign` under the P-256 public key whose coordinates are `pub_x` and `pub_y`, in hex.
+ * Such a signature is different each time it is made, so a check cannot compare it with one it
+ * knows: it verifies it, with the public key the test suite of aws-c-auth publishes for its
+ * example credentials. BA_OK when it is, BA_ERR_SIGNING when it is not, BA_ERR_INVALID_ARG for
+ * coordinates that are no point of the curve.
+ */
+int32_t blood_aws_sigv4a_verify(
+    const uint8_t *string_to_sign,
+    size_t string_to_sign_len,
+    const uint8_t *signature,
+    size_t signature_len,
+    const uint8_t *pub_x,
+    size_t pub_x_len,
+    const uint8_t *pub_y,
+    size_t pub_y_len) {
+
+    struct aws_allocator *alloc = aws_default_allocator();
+    aws_mutex_lock(&s_init_lock);
+    s_init_locked(alloc);
+    aws_mutex_unlock(&s_init_lock);
+    struct aws_ecc_key_pair *key = aws_ecc_key_new_from_hex_coordinates(
+        alloc, AWS_CAL_ECDSA_P256, s_cur(pub_x, pub_x_len), s_cur(pub_y, pub_y_len));
+    if (key == NULL) {
+        return BA_ERR_INVALID_ARG;
+    }
+    int verified = aws_validate_v4a_authorization_value(
+        alloc, key, s_cur(string_to_sign, string_to_sign_len), s_cur(signature, signature_len));
+    aws_ecc_key_pair_release(key);
+    return verified == AWS_OP_SUCCESS ? BA_OK : BA_ERR_SIGNING;
 }
 
 /* ------------------------------------------------------------------------------------------ */

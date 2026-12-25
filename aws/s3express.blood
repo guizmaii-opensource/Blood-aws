@@ -1,0 +1,236 @@
+namespace aws
+
+// S3 Express One Zone: a call to a directory bucket (`name--usw2-az1--x-s3`) is not signed
+// with the credentials of the caller. The caller asks the bucket for a session
+// (`CreateSession`), which answers with credentials of its own that hold for about five
+// minutes, and signs the calls to the bucket with those.
+
+/// The code of the error of a `CreateSession` whose answer holds no credentials.
+pub const S3EXPRESS_SESSION_FAILED: str = "S3ExpressSessionFailed"
+
+/// How long before the end of a session the next one is asked for, in nanoseconds: a minute,
+/// which is when aws-c-s3 starts to renew one. A call that is signed just before the end of
+/// its session would arrive after it.
+priv const SESSION_MARGIN_NS: i64 = 60_000_000_000
+
+/// The most sessions that are kept: as many as botocore and aws-c-s3 keep.
+priv const SESSIONS_MOST: u64 = 100
+
+/// The session of one bucket for one caller, and the time of day up to which it holds.
+priv struct Session {
+    bucket: str
+    who: str
+    creds: Credentials
+    until_ns: i64
+}
+
+priv struct SessionState {
+    held: Vec<Session> = []
+}
+
+priv fn new_sessions() -> std.sync.Mutex<SessionState> {
+    std.sync.Mutex.new(SessionState {})
+}
+
+/// The sessions that are being asked for, by bucket and caller: tasks that find none at the
+/// same moment wait for the one that asks.
+priv fn new_session_flights() -> std.sync.SingleFlight<str, Credentials, Error> {
+    std.sync.SingleFlight.new()
+}
+
+priv fn end_session_flights(move flights: std.sync.SingleFlight<str, Credentials, Error>) {
+    flights.release()
+}
+
+/// Whether a session that ends at `until_ns` still signs a call at `now_ns`: it has more than
+/// the margin left.
+priv fn session_holds(until_ns: i64, now_ns: i64) -> bool {
+    std.i64.saturating_add(now_ns, SESSION_MARGIN_NS) < until_ns
+}
+
+priv fn SessionState.session(s: SessionState, bucket: str, who: str, now_ns: i64) -> Option<Credentials> {
+    for one in s.held {
+        if one.bucket == bucket && one.who == who && session_holds(one.until_ns, now_ns) { return .Some(one.creds.clone()) }
+    }
+    .None
+}
+
+priv fn SessionState.keep(mut s: SessionState, bucket: str, who: str, creds: Credentials, now_ns: i64, until_ns: i64) {
+    // What no longer signs anything goes too: buckets and callers come and go.
+    let kept: Vec<Session> = []
+    for one in s.held {
+        if (one.bucket != bucket || one.who != who) && session_holds(one.until_ns, now_ns) { kept.push(one.clone()) }
+    }
+    // And the oldest, when there are too many: the newest is at the end.
+    if kept.len() >= SESSIONS_MOST { kept = kept[kept.len() - SESSIONS_MOST + 1..].to_vec() }
+    kept.push(Session { bucket: bucket.clone(), who: who.clone(), creds: creds.clone(), until_ns })
+    s.held = kept
+}
+
+priv fn session_failed(req: Request, why: str) -> Error {
+    Error { kind: .Serialization, code: S3EXPRESS_SESSION_FAILED, message: "${req.api.sdk_id} CreateSession ${why}, and ${req.operation} on the directory bucket ${req.bucket} is signed with nothing else" }
+}
+
+/// Asks the bucket of `req` for a session: its credentials, and the time of day they hold
+/// up to.
+///
+/// The question is `CreateSession` as the AWS SDKs ask it for themselves, with the bucket and
+/// nothing else: the session is of the mode the caller's permissions allow, `ReadWrite` where
+/// they do. It is signed with the credentials of the caller, as the endpoint rules say for
+/// that operation. No message here repeats the answer, which holds a secret key.
+priv fn create_session(req: Request) -> (Credentials, i64) needs { Call } fails { Error } {
+    let api = req.api.clone()
+    api.endpoint_params = []
+    let asked = Request { api, operation: "CreateSession", method: "GET", path: "/?session", headers: [], body: [], bucket: req.bucket.clone() }
+    let resp = Call.send(asked)?
+    let doc = try { aws.xml.parse(resp.body)? } catch {
+        aws.xml.Bad { .. } => fail session_failed(req, "answered with what is not XML"),
+    }
+    let credentials: Option<aws.xml.Node> = .None
+    for child in doc.children {
+        if child.name == "Credentials" { credentials = .Some(child.clone()) }
+    }
+    let .Some(found) = credentials else { fail session_failed(req, "answered without credentials") }
+    let key_id = found.child_text("AccessKeyId") ?? ""
+    let secret = found.child_text("SecretAccessKey") ?? ""
+    let token = found.child_text("SessionToken") ?? ""
+    if key_id.is_empty() || secret.is_empty() || token.is_empty() {
+        fail session_failed(req, "answered with credentials that lack a key or the token")
+    }
+    let .Some(until_ns) = aws.internal.ns_of_rfc3339((found.child_text("Expiration") ?? "").trim()) else {
+        fail session_failed(req, "answered with credentials that do not say when they end")
+    }
+    (Credentials { access_key_id: key_id, secret_access_key: secret, session_token: token }, until_ns)
+}
+
+/// The session of the bucket of `req` for `who`, asked for and kept.
+priv fn session_opened(state: std.sync.Mutex<SessionState>, req: Request, who: str) -> Credentials needs { Call, std.sys.Clock } fails { Error } {
+    // A task that waited for the question of another and came too late for its answer finds
+    // the answer here.
+    let known = state.with { mut s => s.session(req.bucket, who, std.sys.Clock.wall().ns) }
+    if known is .Some(creds) { return creds }
+    // Not while the state is held: the question is a call.
+    let (creds, until_ns) = create_session(req)?
+    let now = std.sys.Clock.wall().ns
+    state.with { mut s => s.keep(req.bucket, who, creds, now, until_ns) }
+    creds
+}
+
+/// Whether the call `req` is one a session signs: one whose endpoint rules answer an endpoint
+/// that is signed with `sigv4-s3express`. The rules decide, as they do in `Call.Live`: they
+/// know a directory bucket by its name, and the operations that are signed with the caller's
+/// own credentials even there (`CreateBucket` and the other operations on the bucket itself,
+/// `CopyObject`, `UploadPartCopy`, `CreateSession`). A call whose endpoint cannot be found is
+/// passed on as it is, for `Call.Live` to say why.
+priv fn takes_session(rule_sets: std.sync.Mutex<aws.rules.Cache>, config: Config, req: Request) -> bool needs { Signer } {
+    if req.bucket.is_empty() || req.session is .Some(_) || req.api.auth != AUTH_SIGV4 || req.api.endpoint_rules.is_empty() { return false }
+    if config.s3_disable_express_session_auth { return false }
+    match try target_cached(rule_sets, config, req) {
+        .Ok(target) => target.scheme == SCHEME_S3EXPRESS,
+        .Err(_) => false,
+    }
+}
+
+/// `req` with the session it is signed with, when it is a call to a directory bucket: the one
+/// `state` holds for its bucket and its caller, or a new one when it holds none or the one it
+/// held is about to end.
+priv fn in_session(state: std.sync.Mutex<SessionState>, flights: std.sync.SingleFlight<str, Credentials, Error>, rule_sets: std.sync.Mutex<aws.rules.Cache>, config: Config, req: Request) -> Request needs { Call, Signer, std.sys.Clock } fails { Error } {
+    if !takes_session(rule_sets, config, req) { return req.clone() }
+    let who = caller_of(req)?
+    let out = req.clone()
+    if who.is_empty() {
+        // Nothing says that the next call is the same caller's, and a session is its caller's
+        // alone: none is kept.
+        let (creds, _) = create_session(req)?
+        out.session = .Some(creds)
+        return out
+    }
+    let known = state.with { mut s => s.session(req.bucket, who, std.sys.Clock.wall().ns) }
+    if known is .Some(creds) {
+        out.session = .Some(creds)
+        return out
+    }
+    // One task asks, and those that find nothing meanwhile take its answer.
+    let asked = try flights.run_cloned("${req.bucket} ${who}", || -> Result<Credentials, Error> { try session_opened(state, req, who) })
+    out.session = match asked {
+        .Ok(.Ok(creds)) => .Some(creds),
+        .Ok(.Err(e)) => fail e,
+        .Err(_) => fail Error { kind: .Transport, code: "Cancelled", message: "${req.api.sdk_id} ${req.operation} was cancelled while the directory bucket ${req.bucket} was asked for a session" },
+    }
+    out
+}
+
+/// Signs the calls to the directory buckets of S3 Express One Zone with a session.
+///
+/// A call to a directory bucket (`name--usw2-az1--x-s3`) is signed with credentials the
+/// bucket hands out, not with the caller's own. The layer asks for them once, with
+/// `CreateSession`, and keeps them for every task that calls through it: for the bucket, and
+/// for the caller they were given to, which is the access key id the signer signs with
+/// (`Signer.key_id`), else the account of its credentials. A session holds for about five
+/// minutes; the next one is asked for by the first call that comes in its last minute, or
+/// after it. Tasks that find no session at the same moment send one question between them.
+/// At most a hundred sessions are kept. With a signer that tells neither who it signs for nor
+/// for which account, as one of your own does unless it answers one of the two, every call
+/// asks for a session of its own: a session is not handed from one caller to another.
+///
+/// A `CreateSession` that fails fails the call with its error, or as `S3ExpressSessionFailed`
+/// when its answer holds no credentials. Nothing is kept of it, and the next call asks again.
+///
+/// The call then goes out signed with the session (`Signer.sign_s3express`): Signature
+/// Version 4 for the name `s3express`, the token of the session in `x-amz-s3session-token`.
+/// Which calls these are is for the endpoint rules of the service to say, as `Call.Live`
+/// reads them. The operations on a directory bucket itself, such as `CreateBucket`, and
+/// `CopyObject` and `UploadPartCopy` are signed with the caller's own credentials, and so is
+/// every call when `config.s3_disable_express_session_auth` is set. Every other call passes
+/// untouched, to any service.
+///
+/// A call to a directory bucket is presigned with a session too (`Call.presign`): its token
+/// travels in the URL, as `X-Amz-S3session-Token`, and the signature is made here, in Blood
+/// (`aws.sigv4.presign_s3express`), as every presigned URL is. Such a URL is good until its
+/// session ends, which is between one and five minutes from when it is made, however long
+/// `expires_s` says.
+///
+/// Provide it after `Call.Live`, and before a retry layer:
+///
+/// ```blood
+/// provide { ..., aws.Call.Live(config), aws.Call.S3Express(config), aws.s3.S3.Live } { ... }
+/// ```
+///
+/// Without it `Call.Live` refuses a call a session signs, as `NoS3ExpressSession`.
+///
+/// The credentials of a session are in the memory of the program for as long as they hold,
+/// as the caller's own are with every signer but the chain of `aws.crt.Live`. They are in no
+/// message of an error and in no line of a log.
+pub layer Call.S3Express(config: Config): Call needs { Call, Signer, std.sys.Clock } {
+    let state: std.sync.Mutex<SessionState> = new_sessions()
+    let flights: std.sync.SingleFlight<str, Credentials, Error> = new_session_flights()
+    defer end_session_flights(move flights)
+    // The endpoint rule sets, parsed once each: this layer reads them as `Call.Live` does.
+    let rule_sets: std.sync.Mutex<aws.rules.Cache> = new_rule_cache()
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        Call.send(in_session(state, flights, rule_sets, config, req)?)?
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        Call.begin(in_session(state, flights, rule_sets, config, req)?)?
+    }
+
+    // A URL for a directory bucket carries the signature of a session, and its token.
+    fn presign(req: Request, expires_s: u64) -> Presigned fails { Error } {
+        // What `Call.Live` refuses is its to refuse, and what no session signs its to presign.
+        if req.http2 || !req.payload.is_empty() { return Call.presign(req, expires_s)? }
+        let aimed = in_session(state, flights, rule_sets, config, req)?
+        let .Some(session) = aimed.session else { return Call.presign(req, expires_s)? }
+        let target = target_cached(rule_sets, config, aimed)?
+        let headers = aimed.headers.clone()
+        add_fixed_headers(aimed.api, mut headers)
+        for wanted in target.headers {
+            headers.push(Header { name: wanted.name.clone(), value: wanted.value.clone() })
+        }
+        headers.push(Header { name: "host", value: host_of(target.url)? })
+        let http = HttpRequest { method: aimed.method.clone(), url: target.url.clone(), headers, body: aimed.body.clone() }
+        aws.sigv4.presign_s3express(http, session, target.signing_region, target.signing_name, std.sys.Clock.wall(), expires_s)?
+    }
+    ..
+}

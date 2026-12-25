@@ -59,6 +59,16 @@ pub struct Config {
     /// is checked either way, unless it is a range of an object (`aws.checksum.to_check`): this
     /// is about asking for one.
     pub response_checksums: Checksums = .WhenSupported
+    /// The regions a Signature Version 4A holds in, with commas between them
+    /// (`us-east-1,us-west-2`), or `*` for all of them: the `sigv4a_signing_region_set` of the
+    /// AWS SDKs. Empty, which is the default, an endpoint that is signed so is signed for the
+    /// regions its rules name, which is every region for the endpoints of today's models.
+    pub sigv4a_signing_region_set: str = ""
+    /// Sign the calls to a directory bucket of S3 Express One Zone with the credentials of
+    /// the caller, as every other call is signed, and not with those of a session of the
+    /// bucket: the `s3_disable_express_session_auth` of the AWS SDKs. `aws.Call.S3Express`
+    /// then asks for no session.
+    pub s3_disable_express_session_auth: bool = false
 }
 
 /// When a checksum travels that nobody asked for: the two settings the AWS SDKs have had
@@ -97,9 +107,29 @@ priv fn env_account_mode() -> AccountIdEndpointMode needs { std.sys.Env } fails 
     fail Error { kind: .Config, code: "InvalidAccountIdEndpointMode", message: "AWS_ACCOUNT_ID_ENDPOINT_MODE is `${written}`, and it can be `preferred`, `disabled` or `required`" }
 }
 
+/// Whether `set` can be the regions of a Signature Version 4A: `*`, or region names with
+/// commas between them. It goes into a header that is signed, so nothing else is let in.
+pub fn region_set_ok(set: str) -> bool {
+    if set.is_empty() || set.len() > 1024 { return false }
+    for name in set.split(",") {
+        if name != "*" && !region_ok(name) { return false }
+    }
+    true
+}
+
+/// `AWS_SIGV4A_SIGNING_REGION_SET`: empty when it is not set.
+priv fn env_region_set() -> str needs { std.sys.Env } fails { Error } {
+    let written = std.sys.Env.var_non_empty("AWS_SIGV4A_SIGNING_REGION_SET") ?? ""
+    if !written.is_empty() && !region_set_ok(written) {
+        fail Error { kind: .Config, code: "InvalidRegion", message: "AWS_SIGV4A_SIGNING_REGION_SET is `${written}`, and it can be `*` or region names with commas between them" }
+    }
+    written
+}
+
 /// `AWS_REGION`, else `AWS_DEFAULT_REGION`, plus the optional `AWS_ENDPOINT_URL`,
 /// `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
-/// `AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION`: the variables of
+/// `AWS_REQUEST_CHECKSUM_CALCULATION`, `AWS_RESPONSE_CHECKSUM_VALIDATION`,
+/// `AWS_SIGV4A_SIGNING_REGION_SET` and `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH`: the variables of
 /// the AWS SDKs.
 pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
     let name = std.sys.Env.var_non_empty("AWS_REGION") ?? (std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") ?? "")
@@ -114,6 +144,8 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
         account_id_endpoint_mode: env_account_mode()?,
         request_checksums: env_checksums("AWS_REQUEST_CHECKSUM_CALCULATION")?,
         response_checksums: env_checksums("AWS_RESPONSE_CHECKSUM_VALIDATION")?,
+        sigv4a_signing_region_set: env_region_set()?,
+        s3_disable_express_session_auth: env_flag("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH"),
     }
 }
 

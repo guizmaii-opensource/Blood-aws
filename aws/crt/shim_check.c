@@ -136,6 +136,12 @@ void *blood_aws_sign_as(
     uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
     const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, const uint8_t *, size_t,
     const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, int32_t *, uint8_t *, size_t, size_t *);
+void *blood_aws_sign_how(
+    uint64_t, uint32_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *,
+    size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, const uint8_t *, size_t,
+    const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, int32_t *, uint8_t *, size_t, size_t *);
+int32_t blood_aws_sigv4a_verify(
+    const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 int32_t blood_aws_exchange_write_fd(void *);
 uint64_t blood_aws_clock_ns(void);
 void *blood_aws_sign(
@@ -1486,6 +1492,44 @@ static struct signing s_sign(
     return s;
 }
 
+/* `s_sign` in one of the three ways shim.c signs (0 Signature Version 4, 1 Signature Version 4A,
+ * 2 an S3 Express session), with a body and a session token. `region` is the region to sign for,
+ * or for Signature Version 4A the set of them. */
+static struct signing s_sign_how(
+    uint64_t rt,
+    uint32_t how,
+    const char *method,
+    const char *url,
+    const char *headers,
+    const char *body,
+    const char *region,
+    const char *name,
+    uint64_t epoch_ms,
+    const char *access_key,
+    const char *secret_key,
+    const char *token) {
+
+    struct signing s;
+    memset(&s, 0, sizeof(s));
+    s.code = 1;
+    size_t err_len = 0;
+    void *r = blood_aws_sign_how(
+        rt, how, (const uint8_t *)method, strlen(method), (const uint8_t *)url, strlen(url), (const uint8_t *)headers,
+        strlen(headers), (const uint8_t *)body, strlen(body), NULL, 0, (const uint8_t *)region, strlen(region),
+        (const uint8_t *)name, strlen(name), epoch_ms, (const uint8_t *)access_key, strlen(access_key),
+        (const uint8_t *)secret_key, strlen(secret_key), (const uint8_t *)token, strlen(token), 0, &s.code,
+        (uint8_t *)s.err, sizeof(s.err) - 1, &err_len);
+    s.err[err_len] = '\0';
+    if (r != NULL) {
+        s.ok = true;
+        s.headers_len = blood_aws_result_copy_headers(r, (uint8_t *)s.headers, sizeof(s.headers) - 1);
+        s.headers[s.headers_len] = '\0';
+        s_header(s.headers, s.headers_len, "authorization", s.authorization, sizeof(s.authorization));
+        blood_aws_result_free(r);
+    }
+    return s;
+}
+
 /* ---- checks ---- */
 
 static void s_check_signing(uint64_t rt) {
@@ -1679,6 +1723,319 @@ static void s_check_signing(uint64_t rt) {
         rt, B("GET"), B("not a url"), NULL, 0, NULL, 0, B("us-east-1"), B("service"), 0, B("AK"), B("SK"), NULL, 0, 0,
         &code, tiny, sizeof(tiny), &tiny_len);
     CHECK(r == NULL && tiny_len == sizeof(tiny), "tiny error buffer: %zu", tiny_len);
+}
+
+/*
+ * The Signature Version 4A suite of aws-c-auth 1.2.1 (tests/aws-signing-test-suite/v4a): every
+ * vector the shim can be given, with the string to sign of its header-string-to-sign.txt. All
+ * are signed for the region set us-east-1 and the name service at SUITE_TIME, with the suite's
+ * key pair. Written by a script from the files of the suite, not by hand.
+ *
+ * Thirteen of the forty are not here: get-header-value-multiline (a header value on several
+ * lines, which the shim refuses), the seven whose name ends in -unnormalized (they sign the
+ * path as it is, which the shim does under the signing names of Amazon S3 only), the two
+ * post-x-www-form-urlencoded (they put the hash of the body into a header, likewise),
+ * post-sts-header-after (the session token is added after the signature, which the shim never
+ * does), and get-vanilla-query-order-key and -value, for which the suite holds a request and no
+ * expected values.
+ */
+struct v4a_vector {
+    const char *name;
+    const char *method;
+    const char *url;
+    const char *headers;
+    const char *body;
+    const char *token;
+    const char *string_to_sign;
+};
+
+static const struct v4a_vector s_v4a_vectors[] = {
+    {"get-header-key-duplicate", "GET", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\nMy-Header1\nvalue2\nMy-Header1\nvalue2\nMy-Header1\nvalue1\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n30f1f7b639b7fd5982a0f700e6d23bf7bb24f2f1d9e1314005bf22130da61cdf"},
+    {"get-header-value-order", "GET", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\nMy-Header1\nvalue4\nMy-Header1\nvalue1\nMy-Header1\nvalue3\nMy-Header1\nvalue2\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ne1c3b5d34632ffff080330b3bc31906c8988bf1683f4af689ef3f1811952df36"},
+    {"get-header-value-trim", "GET", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\nMy-Header1\n value1\nMy-Header2\n \"a   b   c\"\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n18b43001be9b531ebdd8202144dbd7630ea8a35bc328a7d0e561dda03a876095"},
+    {"get-relative-normalized", "GET", "https://example.amazonaws.com/example/..",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ncf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02"},
+    {"get-relative-relative-normalized", "GET", "https://example.amazonaws.com/example1/example2/../..",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ncf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02"},
+    {"get-slash-dot-slash-normalized", "GET", "https://example.amazonaws.com/./",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ncf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02"},
+    {"get-slash-normalized", "GET", "https://example.amazonaws.com//",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ncf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02"},
+    {"get-slash-pointless-dot-normalized", "GET", "https://example.amazonaws.com/./example",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n823cb165e35e124f862c99c89a46414c24e3800f149377591e35a4848317e825"},
+    {"get-slashes-normalized", "GET", "https://example.amazonaws.com//example//",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\nea6c9c4bc1e85b94f2579cebbc85a84c3f8eaa055c006697555f074dd68509a6"},
+    {"get-space-normalized", "GET", "https://example.amazonaws.com/example space/",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n1bbd1a746b47d963b21f6e6783c689c038162ccc3f8a69abeda218a178ee4d19"},
+    {"get-unreserved", "GET", "https://example.amazonaws.com/-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\nb48c0f7d7cdaa2cd05e4b789c913063becd96ccace5296a334c950040e58bcac"},
+    {"get-utf8", "GET", "https://example.amazonaws.com/\341\210\264",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n7c8a7084825e715f0e217a7470ce3611bcfedb5b70329d9b36bba5cefd39c11a"},
+    {"get-vanilla", "GET", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ncf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02"},
+    {"get-vanilla-empty-query-key", "GET", "https://example.amazonaws.com/?Param1=value1",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n894f4237e92aae973c992da1d1f39d7a5913a23e9f7cbcf085e9550685eb498a"},
+    {"get-vanilla-query", "GET", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ncf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02"},
+    {"get-vanilla-query-order-encoded", "GET", "https://example.amazonaws.com/?Param-3=Value3&Param=Value2&%E1%88%B4=Value1",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n55568a29040b287c72015a5ab482d9aaceeb1e9881f3bc946378bc3d6079f6a5"},
+    {"get-vanilla-query-order-key-case", "GET", "https://example.amazonaws.com/?Param2=value2&Param1=value1",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ncc07b29e0d0f0b2d6aa296621a5608fd9c2271159b9b2f737f682704ebb96482"},
+    {"get-vanilla-query-unreserved", "GET", "https://example.amazonaws.com/?-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n377b8a3e195894659b84cd1c475dc8a3663a663360a349430c0c3b82bd82b77b"},
+    {"get-vanilla-utf8-query", "GET", "https://example.amazonaws.com/?\341\210\264=bar",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\nb27131d754045e85823698b1fe3fc9694c17b16d97f4c43cef2359a1233c7b76"},
+    {"get-vanilla-with-session-token", "GET", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\n",
+     "", "6e86291e8372ff2a2260956d9b8aae1d763fbf315fa00fa31553b73ebf194267",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n79893373104239a0547df489af395ec3c1b8873a8601f07f11ffd3f1ac557e7d"},
+    {"post-header-key-case", "POST", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n806a9b01b76472cc6b66fff02630726d55f8b4ada6d2fd9b36eb0d710e215861"},
+    {"post-header-key-sort", "POST", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\nMy-Header1\nvalue1\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\nb92b1e85236a12f9d118f85fb6686c83b0e83fb3428f8d4da3cc9acb2851fcfa"},
+    {"post-header-value-case", "POST", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\nMy-Header1\nVALUE1\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n7de5a74bc45fb5c8a90faada2ab9538e69e4a5eb7f330f62387715669cecd492"},
+    {"post-sts-header-before", "POST", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\n",
+     "", "AQoDYXdzEPT//////////wEXAMPLEtc764bNrC9SAPBSM22wDOk4x4HIZ8j4FZTwdQWLWsKWHGBuFqwAeMicRXmxfpSPfIeoIYRqTflfKD8YUuwthAx7mSEI/qkPpKPi/kMcGdQrmGdeehM4IC1NtBmUpp2wUE8phUZampKsburEDy0KPkyQDYwT7WZ0wq5VSXDvp75YU9HFvlRd8Tx6q6fE8YQcHNVXAkiY9q6d+xo0rKwT38xVqr7ZD0u0iPPkUL64lIZbqBAz+scqKmlzm8FDrypNC9Yjc8fPOLn9FX9KSYvKTr4rvx3iSIlTJabIQwj2ICCR/oLxBA==",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n964c15d46a67b327b877c02d680c81cb75df04e85144142e190da565ff0d029f"},
+    {"post-vanilla", "POST", "https://example.amazonaws.com/",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n806a9b01b76472cc6b66fff02630726d55f8b4ada6d2fd9b36eb0d710e215861"},
+    {"post-vanilla-empty-query-value", "POST", "https://example.amazonaws.com/?Param1=value1",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n502dea2656f02eea10bd05eeec315ea1a6686ed2861176e1670b2d67e17b2f36"},
+    {"post-vanilla-query", "POST", "https://example.amazonaws.com/?Param1=value1",
+     "Host\nexample.amazonaws.com\n",
+     "", "",
+     "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n502dea2656f02eea10bd05eeec315ea1a6686ed2861176e1670b2d67e17b2f36"},
+};
+
+/* The P-256 public key that belongs to the suite's key pair: public-key.json, the same file in
+ * every directory of the suite. */
+#define V4A_PUB_X "b6618f6a65740a99e650b33b6b4b5bd0d43b176d721a3edfea7e7d2d56d936b1"
+#define V4A_PUB_Y "865ed22a7eadc9c5cb9d2cbaca1b3699139fedc5043dc6661864218330c8e518"
+
+/* The signature at the end of an Authorization value, or an empty string. */
+static const char *s_signature_in(const char *authorization) {
+    const char *at = strstr(authorization, "Signature=");
+    return at == NULL ? "" : at + strlen("Signature=");
+}
+
+static int32_t s_v4a_verify(const char *string_to_sign, const char *signature) {
+    return blood_aws_sigv4a_verify(
+        (const uint8_t *)string_to_sign, strlen(string_to_sign), (const uint8_t *)signature, strlen(signature),
+        B(V4A_PUB_X), B(V4A_PUB_Y));
+}
+
+/*
+ * Signature Version 4A. An ECDSA signature is another one each time it is made, so none is
+ * compared with the one the suite holds: each is verified, under the public key of the suite,
+ * over the string to sign of the suite. That string ends in the SHA-256 of the canonical request,
+ * so a signature that verifies was made over the canonical request of the suite, byte for byte.
+ */
+static void s_check_sigv4a(uint64_t rt) {
+    char value[512];
+    const size_t count = sizeof(s_v4a_vectors) / sizeof(s_v4a_vectors[0]);
+    CHECK(count == 27, "%zu vectors of the v4a suite", count);
+    for (size_t i = 0; i < count; ++i) {
+        const struct v4a_vector *v = &s_v4a_vectors[i];
+        struct signing s = s_sign_how(
+            rt, 1, v->method, v->url, v->headers, v->body, "us-east-1", "service", SUITE_TIME, SUITE_KEY, SUITE_SECRET,
+            v->token);
+        CHECK(s.ok && s.code == 0, "v4a %s: code %d: %s", v->name, s.code, s.err);
+        if (!s.ok) {
+            continue;
+        }
+        CHECK(
+            strncmp(
+                s.authorization,
+                "AWS4-ECDSA-P256-SHA256 Credential=AKIDEXAMPLE/20150830/service/aws4_request, SignedHeaders=",
+                91) == 0,
+            "v4a %s: %s",
+            v->name,
+            s.authorization);
+        CHECK(
+            s_header(s.headers, s.headers_len, "x-amz-region-set", value, sizeof(value)) == 1 &&
+                strcmp(value, "us-east-1") == 0,
+            "v4a %s, region set: %s",
+            v->name,
+            s.headers);
+        CHECK(
+            s_header(s.headers, s.headers_len, "x-amz-security-token", value, sizeof(value)) == (v->token[0] ? 1 : 0),
+            "v4a %s, token: %s",
+            v->name,
+            s.headers);
+        CHECK(
+            s_v4a_verify(v->string_to_sign, s_signature_in(s.authorization)) == 0,
+            "v4a %s: the signature does not verify over the string to sign of the suite: %s",
+            v->name,
+            s.authorization);
+    }
+
+    /* What the verification is worth: one byte of the string, one digit of the signature, another
+     * vector's string, a Signature Version 4 signature, and a key that is no point of the curve. */
+    const struct v4a_vector *v = &s_v4a_vectors[0];
+    struct signing s = s_sign_how(
+        rt, 1, v->method, v->url, v->headers, v->body, "us-east-1", "service", SUITE_TIME, SUITE_KEY, SUITE_SECRET, "");
+    CHECK(s.ok, "v4a again: code %d: %s", s.code, s.err);
+    char signature[512];
+    snprintf(signature, sizeof(signature), "%s", s_signature_in(s.authorization));
+    CHECK(strlen(signature) >= 136 && strlen(signature) <= 144, "a DER signature in hex: %s", signature);
+    CHECK(s_v4a_verify(v->string_to_sign, signature) == 0, "v4a again does not verify");
+    char other[512];
+    snprintf(other, sizeof(other), "%s", v->string_to_sign);
+    other[strlen(other) - 1] = other[strlen(other) - 1] == '0' ? '1' : '0';
+    CHECK(s_v4a_verify(other, signature) == -5, "a string to sign with another last digit verifies");
+    CHECK(s_v4a_verify(s_v4a_vectors[1].string_to_sign, signature) == -5, "another vector's string to sign verifies");
+    char bent[512];
+    snprintf(bent, sizeof(bent), "%s", signature);
+    bent[strlen(bent) - 1] = bent[strlen(bent) - 1] == '0' ? '1' : '0';
+    CHECK(s_v4a_verify(v->string_to_sign, bent) == -5, "a signature with another last digit verifies");
+    CHECK(s_v4a_verify(v->string_to_sign, "") == -5, "an empty signature verifies");
+    CHECK(s_v4a_verify(v->string_to_sign, s_signature_in(SUITE_SIGNATURE)) == -5, "a Signature Version 4 signature verifies");
+    CHECK(
+        blood_aws_sigv4a_verify(
+            (const uint8_t *)v->string_to_sign, strlen(v->string_to_sign), (const uint8_t *)signature,
+            strlen(signature), B(V4A_PUB_X), B(V4A_PUB_X)) == -1,
+        "a key that is no point of the curve is taken");
+    /* Another secret key makes another key pair. */
+    s = s_sign_how(
+        rt, 1, v->method, v->url, v->headers, v->body, "us-east-1", "service", SUITE_TIME, SUITE_KEY,
+        "anotherSecret/abc+def", "");
+    CHECK(s.ok && s_v4a_verify(v->string_to_sign, s_signature_in(s.authorization)) == -5, "another secret verifies");
+
+    /* Signed again, a request has one signature and one region set: the second ones, and the
+     * second signature verifies over the same string, the region set being the same. */
+    s = s_sign_how(
+        rt, 1, "GET", "https://example.amazonaws.com/", "Host\nexample.amazonaws.com\n", "", "us-east-1", "service",
+        SUITE_TIME, SUITE_KEY, SUITE_SECRET, "");
+    struct signing again = s_sign_how(
+        rt, 1, "GET", "https://example.amazonaws.com/", s.headers, "", "us-east-1", "service", SUITE_TIME, SUITE_KEY,
+        SUITE_SECRET, "");
+    CHECK(again.ok, "v4a re-sign: code %d: %s", again.code, again.err);
+    CHECK(s_header(again.headers, again.headers_len, "x-amz-region-set", value, sizeof(value)) == 1, "region sets: %s", again.headers);
+    CHECK(s_header(again.headers, again.headers_len, "authorization", value, sizeof(value)) == 1, "signatures: %s", again.headers);
+    const char *vanilla = "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n"
+                          "cf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02";
+    CHECK(s_v4a_verify(vanilla, s_signature_in(again.authorization)) == 0, "v4a re-sign does not verify");
+    /* And signed again with Signature Version 4, it is the request of the suite once more: the
+     * region set of the first signature is gone. */
+    again = s_sign_how(
+        rt, 0, "GET", "https://example.amazonaws.com/", s.headers, "", "us-east-1", "service", SUITE_TIME, SUITE_KEY,
+        SUITE_SECRET, "");
+    CHECK(again.ok && strstr(again.authorization, SUITE_SIGNATURE) != NULL, "v4 after v4a: %s%s", again.err, again.headers);
+    CHECK(s_header(again.headers, again.headers_len, "x-amz-region-set", value, sizeof(value)) == 0, "a region set stayed: %s", again.headers);
+
+    /* The set of regions travels as it is given, and is part of what is signed. */
+    s = s_sign_how(
+        rt, 1, "GET", "https://example.amazonaws.com/", "Host\nexample.amazonaws.com\n", "", "*", "service", SUITE_TIME,
+        SUITE_KEY, SUITE_SECRET, "");
+    CHECK(s.ok && s_header(s.headers, s.headers_len, "x-amz-region-set", value, sizeof(value)) == 1 && strcmp(value, "*") == 0, "every region: %s%s", s.err, s.headers);
+    CHECK(s_v4a_verify(vanilla, s_signature_in(s.authorization)) == -5, "the region set is not signed");
+
+    /* A way of signing nobody knows is refused, and so is none of a region set. */
+    s = s_sign_how(
+        rt, 3, "GET", "https://example.amazonaws.com/", "", "", "us-east-1", "service", SUITE_TIME, SUITE_KEY,
+        SUITE_SECRET, "");
+    CHECK(!s.ok && s.code == -1 && strstr(s.err, "no signature is known under the number 3") != NULL, "how 3: code %d: %s", s.code, s.err);
+    s = s_sign_how(
+        rt, 1, "GET", "https://example.amazonaws.com/", "", "", "", "service", SUITE_TIME, SUITE_KEY, SUITE_SECRET, "");
+    CHECK(!s.ok && s.code == -1, "an empty region set: code %d: %s", s.code, s.err);
+}
+
+/*
+ * An S3 Express session. The request and the signature are the ones botocore 1.45.8 makes
+ * (S3ExpressAuth.add_auth) for a HEAD of an object in a directory bucket at the start of 1970,
+ * with these session credentials.
+ */
+static void s_check_s3express(uint64_t rt) {
+    char value[512];
+    const char *url = "https://mybucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/k";
+    struct signing s = s_sign_how(
+        rt, 2, "HEAD", url, "", "", "us-east-1", "s3express", 0, "SESSIONKEY1", "sessionSecret1/abc+def",
+        "session-token-1");
+    CHECK(s.ok && s.code == 0, "s3express: code %d: %s", s.code, s.err);
+    CHECK(
+        strcmp(
+            s.authorization,
+            "AWS4-HMAC-SHA256 Credential=SESSIONKEY1/19700101/us-east-1/s3express/aws4_request, "
+            "SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-s3session-token, "
+            "Signature=9976e66da2cc7559547d05fd2f9fd7e0a8ac80f0a1ea40edfec3c58308a55413") == 0,
+        "s3express: %s",
+        s.authorization);
+    CHECK(
+        s_header(s.headers, s.headers_len, "x-amz-s3session-token", value, sizeof(value)) == 1 &&
+            strcmp(value, "session-token-1") == 0,
+        "s3express, session token: %s",
+        s.headers);
+    CHECK(s_header(s.headers, s.headers_len, "x-amz-security-token", value, sizeof(value)) == 0, "s3express, STS token: %s", s.headers);
+
+    /* Signed again, one token and one signature, the same ones. */
+    struct signing again = s_sign_how(
+        rt, 2, "HEAD", url, s.headers, "", "us-east-1", "s3express", 0, "SESSIONKEY1", "sessionSecret1/abc+def",
+        "session-token-1");
+    CHECK(again.ok && strcmp(again.authorization, s.authorization) == 0, "s3express re-sign: %s%s", again.err, again.headers);
+    CHECK(again.headers_len == s.headers_len, "s3express re-sign: %zu bytes of headers, %zu the first time", again.headers_len, s.headers_len);
+    CHECK(s_header(again.headers, again.headers_len, "x-amz-s3session-token", value, sizeof(value)) == 1, "s3express re-sign, tokens: %s", again.headers);
+
+    /* A session is all of its three parts, and the caller's to give: the chain has none. */
+    s = s_sign_how(rt, 2, "HEAD", url, "", "", "us-east-1", "s3express", 0, "SESSIONKEY1", "sessionSecret1/abc+def", "");
+    CHECK(!s.ok && s.code == -4, "s3express without a token: code %d: %s", s.code, s.err);
+    CHECK(strstr(s.err, "sessionSecret") == NULL, "the secret in a message: %s", s.err);
+    s = s_sign_how(rt, 2, "HEAD", url, "", "", "us-east-1", "s3express", 0, "", "", "session-token-1");
+    CHECK(!s.ok && s.code == -4, "s3express from the chain: code %d: %s", s.code, s.err);
+    s = s_sign_how(rt, 2, "HEAD", url, "", "", "us-east-1", "s3express", 0, "SESSIONKEY1", "", "session-token-1");
+    CHECK(!s.ok && s.code == -4, "s3express without a secret: code %d: %s", s.code, s.err);
 }
 
 /* What a signature leaves out, and the URLs it is given. Each case signs the request of
@@ -2623,6 +2980,19 @@ static void s_check_credential_chain(struct server *server) {
     headers[n] = '\0';
     CHECK(strstr((char *)headers, SUITE_SIGNATURE "\n") != NULL, "chain signature: %s", headers);
     blood_aws_result_free(signed_req);
+
+    /* The same for Signature Version 4A: the key pair is derived from the chain's credentials. */
+    struct signing chained = s_sign_how(
+        rt, 1, "GET", "https://example.amazonaws.com/", "Host\nexample.amazonaws.com\n", "", "us-east-1", "service",
+        SUITE_TIME, "", "", "");
+    CHECK(chained.ok, "chain v4a: code %d: %s", chained.code, chained.err);
+    CHECK(
+        s_v4a_verify(
+            "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\n"
+            "cf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02",
+            s_signature_in(chained.authorization)) == 0,
+        "chain v4a does not verify: %s",
+        chained.authorization);
     blood_aws_runtime_free(rt);
     CHECK(s_crt_threads_settled() == 0, "threads left after the chain: %d", s_crt_threads());
 
@@ -4997,6 +5367,8 @@ int main(void) {
     uint64_t rt = s_runtime();
     CHECK(s_crt_threads() >= 2, "a runtime runs its event loops: %d", s_crt_threads());
     s_check_signing(rt);
+    s_check_sigv4a(rt);
+    s_check_s3express(rt);
     s_check_signed_parts(rt);
     s_check_concurrent_requests(rt, answering.port);
     s_check_failures(rt, silent.port);

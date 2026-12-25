@@ -917,3 +917,90 @@ test "a call in a scope that is already cancelled is not sent" {
         assert !connection_waits(listener)
     }
 }
+
+/// Whether `authorization`, of Signature Version 4A, holds a signature of `string_to_sign`
+/// under the P-256 public key the suite of aws-c-auth publishes for `example_creds`
+/// (`public-key.json`). Such a signature is another one each time, so it is verified and not
+/// compared.
+priv fn verifies_v4a(string_to_sign: str, authorization: str) -> bool needs { Native } {
+    Native.sigv4a_verify(
+        string_to_sign,
+        signature_of(authorization),
+        "b6618f6a65740a99e650b33b6b4b5bd0d43b176d721a3edfea7e7d2d56d936b1",
+        "865ed22a7eadc9c5cb9d2cbaca1b3699139fedc5043dc6661864218330c8e518",
+    ) == 0
+}
+
+test "Live.WithProvider signs with Signature Version 4A, and the signature verifies under the key of the AWS suite" {
+    provide {
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false }),
+    } {
+        // The instant of the suite: 2015-08-30T12:36:00Z.
+        std.sys.Clock.Test.advance(std.time.seconds(1440938160))
+        let req = aws.HttpRequest { method: "GET", url: "https://example.amazonaws.com/", headers: [aws.Header { name: "Host", value: "example.amazonaws.com" }] }
+        // get-vanilla of the v4a suite, whose string to sign ends in the hash of its canonical
+        // request: a signature that verifies over it was made over that request.
+        let vanilla = "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/service/aws4_request\ncf59db423e841c8b7e3444158185aa261b724a5c27cbe762676f3eed19f4dc02"
+        let signed = aws.Signer.sign_v4a(req, "us-east-1", "service")?
+        let seen = authorization(signed)
+        assert std.text.starts_with(seen, "AWS4-ECDSA-P256-SHA256 Credential=AKIDEXAMPLE/20150830/service/aws4_request, SignedHeaders=host;x-amz-date;x-amz-region-set, Signature=")
+        assert (signed.header("x-amz-region-set") ?? "") == "us-east-1"
+        assert (signed.header("x-amz-date") ?? "") == "20150830T123600Z"
+        assert verifies_v4a(vanilla, seen)
+        // Not over another string, and not a signature of Signature Version 4.
+        assert !verifies_v4a(vanilla.replace("20150830T123600Z", "20150830T123601Z"), seen)
+        assert !verifies_v4a(vanilla, authorization(aws.Signer.sign(req, "us-east-1", "service")?))
+
+        // Every region: the set is signed, so the string of the suite is not the one.
+        let everywhere = aws.Signer.sign_v4a(req, "*", "service")?
+        assert (everywhere.header("x-amz-region-set") ?? "") == "*"
+        assert !verifies_v4a(vanilla, authorization(everywhere))
+
+        // Signed again, as a retry does: one region set and one signature, the new ones.
+        let again = aws.Signer.sign_v4a(everywhere, "us-east-1", "service")?
+        assert again.headers.len() == signed.headers.len()
+        assert (again.header("x-amz-region-set") ?? "") == "us-east-1"
+        assert verifies_v4a(vanilla, authorization(again))
+    }
+}
+
+test "the CRT layers sign for an S3 Express session as the Blood signer does" {
+    provide {
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false }),
+    } {
+        let session = aws.Credentials { access_key_id: "SESSIONKEY1", secret_access_key: "sessionSecret1/abc+def", session_token: "session-token-1" }
+        let req = aws.HttpRequest { method: "HEAD", url: "https://mybucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/k" }
+        let signed = aws.Signer.sign_s3express(req, "us-east-1", "s3express", session)?
+        // What botocore 1.45.8 signs for the same request, session and time
+        // (`S3ExpressAuth.add_auth`). The provided credentials have no part in it.
+        assert authorization(signed) == "AWS4-HMAC-SHA256 Credential=SESSIONKEY1/19700101/us-east-1/s3express/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-s3session-token, Signature=9976e66da2cc7559547d05fd2f9fd7e0a8ac80f0a1ea40edfec3c58308a55413"
+        assert (signed.header("x-amz-s3session-token") ?? "") == "session-token-1"
+        assert signed.header("x-amz-security-token") is .None
+        let by_blood = aws.sigv4.sign_s3express(req, session, "us-east-1", "s3express", std.sys.Clock.wall())?
+        assert authorization(by_blood) == authorization(signed)
+        assert by_blood.header("x-amz-security-token") is .None && (by_blood.header("x-amz-s3session-token") ?? "") == "session-token-1"
+
+        // With a body, and signed again.
+        let put = aws.HttpRequest { method: "PUT", url: "https://mybucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/a%20b?x-id=PutObject", headers: [aws.Header { name: "x-amz-checksum-crc32", value: "NhCmhg==" }], body: std.bytes.of_str("hello") }
+        let put_signed = aws.Signer.sign_s3express(put, "us-east-1", "s3express", session)?
+        assert authorization(put_signed) == authorization(aws.sigv4.sign_s3express(put, session, "us-east-1", "s3express", std.sys.Clock.wall())?)
+        let again = aws.Signer.sign_s3express(put_signed, "us-east-1", "s3express", session)?
+        assert authorization(again) == authorization(put_signed) && again.headers.len() == put_signed.headers.len()
+        assert authorization(aws.sigv4.sign_s3express(put_signed, session, "us-east-1", "s3express", std.sys.Clock.wall())?) == authorization(put_signed)
+
+        // A session without a token is none, for either signer, and neither says the secret.
+        let broken = aws.Credentials { access_key_id: "SESSIONKEY1", secret_access_key: "sessionSecret1/abc+def" }
+        let by_crt = try aws.Signer.sign_s3express(req, "us-east-1", "s3express", broken)
+        assert by_crt is .Err(e) && e.kind == .Credentials && !std.text.contains(e.message, "sessionSecret")
+        let by_hand = try aws.sigv4.sign_s3express(req, broken, "us-east-1", "s3express", std.sys.Clock.wall())
+        assert by_hand is .Err(e) && e.kind == .Credentials && !std.text.contains(e.message, "sessionSecret")
+    }
+}

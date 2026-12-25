@@ -1,0 +1,384 @@
+/// The generated `aws.s3` and the directory buckets of S3 Express One Zone, without a network:
+/// the real `aws.Call.Live` and `aws.Call.S3Express` over the endpoint rules of the model, the
+/// pure-Blood signer with a clock that stands still, and a transport that hands out sessions.
+namespace aws.codegen
+
+priv struct ExpressNet {
+    /// Every request that was sent, in order.
+    sent: Vec<aws.HttpRequest> = []
+    /// The answers to `CreateSession`, in order; after the last, sessions are numbered on.
+    sessions: Vec<Result<aws.HttpResponse, aws.Error>>
+    asked: u64 = 0
+    /// Whose keys `ExpressKeys` hands out: `A` or `B`.
+    who: str = "A"
+}
+
+priv shareable service ExpressCtl {
+    fn sent() -> Vec<aws.HttpRequest>
+    fn becomes(who: str)
+}
+
+priv fn new_express_net(sessions: Vec<Result<aws.HttpResponse, aws.Error>>) -> std.sync.Mutex<ExpressNet> {
+    std.sync.Mutex.new(ExpressNet { sessions: sessions.clone() })
+}
+
+/// What a directory bucket answers `CreateSession` with: the session number `n`, which ends
+/// at `expiration`.
+priv fn express_session(n: u64, expiration: str) -> Result<aws.HttpResponse, aws.Error> {
+    .Ok(aws.HttpResponse {
+        status: 200,
+        body: std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CreateSessionResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Credentials><SessionToken>session-token-${n}</SessionToken><SecretAccessKey>sessionSecret${n}/abc+def</SecretAccessKey><AccessKeyId>SESSIONKEY${n}</AccessKeyId><Expiration>${expiration}</Expiration></Credentials></CreateSessionResult>"),
+    })
+}
+
+priv fn express_answer(mut net: ExpressNet, req: aws.HttpRequest) -> Result<aws.HttpResponse, aws.Error> {
+    net.sent.push(req.clone())
+    if !req.url.ends_with("?session") { return .Ok(aws.HttpResponse { status: 200 }) }
+    net.asked += 1
+    if net.asked <= net.sessions.len() { return net.sessions[net.asked - 1].clone() }
+    // Each session ends five minutes after the one before it, from the start of the clock of
+    // the tests.
+    express_session(net.asked, if net.asked < 2 { "1970-01-01T00:05:00Z" } else { "1970-01-01T00:${net.asked * 5}:00Z" })
+}
+
+/// A transport that answers `CreateSession` with a session and everything else with an empty
+/// success, and the credentials of two callers, of which it hands out those of one.
+priv layer ExpressFake(sessions: Vec<Result<aws.HttpResponse, aws.Error>>): aws.Transport, aws.CredentialsProvider, ExpressCtl {
+    let net: std.sync.Mutex<ExpressNet> = new_express_net(sessions)
+
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        let answer = net.with { mut n => express_answer(mut n, req) }
+        match answer {
+            .Ok(resp) => resp,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn uploads() -> bool {
+        true
+    }
+
+    fn begin(req: aws.HttpRequest) -> u64 fails { aws.Error } {
+        net.with { mut n => n.sent.push(req.clone()) }
+        1
+    }
+
+    fn credentials() -> aws.Credentials fails { aws.Error } {
+        let who = net.with { mut n => n.who.clone() }
+        if who == "A" { return aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" } }
+        aws.Credentials { access_key_id: "AKIDOTHER", secret_access_key: "anotherSecret/abc+def", session_token: "sts-token-of-b" }
+    }
+
+    fn sent() -> Vec<aws.HttpRequest> {
+        net.with { mut n => n.sent.clone() }
+    }
+
+    fn becomes(who: str) {
+        net.with { mut n => n.who = who.clone() }
+    }
+}
+
+priv const EXPRESS_BUCKET: str = "mybucket--use1-az4--x-s3"
+priv const EXPRESS_HOST: str = "mybucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com"
+
+priv fn express_config() -> aws.Config {
+    aws.Config { region_name: "us-east-1" }
+}
+
+priv fn express_head(bucket: str, key: str) needs { aws.s3.S3 } fails { aws.Error } {
+    let _ = aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+}
+
+/// One line for each request that was sent: the method, the URL, and the access key and the
+/// name it was signed with.
+priv fn express_lines() -> Vec<str> needs { ExpressCtl } {
+    let out: Vec<str> = []
+    for req in ExpressCtl.sent() {
+        let authorization = req.header("authorization") ?? ""
+        let scope = ""
+        if (try authorization.find("Credential=")).ok() is .Some(at) {
+            let rest = authorization[at + 11..].clone()
+            scope = rest[0..(try rest.find(",")).ok() ?? rest.len()].clone()
+        }
+        out.push("${req.method} ${req.url} ${scope}")
+    }
+    out
+}
+
+test "the first call to a directory bucket asks for a session and is signed with it, and the next call asks nothing" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        express_head(EXPRESS_BUCKET, "k")?
+        let sent = ExpressCtl.sent()
+        assert sent.len() == 2
+
+        // The question: CreateSession at the bucket, signed with the caller's own key for
+        // the name the rules give, `s3express`, and with no session.
+        assert sent[0].method == "GET" && sent[0].url == "https://${EXPRESS_HOST}/?session"
+        assert sent[0].header("x-amz-s3session-token") is .None && sent[0].header("x-amz-security-token") is .None
+        assert sent[0].body.is_empty()
+        // What botocore 1.45.8 signs for the same request, credentials and time
+        // (`S3SigV4Auth.add_auth`).
+        assert (sent[0].header("authorization") ?? "") == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=6e5441f61ed979a675287bd1b779e58e6c8fcb19844313256d83fc63d6b90c8e"
+
+        // The call: signed with the key of the session, whose token travels in the header of
+        // S3 Express and not in the one of STS.
+        assert sent[1].method == "HEAD" && sent[1].url == "https://${EXPRESS_HOST}/k"
+        assert (sent[1].header("x-amz-s3session-token") ?? "") == "session-token-1"
+        assert sent[1].header("x-amz-security-token") is .None
+        assert (sent[1].header("x-amz-content-sha256") ?? "") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        // What botocore signs for it with the session (`S3ExpressAuth.add_auth`).
+        assert (sent[1].header("authorization") ?? "") == "AWS4-HMAC-SHA256 Credential=SESSIONKEY1/19700101/us-east-1/s3express/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-s3session-token, Signature=9976e66da2cc7559547d05fd2f9fd7e0a8ac80f0a1ea40edfec3c58308a55413"
+
+        express_head(EXPRESS_BUCKET, "other")?
+        assert express_lines() == [
+            "GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${EXPRESS_HOST}/k SESSIONKEY1/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${EXPRESS_HOST}/other SESSIONKEY1/19700101/us-east-1/s3express/aws4_request",
+        ]
+    }
+}
+
+/// The requests that asked for a session, among those that were sent.
+priv fn express_asked() -> u64 needs { ExpressCtl } {
+    let n: u64 = 0
+    for req in ExpressCtl.sent() {
+        if req.url.ends_with("?session") { n += 1 }
+    }
+    n
+}
+
+test "a session is used until its last minute, and then the next one is asked for" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        express_head(EXPRESS_BUCKET, "a")?
+        // The session ends at 00:05:00. One second before its last minute it still signs.
+        std.sys.Clock.Test.advance(std.time.seconds(239))
+        express_head(EXPRESS_BUCKET, "b")?
+        assert express_asked() == 1
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        express_head(EXPRESS_BUCKET, "c")?
+        // Long after the end of both, as after a pause of the program.
+        std.sys.Clock.Test.advance(std.time.seconds(3600))
+        express_head(EXPRESS_BUCKET, "d")?
+        assert express_lines() == [
+            "GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${EXPRESS_HOST}/a SESSIONKEY1/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${EXPRESS_HOST}/b SESSIONKEY1/19700101/us-east-1/s3express/aws4_request",
+            "GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${EXPRESS_HOST}/c SESSIONKEY2/19700101/us-east-1/s3express/aws4_request",
+            "GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${EXPRESS_HOST}/d SESSIONKEY3/19700101/us-east-1/s3express/aws4_request",
+        ]
+        assert (ExpressCtl.sent()[4].header("x-amz-s3session-token") ?? "") == "session-token-2"
+    }
+}
+
+test "each directory bucket has a session of its own, and so has each caller" {
+    let other = "other--usw2-az1--x-s3"
+    let other_host = "other--usw2-az1--x-s3.s3express-usw2-az1.us-east-1.amazonaws.com"
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        express_head(EXPRESS_BUCKET, "a")?
+        express_head(other, "b")?
+        express_head(EXPRESS_BUCKET, "c")?
+        express_head(other, "d")?
+        assert express_lines() == [
+            "GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${EXPRESS_HOST}/a SESSIONKEY1/19700101/us-east-1/s3express/aws4_request",
+            "GET https://${other_host}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${other_host}/b SESSIONKEY2/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${EXPRESS_HOST}/c SESSIONKEY1/19700101/us-east-1/s3express/aws4_request",
+            "HEAD https://${other_host}/d SESSIONKEY2/19700101/us-east-1/s3express/aws4_request",
+        ]
+
+        // The credentials change to another caller's: the session of the first is not theirs.
+        ExpressCtl.becomes("B")
+        express_head(EXPRESS_BUCKET, "e")?
+        let sent = ExpressCtl.sent()
+        assert express_lines()[6] == "GET https://${EXPRESS_HOST}/?session AKIDOTHER/19700101/us-east-1/s3express/aws4_request"
+        // The question is signed with their own temporary credentials, token and all.
+        assert (sent[6].header("x-amz-security-token") ?? "") == "sts-token-of-b" && sent[6].header("x-amz-s3session-token") is .None
+        assert express_lines()[7] == "HEAD https://${EXPRESS_HOST}/e SESSIONKEY3/19700101/us-east-1/s3express/aws4_request"
+        // The call carries the token of the session and not theirs.
+        assert (sent[7].header("x-amz-s3session-token") ?? "") == "session-token-3" && sent[7].header("x-amz-security-token") is .None
+        // And back: the first caller's session is still theirs.
+        ExpressCtl.becomes("A")
+        express_head(EXPRESS_BUCKET, "f")?
+        assert express_lines().len() == 9
+        assert express_lines()[8] == "HEAD https://${EXPRESS_HOST}/f SESSIONKEY1/19700101/us-east-1/s3express/aws4_request"
+    }
+}
+
+test "a bucket that is no directory bucket is called as ever, with the layer or without" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        express_head("my-bucket", "k")?
+        assert express_lines() == ["HEAD https://my-bucket.s3.us-east-1.amazonaws.com/k AKIDEXAMPLE/19700101/us-east-1/s3/aws4_request"]
+        let with_layer = ExpressCtl.sent()[0].headers.clone()
+        provide { ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.s3.S3.Live } {
+            express_head("my-bucket", "k")?
+            assert ExpressCtl.sent()[0].headers == with_layer
+        }
+    }
+}
+
+test "with session authentication off a directory bucket is signed for with the caller's own credentials" {
+    let off = aws.Config { region_name: "us-east-1", s3_disable_express_session_auth: true }
+    // The layer asks nothing then, and without it the call is the same.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(off), aws.Call.S3Express(off), aws.s3.S3.Live } {
+        ExpressCtl.becomes("B")
+        express_head(EXPRESS_BUCKET, "k")?
+        let sent = ExpressCtl.sent()
+        assert sent.len() == 1 && sent[0].url == "https://${EXPRESS_HOST}/k"
+        assert (sent[0].header("x-amz-security-token") ?? "") == "sts-token-of-b" && sent[0].header("x-amz-s3session-token") is .None
+        // What botocore signs for it (`S3SigV4Auth.add_auth`, the name `s3express`).
+        assert (sent[0].header("authorization") ?? "") == "AWS4-HMAC-SHA256 Credential=AKIDOTHER/19700101/us-east-1/s3express/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=7d15bae08a3113d296e9f2afb5dcac748bc34658c7c6c34e2b8c268bfa140323"
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(off), aws.s3.S3.Live } {
+        express_head(EXPRESS_BUCKET, "k")?
+        assert express_lines() == ["HEAD https://${EXPRESS_HOST}/k AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request"]
+    }
+}
+
+test "without the session layer a call to a directory bucket is refused and nothing is sent" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.s3.S3.Live } {
+        let refused = try express_head(EXPRESS_BUCKET, "k")
+        assert refused is .Err(e) && e.kind == .Config && e.code == aws.NO_S3EXPRESS_SESSION
+        assert refused is .Err(e) && e.message == "S3 HeadObject goes to a directory bucket, whose calls are signed with the credentials of a session of the bucket, and nobody asked for one: provide `aws.Call.S3Express(config)` after `aws.Call.Live`, or set `Config.s3_disable_express_session_auth`"
+        let unsigned = try aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: EXPRESS_BUCKET, key: "k" }, 60)
+        assert unsigned is .Err(e) && e.code == aws.NO_S3EXPRESS_SESSION
+        assert ExpressCtl.sent().is_empty()
+    }
+}
+
+priv fn express_refused(status: u16, body: str) -> Result<aws.HttpResponse, aws.Error> {
+    .Ok(aws.HttpResponse { status, body: std.bytes.of_str(body) })
+}
+
+/// What a `head_object` on the directory bucket came to: `ok`, or the code of its error. No
+/// message of an error may hold what a session answers with.
+priv fn express_outcome(key: str) -> str needs { aws.s3.S3 } {
+    match try express_head(EXPRESS_BUCKET, key) {
+        .Ok(_) => "ok",
+        .Err(e) => if std.text.contains(e.message, "sessionSecret") || std.text.contains(e.message, "session-token") { "a secret in: ${e.message}" } else { e.code },
+    }
+}
+
+test "a session that is not given fails the call with its error, and the next call asks again" {
+    let without_end = "<CreateSessionResult><Credentials><SessionToken>session-token-9</SessionToken><SecretAccessKey>sessionSecret9</SecretAccessKey><AccessKeyId>SESSIONKEY9</AccessKeyId></Credentials></CreateSessionResult>"
+    let without_token = "<CreateSessionResult><Credentials><SecretAccessKey>sessionSecret9</SecretAccessKey><AccessKeyId>SESSIONKEY9</AccessKeyId><Expiration>1970-01-01T00:05:00Z</Expiration></Credentials></CreateSessionResult>"
+    let script: Vec<Result<aws.HttpResponse, aws.Error>> = [
+        express_refused(403, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"),
+        .Err(aws.Error { kind: .Transport, code: "ConnectionError", message: "connection reset", retryable: true }),
+        express_refused(200, "<CreateSessionResult></CreateSessionResult>"),
+        express_refused(200, "session-token-9 sessionSecret9"),
+        express_refused(200, without_end),
+        express_refused(200, without_token),
+        express_session(7, "1970-01-01T00:05:00Z"),
+    ]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake(script), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        assert express_outcome("1") == "AccessDenied"
+        assert express_outcome("2") == "ConnectionError"
+        assert express_outcome("3") == aws.S3EXPRESS_SESSION_FAILED
+        assert express_outcome("4") == aws.S3EXPRESS_SESSION_FAILED
+        assert express_outcome("5") == aws.S3EXPRESS_SESSION_FAILED
+        assert express_outcome("6") == aws.S3EXPRESS_SESSION_FAILED
+        let odd = try express_head(EXPRESS_BUCKET, "x")
+        // Nothing but the question went out so far: no call was sent without a session, and
+        // no failure was kept in place of one.
+        assert express_asked() == 7 && ExpressCtl.sent().len() == 8
+        assert odd is .Ok(_)
+        assert express_lines()[7] == "HEAD https://${EXPRESS_HOST}/x SESSIONKEY7/19700101/us-east-1/s3express/aws4_request"
+        assert express_outcome("y") == "ok"
+        assert express_asked() == 7
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([express_refused(200, "<CreateSessionResult></CreateSessionResult>")]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        let failed = try express_head(EXPRESS_BUCKET, "k")
+        assert failed is .Err(e) && e.kind == .Serialization && e.message == "S3 CreateSession answered without credentials, and HeadObject on the directory bucket ${EXPRESS_BUCKET} is signed with nothing else"
+    }
+}
+
+test "the operations on a directory bucket itself and the copies are signed with the caller's own credentials" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        let _ = try aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest { bucket: EXPRESS_BUCKET })
+        let _ = try aws.s3.S3.get_bucket_policy(aws.s3.GetBucketPolicyRequest { bucket: EXPRESS_BUCKET })
+        let _ = try aws.s3.S3.copy_object(aws.s3.CopyObjectRequest { bucket: EXPRESS_BUCKET, key: "to", copy_source: "${EXPRESS_BUCKET}/from" })
+        let _ = try aws.s3.S3.create_session(aws.s3.CreateSessionRequest { bucket: EXPRESS_BUCKET })
+        assert express_lines() == [
+            "PUT https://s3express-control.us-east-1.amazonaws.com/${EXPRESS_BUCKET} AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "GET https://s3express-control.us-east-1.amazonaws.com/${EXPRESS_BUCKET}?policy AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "PUT https://${EXPRESS_HOST}/to?x-id=CopyObject AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            // The same request the layer sends for itself.
+            "GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+        ]
+        for req in ExpressCtl.sent() {
+            assert req.header("x-amz-s3session-token") is .None
+        }
+    }
+}
+
+test "a request to a directory bucket carries a CRC32 and no MD5, where it carries a checksum" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: EXPRESS_BUCKET, key: "k", body: .Some(aws.Blob.from_text("hello")) })?
+        // An operation that refuses a request without a checksum.
+        let _ = try aws.s3.S3.delete_objects(aws.s3.DeleteObjectsRequest { bucket: EXPRESS_BUCKET, delete: aws.s3.Delete { objects: [aws.s3.ObjectIdentifier { key: "k" }] } })
+        let sent = ExpressCtl.sent()
+        assert sent.len() == 3
+        for at in [1u64, 2] {
+            assert (sent[at].header("x-amz-sdk-checksum-algorithm") ?? "") == "CRC32"
+            assert sent[at].header("x-amz-checksum-crc32") is .Some(_)
+            assert sent[at].header("content-md5") is .None
+            assert (sent[at].header("x-amz-s3session-token") ?? "") == "session-token-1"
+        }
+        assert (sent[1].header("x-amz-checksum-crc32") ?? "") == "NhCmhg=="
+    }
+}
+
+test "a call to a directory bucket whose body comes afterwards is begun with a session" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()) } {
+        let req = aws.Request { api: aws.s3.S3.api(), operation: "PutObject", method: "PUT", path: "/k?x-id=PutObject", headers: [aws.Header { name: "content-length", value: "5" }], body: [], bucket: EXPRESS_BUCKET, payload: aws.UNSIGNED_PAYLOAD }
+        assert aws.Call.begin(req)? == 1
+        let sent = ExpressCtl.sent()
+        assert express_lines() == [
+            "GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
+            "PUT https://${EXPRESS_HOST}/k?x-id=PutObject SESSIONKEY1/19700101/us-east-1/s3express/aws4_request",
+        ]
+        assert (sent[1].header("x-amz-s3session-token") ?? "") == "session-token-1"
+        assert (sent[1].header("x-amz-content-sha256") ?? "") == aws.UNSIGNED_PAYLOAD
+    }
+}
+
+test "a URL for a directory bucket is presigned with a session, whose token it carries" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()) } {
+        let url = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: EXPRESS_BUCKET, key: "k" }, 300)?
+        // The URL botocore makes of the same request, session and time
+        // (`S3ExpressQueryAuth.add_auth`), to the last digit.
+        assert url.method == "GET" && url.headers.is_empty()
+        assert url.url == "https://${EXPRESS_HOST}/k?x-id=GetObject&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=SESSIONKEY1%2F19700101%2Fus-east-1%2Fs3express%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=300&X-Amz-SignedHeaders=host&X-Amz-S3session-Token=session-token-1&X-Amz-Signature=db7a27b39d15ff1ae300d6600706067ea8f90caa666ae0f12f2dda8ad5464b38"
+        // The session was asked for, and nothing else was sent.
+        assert express_lines() == ["GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request"]
+        // A bucket that is no directory bucket is presigned as ever.
+        let plain = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }, 300)?
+        assert plain.url.starts_with("https://my-bucket.s3.us-east-1.amazonaws.com/k?x-id=GetObject&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F19700101%2Fus-east-1%2Fs3%2Faws4_request&")
+        assert !std.text.contains(plain.url, "S3session")
+        assert ExpressCtl.sent().len() == 1
+    }
+}
+
+priv fn express_outcome_of(key: str) -> str needs { aws.s3.S3 } {
+    express_outcome(key)
+}
+
+test "tasks that call a directory bucket at once share the session one of them asked for" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {
+        let keys: Vec<str> = []
+        for i in 0..32 {
+            keys.push("k${i}")
+        }
+        let outcomes = std.tasks.par_map(keys, |key: str| -> str { express_outcome_of(key) })
+        for outcome in outcomes {
+            assert outcome == "ok"
+        }
+        assert express_asked() == 1 && ExpressCtl.sent().len() == 33
+        for req in ExpressCtl.sent() {
+            if !req.url.ends_with("?session") { assert (req.header("x-amz-s3session-token") ?? "") == "session-token-1" }
+        }
+    }
+}

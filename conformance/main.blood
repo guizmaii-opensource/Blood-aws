@@ -10,10 +10,10 @@ priv const SHOWN: u64 = 40
 /// other service with such an operation fails the run, and so does one of these whose
 /// operations end in another error, or reach an endpoint after all.
 ///
-/// - `cloudfront-keyvaluestore`: every endpoint of its rules is signed with SigV4A, the
-///   signature for more than one region, and the clients sign with SigV4 only.
+/// No service is known for one now: `cloudfront-keyvaluestore` was, while the clients signed
+/// with SigV4 only, because every endpoint of its rules is signed with SigV4A.
 priv fn known_unreached(service: str) -> Option<str> {
-    if service == "cloudfront-keyvaluestore" { return .Some("UnsupportedAuth: ") }
+    let _ = service
     .None
 }
 

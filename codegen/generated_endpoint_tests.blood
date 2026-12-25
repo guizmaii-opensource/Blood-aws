@@ -34,6 +34,12 @@ priv layer NetFake(w: std.sync.Shared<std.sync.Mutex<Vec<str>>>): aws.Transport,
         headers.push(aws.Header { name: "x-signed-for", value: "${signing_region}/${signing_name}" })
         aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
     }
+
+    fn sign_v4a(req: aws.HttpRequest, region_set: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let headers = req.headers.clone()
+        headers.push(aws.Header { name: "x-signed-for", value: "the regions ${region_set}/${signing_name}, with SigV4A" })
+        aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
 }
 
 /// The one request that was sent, or why none was.
@@ -279,10 +285,12 @@ test "S3 reaches an access point by its ARN and signs for the region of the ARN"
         assert s3_get(in_region("us-east-1"), "arn:aws:not-s3:us-west-2:123456789012:accesspoint:myendpoint", "k") == "NoEndpoint: Invalid ARN: The ARN was not for the S3 service, found: not-s3"
         assert s3_get(in_region("cn-north-1"), point, "k") == "NoEndpoint: Client was configured for partition `aws-cn` but ARN (`arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint`) has `aws`"
 
-        // What needs a way of signing this client does not have is refused, not sent unsigned:
-        // a Multi-Region Access Point is signed with SigV4A, a directory bucket with a session.
-        assert s3_get(in_region("us-east-1"), "arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap", "k") == "UnsupportedAuth: https://mfzwi23gnjvgw.mrap.accesspoint.s3-global.amazonaws.com/k?x-id=GetObject is signed with sigv4a, and this client signs with sigv4 only"
-        assert s3_get(in_region("us-east-1"), "mybucket--use1-az4--x-s3", "k") == "UnsupportedAuth: https://mybucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/k?x-id=GetObject is signed with sigv4-s3express, and this client signs with sigv4 only"
+        // A Multi-Region Access Point is signed with SigV4A, for every region.
+        assert s3_get(in_region("us-east-1"), "arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap", "k") == "GET https://mfzwi23gnjvgw.mrap.accesspoint.s3-global.amazonaws.com/k?x-id=GetObject for the regions */s3, with SigV4A"
+        assert s3_get(aws.Config { region_name: "us-east-1", sigv4a_signing_region_set: "us-east-1,eu-west-1" }, "arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap", "k") == "GET https://mfzwi23gnjvgw.mrap.accesspoint.s3-global.amazonaws.com/k?x-id=GetObject for the regions us-east-1,eu-west-1/s3, with SigV4A"
+        // A directory bucket is signed with a session, which `aws.Call.S3Express` asks for:
+        // without that layer the call is refused, not sent with another signature.
+        assert s3_get(in_region("us-east-1"), "mybucket--use1-az4--x-s3", "k").starts_with("NoS3ExpressSession: S3 GetObject goes to a directory bucket, ")
     }
 }
 

@@ -1138,11 +1138,12 @@ test "a call the rules have no endpoint for fails before anything is sent" {
             assert Route.taken().len() == 0
         }
 
-        // A Multi-Region Access Point is signed with SigV4A, which this client does not do.
+        // A directory bucket is signed with a session, which `aws.Call.S3Express` asks for:
+        // without that layer the call is refused.
         provide { Signpost, aws.Call.Live(aws.Config { region_name: "eu-west-1" }), aws.s3.S3.Live } {
-            let request = aws.s3.HeadObjectRequest { bucket: "arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap", key: "notes.txt" }
+            let request = aws.s3.HeadObjectRequest { bucket: "notes--euw1-az1--x-s3", key: "notes.txt" }
             let answer = try aws.s3.S3.head_object(request)
-            assert answer is .Err(e) && e.kind == .Config && e.code == "UnsupportedAuth"
+            assert answer is .Err(e) && e.kind == .Config && e.code == aws.NO_S3EXPRESS_SESSION
             assert Route.taken().len() == 0
         }
     }
