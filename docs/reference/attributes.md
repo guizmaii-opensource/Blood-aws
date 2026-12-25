@@ -31,6 +31,11 @@ description and the types of its input and output. For a service that is too lar
 generator writes that same layer out, which shows what it looks like:
 [Generated packages](/reference/generated-packages#written-out).
 
+What an operation returns says how its answer is read. A structure is the answer whole. An
+`aws.Streamed<O>` is the output `O` with its payload as it arrives, and an `aws.Events<O, E>` the
+output `O` with the events of its stream, each an `E`: see
+[Generated packages](/reference/generated-packages#streams). No attribute says so.
+
 ### `@aws.api(...)` on the service {#api}
 
 <!--@include: @/.vitepress/excerpts/keys-api.md-->
@@ -52,7 +57,9 @@ client. Among its messages:
 - an operation needs `@aws.op(name: "...")`, and takes one input structure or nothing;
 - an operation of a REST service needs a `method` and a `uri`;
 - a key has no meaning for the service's protocol: `token` on a REST operation, `method` or `checksum`
-  on one that is always a `POST /`.
+  on one that is always a `POST /`;
+- an operation whose answer is read as it arrives takes no input, returns an `aws.Streamed` outside
+  the two REST protocols, or returns an `aws.Events` in a query protocol.
 
 ## `aws.RestInput` and `aws.RestOutput` {#rest}
 

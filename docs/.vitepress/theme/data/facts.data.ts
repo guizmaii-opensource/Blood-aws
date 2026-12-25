@@ -30,6 +30,7 @@ export default {
         skips: coverage.skips,
         auth: coverage.auth,
         written_out: coverage.written_out,
+        streams: coverage.streams,
       },
     }
   },

@@ -273,13 +273,20 @@ priv fn generated_package(generated: str, package: str) -> Option<Package> needs
         std.sys.IoError { .. } => return .Some(out),
         std.Malformed { .. } => return .Some(out),
     }
-    names_after(service, "@aws.op(name: \"", mut out.operations)
-    if out.operations.is_empty() {
+    let named: Vec<str> = []
+    names_after(service, "@aws.op(name: \"", mut named)
+    if named.is_empty() {
         // A client the generator wrote out has no `@aws.op`: each operation of its layer
         // names itself where it calls the runtime, after the description of the service
         // or, in a REST service, in the description of the operation.
-        names_after(service, ".api(), \"", mut out.operations)
-        names_after(service, ".api(), aws.RestOp { name: \"", mut out.operations)
+        names_after(service, ".api(), \"", mut named)
+        names_after(service, ".api(), aws.RestOp { name: \"", mut named)
+    }
+    // An operation whose answer can also be read as it arrives has two functions and one
+    // name, and goes to one place.
+    let seen: Set<str> = []
+    for name in named {
+        if seen.insert(name.clone()) { out.operations.push(name.clone()) }
     }
     .Some(out)
 }

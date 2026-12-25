@@ -12,9 +12,10 @@ Amazon Web Services or Anomaly. It uses AWS's public API models and AWS's open-s
 
 ## Can I use it in production?
 
-No. Blood is early pre-alpha and makes no compatibility promise, and this library is young: nothing
-streams, and a signed request has not been verified against AWS itself. [Limits](/project/limits)
-has the whole list.
+No. Blood is early pre-alpha and makes no compatibility promise, and this library is young: a
+signed request has not been verified against AWS itself, and what a program sends is whole in memory.
+[Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) the versions between
+here and 1.0.0.
 
 ## What is it good for, then?
 
@@ -45,7 +46,8 @@ derivers write the implementation when it is compiled. See [Generating a service
 {{ $n($t.generated_services) }} of {{ $n($t.services) }}. The runtime speaks {{ $list($spoken) }},
 which is every protocol of AWS's models, and the generator writes a client for every model it can
 serve whole: on today's models, {{ $t.refused_services === 0 ? 'all of them' : 'all but ' + $n($t.refused_services) }}.
-What is left out is single operations, the {{ $n($t.skipped_operations) }} with an event stream.
+What is left out is single operations: the {{ $n($t.skipped_operations) }} that send a stream of
+events, or receive one over HTTP/2.
 {{ $facts.clients.length }} clients are checked into the repository, and any other can be
 [generated](/guide/generating). [Coverage](/services/) has the table.
 

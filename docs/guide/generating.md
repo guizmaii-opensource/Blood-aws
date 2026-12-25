@@ -92,6 +92,7 @@ derivers when the package is compiled. The service of `aws.sqs` starts like this
 | The service id `DynamoDB`, `Secrets Manager` | package `aws.dynamodb`, `aws.secretsmanager` | Lower case, without spaces or dashes |
 | | service `DynamoDb`, `SecretsManager` | UpperCamel, acronyms folded |
 | The operation `SendMessage` | `send_message` | snake_case |
+| The operation `GetObject`, whose answer holds a stream of bytes | `get_object`, `get_object_stream` | Two functions: the second hands the body over [as it arrives](/guide/streams) |
 | The member `QueueUrl`, `MD5OfMessageBody` | `queue_url`, `md5_of_message_body` | snake_case; an acronym is one word |
 | The member `Type` | `r#type` | A keyword of Blood takes the raw form |
 | The structure `SendMessageRequest` | `SendMessageRequest` | As it is. A name that would shadow one of Blood's, such as `Option`, gets `Shape` appended |
@@ -108,10 +109,10 @@ protocol it does not speak, a service that takes neither a SigV4 signature nor a
 number in a CBOR body. On the models of {{ $facts.measured.models.date }} it refuses
 {{ $t.refused_services === 0 ? 'none' : $n($t.refused_services) }} of {{ $n($t.services) }}.
 
-**Single operations.** An operation that needs a stream is left out and the rest of the service is
-generated. The service file says so in a comment where the operation would be, and the client's page on
-this site lists them. {{ $n($t.skipped_operations) }} operations in {{ $t.services_with_skipped }}
-services:
+**Single operations.** An operation the generator cannot get right is left out, and the rest of the
+service is generated. The service file says so in a comment where the operation would be, and the
+client's page on this site lists them. {{ $n($t.skipped_operations) }} operations in
+{{ $word($t.services_with_skipped) }} services:
 
 <CoverageNumbers show="skips" />
 

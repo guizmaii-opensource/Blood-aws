@@ -117,6 +117,7 @@ there with the AWS CLI. <SourceLink path="examples/scheduler.blood" />
 ## s3
 
 Puts, heads and reads an object and a range of it, tags it, copies it, uploads another in two parts,
+reads that one back [as it arrives](/guide/streams) and compares its SHA-256 with what was sent,
 lists with pagination and deletes in a batch.
 
 The bucket is deleted at the end with everything in it, so the program refuses a bucket that already

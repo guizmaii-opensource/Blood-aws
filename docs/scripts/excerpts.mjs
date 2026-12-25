@@ -43,6 +43,19 @@ function enumSource(text, name) {
 }
 
 const decl = (file, kind, name, options) => () => declaration(read(file), kind, name, options)
+
+/** The `impl` of `trait` for `name`, as it is written in `text`. */
+function implSource(text, trait, name) {
+  const lines = text.split('\n')
+  const at = lines.indexOf(`impl ${trait} for ${name} {`)
+  if (at < 0) throw new Error(`no impl ${trait} for ${name} in the file`)
+  let end = at
+  while (end < lines.length && lines[end] !== '}') end++
+  if (end >= lines.length) throw new Error(`the impl ${trait} for ${name} does not end`)
+  return lines.slice(at, end + 1).join('\n')
+}
+
+const impl = (file, trait, name) => () => implSource(read(file), trait, name)
 /** A trait with its documentation, without the `@deriver(...)` attribute that lists what the deriver uses. */
 function traitSource(text, name) {
   const out = []
@@ -162,6 +175,12 @@ export const SOURCES = {
   'generated-service-json.blood': [comment('aws/sqs/service.blood'), service('aws/sqs/service.blood', ['send_message'])],
   'generated-service-rest.blood': [comment('aws/scheduler/service.blood'), service('aws/scheduler/service.blood', ['create_schedule_group'])],
   'generated-service-xml.blood': [comment('aws/s3/service.blood'), service('aws/s3/service.blood', ['put_object', 'delete_objects'])],
+  'generated-service-stream.blood': [comment('aws/s3/service.blood'), service('aws/s3/service.blood', ['get_object', 'get_object_stream'])],
+  'generated-service-events.blood': [comment('aws/bedrockruntime/service.blood'), service('aws/bedrockruntime/service.blood', ['converse_stream'])],
+  'generated-event-union.blood': [
+    decl('aws/lambda/types.blood', 'struct', 'InvokeWithResponseStreamResponseEvent'),
+    impl('aws/lambda/types.blood', 'aws.EventUnion', 'InvokeWithResponseStreamResponseEvent'),
+  ],
   'generated-token-json.blood': [comment('aws/dynamodb/service.blood'), service('aws/dynamodb/service.blood', ['transact_write_items'])],
   'generated-token-rest.blood': [decl('aws/scheduler/types.blood', 'struct', 'CreateScheduleGroupInput')],
   'generated-query.blood': [decl('aws/sns/types.blood', 'struct', 'Tag'), decl('aws/sts/types.blood', 'struct', 'GetCallerIdentityResponse')],

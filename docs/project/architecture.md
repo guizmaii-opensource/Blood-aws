@@ -65,6 +65,12 @@ next to what they test.
    the way the protocol writes errors.
 8. Back in the client layer: the body is decoded into the response structure.
 
+An operation that returns an `aws.Streamed` or an `aws.Events` takes the same steps with one
+difference: its request says `streamed`, so the transport returns when the response has begun, with
+a number for the body that is still coming. The client reads the output from the status and the
+headers, and hands the body on as it is asked for it, through `aws.Call.read` and down to the
+transport. See [Streams](/guide/streams).
+
 ## The decisions behind it
 
 ### Generated code is declarations only

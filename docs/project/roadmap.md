@@ -1,39 +1,75 @@
 ---
 title: Roadmap
-description: What is still missing for production use, in rough order of value.
+description: What is still missing for production use, version by version, up to 1.0.0.
 ---
 
 # Roadmap
 
-Nothing here is scheduled. This is the list of what separates blood-aws from an SDK you would run in
-production, in rough order of value, as the [research write-up](/research#what-is-left) has it.
+This is what separates blood-aws from an SDK you would run in production, in the order it is planned.
+Each version has an issue in the repository that lists what it holds. None has a date.
+
+| Version | What it is about | Issue |
+|---|---|---|
+| 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, done |
+| 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a> |
+| 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a> |
+| 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a> |
+| 0.7.0 | The rest of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
+| 0.8.0 | Credentials and endpoints, the remaining gaps | <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a> |
+| 0.9.0 | Every client one command away, and Windows | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a> |
+| 1.0.0 | The promise | <a :href="$facts.repository + '/issues/9'" target="_blank" rel="noreferrer">#9</a> |
 
 ## Done so far
 
 Every protocol of AWS's models: the awsJson protocols, restJson1, restXml with Amazon S3, awsQuery,
 ec2Query and rpcv2Cbor; idempotency tokens; endpoint rules; bearer tokens and operations without a
-signature; CI; the runs against AWS's own emulator; a client generated for
+signature; answers [read as they arrive](/guide/streams), a body of any size and a stream of events;
+CI; the runs against AWS's own emulator; a client generated for
 {{ $n($t.generated_services) }} of {{ $n($t.services) }} services.
 
 ## What remains
 
-### Streaming
+### The other half of streaming {#streaming}
 
-S3 objects travel whole in memory today, and the operations with event streams are skipped: Bedrock
-Runtime `ConverseStream`, Amazon Transcribe's streaming, Kinesis `SubscribeToShard`. The transport has
-to hand over bytes as they arrive. The CRT has `aws-c-event-stream` for event streams, and `aws-c-s3`
-for parallel transfers.
+*0.4.0.* What a service sends is read as it arrives. What a program sends is whole in memory still:
+
+- a request body written piece by piece, for an upload to Amazon S3 first;
+- HTTP/2 in the transport, which speaks HTTP/1.1 today;
+- event streams from the program to the service, each event signed in a chain behind the signature
+  of the request.
+
+With those, the operations the generator still leaves out can be generated:
 
 <CoverageNumbers show="skips" />
 
-### The rest of endpoint resolution
+### Typed errors, unions and defaults
 
-The endpoint rule sets of the models are evaluated: [Where a call goes](/guide/endpoints). What is
-left:
+*0.5.0.* Each operation lists its errors in the model. Blood's `fails { }` rows could carry them for
+each operation, instead of one `aws.Error` matched by code. A union could be a sum type instead of a
+structure of optional members, and the generator could read the defaults the models give. Limits
+says what a caller sees of each today, under [errors](/project/limits#errors),
+[unions](/project/limits#unions) and [defaults](/project/limits#defaults).
+
+### Retries, pagination and waiters
+
+*0.6.0.* The standard and adaptive retry strategies of the SDKs, with their retry quotas. Helpers
+generated from the marks in the models: {{ $n($t.paginated_operations) }} paginated operations and
+{{ $n($t.waitable_operations) }} to wait for.
+
+### The rest of Amazon S3 and of signing
+
+*0.7.0.* Presigned URLs, flexible checksums, a transfer manager, and the two signatures that are
+missing:
 
 - SigV4A, which the CRT signs, for Multi-Region Access Points, CloudFront KeyValueStore and the global
   endpoints of EventBridge and SES;
-- S3 Express session authentication;
+- S3 Express session authentication.
+
+### The rest of endpoint resolution and of credentials
+
+*0.8.0.* The endpoint rule sets of the models are evaluated: [Where a call goes](/guide/endpoints).
+What is left:
+
 - the account of the credentials as a parameter of the rules, for DynamoDB's endpoints per account;
 - `smithy.rules#operationContextParams`;
 - the Outposts ARNs of S3 Control;
@@ -46,44 +82,24 @@ Limits says what a caller sees of each today, under [signatures](/project/limits
 [Amazon S3](/project/limits#s3), [endpoints](/project/limits#endpoints) and
 [endpoint discovery](/project/limits#discovery).
 
-### Typed errors
-
-Each operation lists its errors in the model. Blood's `fails { }` rows could carry them for each
-operation, instead of one `aws.Error` matched by code.
-
-### Pagination and waiters
-
-Generated from the marks in the models: {{ $n($t.paginated_operations) }} paginated operations and
-{{ $n($t.waitable_operations) }} to wait for.
+And of credentials: a source of bearer tokens that refreshes them, and the SSO and login credential
+providers. The CRT has both providers, but its default chain does not reach them yet: the profile
+provider in aws-c-auth {{ $facts.crt.find((l) => l.name === 'aws-c-auth').tag }} marks SSO and login
+profiles as not yet supported.
 
 ### The rest of the waiting
 
-A request waits for its response on a descriptor, which is a wait Blood's scheduler knows about.
-Signing and resolving credentials still wait inside a C call, and so does a request on Windows. And a
-task that waits is still a parked thread. Blood has no public way yet to say that a C call blocks
+*0.8.0, as far as Blood allows it.* A request waits for its response on a descriptor, which is a wait
+Blood's scheduler knows about. Signing and resolving credentials still wait inside a C call, and so
+does a request on Windows. And a task that waits is still a parked thread. Blood has no public way yet
+to say that a C call blocks
 ([anomalyco/blood#1558](https://github.com/anomalyco/blood/issues/1558)), nor one for a C thread to
 complete a task without a descriptor
 ([anomalyco/blood#3776](https://github.com/anomalyco/blood/issues/3776)).
 
-### The rest of the CRT
-
-Standard and adaptive retry strategies with retry quotas, presigned URLs, flexible checksums, a
-source of bearer tokens that refreshes them, and the SSO and login credential providers. The CRT has both providers, but its default chain does not
-reach them yet: the profile provider in aws-c-auth
-{{ $facts.crt.find((l) => l.name === 'aws-c-auth').tag }} marks SSO and login profiles as not yet
-supported.
-
-### rpcv2Cbor against a service
-
-The protocol is written and tested against Smithy's protocol tests, and has never met a service: AWS
-Emulator has none of the
-{{ $word($facts.coverage.protocols.find((x) => x.name === 'rpcv2Cbor').services) }} services that
-speak nothing else, and the project has no AWS credentials. One read-only call to EventBridgeV2 with
-real credentials would say whether the two agree. See [Limits](/project/limits#protocols).
-
 ### Windows
 
-Linux and macOS are covered, and on Windows the workspace builds and its tests pass in CI: see
+*0.9.0.* Linux and macOS are covered, and on Windows the workspace builds and its tests pass in CI: see
 [Limits](/project/limits#platform). Two things are missing there. A program that depends on `aws.crt`
 from Git has no place to find the CRT, because Blood lets a package name directories outside itself
 only under trees that Windows has not. And a request waits for its response inside a C call, because
@@ -92,8 +108,8 @@ Windows among those a package may name, or a way for a package to build what it 
 
 ### Distribution
 
-Blood has no registry: a package is published by pushing a Git repository and tagging it, and it is
-fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub, and its
+*0.9.0.* Blood has no registry: a package is published by pushing a Git repository and tagging it, and
+it is fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub, and its
 releases are tags. Two things are still open:
 
 - **What a version covers.** One tag covers the runtime, the generator and the clients as generated
@@ -106,6 +122,18 @@ releases are tags. Two things are still open:
 
 The CRT stays a build from source on the user's machine until Blood has a way to ship native
 libraries with a package. [In a project of your own](/guide/your-project) is what works today.
+
+### Before 1.0.0
+
+A signed request accepted by AWS itself, which has never happened: the project has no credentials.
+And rpcv2Cbor against a service. The protocol is written and tested against Smithy's protocol tests,
+and has never met one: AWS Emulator has none of the
+{{ $word($facts.coverage.protocols.find((x) => x.name === 'rpcv2Cbor').services) }} services that
+speak nothing else. One read-only call to EventBridgeV2 with real credentials would say whether the
+two agree. See [Limits](/project/limits#protocols).
+
+Then what a promise takes: a program that has run on it for a while, fuzzing of everything that reads
+bytes from the network, a review of the public API, and a written policy on what a version may change.
 
 ## The main risk
 

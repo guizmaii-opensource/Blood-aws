@@ -54,6 +54,9 @@ This is one simple policy. The retry strategies of the official SDKs, with retry
 calls and an adaptive mode, are not there. And an error that Amazon S3 sends after it answered 200
 fails the call but is not sent again: the layer has seen a 200.
 
+Nor does it put an answer back together that is [read as it arrives](/guide/streams). Such a call is
+sent again until its response has begun. What fails after that fails a read, which no layer sees.
+
 ## Logging
 
 `aws.Call.Logged` writes one line for each call through `std.Log`:
@@ -62,6 +65,8 @@ fails the call but is not sent again: the layer has seen a 200.
 
 A call that succeeds is logged at `info` with the message `aws call`, a call that fails at `warn` with
 `aws call failed`. The fields are `service`, `operation`, `status`, `ms` and, for a failure, `code`.
+For an answer that is read as it arrives, the line is written when the response has begun, and `ms`
+is the time to that moment.
 
 `std.Log` is a service like any other, so the program decides where the lines go. This layer writes
 them to standard error:
@@ -78,8 +83,9 @@ Among wrapping layers, the one written last is outermost. Whether `Logged` is wr
 
 ## Your own layer
 
-A wrapping layer implements `send` and leaves the other operation of `aws.Call`, `token`, to the layer
-underneath with `..`. This one reports every call to a service of your own:
+A wrapping layer implements `send` and leaves the other operations of `aws.Call` to the layer
+underneath with `..`: `token`, and the two that read and close a response that is still open. This
+one reports every call to a service of your own:
 
 <<< @/../examples/guide.blood#own-layer{blood}
 

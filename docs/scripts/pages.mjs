@@ -301,6 +301,23 @@ function clientPage(client) {
     )
   }
 
+  // What an operation answers with: a structure of the package, or one with the rest of the
+  // answer as it arrives.
+  const responseOf = (pkg, output) => {
+    if (output === '') return 'none'
+    const type = (name) => `<code>${escapeHtml(`${pkg}.${name}`)}</code>`
+    const streamed = /^aws\.Streamed<(\w+)>$/.exec(output)
+    if (streamed) {
+      return `${type(streamed[1])} without its payload, and the payload <a href="../guide/streams#bytes">as it arrives</a>: an <code>aws.Streamed</code>, which has to be closed`
+    }
+    const events = /^aws\.Events<(\w+), (\w+)>$/.exec(output)
+    if (events) {
+      return `${type(events[1])}, and its <a href="../guide/streams#events">events as they arrive</a>, each a ${type(events[2])}: an <code>aws.Events</code>, which has to be closed`
+    }
+    if (output.startsWith('aws.')) throw new Error(`pages.mjs: an operation of ${pkg} returns ${output}, which this script cannot describe`)
+    return type(output)
+  }
+
   out.push(`## Operations {#operations}`, '')
   out.push(
     `${plural(service.operations.length, 'operation')}` +
@@ -330,7 +347,7 @@ function clientPage(client) {
       out.push(`<dt>HTTP</dt><dd><span class="op-method op-post">POST</span> <code>/</code> with a form that starts <code>${escapeHtml(`Action=${op.name}&Version=${api.version}`)}</code></dd>`)
     }
     out.push(`<dt>Request</dt><dd>${op.input !== '' ? `<code>${escapeHtml(`${pkg}.${op.input}`)}</code>` : 'none'}</dd>`)
-    out.push(`<dt>Response</dt><dd>${op.output !== '' ? `<code>${escapeHtml(`${pkg}.${op.output}`)}</code>` : 'none'}</dd>`)
+    out.push(`<dt>Response</dt><dd>${responseOf(pkg, op.output)}</dd>`)
     const token = op.token !== '' ? op.token : tokens.get(op.input) || ''
     if (token !== '') {
       out.push(`<dt>Idempotency token</dt><dd><code>${escapeHtml(token)}</code>: the client makes one when the request leaves it unset</dd>`)

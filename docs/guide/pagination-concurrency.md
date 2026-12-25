@@ -82,8 +82,9 @@ the middle of is waited for before the CRT stops.
 
 ### What blocks, and for how long
 
-A task that makes a call waits until the answer is whole in memory, and it does not keep a worker of
-the pool while it waits. The binding starts the request in the CRT, which is asynchronous, and the task
+A task that makes a call waits until the answer is whole in memory, or, for an answer that is
+[read as it arrives](/guide/streams), until its first bytes are there and then in each read. It does
+not keep a worker of the pool while it waits. The binding starts the request in the CRT, which is asynchronous, and the task
 waits for the end on a descriptor, with `std.sys.Poll`. That is a wait Blood's scheduler knows about:
 the task's thread is parked, and its place in the pool goes to another task. See
 [The C shim](/reference/shim#waiting).
@@ -95,6 +96,8 @@ Four other numbers do:
   has no bound of its own.
 - **`max_connections`**, 16 for each endpoint unless [`aws.crt.Options`](/guide/configuration#aws-crt-options)
   says otherwise. A call past that number waits for a connection, inside its own `request_timeout_ms`.
+  An answer that is read as it arrives holds its connection until it is read to its end or closed,
+  and such calls [have that number to themselves](/guide/streams#connections).
 - **The threads of the pool.** A task that waits is a parked thread, and Blood 0.0.22 lets 254 threads
   hold a task at once on a machine of up to 16 processors.
 - **The descriptors of the process.** A call that waits holds three besides the socket of its
@@ -114,7 +117,9 @@ A `with_timeout` around a call ends it when that time is up, and so does the can
 it runs in: the wait ends, the connection of the call is closed, and the call fails with a `Transport`
 error, code `Cancelled`, which [`aws.Call.Retry`](/guide/retries-logging) does not send again. A
 request that is made in a scope that is cancelled already is not sent at all, and fails the same way.
-Left alone, a slow call is bounded by `request_timeout_ms`, one minute by default.
+Left alone, a slow call is bounded by `request_timeout_ms`, one minute by default. For an answer
+that is read as it arrives, that bounds each wait and not the whole: see
+[Streams](/guide/streams#waiting).
 
 ### What still happens inside C {#in-c}
 

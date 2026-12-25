@@ -86,6 +86,21 @@ error document. Quote it when you ask AWS about a failed call.
 Nothing is retried unless [`aws.Call.Retry`](/guide/retries-logging) is in the stack. It reads this
 field and nothing else.
 
+## An error in the middle of an answer {#in-a-stream}
+
+An answer that is [read as it arrives](/guide/streams) can fail after its call has returned. The
+failure is then that of the read, `next()` or `read()`, and it is an `aws.Error` like any other:
+
+- A service that ends a stream of events with an error fails the `next()` that meets it, with
+  `kind: .Service` and the code of the error. `status` is `0`, because the response began as a
+  success, and `request_id` is that of the response.
+- A connection that breaks inside a body fails the read as `ConnectionError`, and a wait for more
+  that runs out as `Timeout`, after which [the read can be asked again](/guide/streams#waiting).
+- An event that cannot be read fails as `MalformedEvent`, a `Serialization` error.
+
+`retryable` is set as for any error, and says whether making the call again can succeed.
+`aws.Call.Retry` does not do it: it sends a call again only until its response has begun.
+
 ## Your own failures
 
 Because `aws.Error` is a structure, your code can fail with one in the same channel:

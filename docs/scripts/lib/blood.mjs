@@ -32,7 +32,8 @@ const KINDS = [
   [/^const ([\w.]+)/, 'const'],
   [/^fn ([\w.#]+)/, 'fn'],
   [/^layer ([\w.]+)/, 'layer'],
-  [/^struct (\w+)/, 'struct'],
+  // A linear structure is a structure to a reader: what `linear` asks of its holder is in the code shown.
+  [/^(?:linear )?struct (\w+)/, 'struct'],
   [/^enum (\w+)/, 'enum'],
   [/^trait (\w+)/, 'trait'],
   [/^(?:shareable )?(?:extern )?service (\w+)/, 'service'],
@@ -366,7 +367,7 @@ export function declaration(text, kind, name, { doc = true } = {}) {
   const lines = text.split('\n')
   const escaped = name.replace(/[.#]/g, '\\$&')
   const head = {
-    struct: new RegExp(`^(pub|priv) struct ${escaped}\\b`),
+    struct: new RegExp(`^(pub|priv) (linear )?struct ${escaped}\\b`),
     enum: new RegExp(`^(pub|priv) enum ${escaped}\\b`),
     trait: new RegExp(`^(pub|priv) trait ${escaped}\\b`),
     service: new RegExp(`^(pub|priv) (shareable )?(extern )?service ${escaped}\\b`),

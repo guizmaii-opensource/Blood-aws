@@ -219,7 +219,7 @@ test "an unset idempotency token is a UUID made from std.sys.Random" {
         assert sent.len() == 1
         assert sent[0].method == "POST"
         assert sent[0].url == "https://scheduler.eu-west-1.amazonaws.com/schedule-groups/nightly"
-        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.2.0 app/tests"
+        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.3.0 app/tests"
         assert std.text.from_utf8_lossy(sent[0].body) == "{\"ClientToken\":\"e220a839-7b1d-4daf-ae78-9e6aa1b965f4\"}"
     }
 }
@@ -524,6 +524,7 @@ test "a download writes the object to the file" {
 
         let sent = Sent.requests()
         assert sent.len() == 1 && sent[0].operation == "GetObject"
+        assert sent[0].method == "GET" && sent[0].path == "/notes/a.txt?x-id=GetObject"
         // What tells a transport to hand the response over as it arrives.
         assert sent[0].streamed
     }
@@ -650,6 +651,50 @@ test "a function that fails in the middle of its answer fails the call that foll
     }
 }
 // #endregion test-events-call
+
+/// An event whose payload is a JSON document.
+priv fn json_event(name: str, json: str) -> aws.eventstream.Message {
+    aws.eventstream.Message.event(name, "application/json", std.bytes.of_str(json))
+}
+
+test "ask writes a model's answer out as it comes, and counts its tokens" {
+    provide {
+        Scripted([events([
+            json_event("messageStart", "{\"role\":\"assistant\"}"),
+            json_event("contentBlockDelta", "{\"delta\":{\"text\":\"Light \"},\"contentBlockIndex\":0}"),
+            json_event("contentBlockDelta", "{\"delta\":{\"text\":\"scatters.\"},\"contentBlockIndex\":0}"),
+            json_event("contentBlockStop", "{\"contentBlockIndex\":0}"),
+            json_event("messageStop", "{\"stopReason\":\"end_turn\"}"),
+            json_event("metadata", "{\"usage\":{\"inputTokens\":6,\"outputTokens\":4,\"totalTokens\":10},\"metrics\":{\"latencyMs\":321}}"),
+        ])]),
+        aws.bedrockruntime.BedrockRuntime.Live,
+        std.sys.Stdio.Capture,
+    } {
+        assert ask("some.model-v1:0", "Why is the sky blue?")? == 4
+        assert std.sys.Stdio.Capture.stdout_text()? == "Light scatters."
+
+        let sent = Sent.requests()
+        assert sent.len() == 1 && sent[0].operation == "ConverseStream" && sent[0].streamed
+        assert sent[0].path == "/model/some.model-v1%3A0/converse-stream"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"Why is the sky blue?\"}]}]}"
+    }
+}
+
+test "a model that is throttled in the middle of its answer fails the read, with the code of the error" {
+    provide {
+        Scripted([events([
+            json_event("contentBlockDelta", "{\"delta\":{\"text\":\"Light \"},\"contentBlockIndex\":0}"),
+            aws.eventstream.Message.exception("throttlingException", "application/json", std.bytes.of_str("{\"message\":\"Too many requests\"}")),
+        ])]),
+        aws.bedrockruntime.BedrockRuntime.Live,
+        std.sys.Stdio.Capture,
+    } {
+        let outcome = try ask("some.model-v1:0", "Why is the sky blue?")
+        assert outcome is .Err(e) && e.kind == .Service && e.code == aws.bedrockruntime.error.THROTTLING_EXCEPTION && e.message == "Too many requests"
+        // What came before the error was written out.
+        assert std.sys.Stdio.Capture.stdout_text()? == "Light "
+    }
+}
 
 // #region test-events-layer
 /// Stands in for Lambda: a function that answers in two chunks.

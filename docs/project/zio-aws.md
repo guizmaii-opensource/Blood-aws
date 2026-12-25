@@ -24,7 +24,8 @@ The shape carried over almost one to one, because Blood's services and layers ar
 | `AwsCallAspect`, attached with `@@@` | Wrapping layers: `aws.Call.Retry(policy)`, `aws.Call.Logged`, your own |
 | `AwsError` | `aws.Error`: kind, code, message, HTTP status, request id, retryable flag |
 | A stub service for tests | Any other layer of the service, or a fake `aws.Call` under every service |
-| `ZStream` for pagination, bytes and events | Not there: see below |
+| `ZStream` for the bytes and the events of an answer | `aws.Streamed<O>` and `aws.Events<O, E>`, read with `next()` in a loop: see [Streams](/guide/streams) |
+| `ZStream` for pagination, and for the bytes and the events of a request | Not there: see below |
 
 ## The same idea, in Blood's words
 
@@ -68,9 +69,11 @@ call made inside the `provide` block that holds it.
 Calls made at once are spelled out with `std.tasks.for_n_bounded` or `fork`. See
 [Pagination and parallel calls](/guide/pagination-concurrency).
 
-**No streams.** zio-aws gives pagination, byte streams and event streams as `ZStream`. Here a paginated
-operation is called in a loop, a body is whole in memory, and operations with event streams are not
-generated. See [Limits](/project/limits).
+**No stream type.** zio-aws gives pagination, byte streams and event streams as `ZStream`, with its
+combinators. Here an answer that arrives in pieces is a linear value with a `next()`, read in a loop
+and closed with `defer`: the bytes of a body, or the events of a stream. A paginated operation is
+called in a loop, what a program sends is whole in memory, and the operations that send events are
+not generated. See [Streams](/guide/streams) and [Limits](/project/limits#streaming).
 
 **One error type, matched by code.** `aws.Error` plays the part of `AwsError`. The generated constants
 (`aws.sqs.error.QUEUE_DOES_NOT_EXIST`) name the codes of each service. See [Errors](/guide/errors).
