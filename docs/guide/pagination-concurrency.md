@@ -52,8 +52,8 @@ Three things make this work:
 - **The client is `shareable`.** Tasks can only reach services declared `shareable`. Every generated
   client is, and so are `aws.Call` and the layers of `aws.crt`.
 - **One CRT serves all tasks.** `aws.crt.Live` is safe to use from several tasks at once: they share
-  its connection pool, which keeps up to `max_connections` connections for each endpoint, 16 by
-  default.
+  its connection pools, which keep up to `max_connections` connections for each endpoint, 16 by
+  default, and as many again for [answers read as they arrive](/guide/streams#connections).
 - **The program provides the pool.** `std.tasks.Tasks` is not part of `std.sys.Host`:
 
 <<< @/../examples/guide.blood#wiring-parallel{blood}

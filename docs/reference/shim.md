@@ -29,9 +29,9 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | Function | What it does |
 |---|---|
 | `runtime_new`, `runtime_free` | Start and stop one CRT: event loops, DNS cache, TLS context, connection pools, the default credential chain. A runtime is [a number](#handles) |
-| `http_start` | Start one request and return at once, with a call and a descriptor that becomes readable when the exchange is over |
+| `http_start` | Start one request and return at once, with a call and a descriptor that becomes readable when the exchange is over, or when the head of a [stream](#streams) is there |
 | `http_left_ns` | How long the call still has, in nanoseconds |
-| `http_wait` | Wait inside C until the exchange is over, its time is up, or the slice of time it was given has passed: for a caller that has no descriptor |
+| `http_wait` | Wait inside C until the exchange is over or the head of a stream is there, its time is up, or the slice of time it was given has passed: for a caller that has no descriptor |
 | `http_take` | The outcome of a call: the whole response, or the reason there is none. Asked of a call that is still going, it ends it |
 | `http_drop` | The end of a call, whatever became of it: closes the descriptor and ends an exchange that is still going |
 | `http_open` | For a call that asked for its response as it arrives: the status and the headers, and a number for the body that is still coming. It says so where there is no such response, and `http_take` then has it whole |
@@ -63,9 +63,11 @@ So the binding does not wait for a response inside C:
 1. `http_start` copies the request, takes a connection from the pool and returns. The exchange goes on
    on the CRT's event loop threads.
 2. The task waits with `std.sys.Poll` on the descriptor of the call, for as long as `http_left_ns` says.
-   The shim writes to that descriptor once, when the response is whole or the exchange has failed, and
+   The shim writes to that descriptor when the response is whole or the exchange has failed, and
    only after the connection has gone back to the pool, or has left it for good where it is
    [not used again](#answered-early): a task that asks again at once finds it there, or room for another.
+   For a call that becomes a [stream](#streams) it writes when the head is there, with the connection
+   still held, and again whenever more of the body has come.
 3. `http_take` hands over the response. If the exchange is still going, it closes the connection and
    reports a `Timeout` when the time of the call is up, and `Cancelled` when it is not: the task was
    cancelled, or a `with_timeout` around the call ran out.
@@ -217,7 +219,7 @@ with user information or a fragment fails the first call.
 | A response body that is handed over whole | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one fails as `ResponseTooLarge` instead of being buffered. One that is [read as it arrives](#streams) has no limit |
 | What is held of a body that is read as it arrives | at most {{ $size($facts.shim.stream_window_bytes) }}; the peer is not read from beyond that until the reader has taken some |
 | The headers of a response | at most {{ $size($facts.shim.max_headers_bytes) }} all together; more fails as `ResponseTooLarge`. Whole lines are counted: one that a server never ends is bounded by the timeout of the request alone |
-| The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}, one for each scheme, host and port; past that, the pool that was asked for longest ago is given up, and its idle connections close |
+| The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}: for each scheme, host and port, one for the calls that are answered whole and one for those that may be answered [as a stream](#streams); past that, the pool that was asked for longest ago is given up, and its idle connections close |
 | One wait for a connection | a pool ends it after {{ $n($facts.shim.acquire_wait_seconds) }} seconds. A caller that is still there asks again, at the back of the queue; see [below](#leaving) for one that is not |
 | A timeout | at most {{ $n($facts.shim.max_wait_hours) }} hours, whatever it is given |
 | Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's event loops, and as long again for its other threads; then leaves them to finish alone |
