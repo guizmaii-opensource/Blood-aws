@@ -229,7 +229,7 @@ The models also name protocols the runtime does not speak:
   [Errors](/guide/errors).
 - **Idempotency tokens.** The client fills in the token the caller left unset:
   [Idempotency tokens](/guide/idempotency).
-- **Answers as they arrive.** A body that is a stream of bytes can be read piece by piece in the two
+- **Response streaming.** A body that is a stream of bytes can be read piece by piece in the two
   REST protocols, and a stream of events in every protocol that has one: [Streams](/guide/streams).
   What a program sends is whole in memory: [Limits](/project/limits#streaming).
 

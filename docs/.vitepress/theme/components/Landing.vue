@@ -107,7 +107,7 @@ const features = computed(() => [
   },
   {
     icon: 'stream',
-    title: 'Answers as they arrive',
+    title: 'Response streaming',
     text: `An object of any size is read piece by piece, and a model's answer from Amazon Bedrock event by event. A slow reader slows the server down instead of filling memory.`,
     href: withBase('/guide/streams'),
     more: 'Streams',

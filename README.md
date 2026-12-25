@@ -109,7 +109,7 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
   checked in, and the others are [one command away](#every-service).
 - **All seven protocols, in pure Blood.** awsJson 1.0 and 1.1, restJson1, restXml, awsQuery,
   ec2Query and rpcv2Cbor, with an XML and a CBOR reader and writer of their own.
-- **Answers as they arrive.** An S3 object of any size is read piece by piece, and a stream of
+- **Response streaming.** An S3 object of any size is read piece by piece, and a stream of
   events one event at a time: Bedrock `ConverseStream`, Lambda `InvokeWithResponseStream`,
   CloudWatch Logs `StartLiveTail`. A slow reader slows the server down instead of filling
   memory.
