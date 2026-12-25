@@ -99,7 +99,7 @@ test "Call.Live resolves the regional endpoint, signs and sends" {
         assert sent[0].method == "POST"
         assert sent[0].url == "https://demo.eu-west-1.amazonaws.com/"
         assert (sent[0].header("host") ?? "") == "demo.eu-west-1.amazonaws.com"
-        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.3.0 app/tests"
+        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.4.0 app/tests"
         assert (sent[0].header("content-type") ?? "") == "application/x-amz-json-1.0"
         assert (sent[0].header("x-amz-target") ?? "") == "Demo_20200101.Echo"
         assert (sent[0].header("x-signed-for") ?? "") == "eu-west-1/demo"
@@ -141,7 +141,7 @@ test "Call.Live sends to the endpoint override" {
         let sent = TapeCtl.sent()
         assert sent[0].url == "http://127.0.0.1:4566/"
         assert (sent[0].header("host") ?? "") == "127.0.0.1:4566"
-        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.3.0"
+        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.4.0"
         assert (sent[0].header("x-signed-for") ?? "") == "us-east-1/demo"
     }
 }

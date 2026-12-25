@@ -214,7 +214,7 @@ hands on to the transport: `uploads`, which says whether a body can be written p
 | Layer | With an upload |
 |---|---|
 | [`aws.Call.Retry`](/guide/retries-logging) | Passes it on. An upload is sent once: the bytes that went out are not kept, so nothing can send them again. A failure says whether another upload could get past it (`retryable`), and starting that one is the caller's. The plain operation, whose body is in memory, is retried as ever |
-| [`aws.Call.Logged`](/guide/retries-logging#logging) | Passes it on, and logs nothing: it logs what goes through `send` |
+| [`aws.Call.Logged`](/guide/retries-logging#logging) | Passes it on, and logs its beginning: `aws call begun`, or `aws call failed` |
 | `aws.Call.Bearer` | Puts its token on the request that is begun, as it does on one that is sent |
 | A layer of your own that wraps `send` and ends in `..` | Does not see an upload: the `..` passes `begin`, `write` and `finish` on. To see uploads, give `begin` as well |
 | A layer of your own that does not end in `..` | Gets the body whole, in `send`: see below |
@@ -293,7 +293,9 @@ from the first event.
 | What happens | What the program sees |
 |---|---|
 | The service answers with an error, before any event or instead of reading on | `answer` fails with the `aws.Error` of the service. A `send` that finds the exchange over fails with that error too, when the answer was not taken before |
-| The service ends the exchange while events are still being sent, with a success or after its answer was taken | `send` fails as `StreamEnded`, a `Transport` error |
+| The service ends the exchange while events are still being sent, with a success or after its answer was taken | `send` fails as `StreamEnded`, a `Transport` error. `answer` still gives the events of the answer, which is where a service says why it stopped listening |
+| A `send` or an `end` fails, for whatever reason | The sending is over: every later `send` and `end` is refused as `InvalidRequest`, since the events are signed one after the other. The answer can still be read |
+| The credentials change while the call is open | The next `send` fails as `CredentialsChanged`: the events are checked with the key of the request. The call is begun again |
 | The service sends an error in the stream of its answer | `next()` of the answer fails with it, as [for any stream of events](#events) |
 | The endpoint, or a proxy on the way, speaks HTTP/1.1 only | A `Transport` error, and the request is not sent: no other version is settled for |
 | The `aws.Call` in place takes a body whole | The call fails as `NoUploads`, a `Config` error: see [the layers](#duplex-layers) |
@@ -312,6 +314,11 @@ request, and the events in Blood with the credentials the CRT resolves. The five
 test vector of the CRT's own signer (aws-c-auth) come out the same in
 <SourceLink path="aws/sigv4_tests.blood" />. A call under a [bearer token](/guide/credentials#bearer),
 or one the model leaves unsigned, sends its events as they are.
+
+The events carry no key id: the service checks them with the key that signed the request. So a
+signer is told that key id with every event, and fails as `CredentialsChanged` when the credentials
+it has by then are others, instead of sending events that the service would refuse. A call that
+outlives its temporary credentials ends there, and is begun again.
 
 ### HTTP/2 {#http2}
 
@@ -342,7 +349,7 @@ and `answer` are the two halves of `finish`, and `aws.Transport` has them too.
 |---|---|
 | [`aws.Call.Live`](/guide/wiring) | Signs the request, hands it to the transport, and frames each event: signed with `aws.Signer.sign_event` where the call is signed, as it is where it is not |
 | [`aws.Call.Retry`](/guide/retries-logging) | Passes it on. It is sent once |
-| [`aws.Call.Logged`](/guide/retries-logging#logging) | Passes it on, and logs nothing: it logs what goes through `send` |
+| [`aws.Call.Logged`](/guide/retries-logging#logging) | Passes it on, and logs its beginning: `aws call begun`, or `aws call failed` |
 | `aws.Call.Bearer` | Puts its token on the request that is begun. The events then go out unsigned |
 | A layer of your own that wraps `aws.Call` or `aws.Transport` and ends in `..` | Does not see the call: the `..` passes `begin_events`, `frame`, `write`, `end`, `answer`, `read` and `close` on |
 | A layer of your own that does not end in `..` | The call fails as `NoUploads`, before anything is sent |

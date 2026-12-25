@@ -78,8 +78,10 @@ event.
 A call that succeeds is logged at `info` with the message `aws call`, a call that fails at `warn` with
 `aws call failed`. The fields are `service`, `operation`, `status`, `ms` and, for a failure, `code`.
 For an answer that is read as it arrives, the line is written when the response has begun, and `ms`
-is the time to that moment. A call whose body is [written piece by piece](/guide/streams#uploads)
-does not go through `send`, and this layer writes no line for it.
+is the time to that moment. A call whose body is [written piece by piece](/guide/streams#uploads),
+or that [goes both ways](/guide/streams#duplex), does not go through `send`. It has a line for its
+beginning, `aws call begun` with `service` and `operation`, or `aws call failed` when it could not
+begin. What becomes of it afterwards is not logged.
 
 `std.Log` is a service like any other, so the program decides where the lines go. This layer writes
 them to standard error:

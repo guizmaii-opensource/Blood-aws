@@ -306,3 +306,16 @@ test "an event is not signed without the signature before it" {
     let outcome = try aws.sigv4.sign_event("", std.bytes.of_str("A"), creds, "us-east-1", "demo", at_second(1))
     assert outcome is .Err(e) && e.kind == .Signing
 }
+
+test "the events of a stream are signed with the key of its request, or not at all" {
+    let creds = aws.Credentials { access_key_id: "access", secret_access_key: "secret" }
+    let req = aws.HttpRequest { method: "POST", url: "https://demo.us-east-1.amazonaws.com/streaming", headers: [aws.Header { name: "host", value: "demo.us-east-1.amazonaws.com" }], payload: aws.STREAMING_EVENTS }
+    let signed = aws.sigv4.sign(req, creds, "us-east-1", "demo", at_second(0))?
+    assert aws.sigv4.key_id_of(signed) == "access"
+    assert aws.sigv4.key_id_of(req) == "" && aws.sigv4.signature_of(req) == ""
+    aws.sigv4.same_key(creds, "access")?
+    aws.sigv4.same_key(creds, "")?
+    let rotated = aws.Credentials { access_key_id: "access-2", secret_access_key: "secret-2" }
+    let outcome = try aws.sigv4.same_key(rotated, "access")
+    assert outcome is .Err(e) && e.kind == .Credentials && e.code == "CredentialsChanged"
+}

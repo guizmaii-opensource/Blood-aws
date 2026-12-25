@@ -15,11 +15,15 @@ pub shareable service Signer {
     /// next. A stream ends with the signature of an empty `message`.
     ///
     /// A signer that only signs requests fails here, as `NoEventSigning`.
-    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str) -> EventSigned fails { Error } {
+    ///
+    /// `key_id` is the access key id the request was signed with. The events carry none, so the
+    /// service checks them with the key of the request: a signer whose credentials have changed
+    /// since fails here, as `CredentialsChanged`, instead of sending events that are refused.
+    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str, key_id: str) -> EventSigned fails { Error } {
         fail Error {
             kind: .Config,
             code: "NoEventSigning",
-            message: "this signer signs requests and no events (${message.len()} bytes for ${signing_name} in ${signing_region}, after a signature of ${prior.len()} digits): `aws.Signer.SigV4` and the layers of `aws.crt` sign both",
+            message: "this signer signs requests and no events (${message.len()} bytes for ${signing_name} in ${signing_region}, after a signature of ${prior.len()} digits, key ${key_id}): `aws.Signer.SigV4` and the layers of `aws.crt` sign both",
         }
     }
 }
@@ -42,8 +46,9 @@ pub layer Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock } {
         aws.sigv4.sign(req, creds, signing_region, signing_name, std.sys.Clock.wall())?
     }
 
-    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str) -> EventSigned fails { Error } {
+    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str, key_id: str) -> EventSigned fails { Error } {
         let creds = CredentialsProvider.credentials()?
+        aws.sigv4.same_key(creds, key_id)?
         aws.sigv4.sign_event(prior, message, creds, signing_region, signing_name, std.sys.Clock.wall())?
     }
 }
@@ -317,6 +322,35 @@ pub fn signature_of(signed: aws.HttpRequest) -> str {
     ""
 }
 
+/// The access key id in the `authorization` header of a signed request. Empty when the
+/// request has none.
+pub fn key_id_of(signed: aws.HttpRequest) -> str {
+    for h in signed.headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "authorization") { continue }
+        if (try h.value.find("Credential=")).ok() is .Some(at) {
+            let rest = h.value[at + 11..].clone()
+            let end: u64 = 0
+            while end < rest.len() && rest.byte(end) != 47 && rest.byte(end) != 44 {
+                end += 1
+            }
+            return rest[0..end].clone()
+        }
+    }
+    ""
+}
+
+/// Fails as `CredentialsChanged` when `creds` are not those of the access key `key_id`, which
+/// signed the request of a stream: its events are checked with that key and no other. An
+/// empty `key_id` is not looked at.
+pub fn same_key(creds: aws.Credentials, key_id: str) fails { aws.Error } {
+    if key_id.is_empty() || creds.access_key_id == key_id { return }
+    fail aws.Error {
+        kind: .Credentials,
+        code: "CredentialsChanged",
+        message: "the credentials changed since the request of this stream was signed (it was signed with the access key ${key_id}): its events cannot be signed with another key, so the call ends here and is begun again",
+    }
+}
+
 /// Signs one event as of `now`, using `creds`: what `Signer.sign_event` does. The signature is
 /// over the one before it (`prior`), the time, and `message`, with the key of the day of `now`.
 pub fn sign_event(prior: str, message: [u8], creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp) -> aws.EventSigned fails { aws.Error } {
@@ -332,7 +366,10 @@ pub fn sign_event(prior: str, message: [u8], creds: aws.Credentials, signing_reg
     }
     let credential_scope = "${date}/${signing_region}/${signing_name}/aws4_request"
     let string_to_sign = "AWS4-HMAC-SHA256-PAYLOAD\n${amz_date}\n${credential_scope}\n${prior}\n${std.enc.hex_str(std.crypto.sha256(dated))}\n${std.enc.hex_str(std.crypto.sha256(message))}"
-    let k_date = hmac("AWS4${creds.secret_access_key}", date)
+    // The key that holds the secret is wiped once the key of the day is derived from it.
+    let secret: Vec<u8> = std.bytes.of_str("AWS4${creds.secret_access_key}")
+    let k_date = hmac(secret, date)
+    std.Vec.zeroize(mut secret)
     let k_region = hmac(k_date, signing_region)
     let k_service = hmac(k_region, signing_name)
     let k_signing = hmac(k_service, "aws4_request")

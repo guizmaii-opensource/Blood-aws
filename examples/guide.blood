@@ -328,9 +328,10 @@ pub shareable service Meter {
     fn count(service: str, operation: str, ok: bool)
 }
 
-/// Counts every call of every client above it. `..` leaves the other operations of
-/// `aws.Call` to the layer underneath: `token`, and the two that read and close a response
-/// that came open.
+/// Counts every call that is sent whole, of every client above it. `..` leaves the other
+/// operations of `aws.Call` to the layer underneath: `token`, the two that read and close a
+/// response that came open, and those of a call whose body comes afterwards (`begin`,
+/// `begin_events` and what follows them), which this layer does not count.
 pub layer Metered: aws.Call needs { aws.Call, Meter } {
     fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
         let result = try aws.Call.send(req)
@@ -345,7 +346,9 @@ pub layer Metered: aws.Call needs { aws.Call, Meter } {
 // #endregion own-layer
 
 // #region own-header
-/// Adds a header to every request before it is signed.
+/// Adds a header to every request that is sent whole, before it is signed. An upload or a
+/// call that goes both ways starts in `begin` or `begin_events`: a layer that wants those too
+/// gives them as well, as `aws.Call.Bearer` does.
 pub layer Traced(trace_id: str): aws.Call needs { aws.Call } {
     fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
         let traced = req.clone()

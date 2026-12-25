@@ -333,3 +333,32 @@ test "a fake answers a call that goes both ways with events of its own" {
         assert seen == ["tick 1", "done"]
     }
 }
+
+test "a service that stops listening says why in the events of its answer, which the sender can still read" {
+    let tape = encoded(aws.eventstream.Message.exception("tooFast", "application/json", std.bytes.of_str("{\"message\":\"slow down\"}")))
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape, 1),
+        Call.Live(Config { region_name: "eu-west-1" }),
+    } {
+        let call = talk(AUTH_SIGV4)?
+        defer call.close()
+        call.send(tick(1))?
+        let stopped = try call.send(tick(2))
+        assert stopped is .Err(e) && e.kind == .Transport && e.code == "StreamEnded"
+        // The sending is over: the order the events are signed in is broken.
+        let after = try call.send(tick(3))
+        assert after is .Err(e) && e.code == "InvalidRequest"
+        let ended = try call.end()
+        assert ended is .Err(e) && e.code == "InvalidRequest"
+        assert call.sent() == 1
+        // The answer is still there, and its events say what happened.
+        let answer = call.answer()?
+        defer answer.close()
+        let next = try answer.next()
+        assert next is .Err(e) && e.kind == .Service && e.code == "ThrottlingException" && e.message == "slow down"
+    }
+}

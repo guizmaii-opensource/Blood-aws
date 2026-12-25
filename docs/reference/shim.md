@@ -530,7 +530,10 @@ is `CrtStartFailed`:
 ## What stays in C {#credentials}
 
 When a request is signed with the default chain, the credentials are resolved and used inside C, and
-the secret key does not cross into Blood. The access key id and the session token do, as in any signed
+the secret key does not cross into Blood. There is one exception: the events of a
+[call that goes both ways](/guide/streams#event-signing) are signed in Blood, so for each of them the
+credentials are asked of the chain, and the secret key is in Blood's memory while the event is signed.
+The access key id and the session token do, as in any signed
 request: inside `Authorization` and as `X-Amz-Security-Token`. All three cross when a program asks for
 them, through `aws.CredentialsProvider.credentials()`.
 

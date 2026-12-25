@@ -92,7 +92,10 @@ release yet. What they do not do, or have not done:
   long as it is open. HTTP/2 is asked for by the calls that need it, and by no other.
 - **Events are signed in Blood, not by the CRT.** The request of such a call is signed by the CRT,
   as every request is. The signature of each event is computed by `aws.sigv4.sign_event`, in Blood,
-  and checked against the test vector of the CRT's own signer; no service has verified one.
+  and checked against the test vector of the CRT's own signer; no service has verified one. For
+  that, the secret key is in Blood's memory while an event is signed, where a request leaves it in C.
+  And a call that goes both ways does not outlive its credentials: once they are replaced, the next
+  event fails as `CredentialsChanged`.
 - **An event the program sends is a payload, and no more.** A member of an event that travels as
   a header of its message is not written, and the generator leaves out the one operation that has
   one, SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`:

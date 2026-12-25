@@ -1032,8 +1032,9 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
     // The events of a stream are signed in Blood, with the credentials the chain resolves:
     // what the signature is computed from is `aws.sigv4.sign_event`, which is checked against
     // the vector of the CRT's own signer.
-    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str) -> aws.EventSigned fails { aws.Error } {
+    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str, key_id: str) -> aws.EventSigned fails { aws.Error } {
         let creds = credentials_on(handle, options.credentials_timeout_ms)?
+        aws.sigv4.same_key(creds, key_id)?
         aws.sigv4.sign_event(prior, message, creds, signing_region, signing_name, std.sys.Clock.wall())?
     }
 
@@ -1093,8 +1094,9 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
         sign_with(handle, req, signing_region, signing_name, std.sys.Clock.wall(), creds)?
     }
 
-    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str) -> aws.EventSigned fails { aws.Error } {
+    fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str, key_id: str) -> aws.EventSigned fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?
+        aws.sigv4.same_key(creds, key_id)?
         aws.sigv4.sign_event(prior, message, creds, signing_region, signing_name, std.sys.Clock.wall())?
     }
 }

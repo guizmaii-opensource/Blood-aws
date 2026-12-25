@@ -191,6 +191,8 @@ pub struct EventChain {
     pub prior: str = ""
     pub signing_region: str = ""
     pub signing_name: str = ""
+    /// The access key id the request was signed with: its events are signed with that key.
+    pub key_id: str = ""
 }
 
 /// What `Call.begin_events` returns: the number of the call, and its chain.
@@ -519,7 +521,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let chain = EventChain {}
         if req.api.auth == AUTH_SIGV4 {
             let target = config.target(req)?
-            chain = EventChain { prior: aws.sigv4.signature_of(signed), signing_region: target.signing_region.clone(), signing_name: target.signing_name.clone() }
+            chain = EventChain { prior: aws.sigv4.signature_of(signed), signing_region: target.signing_region.clone(), signing_name: target.signing_name.clone(), key_id: aws.sigv4.key_id_of(signed) }
             if chain.prior.is_empty() {
                 fail Error { kind: .Signing, code: "SigningFailed", message: "${req.api.sdk_id} ${req.operation}: the signer left no signature in the request, and the events of the call are signed after it" }
             }
@@ -531,8 +533,8 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         if chain.prior.is_empty() {
             return EventFramed { bytes: message.clone(), chain: EventChain {} }
         }
-        let signed = Signer.sign_event(chain.prior, message, chain.signing_region, chain.signing_name)?
-        EventFramed { bytes: signed.bytes.clone(), chain: EventChain { prior: signed.signature.clone(), signing_region: chain.signing_region.clone(), signing_name: chain.signing_name.clone() } }
+        let signed = Signer.sign_event(chain.prior, message, chain.signing_region, chain.signing_name, chain.key_id)?
+        EventFramed { bytes: signed.bytes.clone(), chain: EventChain { prior: signed.signature.clone(), signing_region: chain.signing_region.clone(), signing_name: chain.signing_name.clone(), key_id: chain.key_id.clone() } }
     }
 }
 
@@ -634,6 +636,36 @@ pub layer Call.Logged: Call needs { Call, std.Log, std.sys.Clock } {
             }
             .Err(e) => {
                 std.Log.warn("aws call failed", [.Str("service", req.api.sdk_id), .Str("operation", req.operation), .Str("code", e.code), .Uint("status", e.status.to_u64()), .Uint("ms", ms)])
+                fail e
+            }
+        }
+    }
+
+    // A call whose body comes afterwards has one line too, for its beginning: its status is
+    // not known here, and its failure later is the caller's.
+    fn begin(req: Request) -> u64 fails { Error } {
+        let result = try Call.begin(req)
+        match result {
+            .Ok(upload) => {
+                std.Log.info("aws call begun", [.Str("service", req.api.sdk_id), .Str("operation", req.operation)])
+                upload
+            }
+            .Err(e) => {
+                std.Log.warn("aws call failed", [.Str("service", req.api.sdk_id), .Str("operation", req.operation), .Str("code", e.code), .Uint("status", e.status.to_u64()), .Uint("ms", 0)])
+                fail e
+            }
+        }
+    }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        let result = try Call.begin_events(req)
+        match result {
+            .Ok(begun) => {
+                std.Log.info("aws call begun", [.Str("service", req.api.sdk_id), .Str("operation", req.operation)])
+                begun
+            }
+            .Err(e) => {
+                std.Log.warn("aws call failed", [.Str("service", req.api.sdk_id), .Str("operation", req.operation), .Str("code", e.code), .Uint("status", e.status.to_u64()), .Uint("ms", 0)])
                 fail e
             }
         }
