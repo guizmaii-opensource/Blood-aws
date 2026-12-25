@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - a protocol that has met no service, signing other than SigV4, sending a stream, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
+description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, sending a stream, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
 ---
 
 # Limits
@@ -29,14 +29,19 @@ Blood itself is early pre-alpha and makes no compatibility promise. This was wri
 
 ## Protocols {#protocols}
 
-Every protocol of AWS's models is spoken, and no service is left without a client. One protocol is less
-proven than the others:
+Every protocol of AWS's models is spoken, and no service is left without a client. Each protocol is
+spoken to AWS Emulator by at least one of the [examples](/guide/examples), on every push. One protocol
+is less proven than the others:
 
-- **rpcv2Cbor has met no service.** Its CBOR reader and writer pass the examples of RFC 8949 and the
-  cases of Smithy's protocol tests, and the EventBridgeV2 client is called against a scripted
-  transport. But no request of this protocol has been answered by a service: none has been sent to
-  AWS, and none of the [examples](/guide/examples) speaks it to AWS Emulator. Each of the other
-  protocols is spoken to the emulator by at least one of them.
+- **rpcv2Cbor has met AWS Emulator, and not AWS.**
+  [`examples.eventbridgev2.main`](/guide/examples#eventbridgev2) speaks it to the emulator's
+  EventBridgeV2: it creates an event bus, reads it back, lists it, tags it, puts an event on it, has
+  a second bus of that name refused, and deletes it. That is seven operations of one of the
+  {{ $word($facts.coverage.protocols.find((x) => x.name === 'rpcv2Cbor').services) }} services that
+  speak nothing else, first answered by AWS Emulator 1.0.1386. The emulator is not AWS: no request of
+  this protocol has been sent to AWS itself. Nor is an answer of the real service in the tests: the
+  answers the EventBridgeV2 client reads there are written from its model, and the protocol's other
+  tests are the examples of RFC 8949 and the cases of Smithy's protocol tests.
 - **No big numbers in CBOR.** The generator refuses a model with a `bigInteger` or a `bigDecimal` in a
   CBOR body. No model has one today. A document cannot travel in this protocol at all, by its
   specification.

@@ -24,7 +24,7 @@ Each version has an issue in the repository that lists what it holds. None has a
 Every protocol of AWS's models: the awsJson protocols, restJson1, restXml with Amazon S3, awsQuery,
 ec2Query and rpcv2Cbor; idempotency tokens; endpoint rules; bearer tokens and operations without a
 signature; answers [read as they arrive](/guide/streams), a body of any size and a stream of events;
-CI; the runs against AWS's own emulator; a client generated for
+CI; the runs against AWS's own emulator, where an example speaks each protocol; a client generated for
 {{ $n($t.generated_services) }} of {{ $n($t.services) }} services.
 
 ## What remains
@@ -131,11 +131,14 @@ libraries with a package. [In a project of your own](/guide/your-project) is wha
 ### Before 1.0.0
 
 A signed request accepted by AWS itself, which has never happened: the project has no credentials.
-And rpcv2Cbor against a service. The protocol is written and tested against Smithy's protocol tests,
-and has never met one: none of the examples speaks it. One call to EventBridgeV2, one of the
+That holds for every protocol, and rpcv2Cbor has the least behind it. It has met a service since
+[the EventBridgeV2 example](/guide/examples#eventbridgev2) runs against AWS Emulator, which serves
+EventBridgeV2, one of the
 {{ $word($facts.coverage.protocols.find((x) => x.name === 'rpcv2Cbor').services) }} services that
-speak nothing else, would say whether the two agree: a read-only one with real credentials, or one
-to an emulator that serves it. See [Limits](/project/limits#protocols).
+speak nothing else. But an emulator is not AWS, and no answer of the real service in this protocol
+has been read, not even a recorded one in a test. One read-only call to EventBridgeV2 with real
+credentials would say whether AWS and the client agree as the emulator and the client do. See
+[Limits](/project/limits#protocols).
 
 Then what a promise takes: a program that has run on it for a while, fuzzing of everything that reads
 bytes from the network, a review of the public API, and a written policy on what a version may change.

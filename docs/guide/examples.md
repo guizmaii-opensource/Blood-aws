@@ -20,6 +20,7 @@ wiring. CI builds all of them and runs them against AWS Emulator on every push.
 | [`examples.sns.main`](#sns) | An awsQuery service next to an awsJson one | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | [`examples.ec2.main`](#ec2) | The ec2Query service | Creates and deletes a VPC, a subnet and a security group. Starts no instance |
 | [`examples.bedrock.main`](#bedrock) | Answers read as a stream of events: a model on Amazon Bedrock | No. Against AWS itself its two calls to a model are paid for |
+| [`examples.eventbridgev2.main`](#eventbridgev2) | An rpcv2Cbor service: the operation in the path, CBOR in the body | Creates and deletes the event bus `blood-aws-example` |
 
 ## Running them
 
@@ -56,15 +57,16 @@ These programs have only ever run to their end against AWS Emulator. Against a r
 what an emulator does not do:
 
 - **Names stay taken for a while.** SQS refuses a queue's name for 60 seconds after the queue was
-  deleted, and a deleted table or schedule group is still being deleted for a moment. Running `sqs`,
-  `sns`, `dynamodb` or `scheduler` twice in a row can fail at the first call.
+  deleted, and a deleted table, schedule group or event bus is still being deleted for a moment.
+  Running `sqs`, `sns`, `dynamodb`, `scheduler` or `eventbridgev2` twice in a row can fail at the
+  first call.
 - **What a run leaves behind stops the next one.** The names are fixed, so a run that is interrupted
-  between creating and deleting leaves a table, a role, a group or a bucket that the next run finds
-  in its way: it fails at creation and deletes nothing. Delete the leftover by its name from the
-  table above. `s3` refuses a bucket that already exists for the same reason: it would empty it.
+  between creating and deleting leaves a table, a role, a group, a bus or a bucket that the next run
+  finds in its way: it fails at creation and deletes nothing. Delete the leftover by its name from
+  the table above. `s3` refuses a bucket that already exists for the same reason: it would empty it.
 - **AWS is eventually consistent.** A VPC, a security group, a role or a queue policy may not be
-  visible to the very next call. `iam` waits for its role to be assumable and `dynamodb` for its
-  table; `ec2` and `sns` do not wait, and may fail on a slow day.
+  visible to the very next call. `iam` waits for its role to be assumable, `dynamodb` for its table
+  and `eventbridgev2` for its bus; `ec2` and `sns` do not wait, and may fail on a slow day.
 
 ## list
 
@@ -178,6 +180,18 @@ left out. AWS Emulator runs no model, and answers with a text of its own in the 
 
 ::: details Source
 <<< @/../examples/bedrock.blood{blood}
+:::
+
+## eventbridgev2
+
+Creates an event bus with EventBridgeV2 and waits for it to take events. Then reads it back, lists
+it, tags it, puts an event on it, has a second bus of that name refused, and deletes it.
+EventBridgeV2 is an [rpcv2Cbor](/services/protocols#rpcv2cbor) service: the path of a request names
+the operation, and the request and its answer are one CBOR map each. It is the one program here
+that speaks that protocol. <SourceLink path="examples/eventbridgev2.blood" />
+
+::: details Source
+<<< @/../examples/eventbridgev2.blood{blood}
 :::
 
 ## The snippets of this guide

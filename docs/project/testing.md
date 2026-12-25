@@ -25,7 +25,7 @@ With the other checks:
 | C shim under sanitizers | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, past its limits, through its URL rules and the proxy variables, through responses read as they arrive and held back from a reader that takes nothing, under ASan with UBSan and under TSan, linked against CRT builds instrumented the same way. No reports, and no CRT thread left after a runtime is freed. Every server in it speaks plain HTTP: TLS is in the two end-to-end rows below |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All {{ $n($t.generated_services) }} generated services type-check together with the runtime |
 | Endpoint rules | `aws.conformance.main` | The {{ $n($facts.conformance.model_tests) }} endpoint tests the AWS models carry pass on the rule set of each of the {{ $n($facts.conformance.models) }} models, and the {{ $n($facts.conformance.package_tests) }} of the generated services pass again on the rule set each generated package carries. Every generated operation is then asked where it goes: [see below](#endpoints) |
-| End to end | `scripts/integration.sh` | The {{ $facts.examples.length }} examples against AWS Emulator |
+| End to end | `scripts/integration.sh` | The {{ $facts.examples.length }} examples against AWS Emulator, where each protocol is spoken by at least one of them |
 | AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers `UnrecognizedClientException`: the name was resolved, TLS verified against the system's trust store, the request read and the error decoded |
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add`, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request. CI runs it twice on every push: from a tag of a repository made out of the checkout, and from the pushed commit as GitHub serves it. For a pushed tag it runs a third time, by the tag's name |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
@@ -50,6 +50,15 @@ It also enforces what the services enforce, and that found real gaps:
   That was a gap in the example.
 - SNS there delivers to no queue whose policy does not let the topic send.
 - STS lets nobody assume a role that does not trust them.
+
+Each protocol is spoken there by at least one example. rpcv2Cbor was the last one to be: the
+[EventBridgeV2 example](/guide/examples#eventbridgev2) has run there since AWS Emulator 1.0.1386, and
+its calls are the only ones of this protocol that a service has answered. The emulator made the event
+bus in the state `CREATING` and showed it `ACTIVE` half a second later, gave back its description and
+the time of its creation, listed it, kept its tag, took an event and answered `PUBLISHED`, refused a
+second bus of that name with `ResourceAlreadyExistsException` and the status 409, and deleted the
+bus. The client took no change for it. That is an emulator's answer, and not AWS's: see
+[Limits](/project/limits#protocols).
 
 Answers that are read as they arrive have met the emulator in both forms. The S3 example reads an
 object of five megabytes back piece by piece over TLS and compares its SHA-256 with what it sent.
