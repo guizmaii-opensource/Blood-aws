@@ -508,6 +508,269 @@ test "a fake without answers says so, and the first bytes of nothing ask for not
 }
 
 // ---------------------------------------------------------------------------------------
+// Reading an answer as it arrives
+// ---------------------------------------------------------------------------------------
+
+// #region test-stream-call
+test "a download writes the object to the file" {
+    // A fake `aws.Call` answers whole, as ever, and the client reads that answer from memory.
+    provide {
+        Scripted([with_headers(200, [aws.Header { name: "Content-Length", value: "11" }], "hello world")]),
+        aws.s3.S3.Live,
+        std.sys.MemFs,
+    } {
+        assert download("my-bucket", "notes/a.txt", "/a.txt")? == 11
+        assert std.sys.Fs.read_text("/a.txt")? == "hello world"
+
+        let sent = Sent.requests()
+        assert sent.len() == 1 && sent[0].operation == "GetObject"
+        // What tells a transport to hand the response over as it arrives.
+        assert sent[0].streamed
+    }
+}
+// #endregion test-stream-call
+
+/// How a download to `path` ends: it has two ways to fail, and each is caught by its type.
+priv fn download_ends(key: str, path: str) -> str needs { aws.s3.S3, aws.Call, std.sys.Fs } {
+    try {
+        let written = download("my-bucket", key, path)?
+        "wrote ${written} bytes"
+    } catch {
+        aws.Error { code, .. } => "the call failed: ${code}",
+        std.sys.IoError { .. } => "the file failed",
+    }
+}
+
+test "a download fails as the call fails, or as the file does" {
+    provide { Scripted([refused(404, aws.s3.error.NO_SUCH_KEY)]), aws.s3.S3.Live, std.sys.MemFs } {
+        assert download_ends("nope", "/a.txt") == "the call failed: NoSuchKey"
+    }
+    provide { Scripted([with_headers(200, [], "hello")]), aws.s3.S3.Live, std.sys.MemFs } {
+        assert download_ends("notes/a.txt", "/no/such/dir/a.txt") == "the file failed"
+        assert download_ends("notes/a.txt", "/a.txt") == "wrote 5 bytes"
+    }
+}
+
+test "the first line of an object is read, and no more than it takes" {
+    let long = "a line that goes on"
+    for _ in 0..40 { long.push(" and on and on and on") }
+    provide {
+        Scripted([
+            with_headers(200, [aws.Header { name: "Content-Type", value: "text/plain; charset=utf-8" }], "first\nsecond\nthird"),
+            with_headers(200, [aws.Header { name: "Content-Type", value: "image/png" }], "not text"),
+            with_headers(200, [aws.Header { name: "Content-Type", value: "text/csv" }], "one line and no end"),
+            with_headers(200, [aws.Header { name: "Content-Type", value: "text/plain" }], "${long}\nthe second line"),
+        ]),
+        aws.s3.S3.Live,
+    } {
+        assert (first_line("my-bucket", "notes/a.txt")? ?? "?") == "first"
+        assert first_line("my-bucket", "logo.png")? is .None
+        assert (first_line("my-bucket", "rows.csv")? ?? "?") == "one line and no end"
+        // A line that is longer than one piece is put together from several.
+        assert long.len() > 512
+        assert (first_line("my-bucket", "notes/long.txt")? ?? "?") == long
+    }
+}
+
+// #region test-stream-layer
+/// Stands in for S3 where the code under test reads an object. `..` leaves every other
+/// operation to the layer underneath.
+priv layer OneObject(content_type: str, text: str): aws.s3.S3 needs { aws.s3.S3 } {
+    fn get_object_stream(input: aws.s3.GetObjectRequest) -> aws.Streamed<aws.s3.GetObjectOutput> fails { aws.Error } {
+        if input.key != "notes/a.txt" {
+            fail aws.Error { kind: .Service, code: aws.s3.error.NO_SUCH_KEY, message: "there is no ${input.key}", status: 404 }
+        }
+        aws.Streamed.of(
+            aws.s3.GetObjectOutput { content_type: .Some(content_type.clone()) },
+            aws.Body.of_bytes(std.bytes.of_str(text)),
+        )
+    }
+    ..
+}
+
+test "the first line of an answer that was never on a wire" {
+    // `aws.Call.Offline` reaches nothing: a call the fake does not answer fails, and reading
+    // an answer that is in memory asks it for nothing.
+    provide { aws.Call.Offline, aws.s3.S3.Live, OneObject("text/plain", "first\nsecond") } {
+        assert (first_line("my-bucket", "notes/a.txt")? ?? "?") == "first"
+
+        let missing = try first_line("my-bucket", "nope")
+        assert missing is .Err(e) && e.is(aws.s3.error.NO_SUCH_KEY)
+        let other = try read_note("my-bucket", "notes/a.txt")
+        assert other is .Err(e) && e.kind == .Config && e.code == "Offline"
+    }
+}
+// #endregion test-stream-layer
+
+// #region test-events-call
+/// An answer in events: each message as the service frames it, one after the other.
+priv fn events(messages: Vec<aws.eventstream.Message>) -> Result<aws.HttpResponse, aws.Error> {
+    let body: Vec<u8> = []
+    for message in messages {
+        body.push_bytes(aws.eventstream.encode(message) ?? [])
+    }
+    .Ok(aws.HttpResponse { status: 200, body })
+}
+
+priv fn chunk(text: str) -> aws.eventstream.Message {
+    aws.eventstream.Message.event("PayloadChunk", "application/octet-stream", std.bytes.of_str(text))
+}
+
+test "follow writes out what the function streams" {
+    provide {
+        Scripted([events([
+            chunk("Hello, "),
+            chunk("world"),
+            aws.eventstream.Message.event("InvokeComplete", "application/json", std.bytes.of_str("{}")),
+        ])]),
+        aws.lambda.Lambda.Live,
+        std.sys.Stdio.Capture,
+    } {
+        assert follow("greeter", "{\"name\":\"world\"}")? == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == "Hello, world"
+
+        let sent = Sent.requests()
+        assert sent[0].operation == "InvokeWithResponseStream" && sent[0].path == "/2021-11-15/functions/greeter/response-streaming-invocations"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"name\":\"world\"}"
+    }
+}
+
+test "a function that fails in the middle of its answer fails the call that follows it" {
+    provide {
+        Scripted([events([
+            chunk("Hel"),
+            aws.eventstream.Message.event("InvokeComplete", "application/json", std.bytes.of_str("{\"ErrorCode\":\"Unhandled\",\"ErrorDetails\":\"division by zero\"}")),
+        ])]),
+        aws.lambda.Lambda.Live,
+        std.sys.Stdio.Capture,
+    } {
+        let outcome = try follow("greeter", "{}")
+        assert outcome is .Err(e) && e.code == "Unhandled" && e.message == "division by zero"
+        assert std.sys.Stdio.Capture.stdout_text()? == "Hel"
+    }
+}
+// #endregion test-events-call
+
+// #region test-events-layer
+/// Stands in for Lambda: a function that answers in two chunks.
+priv layer TwoChunks: aws.lambda.Lambda needs { aws.lambda.Lambda } {
+    fn invoke_with_response_stream(
+        input: aws.lambda.InvokeWithResponseStreamRequest,
+    ) -> aws.Events<aws.lambda.InvokeWithResponseStreamResponse, aws.lambda.InvokeWithResponseStreamResponseEvent> fails { aws.Error } {
+        aws.Events.of_events(aws.lambda.InvokeWithResponseStreamResponse { status_code: .Some(200) }, [
+            aws.lambda.InvokeWithResponseStreamResponseEvent { payload_chunk: .Some(aws.lambda.InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_text("Hello, ")) }) },
+            aws.lambda.InvokeWithResponseStreamResponseEvent { payload_chunk: .Some(aws.lambda.InvokeResponseStreamUpdate { payload: .Some(aws.Blob.from_text(input.function_name)) }) },
+            aws.lambda.InvokeWithResponseStreamResponseEvent { invoke_complete: .Some(aws.lambda.InvokeWithResponseStreamCompleteEvent {}) },
+        ])
+    }
+    ..
+}
+
+test "follow reads events that were never on a wire" {
+    provide { aws.Call.Offline, aws.lambda.Lambda.Live, TwoChunks, std.sys.Stdio.Capture } {
+        assert follow("greeter", "{}")? == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == "Hello, greeter"
+    }
+}
+// #endregion test-events-layer
+
+// #region test-open-call
+priv struct Trickle {
+    /// What `read` hands over, in this order. An empty piece is a wait that ends in a timeout.
+    pieces: Vec<Vec<u8>>
+    at: u64
+    closed: u64
+}
+
+priv fn new_trickle(pieces: Vec<Vec<u8>>) -> std.sync.Mutex<Trickle> {
+    std.sync.Mutex.new(Trickle { pieces: pieces.clone(), at: 0, closed: 0 })
+}
+
+/// The next piece, or as much of it as `most` allows: `.None` for a wait that ends in a timeout.
+priv fn next_piece(mut t: Trickle, most: u64) -> Option<Vec<u8>> {
+    if t.at >= t.pieces.len() { return .Some([]) }
+    let piece = t.pieces[t.at].clone()
+    if piece.is_empty() {
+        t.at += 1
+        return .None
+    }
+    if piece.len() <= most {
+        t.at += 1
+        return .Some(piece)
+    }
+    t.pieces[t.at] = piece[most..piece.len()].to_vec()
+    .Some(piece[0..most].to_vec())
+}
+
+/// What a test wants to know afterwards.
+priv shareable service Closed {
+    fn times() -> u64
+}
+
+/// A fake `aws.Call` whose answer comes open, as a transport hands a streamed response over:
+/// `send` gives the head, and `read` the body, a piece for each call, with nothing at its end.
+priv layer Trickled(pieces: Vec<Vec<u8>>): aws.Call, Closed {
+    let trickle: std.sync.Mutex<Trickle> = new_trickle(pieces)
+
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        aws.HttpResponse { status: 200, stream: 1 }
+    }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { aws.Error } {
+        let piece = trickle.with { mut t => next_piece(mut t, most) }
+        match piece {
+            .Some(bytes) => bytes,
+            .None => fail aws.Error { kind: .Transport, code: "Timeout", message: "nothing came of the response in time", retryable: true },
+        }
+    }
+
+    fn close(stream: u64) {
+        trickle.with { mut t => t.closed += 1 }
+    }
+
+    fn times() -> u64 {
+        trickle.with { mut t => t.closed }
+    }
+}
+
+/// The chunks of an answer, each asked for with as much patience as `tries` says.
+priv fn chunks_with_patience(tries: u64) -> str needs { aws.lambda.Lambda, aws.Call } fails { aws.Error } {
+    let answer = aws.lambda.Lambda.invoke_with_response_stream(aws.lambda.InvokeWithResponseStreamRequest { function_name: "greeter" })?
+    defer answer.close()
+    let out = ""
+    loop {
+        let .Some(event) = next_patiently(mut answer, tries)? else { break }
+        if event.payload_chunk is .Some(part) {
+            out.push("${std.text.from_utf8_lossy((part.payload ?? aws.Blob { bytes: [] }).bytes)}|")
+        }
+    }
+    out
+}
+
+test "a stream that goes quiet is asked again, as often as the caller has patience for" {
+    let first = aws.eventstream.encode(chunk("one"))?
+    let second = aws.eventstream.encode(chunk("two"))?
+    // The first event comes in two pieces, then two waits end in a timeout, then the second.
+    let pieces: Vec<Vec<u8>> = [first[0..10].to_vec(), first[10..first.len()].to_vec(), [], [], second]
+    provide { Trickled(pieces), aws.lambda.Lambda.Live } {
+        assert chunks_with_patience(3)? == "one|two|"
+        // The answer was closed once, at its end.
+        assert Closed.times() == 1
+    }
+    provide { Trickled(pieces), aws.lambda.Lambda.Live } {
+        // With patience for one silence the second one is the failure, after the first event.
+        let outcome = try chunks_with_patience(2)
+        assert outcome is .Err(e) && e.kind == .Transport && e.code == "Timeout"
+        assert Closed.times() == 1
+    }
+}
+// #endregion test-open-call
+
+// ---------------------------------------------------------------------------------------
 // Configuration and credentials
 // ---------------------------------------------------------------------------------------
 

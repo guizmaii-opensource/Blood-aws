@@ -328,8 +328,9 @@ pub shareable service Meter {
     fn count(service: str, operation: str, ok: bool)
 }
 
-/// Counts every call of every client above it. `..` leaves the other operation of
-/// `aws.Call`, `token`, to the layer underneath.
+/// Counts every call of every client above it. `..` leaves the other operations of
+/// `aws.Call` to the layer underneath: `token`, and the two that read and close a response
+/// that came open.
 pub layer Metered: aws.Call needs { aws.Call, Meter } {
     fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
         let result = try aws.Call.send(req)
@@ -571,6 +572,97 @@ priv fn upload_in_parts(bucket: str, key: str, parts: Vec<Vec<u8>>) -> str needs
     }
 }
 // #endregion s3-multipart
+
+// ---------------------------------------------------------------------------------------
+// Reading an answer as it arrives
+// ---------------------------------------------------------------------------------------
+
+// #region stream-download
+/// Saves an object of any size to a file. What is in memory is the piece in hand.
+priv fn download(bucket: str, key: str, path: str) -> u64 needs { aws.s3.S3, aws.Call, std.sys.Fs } fails { aws.Error, std.sys.IoError } {
+    let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    defer object.close()
+
+    let file = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    defer std.sys.Fs.close_quiet(move file)
+    let written: u64 = 0
+    loop {
+        let .Some(piece) = object.next()? else { break }
+        std.sys.Fs.write_all(file, piece)?
+        written += piece.len()
+    }
+    written
+}
+// #endregion stream-download
+
+// #region stream-stop
+/// The first line of an object of text, however long the object is.
+priv fn first_line(bucket: str, key: str) -> Option<str> needs { aws.s3.S3, aws.Call } fails { aws.Error } {
+    let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    defer object.close()
+    // What the response said about the object is there before the first byte of it.
+    if !std.text.starts_with(object.output.content_type ?? "", "text/") { return .None }
+
+    let line: Vec<u8> = []
+    loop {
+        let .Some(piece) = object.read(512)? else { break }
+        if std.bytes.find_byte_opt(piece, '\n') is .Some(end) {
+            line.push_bytes(piece[0..end])
+            // Leaving closes the answer, and the rest of the object is never sent for.
+            break
+        }
+        line.push_bytes(piece)
+    }
+    .Some(std.text.from_utf8_lossy(line))
+}
+// #endregion stream-stop
+
+// #region events-read
+/// Calls a function that streams its response, and writes each chunk out as the function
+/// writes it. The answer is how many chunks came.
+priv fn follow(function: str, input: str) -> u64 needs { aws.lambda.Lambda, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let answer = aws.lambda.Lambda.invoke_with_response_stream(aws.lambda.InvokeWithResponseStreamRequest {
+        function_name: function.clone(),
+        payload: .Some(aws.Blob.from_text(input)),
+    })?
+    defer answer.close()
+
+    let chunks: u64 = 0
+    loop {
+        let .Some(event) = answer.next()? else { break }
+        // An event is a structure of which exactly one member is set.
+        if event.payload_chunk is .Some(chunk) {
+            std.sys.Stdio.write_out(std.text.from_utf8_lossy((chunk.payload ?? aws.Blob { bytes: [] }).bytes)) ?? ()
+            chunks += 1
+        }
+        // A function that fails after it began to answer says so in the last event.
+        if event.invoke_complete is .Some(done) {
+            if done.error_code is .Some(code) {
+                fail aws.Error { kind: .Service, code: code.clone(), message: done.error_details ?? "" }
+            }
+        }
+    }
+    chunks
+}
+// #endregion events-read
+
+// #region events-quiet
+/// The next event of a stream that may stay silent for longer than the transport waits for
+/// more of a response. A timeout is not the end of the stream: asking again waits again.
+priv fn next_patiently<O, E: aws.EventUnion>(mut answer: aws.Events<O, E>, tries: u64) -> Option<E> needs { aws.Call } fails { aws.Error } {
+    loop (left: u64 = tries) {
+        let next = try answer.next()
+        match next {
+            .Ok(event) => return event,
+            .Err(e) => {
+                let quiet = e.kind == .Transport && e.code == "Timeout"
+                if !quiet || left <= 1 { fail e }
+                continue(left - 1)
+            },
+        }
+    }
+}
+// #endregion events-quiet
 
 // ---------------------------------------------------------------------------------------
 // Testing your own code

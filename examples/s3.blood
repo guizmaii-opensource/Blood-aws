@@ -16,6 +16,7 @@ priv const COPY: str = "notes/copy of hello (1).txt"
 priv const BIG: str = "big/two parts.bin"
 /// Every part of a multipart upload but the last is at least 5 MiB.
 priv const PART_SIZE: u64 = 5 * 1024 * 1024
+priv const LAST_PART: str = "the end"
 
 priv fn text_of(body: Option<aws.Blob>) -> str {
     let .Some(blob) = body else { return "" }
@@ -78,8 +79,14 @@ priv fn tag_and_copy(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws
 }
 
 /// One object from two parts: the answer to each part is an ETag, and the list of them is
-/// the XML document that completes the upload.
-priv fn upload_in_parts(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+/// the XML document that completes the upload. The answer is the SHA-256 of what was sent.
+priv fn upload_in_parts(bucket: str) -> str needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let one = std.Vec.filled<u8>(PART_SIZE, 'a')
+    let two = std.bytes.of_str(LAST_PART)
+    let sent = std.crypto.Sha256.new()
+    sent.update(one)
+    sent.update(two)
+
     let started = aws.s3.S3.create_multipart_upload(aws.s3.CreateMultipartUploadRequest { bucket: bucket.clone(), key: BIG, content_type: .Some("application/octet-stream") })?
     let upload_id = started.upload_id ?? ""
     let outcome = try {
@@ -88,14 +95,14 @@ priv fn upload_in_parts(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { 
             key: BIG,
             upload_id: upload_id.clone(),
             part_number: 1,
-            body: .Some(aws.Blob { bytes: std.Vec.filled<u8>(PART_SIZE, 'a') }),
+            body: .Some(aws.Blob { bytes: one }),
         })?
         let second = aws.s3.S3.upload_part(aws.s3.UploadPartRequest {
             bucket: bucket.clone(),
             key: BIG,
             upload_id: upload_id.clone(),
             part_number: 2,
-            body: .Some(aws.Blob.from_text("the end")),
+            body: .Some(aws.Blob { bytes: two }),
         })?
         let listed = aws.s3.S3.list_parts(aws.s3.ListPartsRequest { bucket: bucket.clone(), key: BIG, upload_id: upload_id.clone() })?
         examples.say("uploaded ${(listed.parts ?? []).len()} parts")
@@ -122,12 +129,13 @@ priv fn upload_in_parts(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { 
     }
     let head = aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: BIG })?
     examples.say("it is ${head.content_length ?? -1} bytes")
+    std.enc.hex_32(sent.finish())
 }
 
 /// The object of two parts again, read as it arrives: the answer is there with the head of the
 /// response, and the body is taken a piece at a time. What is in memory is the piece in hand,
-/// whatever the size of the object.
-priv fn read_as_it_arrives(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
+/// whatever the size of the object. `sent` is the SHA-256 of what was uploaded.
+priv fn read_as_it_arrives(bucket: str, sent: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
     let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: BIG })?
     defer object.close()
     let announced = object.output.content_length ?? -1
@@ -140,10 +148,15 @@ priv fn read_as_it_arrives(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Std
         pieces += 1
         bytes += piece.len()
     }
-    if announced != (PART_SIZE + 7).to_i64() || bytes != PART_SIZE + 7 {
+    let size = PART_SIZE + LAST_PART.len()
+    if announced != size.to_i64() || bytes != size {
         fail examples.unexpected("`${BIG}` was announced as ${announced} bytes and came as ${bytes}")
     }
-    examples.say("read it as it arrived: ${bytes} bytes in ${pieces} pieces, SHA-256 ${std.enc.hex_32(hash.finish())}")
+    let read = std.enc.hex_32(hash.finish())
+    if read != sent {
+        fail examples.unexpected("`${BIG}` was sent with the SHA-256 ${sent} and read with ${read}")
+    }
+    examples.say("read it as it arrived: ${bytes} bytes in ${pieces} pieces, with the SHA-256 it was sent with, ${read}")
 
     // Closing before the end is how to stop: the rest is never sent for.
     let again = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: BIG })?
@@ -184,42 +197,11 @@ priv fn empty(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error 
     }
 }
 
-/// PROBE, for one run of CI: what the emulator makes of SelectObjectContent. Never fails.
-priv fn probe_select(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } {
-    let outcome = try {
-        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: "probe/rows.csv", body: .Some(aws.Blob.from_text("name,qty\nbolt,3\nnut,5\nwasher,8\n")), content_type: .Some("text/csv") })?
-        let answer = aws.s3.S3.select_object_content(aws.s3.SelectObjectContentRequest {
-            bucket: bucket.clone(),
-            key: "probe/rows.csv",
-            expression: "SELECT s.name FROM S3Object s WHERE CAST(s.qty AS INT) > 3",
-            expression_type: aws.s3.ExpressionType.SQL,
-            input_serialization: aws.s3.InputSerialization { csv: .Some(aws.s3.CSVInput { file_header_info: .Some(aws.s3.FileHeaderInfo.USE) }) },
-            output_serialization: aws.s3.OutputSerialization { csv: .Some(aws.s3.CSVOutput {}) },
-        })?
-        defer answer.close()
-        let told = ""
-        loop {
-            let .Some(event) = answer.next()? else { break }
-            if event.records is .Some(records) { told.push("records[${std.text.from_utf8_lossy((records.payload ?? aws.Blob { bytes: [] }).bytes)}] ") }
-            if event.stats is .Some(stats) { told.push("stats[${(stats.details ?? aws.s3.Stats {}).bytes_scanned ?? -1}] ") }
-            if event.progress is .Some(_) { told.push("progress ") }
-            if event.cont is .Some(_) { told.push("cont ") }
-            if event.end is .Some(_) { told.push("end ") }
-        }
-        told
-    }
-    match outcome {
-        .Ok(told) => examples.say("PROBE select: ${told}"),
-        .Err(e) => examples.say("PROBE select failed: ${e.describe()}"),
-    }
-}
-
 priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
     put_and_read(bucket)?
     tag_and_copy(bucket)?
-    upload_in_parts(bucket)?
-    read_as_it_arrives(bucket)?
-    probe_select(bucket)
+    let sent = upload_in_parts(bucket)?
+    read_as_it_arrives(bucket, sent)?
     empty(bucket)?
 
     // A failure is a value: match it by the error codes the generator took from the model.
