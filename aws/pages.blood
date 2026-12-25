@@ -1,0 +1,57 @@
+namespace aws
+
+/// The pages of one paginated operation, asked for one at a time. `input` is the request of the
+/// next page: the caller's own at first, then the same with the token of the last answer in
+/// it. The generator writes one function for each operation the model marks as paginated
+/// (`smithy.api#paginated`), in the namespace `pages` of the service's package; it makes the
+/// call through the service, so a fake of the service answers it.
+///
+/// ```blood
+/// let pages = aws.Pages.of(aws.dynamodb.ScanInput { table_name: "jobs" })
+/// while aws.dynamodb.pages.scan(mut pages)? is .Some(page) {
+///     for item in page.items ?? [] { ... }
+/// }
+/// ```
+///
+/// Leaving the loop early is how to stop: nothing is held open. The size of a page is a member
+/// of the input, where the operation has one. A call that fails leaves the value as it was,
+/// so asking again asks for the same page, and `input` can be kept to go on from later.
+///
+/// The pages end with an answer that has no token or an empty one, and with one that has the
+/// token it was asked with, which would be the same page for ever. Nothing else is looked at:
+/// where a service says in another member that more follows (`IsTruncated`), its model names
+/// the token all the same.
+pub struct Pages<I> {
+    pub input: I
+    /// The last page was handed over: there is nothing more to ask for.
+    pub done: bool = false
+}
+
+pub fn Pages.of<I>(move input: I) -> Pages<I> {
+    Pages { input }
+}
+
+namespace aws.internal
+
+/// Puts the token of an answer, `got`, where the next request has it, `sent`, and says whether
+/// the answer was the last page: one without a token, with an empty one, or with the token the
+/// request had.
+pub fn last_page(mut sent: Option<str>, got: Option<str>) -> bool {
+    let .Some(token) = got else { return true }
+    if token.is_empty() || sent == .Some(token.clone()) { return true }
+    sent = .Some(token.clone())
+    false
+}
+
+/// `last_page` for a token that is no string: DynamoDB's `LastEvaluatedKey`, a map. Two tokens
+/// are the same when their JSON is.
+pub fn last_page_of<T: std.Json + std.Clone>(mut sent: Option<T>, got: Option<T>) -> bool {
+    let .Some(token) = got else { return true }
+    let text = std.json.encode(token)
+    if text == "{}" || text == "[]" || text == "\"\"" { return true }
+    if sent is .Some(before) {
+        if std.json.encode(before) == text { return true }
+    }
+    sent = .Some(token.clone())
+    false
+}

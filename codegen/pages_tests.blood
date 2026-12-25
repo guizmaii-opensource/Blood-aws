@@ -1,0 +1,426 @@
+/// The pages and the waiters of a model: what the generator decides for each paginated
+/// operation and each waiter, and the functions it writes.
+namespace aws.codegen
+
+priv const PAGED_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#Pager": {
+            "type": "service",
+            "version": "2024-01-01",
+            "operations": [
+                {"target": "com.example#ListThings"}, {"target": "com.example#ListParts"}, {"target": "com.example#ListKeys"},
+                {"target": "com.example#ListSure"}, {"target": "com.example#ListMixed"}, {"target": "com.example#ListNowhere"},
+                {"target": "com.example#GetThing"}, {"target": "com.example#Ping"}
+            ],
+            "errors": [{"target": "com.example#Down"}],
+            "traits": {
+                "aws.api#service": {"sdkId": "Pager", "endpointPrefix": "pager"},
+                "aws.auth#sigv4": {"name": "pager"},
+                "aws.protocols#awsJson1_0": {},
+                "smithy.api#paginated": {"inputToken": "NextToken", "outputToken": "NextToken", "pageSize": "MaxResults"}
+            }
+        },
+        "com.example#ListThings": {
+            "type": "operation",
+            "input": {"target": "com.example#ListThingsInput"},
+            "output": {"target": "com.example#ListThingsOutput"},
+            "traits": {"smithy.api#paginated": {"items": "Things"}}
+        },
+        "com.example#ListThingsInput": {"type": "structure", "members": {"NextToken": {"target": "smithy.api#String"}, "MaxResults": {"target": "smithy.api#Integer"}}},
+        "com.example#ListThingsOutput": {"type": "structure", "members": {"Things": {"target": "com.example#Things"}, "NextToken": {"target": "smithy.api#String"}}},
+        "com.example#Things": {"type": "list", "member": {"target": "com.example#Thing"}},
+        "com.example#ListParts": {
+            "type": "operation",
+            "input": {"target": "com.example#ListPartsInput"},
+            "output": {"target": "com.example#ListPartsOutput"},
+            "traits": {"smithy.api#paginated": {"inputToken": "Marker", "outputToken": "Result.NextMarker", "items": "Result.Parts"}}
+        },
+        "com.example#ListPartsInput": {"type": "structure", "members": {"Marker": {"target": "smithy.api#String"}}},
+        "com.example#ListPartsOutput": {"type": "structure", "members": {"Result": {"target": "com.example#PartList"}}},
+        "com.example#PartList": {"type": "structure", "members": {"Parts": {"target": "com.example#Parts"}, "NextMarker": {"target": "smithy.api#String"}}},
+        "com.example#ListKeys": {
+            "type": "operation",
+            "input": {"target": "com.example#ListKeysInput"},
+            "output": {"target": "com.example#ListKeysOutput"},
+            "traits": {"smithy.api#paginated": {"inputToken": "StartKey", "outputToken": "LastKey"}}
+        },
+        "com.example#ListKeysInput": {"type": "structure", "members": {"StartKey": {"target": "com.example#Key"}}},
+        "com.example#ListKeysOutput": {"type": "structure", "members": {"LastKey": {"target": "com.example#Key"}}},
+        "com.example#Key": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "smithy.api#String"}},
+        "com.example#ListSure": {
+            "type": "operation",
+            "input": {"target": "com.example#ListThingsInput"},
+            "output": {"target": "com.example#ListSureOutput"},
+            "traits": {"smithy.api#paginated": {}}
+        },
+        "com.example#ListSureOutput": {"type": "structure", "members": {"NextToken": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}}}},
+        "com.example#ListMixed": {
+            "type": "operation",
+            "input": {"target": "com.example#ListThingsInput"},
+            "output": {"target": "com.example#ListMixedOutput"},
+            "traits": {"smithy.api#paginated": {"outputToken": "Next"}}
+        },
+        "com.example#ListMixedOutput": {"type": "structure", "members": {"Next": {"target": "smithy.api#Integer"}}},
+        "com.example#ListNowhere": {
+            "type": "operation",
+            "input": {"target": "com.example#ListThingsInput"},
+            "output": {"target": "com.example#ListMixedOutput"},
+            "traits": {"smithy.api#paginated": {"outputToken": "Result.NextMarker"}}
+        },
+        "com.example#GetThing": {
+            "type": "operation",
+            "input": {"target": "com.example#GetThingInput"},
+            "output": {"target": "com.example#GetThingOutput"},
+            "errors": [{"target": "com.example#NoSuchThing"}],
+            "traits": {"smithy.waiters#waitable": {
+                "ThingReady": {
+                    "documentation": "<p>Waits until the thing is <b>ready</b>.</p>",
+                    "minDelay": 3,
+                    "maxDelay": 30,
+                    "acceptors": [
+                        {"state": "success", "matcher": {"output": {"path": "Thing.Status", "expected": "READY", "comparator": "stringEquals"}}},
+                        {"state": "failure", "matcher": {"output": {"path": "Thing.Parts[].State", "expected": "BROKEN", "comparator": "anyStringEquals"}}},
+                        {"state": "retry", "matcher": {"errorType": "NoSuchThing"}},
+                        {"state": "failure", "matcher": {"success": false}}
+                    ]
+                },
+                "ThingGone": {"acceptors": [{"state": "success", "matcher": {"errorType": "com.example#NoSuchThing"}}, {"state": "retry", "matcher": {"success": true}}]},
+                "ThingWhole": {"acceptors": [
+                    {"state": "success", "matcher": {"output": {"path": "length(Thing.Parts[?Size > `1` && Weight >= `0.5`]) == `2`", "expected": "true", "comparator": "booleanEquals"}}},
+                    {"state": "success", "matcher": {"output": {"path": "Thing.Labels.*", "expected": "x", "comparator": "allStringEquals"}}},
+                    {"state": "retry", "matcher": {"output": {"path": "Thing.Sealed", "expected": "false", "comparator": "booleanEquals"}}}
+                ]},
+                "ThingIndexed": {"acceptors": [{"state": "success", "matcher": {"output": {"path": "Thing.Parts[0].State", "expected": "OK", "comparator": "stringEquals"}}}]},
+                "ThingBoth": {"acceptors": [{"state": "success", "matcher": {"inputOutput": {"path": "input.Name == output.Thing.Status", "expected": "true", "comparator": "booleanEquals"}}}]},
+                "ThingOdd": {"acceptors": [{"state": "success", "matcher": {"output": {"path": "Thing.Status", "expected": "x", "comparator": "arrayEquals"}}}]},
+                "ThingLost": {"acceptors": [{"state": "success", "matcher": {"output": {"path": "Thing.Nope", "expected": "x", "comparator": "stringEquals"}}}]},
+                "ThingDeep": {"acceptors": [{"state": "success", "matcher": {"output": {"path": "Thing.Status.Code", "expected": "x", "comparator": "stringEquals"}}}]},
+                "ThingDated": {"acceptors": [{"state": "success", "matcher": {"output": {"path": "Thing.Made", "expected": "x", "comparator": "stringEquals"}}}]},
+                "ThingPaused": {"acceptors": [{"state": "paused", "matcher": {"success": true}}]}
+            }}
+        },
+        "com.example#GetThingInput": {"type": "structure", "members": {"Name": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}}}},
+        "com.example#GetThingOutput": {"type": "structure", "members": {"Thing": {"target": "com.example#Thing"}}},
+        "com.example#Thing": {"type": "structure", "members": {
+            "Status": {"target": "com.example#Status"},
+            "Parts": {"target": "com.example#Parts"},
+            "Labels": {"target": "com.example#Key"},
+            "Sealed": {"target": "smithy.api#Boolean", "traits": {"smithy.api#required": {}}},
+            "Made": {"target": "smithy.api#Timestamp"},
+            "Untouched": {"target": "smithy.api#String"}
+        }},
+        "com.example#Status": {"type": "enum", "members": {"READY": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "READY"}}}},
+        "com.example#Parts": {"type": "list", "member": {"target": "com.example#Part"}},
+        "com.example#Part": {"type": "structure", "members": {"State": {"target": "smithy.api#String"}, "Size": {"target": "smithy.api#Long"}, "Weight": {"target": "smithy.api#Double"}}},
+        "com.example#Ping": {
+            "type": "operation",
+            "input": {"target": "smithy.api#Unit"},
+            "output": {"target": "smithy.api#Unit"},
+            "traits": {"smithy.waiters#waitable": {"Up": {"minDelay": 1, "acceptors": [{"state": "success", "matcher": {"success": true}}, {"state": "retry", "matcher": {"errorType": "Down"}}]}}}
+        },
+        "com.example#NoSuchThing": {"type": "structure", "members": {}, "traits": {"smithy.api#error": "client", "aws.protocols#awsQueryError": {"code": "Thing.NotFound", "httpResponseCode": 404}}},
+        "com.example#Down": {"type": "structure", "members": {}, "traits": {"smithy.api#error": "server"}}
+    }
+}"#
+
+priv fn paged_plan() -> Plan {
+    let made = plan_text(PAGED_MODEL)
+    match made {
+        .Ok(p) => p,
+        .Err(why) => {
+            assert why == ""
+            empty_plan()
+        }
+    }
+}
+
+/// The file `name` of the package generated from the model.
+priv fn paged_file(name: str) -> str {
+    for f in render(paged_plan()) {
+        if f.name == name { return f.text.clone() }
+    }
+    "no file ${name}"
+}
+
+priv fn paged_op(p: Plan, wire: str) -> OpDef {
+    for op in p.ops {
+        if op.wire == wire { return op.clone() }
+    }
+    assert wire == "an operation of the plan"
+    p.ops[0].clone()
+}
+
+test "the model's paginated trait and waiters are read" {
+    let model = (try load_model(PAGED_MODEL)).ok() ?? Model { shapes: [], index: [], services: [], service: ServiceTraits {} }
+    assert model.service.paging.input_token == "NextToken" && model.service.paging.output_token == "NextToken" && model.service.paging.page_size == "MaxResults"
+    let parts = sample_shape(model, "com.example#ListParts")
+    assert parts.paging.input_token == "Marker" && parts.paging.output_token == "Result.NextMarker" && parts.paging.items == "Result.Parts" && parts.paging.page_size == ""
+    let get = sample_shape(model, "com.example#GetThing")
+    assert get.waiters.len() == 10
+    let ready = get.waiters[0]
+    assert ready.name == "ThingReady" && ready.min_delay == 3 && ready.max_delay == 30 && ready.doc == "<p>Waits until the thing is <b>ready</b>.</p>"
+    assert ready.acceptors.len() == 4
+    assert ready.acceptors[0].state == "success" && ready.acceptors[0].matcher == "output" && ready.acceptors[0].path == "Thing.Status" && ready.acceptors[0].text == "READY" && ready.acceptors[0].comparator == "stringEquals"
+    assert ready.acceptors[2].state == "retry" && ready.acceptors[2].matcher == "errorType" && ready.acceptors[2].text == "NoSuchThing"
+    assert ready.acceptors[3].matcher == "success" && !ready.acceptors[3].flag
+    // Smithy's pauses where the waiter names none.
+    assert get.waiters[1].min_delay == 2 && get.waiters[1].max_delay == 120
+    assert sample_shape(model, "com.example#Ping").waiters[0].min_delay == 1
+    assert sample_shape(model, "com.example#ListKeys").waiters.is_empty()
+}
+
+test "the pages of an operation take the tokens the operation names, or else the service" {
+    let p = paged_plan()
+    let things = paged_op(p, "ListThings")
+    assert things.paginated && things.pages_skipped == ""
+    assert things.token_field == "next_token" && things.next_token == "page.next_token" && things.last_page == "last_page"
+    // A token inside a member that may not be there.
+    let parts = paged_op(p, "ListParts")
+    assert parts.token_field == "marker" && parts.next_token == "if page.result is .Some(inner0) { inner0.next_marker.clone() } else { .None }"
+    // A token that is no string, in a service that speaks JSON.
+    let keys = paged_op(p, "ListKeys")
+    assert keys.next_token == "page.last_key" && keys.last_page == "last_page_of"
+    // A token the answer always has.
+    assert paged_op(p, "ListSure").next_token == ".Some(page.next_token.clone())"
+    assert paged_op(p, "ListMixed").pages_skipped == "the token is a `str` in the input and a `i32` in the answer"
+    assert paged_op(p, "ListNowhere").pages_skipped == "the answer has no member `Result`"
+    assert !paged_op(p, "GetThing").paginated
+}
+
+test "a token that is no string has no pages where the service does not speak JSON" {
+    let made = plan_text(std.text.replace(PAGED_MODEL, "aws.protocols#awsJson1_0", "aws.protocols#awsQuery"))
+    let .Ok(p) = made else { fail refuse("the model is refused") }
+    assert paged_op(p, "ListKeys").pages_skipped == "the token is a `Map<str, str>`, and only a service that speaks JSON can tell two of them apart"
+    assert paged_op(p, "ListThings").pages_skipped == ""
+    // An awsQuery service calls an error by the code of its trait, and so does the waiter.
+    let ready = paged_op(p, "GetThing").waiters[0]
+    assert ready.acceptors[2].matcher == "failed" && ready.acceptors[2].text == "Thing.NotFound"
+    assert paged_op(p, "GetThing").waiters[1].acceptors[0].text == "Thing.NotFound"
+}
+
+test "a waiter is written when its paths can be followed in the answer, and says why when not" {
+    let p = paged_plan()
+    let get = paged_op(p, "GetThing")
+    let said: Vec<str> = []
+    for w in get.waiters {
+        said.push("${w.wire} ${w.name}: ${w.skipped}")
+    }
+    assert said == [
+        "ThingReady thing_ready: ",
+        "ThingGone thing_gone: ",
+        "ThingWhole thing_whole: ",
+        "ThingIndexed : the path `Thing.Parts[0].State` is not read: an index `[n]` or a slice is not supported",
+        "ThingBoth : an acceptor matches with `inputOutput`, and only `success`, `errorType` and `output` are written",
+        "ThingOdd : an acceptor compares with `arrayEquals`",
+        "ThingLost : the path `Thing.Nope` cannot be followed: `Thing` has no member `Nope`",
+        "ThingDeep : the path `Thing.Status.Code` cannot be followed: it asks `Code` of `Status`, which is no structure",
+        "ThingDated : it looks at `Timestamp`, which is no text, number, boolean, structure, list or map",
+        "ThingPaused : an acceptor has the state `paused`",
+    ]
+    let ready = get.waiters[0]
+    assert ready.min_delay == 3 && ready.max_delay == 30
+    assert ready.acceptors[0].matcher == "output" && ready.acceptors[0].state == "Success" && ready.acceptors[0].how == "StringEquals"
+    assert ready.acceptors[1].state == "Failure" && ready.acceptors[1].how == "AnyStringEquals"
+    // The error is named by its shape, with or without the namespace: the code is its name.
+    assert ready.acceptors[2].matcher == "failed" && ready.acceptors[2].text == "NoSuchThing" && ready.acceptors[2].state == "Retry"
+    assert get.waiters[1].acceptors[0].text == "NoSuchThing"
+    assert ready.acceptors[3].matcher == "answered" && !ready.acceptors[3].flag
+    // What is written down of the answer: the members a path of a written waiter names.
+    assert get.view.len() == 1 && get.view[0].key == "Thing" && get.view[0].kind == "object" && !get.view[0].required
+    let members: Vec<str> = []
+    for m in get.view[0].inner {
+        members.push("${m.key} ${m.field} ${m.kind} ${m.required}")
+    }
+    assert members == ["Status status enum false", "Parts parts list false", "Labels labels map false", "Sealed sealed bool true"]
+    let part: Vec<str> = []
+    for m in get.view[0].inner[1].inner[0].inner {
+        part.push("${m.key} ${m.kind}")
+    }
+    assert part == ["State text", "Size number", "Weight double"]
+    assert get.view[0].inner[2].inner[0].kind == "text"
+    // An error the service has for every operation, and an operation without input or output.
+    let up = paged_op(p, "Ping").waiters[0]
+    assert up.name == "up" && up.skipped == "" && up.acceptors[1].text == "Down" && up.min_delay == 1 && up.max_delay == 120
+    assert paged_op(p, "Ping").view.is_empty()
+}
+
+test "the pages are written as one function an operation" {
+    assert paged_file("pages.blood") == r#"// Generated by aws.codegen from changed.json. Do not edit.
+namespace aws.pager.pages
+
+/// The next page of `ListKeys`, or `.None` after the last: see `aws.Pages`. `LastKey` of an answer
+/// is `StartKey` of the next request.
+pub fn list_keys(mut pages: aws.Pages<aws.pager.ListKeysInput>) -> Option<aws.pager.ListKeysOutput> needs { aws.pager.Pager } fails { aws.Error } {
+    if pages.done { return .None }
+    let page = aws.pager.Pager.list_keys(pages.input)?
+    pages.done = aws.internal.last_page_of(mut pages.input.start_key, page.last_key)
+    .Some(page)
+}
+
+/// The next page of `ListParts`, or `.None` after the last: see `aws.Pages`. `Result.NextMarker` of
+/// an answer is `Marker` of the next request.
+pub fn list_parts(mut pages: aws.Pages<aws.pager.ListPartsInput>) -> Option<aws.pager.ListPartsOutput> needs { aws.pager.Pager } fails { aws.Error } {
+    if pages.done { return .None }
+    let page = aws.pager.Pager.list_parts(pages.input)?
+    pages.done = aws.internal.last_page(mut pages.input.marker, if page.result is .Some(inner0) { inner0.next_marker.clone() } else { .None })
+    .Some(page)
+}
+
+/// The next page of `ListSure`, or `.None` after the last: see `aws.Pages`. `NextToken` of an
+/// answer is `NextToken` of the next request.
+pub fn list_sure(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aws.pager.ListSureOutput> needs { aws.pager.Pager } fails { aws.Error } {
+    if pages.done { return .None }
+    let page = aws.pager.Pager.list_sure(pages.input)?
+    pages.done = aws.internal.last_page(mut pages.input.next_token, .Some(page.next_token.clone()))
+    .Some(page)
+}
+
+/// The next page of `ListThings`, or `.None` after the last: see `aws.Pages`. `NextToken` of an
+/// answer is `NextToken` of the next request.
+pub fn list_things(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aws.pager.ListThingsOutput> needs { aws.pager.Pager } fails { aws.Error } {
+    if pages.done { return .None }
+    let page = aws.pager.Pager.list_things(pages.input)?
+    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token)
+    .Some(page)
+}
+
+// not written: ListMixed: the token is a `str` in the input and a `i32` in the answer
+
+// not written: ListNowhere: the answer has no member `Result`
+"#
+}
+
+test "the waiters are written with the part of the answer their paths name" {
+    assert paged_file("waiters.blood") == r#"// Generated by aws.codegen from changed.json. Do not edit.
+namespace aws.pager.waiters
+
+/// The answer of `GetThing` as the paths of its waiters see it: the members they name, under their
+/// names in the model.
+priv fn answer_of_get_thing(out: aws.pager.GetThingOutput) -> aws.jmespath.Value {
+    let o0 = aws.jmespath.Members {}
+    if out.thing is .Some(m1) {
+        let o2 = aws.jmespath.Members {}
+        if m1.status is .Some(m3) {
+            o2.put("Status", .Text(m3.value.clone()))
+        }
+        if m1.parts is .Some(m4) {
+            let l5: Vec<aws.jmespath.Value> = []
+            for v5 in m4 {
+                let o6 = aws.jmespath.Members {}
+                if v5.state is .Some(m7) {
+                    o6.put("State", .Text(m7.clone()))
+                }
+                if v5.size is .Some(m8) {
+                    o6.put("Size", .Number(m8.to_f64()))
+                }
+                if v5.weight is .Some(m9) {
+                    o6.put("Weight", .Number(m9))
+                }
+                l5.push(o6.done())
+            }
+            o2.put("Parts", .List(l5))
+        }
+        if m1.labels is .Some(m10) {
+            let o11 = aws.jmespath.Members {}
+            for k11 in m10.keys_view() {
+                if m10.get_view(k11) is .Some(v11) {
+                    o11.put(k11, .Text(v11.clone()))
+                }
+            }
+            o2.put("Labels", o11.done())
+        }
+        o2.put("Sealed", .Bool(m1.sealed))
+        o0.put("Thing", o2.done())
+    }
+    o0.done()
+}
+
+/// Waits until the thing is ready.
+///
+/// The waiter `ThingReady`: calls `GetThing` until its answer is the one waited for, pausing
+/// between 3 and 30 seconds. See `aws.Waiter`.
+pub fn thing_ready(input: aws.pager.GetThingInput, options: aws.WaitOptions) needs { aws.pager.Pager, std.sys.Clock } fails { aws.Error } {
+    let waiter = aws.Waiter {
+        name: "ThingReady",
+        min_delay_s: 3,
+        max_delay_s: 30,
+        acceptors: [
+            aws.Acceptor.output("Thing.Status", .StringEquals, "READY", .Success),
+            aws.Acceptor.output("Thing.Parts[].State", .AnyStringEquals, "BROKEN", .Failure),
+            aws.Acceptor.failed("NoSuchThing", .Retry),
+            aws.Acceptor.answered(false, .Failure),
+        ],
+    }
+    waiter.wait(options, { => try aws.pager.Pager.get_thing(input) }, { out => answer_of_get_thing(out) })?
+}
+
+/// The waiter `ThingGone`: calls `GetThing` until its answer is the one waited for, pausing between
+/// 2 and 120 seconds. See `aws.Waiter`.
+pub fn thing_gone(input: aws.pager.GetThingInput, options: aws.WaitOptions) needs { aws.pager.Pager, std.sys.Clock } fails { aws.Error } {
+    let waiter = aws.Waiter {
+        name: "ThingGone",
+        min_delay_s: 2,
+        max_delay_s: 120,
+        acceptors: [
+            aws.Acceptor.failed("NoSuchThing", .Success),
+            aws.Acceptor.answered(true, .Retry),
+        ],
+    }
+    waiter.wait(options, { => try aws.pager.Pager.get_thing(input) }, { out => answer_of_get_thing(out) })?
+}
+
+/// The waiter `ThingWhole`: calls `GetThing` until its answer is the one waited for, pausing
+/// between 2 and 120 seconds. See `aws.Waiter`.
+pub fn thing_whole(input: aws.pager.GetThingInput, options: aws.WaitOptions) needs { aws.pager.Pager, std.sys.Clock } fails { aws.Error } {
+    let waiter = aws.Waiter {
+        name: "ThingWhole",
+        min_delay_s: 2,
+        max_delay_s: 120,
+        acceptors: [
+            aws.Acceptor.output("length(Thing.Parts[?Size > `1` && Weight >= `0.5`]) == `2`", .BooleanEquals, "true", .Success),
+            aws.Acceptor.output("Thing.Labels.*", .AllStringEquals, "x", .Success),
+            aws.Acceptor.output("Thing.Sealed", .BooleanEquals, "false", .Retry),
+        ],
+    }
+    waiter.wait(options, { => try aws.pager.Pager.get_thing(input) }, { out => answer_of_get_thing(out) })?
+}
+
+/// The waiter `Up`: calls `Ping` until its answer is the one waited for, pausing between 1 and 120
+/// seconds. See `aws.Waiter`.
+pub fn up(options: aws.WaitOptions) needs { aws.pager.Pager, std.sys.Clock } fails { aws.Error } {
+    let waiter = aws.Waiter {
+        name: "Up",
+        min_delay_s: 1,
+        max_delay_s: 120,
+        acceptors: [
+            aws.Acceptor.answered(true, .Success),
+            aws.Acceptor.failed("Down", .Retry),
+        ],
+    }
+    waiter.wait(options, { => try aws.pager.Pager.ping() }, { _ => aws.jmespath.Value.Null })?
+}
+
+// not written: ThingIndexed: the path `Thing.Parts[0].State` is not read: an index `[n]` or a slice is not supported
+
+// not written: ThingBoth: an acceptor matches with `inputOutput`, and only `success`, `errorType` and `output` are written
+
+// not written: ThingOdd: an acceptor compares with `arrayEquals`
+
+// not written: ThingLost: the path `Thing.Nope` cannot be followed: `Thing` has no member `Nope`
+
+// not written: ThingDeep: the path `Thing.Status.Code` cannot be followed: it asks `Code` of `Status`, which is no structure
+
+// not written: ThingDated: it looks at `Timestamp`, which is no text, number, boolean, structure, list or map
+
+// not written: ThingPaused: an acceptor has the state `paused`
+"#
+}
+
+test "a model without pages and waiters gets neither file, and its summary says nothing of them" {
+    let files = render(sample_plan())
+    for f in files {
+        assert f.name != "pages.blood" && f.name != "waiters.blood"
+    }
+    assert summary(paged_plan()) == "aws.pager: service Pager (Pager 2024-01-01), protocol awsJson1_0, 8 operations, 15 structures, 1 enum, 2 errors, 0 skipped, 4 paginated and 2 not (ListMixed: the token is a `str` in the input and a `i32` in the answer; ListNowhere: the answer has no member `Result`), 4 waiters and 7 not (ThingIndexed: the path `Thing.Parts[0].State` is not read: an index `[n]` or a slice is not supported; ThingBoth: an acceptor matches with `inputOutput`, and only `success`, `errorType` and `output` are written; ThingOdd: an acceptor compares with `arrayEquals`; ThingLost: the path `Thing.Nope` cannot be followed: `Thing` has no member `Nope`; ThingDeep: the path `Thing.Status.Code` cannot be followed: it asks `Code` of `Status`, which is no structure; ThingDated: it looks at `Timestamp`, which is no text, number, boolean, structure, list or map; ThingPaused: an acceptor has the state `paused`)"
+}

@@ -4,30 +4,27 @@
 ///     AWS_REGION=eu-west-1 blood run examples.list.main
 namespace examples.list
 
-/// Follows `NextToken` until the last page: the pagination helper the generator does not
-/// write yet, by hand.
+/// Every queue of the region, a page at a time: `aws.sqs.pages.list_queues` asks for the next
+/// page with the token of the last, until an answer has none.
 priv fn queue_urls() -> Vec<str> needs { aws.sqs.Sqs } fails { aws.Error } {
     let all: Vec<str> = []
-    loop (token: Option<str> = .None) {
-        let page = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { next_token: token.clone(), max_results: .Some(100) })?
+    let pages = aws.Pages.of(aws.sqs.ListQueuesRequest { max_results: .Some(100) })
+    while aws.sqs.pages.list_queues(mut pages)? is .Some(page) {
         for url in page.queue_urls ?? [] {
             all.push(url.clone())
         }
-        if page.next_token is .None { break }
-        continue(page.next_token)
     }
     all
 }
 
+/// The same for the tables, whose token is the last name of a page.
 priv fn table_names() -> Vec<str> needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
     let all: Vec<str> = []
-    loop (start: Option<str> = .None) {
-        let page = aws.dynamodb.DynamoDb.list_tables(aws.dynamodb.ListTablesInput { exclusive_start_table_name: start.clone() })?
+    let pages = aws.Pages.of(aws.dynamodb.ListTablesInput {})
+    while aws.dynamodb.pages.list_tables(mut pages)? is .Some(page) {
         for name in page.table_names ?? [] {
             all.push(name.clone())
         }
-        if page.last_evaluated_table_name is .None { break }
-        continue(page.last_evaluated_table_name)
     }
     all
 }

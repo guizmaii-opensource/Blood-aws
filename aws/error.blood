@@ -15,6 +15,9 @@ pub enum ErrorKind {
     Serialization
     /// The client cannot work as it is set up: region, endpoint, a system without random bytes.
     Config
+    /// A wait ended without what was waited for: an answer said it will not come, or the time
+    /// ran out (`aws.Waiter`).
+    Wait
 }
 
 pub fn ErrorKind.name(k: ErrorKind) -> str {
@@ -25,6 +28,7 @@ pub fn ErrorKind.name(k: ErrorKind) -> str {
         .Signing => "signing",
         .Serialization => "serialization",
         .Config => "config",
+        .Wait => "wait",
     }
 }
 

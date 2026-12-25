@@ -1,0 +1,305 @@
+namespace aws
+
+priv struct JobName {
+    name: str
+}
+
+priv struct Job {
+    status: Option<str> = .None
+    done: Option<bool> = .None
+    steps: Vec<str> = []
+}
+
+priv struct JobList {
+    next: Option<str> = .None
+}
+
+priv struct JobPage {
+    names: Vec<str> = []
+    next: Option<str> = .None
+}
+
+/// A service written by hand, with the functions the generator writes for one: a waiter and
+/// the pages of a listing.
+priv shareable service Jobs {
+    fn describe(input: JobName) -> Job fails { Error }
+    fn list(input: JobList) -> JobPage fails { Error }
+}
+
+priv shareable service JobsCtl {
+    /// How many calls were made.
+    fn calls() -> u64
+    /// The token of each `list`, `-` for none.
+    fn tokens() -> Vec<str>
+}
+
+priv struct JobReel {
+    jobs: Vec<Result<Job, Error>>
+    pages: Vec<Result<JobPage, Error>>
+    calls: u64
+    tokens: Vec<str>
+}
+
+priv fn job_reel(jobs: Vec<Result<Job, Error>>, pages: Vec<Result<JobPage, Error>>) -> std.sync.Mutex<JobReel> {
+    std.sync.Mutex.new(JobReel { jobs: jobs.clone(), pages: pages.clone(), calls: 0, tokens: [] })
+}
+
+/// The next answer of `script`; the last one repeats.
+priv fn job_turn(mut r: JobReel) -> Result<Job, Error> {
+    let at = r.calls
+    r.calls += 1
+    r.jobs[if at < r.jobs.len() { at } else { r.jobs.len() - 1 }].clone()
+}
+
+priv fn page_turn(mut r: JobReel, token: Option<str>) -> Result<JobPage, Error> {
+    let at = r.calls
+    r.calls += 1
+    r.tokens.push(token.clone() ?? "-")
+    r.pages[if at < r.pages.len() { at } else { r.pages.len() - 1 }].clone()
+}
+
+/// Answers `describe` from `jobs` and `list` from `pages`, one after the other.
+priv layer JobsFake(jobs: Vec<Result<Job, Error>>, pages: Vec<Result<JobPage, Error>>): Jobs, JobsCtl {
+    let reel: std.sync.Mutex<JobReel> = job_reel(jobs, pages)
+
+    fn describe(input: JobName) -> Job fails { Error } {
+        let answer = reel.with { mut r => job_turn(mut r) }
+        match answer {
+            .Ok(job) => job,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn list(input: JobList) -> JobPage fails { Error } {
+        let answer = reel.with { mut r => page_turn(mut r, input.next) }
+        match answer {
+            .Ok(page) => page,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn calls() -> u64 {
+        reel.with { mut r => r.calls }
+    }
+
+    fn tokens() -> Vec<str> {
+        reel.with { mut r => r.tokens.clone() }
+    }
+}
+
+priv fn job(status: str) -> Result<Job, Error> {
+    .Ok(Job { status: .Some(status.clone()) })
+}
+
+priv fn job_error(code: str) -> Result<Job, Error> {
+    .Err(Error { kind: .Service, code: code.clone(), message: "no", status: 400 })
+}
+
+/// What the generator writes for the members a waiter's paths name.
+priv fn job_view(out: Job) -> aws.jmespath.Value {
+    let o = aws.jmespath.Members {}
+    if out.status is .Some(status) { o.put("Status", .Text(status.clone())) }
+    if out.done is .Some(done) { o.put("Done", .Bool(done)) }
+    let steps: Vec<aws.jmespath.Value> = []
+    for step in out.steps {
+        steps.push(.Text(step.clone()))
+    }
+    o.put("Steps", .List(steps))
+    o.done()
+}
+
+priv fn job_done() -> Waiter {
+    Waiter {
+        name: "JobDone",
+        min_delay_s: 20,
+        max_delay_s: 120,
+        acceptors: [
+            Acceptor.output("Status", .StringEquals, "DONE", .Success),
+            Acceptor.output("Status", .StringEquals, "FAILED", .Failure),
+            Acceptor.failed("JobNotFound", .Retry),
+        ],
+    }
+}
+
+/// A waiter as the generator writes one.
+priv fn wait_job_done(input: JobName, options: WaitOptions) needs { Jobs, std.sys.Clock } fails { Error } {
+    job_done().wait(options, { => try Jobs.describe(input) }, { out => job_view(out) })?
+}
+
+/// The pages of a listing as the generator writes them.
+priv fn job_pages(mut pages: Pages<JobList>) -> Option<JobPage> needs { Jobs } fails { Error } {
+    if pages.done { return .None }
+    let page = Jobs.list(pages.input)?
+    pages.done = aws.internal.last_page(mut pages.input.next, page.next)
+    .Some(page)
+}
+
+test "a waiter asks until an acceptor says success, pausing on the clock" {
+    provide { std.sys.Clock.Test, JobsFake([job_error("JobNotFound"), job("RUNNING"), job("RUNNING"), job("DONE")], []) } {
+        wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: 600 })?
+        assert JobsCtl.calls() == 4
+        // Three pauses: 20 s, then between 20 s and 40 s, then between 20 s and 80 s.
+        let waited_s = std.sys.Clock.Test.reading() / 1_000_000_000
+        assert waited_s >= 60 && waited_s <= 140
+    }
+    // What is there at once is not waited for.
+    provide { std.sys.Clock.Test, JobsFake([job("DONE")], []) } {
+        wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: 1 })?
+        assert JobsCtl.calls() == 1
+        assert std.sys.Clock.Test.reading() == 0
+    }
+}
+
+test "a waiter fails when an answer says so, and with the error no acceptor names" {
+    provide { std.sys.Clock.Test, JobsFake([job("RUNNING"), job("FAILED"), job("DONE")], []) } {
+        let out = try wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: 600 })
+        assert out is .Err(e) && e.kind == .Wait && e.code == WAITER_FAILED && e.message == "JobDone: try 2 got an answer that says what is waited for will not come"
+        assert JobsCtl.calls() == 2
+    }
+    provide { std.sys.Clock.Test, JobsFake([job_error("AccessDenied"), job("DONE")], []) } {
+        let out = try wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: 600 })
+        assert out is .Err(e) && e.kind == .Service && e.code == "AccessDenied"
+        assert JobsCtl.calls() == 1
+        assert std.sys.Clock.Test.reading() == 0
+    }
+}
+
+test "a waiter gives up when the time it may take leaves no room for another try" {
+    provide { std.sys.Clock.Test, JobsFake([job("RUNNING")], []) } {
+        let out = try wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: 100 })
+        assert out is .Err(e) && e.kind == .Wait && e.code == WAITER_TIMEOUT && !e.retryable
+        // 20 s, then at most 40 s, and the last pause ends one shortest pause before the end:
+        // the last try is made at 80 s, and nothing is slept after it.
+        assert std.sys.Clock.Test.reading() == 80_000_000_000
+        let calls = JobsCtl.calls()
+        assert calls == 3 || calls == 4
+    }
+    // Shorter pauses than the waiter's own, from the options.
+    provide { std.sys.Clock.Test, JobsFake([job("RUNNING")], []) } {
+        let out = try wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: 10, min_delay_s: .Some(1), max_delay_s: .Some(2) })
+        assert out is .Err(e) && e.code == WAITER_TIMEOUT
+        assert std.sys.Clock.Test.reading() == 9_000_000_000
+        assert JobsCtl.calls() >= 6 && JobsCtl.calls() <= 10
+    }
+    // No time at all: one try.
+    provide { std.sys.Clock.Test, JobsFake([job("RUNNING")], []) } {
+        let out = try wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: 0 })
+        assert out is .Err(e) && e.code == WAITER_TIMEOUT
+        assert JobsCtl.calls() == 1
+    }
+}
+
+test "the pause of a waiter doubles from the shortest, stays under the longest and fits what is left" {
+    // The first pause is the shortest; later ones lie between the shortest and its doubling.
+    assert wait_delay_ms(2000, 120_000, 1, 600_000, 12345) == 2000
+    assert wait_delay_ms(2000, 120_000, 2, 600_000, 0) == 2000
+    assert wait_delay_ms(2000, 120_000, 2, 600_000, 2000) == 4000
+    assert wait_delay_ms(2000, 120_000, 3, 600_000, 6000) == 8000
+    for entropy in 0..200 {
+        let pause = wait_delay_ms(2000, 120_000, 5, 600_000, entropy * 7919)
+        assert pause >= 2000 && pause <= 32_000
+        let late = wait_delay_ms(2000, 120_000, 40, 600_000, entropy * 7919)
+        assert late >= 2000 && late <= 120_000
+    }
+    // The last pause leaves one shortest pause of the wait: the last try comes late.
+    assert wait_delay_ms(2000, 120_000, 3, 9000, 6000) == 7000
+    assert wait_delay_ms(2000, 120_000, 1, 3000, 0) == 1000
+    assert wait_delay_ms(2000, 120_000, 1, 2000, 0) == 1
+    // A waiter whose pauses are all the same, and one with none.
+    assert wait_delay_ms(30_000, 30_000, 4, 600_000, 99) == 30_000
+    assert wait_delay_ms(0, 0, 1, 600_000, 99) == 1
+}
+
+test "the comparators of a waiter" {
+    let w = Waiter {
+        name: "W",
+        acceptors: [
+            Acceptor.output("Done", .BooleanEquals, "true", .Success),
+            Acceptor.output("Steps", .AnyStringEquals, "failed", .Failure),
+            Acceptor.output("Steps", .AllStringEquals, "ok", .Success),
+        ],
+    }
+    assert w.after_output(job_view(Job { done: .Some(true) }))? == .Success
+    assert w.after_output(job_view(Job { done: .Some(false) }))? == .Retry
+    assert w.after_output(job_view(Job { steps: ["ok", "ok"] }))? == .Success
+    assert w.after_output(job_view(Job { steps: ["ok", "running"] }))? == .Retry
+    assert w.after_output(job_view(Job { steps: ["ok", "failed"] }))? == .Failure
+    // Every item of an empty list is anything, and still it does not match.
+    assert w.after_output(job_view(Job {}))? == .Retry
+    // A string is not a boolean, whatever it says.
+    let text = Waiter { name: "T", acceptors: [Acceptor.output("Status", .BooleanEquals, "true", .Success)] }
+    assert text.after_output(job_view(Job { status: .Some("true") }))? == .Retry
+    // An error matches no path, and an answer no error.
+    let e = Error { kind: .Service, code: "Gone", message: "" }
+    assert w.after_error(e) == .Failure
+    let gone = Waiter { name: "G", acceptors: [Acceptor.failed("Gone", .Success), Acceptor.answered(true, .Retry), Acceptor.answered(false, .Failure)] }
+    assert gone.after_error(e) == .Success
+    assert gone.after_error(Error { kind: .Transport, code: "Timeout", message: "" }) == .Failure
+    assert gone.after_output(.Null)? == .Retry
+    let unread = Waiter { name: "U", acceptors: [Acceptor.output("Steps[0]", .StringEquals, "ok", .Success)] }
+    let out = try unread.after_output(.Null)
+    assert out is .Err(bad) && bad.kind == .Config && bad.code == "BadWaiter" && bad.message == "U: the path `Steps[0]` is not read: an index `[n]` or a slice is not supported (at 6)"
+}
+
+priv fn page(names: Vec<str>, next: Option<str>) -> Result<JobPage, Error> {
+    .Ok(JobPage { names: names.clone(), next: next.clone() })
+}
+
+/// The names of every page, and the tokens the pages were asked with.
+priv fn listed(script: Vec<Result<JobPage, Error>>) -> (Vec<str>, Vec<str>) fails { Error } {
+    provide { JobsFake([], script) } {
+        let names: Vec<str> = []
+        let pages = Pages.of(JobList {})
+        while job_pages(mut pages)? is .Some(page) {
+            for name in page.names {
+                names.push(name.clone())
+            }
+        }
+        // Asking after the last page asks nothing.
+        assert job_pages(mut pages)? is .None
+        (names, JobsCtl.tokens())
+    }
+}
+
+test "the pages of an operation end with an answer that has no token" {
+    let (names, tokens) = listed([page(["a", "b"], .Some("t1")), page([], .Some("t2")), page(["c"], .None), page(["never"], .None)])?
+    assert names == ["a", "b", "c"]
+    assert tokens == ["-", "t1", "t2"]
+}
+
+test "an empty token ends the pages, and so does the token the request had" {
+    let (names, tokens) = listed([page(["a"], .Some("t1")), page(["b"], .Some("")), page(["never"], .None)])?
+    assert names == ["a", "b"]
+    assert tokens == ["-", "t1"]
+    // A service that hands the same token back would be asked the same page for ever.
+    let (again, asked) = listed([page(["a"], .Some("t1")), page(["b"], .Some("t1")), page(["never"], .None)])?
+    assert again == ["a", "b"]
+    assert asked == ["-", "t1"]
+}
+
+test "a page that fails can be asked for again, and the pages can be left early" {
+    let throttled: Result<JobPage, Error> = .Err(Error { kind: .Service, code: "Throttling", message: "slow down", status: 400 })
+    provide { JobsFake([], [page(["a"], .Some("t1")), throttled, page(["b"], .Some("t2")), page(["c"], .None)]) } {
+        let pages = Pages.of(JobList {})
+        assert job_pages(mut pages)? is .Some(first) && first.names == ["a"]
+        let failed = try job_pages(mut pages)
+        assert failed is .Err(e) && e.code == "Throttling"
+        assert !pages.done && pages.input.next == .Some("t1")
+        assert job_pages(mut pages)? is .Some(second) && second.names == ["b"]
+        // Left here: the third page is never asked for.
+        assert JobsCtl.tokens() == ["-", "t1", "t1"]
+    }
+}
+
+test "a token that is no string is told apart by its JSON" {
+    let sent: Option<Map<str, str>> = .None
+    let key: Map<str, str> = []
+    key.insert("id", "7")
+    assert !aws.internal.last_page_of(mut sent, .Some(key.clone()))
+    assert sent == .Some(key.clone())
+    assert aws.internal.last_page_of(mut sent, .Some(key.clone()))
+    let empty: Map<str, str> = []
+    assert aws.internal.last_page_of(mut sent, .Some(empty))
+    let none: Option<Map<str, str>> = .None
+    assert aws.internal.last_page_of(mut sent, none)
+}

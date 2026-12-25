@@ -1,0 +1,358 @@
+/// The generated pages and waiters at work, without a network: each call goes through the
+/// service's `Live` layer into a fake `aws.Call` that answers one call after the other from a
+/// list, so that the second page is another answer than the first. The waiters pause on
+/// `std.sys.Clock.Test`, which moves its reading and sleeps for no time.
+namespace aws.codegen
+
+/// What the fake was sent, and what it answers, one a call. The last answer repeats.
+priv struct Turns {
+    /// One line per request: the operation, the path and the body.
+    priv sent: Vec<str>
+    priv answers: Vec<aws.HttpResponse>
+}
+
+priv fn turns(answers: Vec<aws.HttpResponse>) -> std.sync.Shared<std.sync.Mutex<Turns>> {
+    std.sync.Shared.new_mutex<Turns>(Turns { sent: [], answers: answers.clone() })
+}
+
+priv fn turns_sent(w: std.sync.Shared<std.sync.Mutex<Turns>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<Turns, Vec<str>>(w, |mut state: Turns| -> Vec<str> { state.sent.clone() })
+}
+
+priv fn turns_over(move w: std.sync.Shared<std.sync.Mutex<Turns>>) {
+    std.sync.Shared.release_mutex<Turns>(move w)
+}
+
+priv fn said(status: u16, body: str) -> aws.HttpResponse {
+    aws.HttpResponse { status, headers: [aws.Header { name: "x-amzn-RequestId", value: "req-1" }], body: std.bytes.of_str(body) }
+}
+
+/// Stands in for AWS: no signing, no HTTP. An answer that is not a 2xx fails the call the way
+/// the real `aws.Call.Live` does.
+priv layer TurnFake(w: std.sync.Shared<std.sync.Mutex<Turns>>): aws.Call {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let line = "${req.operation} ${req.path}"
+        if !req.bucket.is_empty() { line.push(" (bucket ${req.bucket})") }
+        if !req.body.is_empty() { line.push(" ${std.text.from_utf8_lossy(req.body)}") }
+        let resp = std.sync.Shared.with_mutex<Turns, aws.HttpResponse>(w, |mut state: Turns| -> aws.HttpResponse {
+            let at = state.sent.len()
+            state.sent.push(line)
+            state.answers[if at < state.answers.len() { at } else { state.answers.len() - 1 }].clone()
+        })
+        if resp.status >= 300 { fail aws.internal.error_of(req.api.protocol, resp) }
+        resp
+    }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
+}
+
+test "DynamoDB list_tables pages hand the last name of one answer to the next request" {
+    let w = turns([
+        said(200, "{\"TableNames\":[\"a\",\"b\"],\"LastEvaluatedTableName\":\"b\"}"),
+        said(200, "{\"TableNames\":[\"c\"],\"LastEvaluatedTableName\":\"c\"}"),
+        said(200, "{\"TableNames\":[]}"),
+        said(200, "{\"TableNames\":[\"never asked for\"]}"),
+    ])
+    defer turns_over(move w)
+    provide { TurnFake(w), aws.dynamodb.DynamoDb.Live } {
+        let names: Vec<str> = []
+        let pages = aws.Pages.of(aws.dynamodb.ListTablesInput { limit: .Some(2) })
+        while aws.dynamodb.pages.list_tables(mut pages)? is .Some(page) {
+            for name in page.table_names ?? [] {
+                names.push(name.clone())
+            }
+        }
+        assert names == ["a", "b", "c"]
+        assert pages.done
+        // After the last page nothing is asked.
+        assert aws.dynamodb.pages.list_tables(mut pages)? is .None
+    }
+    // What the caller set stays in every request.
+    assert turns_sent(w) == [
+        "ListTables / {\"Limit\":2}",
+        "ListTables / {\"ExclusiveStartTableName\":\"b\",\"Limit\":2}",
+        "ListTables / {\"ExclusiveStartTableName\":\"c\",\"Limit\":2}",
+    ]
+}
+
+test "DynamoDB scan and query pages hand over a key that is a map" {
+    let w = turns([
+        said(200, "{\"Items\":[{\"id\":{\"S\":\"1\"}},{\"id\":{\"S\":\"2\"}}],\"Count\":2,\"LastEvaluatedKey\":{\"id\":{\"S\":\"2\"}}}"),
+        said(200, "{\"Items\":[{\"id\":{\"S\":\"3\"}}],\"Count\":1}"),
+    ])
+    defer turns_over(move w)
+    provide { TurnFake(w), aws.dynamodb.DynamoDb.Live } {
+        let items: u64 = 0
+        let pages = aws.Pages.of(aws.dynamodb.ScanInput { table_name: "jobs" })
+        while aws.dynamodb.pages.scan(mut pages)? is .Some(page) {
+            items += (page.items ?? []).len()
+        }
+        assert items == 3
+    }
+    assert turns_sent(w) == [
+        "Scan / {\"TableName\":\"jobs\"}",
+        "Scan / {\"TableName\":\"jobs\",\"ExclusiveStartKey\":{\"id\":{\"S\":\"2\"}}}",
+    ]
+
+    // An empty key ends the pages, and so does the key the request had.
+    let again = turns([
+        said(200, "{\"Items\":[{\"id\":{\"S\":\"1\"}}],\"LastEvaluatedKey\":{\"id\":{\"S\":\"1\"}}}"),
+        said(200, "{\"Items\":[{\"id\":{\"S\":\"2\"}}],\"LastEvaluatedKey\":{\"id\":{\"S\":\"1\"}}}"),
+        said(200, "{\"Items\":[{\"id\":{\"S\":\"never asked for\"}}]}"),
+    ])
+    defer turns_over(move again)
+    provide { TurnFake(again), aws.dynamodb.DynamoDb.Live } {
+        let items: u64 = 0
+        let pages = aws.Pages.of(aws.dynamodb.QueryInput { table_name: "jobs", key_condition_expression: .Some("id = :id") })
+        while aws.dynamodb.pages.query(mut pages)? is .Some(page) {
+            items += (page.items ?? []).len()
+        }
+        assert items == 2
+        let none = aws.Pages.of(aws.dynamodb.QueryInput { table_name: "empty" })
+        assert aws.dynamodb.pages.query(mut none)? is .Some(_)
+    }
+    assert turns_sent(again).len() == 3
+    let empty = turns([said(200, "{\"Items\":[],\"LastEvaluatedKey\":{}}")])
+    defer turns_over(move empty)
+    provide { TurnFake(empty), aws.dynamodb.DynamoDb.Live } {
+        let pages = aws.Pages.of(aws.dynamodb.ScanInput { table_name: "jobs" })
+        assert aws.dynamodb.pages.scan(mut pages)? is .Some(_)
+        assert aws.dynamodb.pages.scan(mut pages)? is .None
+    }
+    assert turns_sent(empty).len() == 1
+}
+
+priv const NO_TABLE: str = "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException\",\"message\":\"Requested resource not found: Table: jobs not found\"}"
+
+priv fn table(status: str) -> aws.HttpResponse {
+    said(200, "{\"Table\":{\"TableName\":\"jobs\",\"TableStatus\":\"${status}\"}}")
+}
+
+test "the DynamoDB waiter table_exists asks until the table is active" {
+    let w = turns([said(400, NO_TABLE), table("CREATING"), table("ACTIVE"), table("never asked for")])
+    defer turns_over(move w)
+    provide { std.sys.Clock.Test, TurnFake(w), aws.dynamodb.DynamoDb.Live } {
+        aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: "jobs" }, max_wait_s: 300)?
+        // Two pauses: 20 s, then between 20 s and 40 s.
+        let waited_s = std.sys.Clock.Test.reading() / 1_000_000_000
+        assert waited_s >= 40 && waited_s <= 60
+    }
+    assert turns_sent(w) == ["DescribeTable / {\"TableName\":\"jobs\"}", "DescribeTable / {\"TableName\":\"jobs\"}", "DescribeTable / {\"TableName\":\"jobs\"}"]
+}
+
+test "the DynamoDB waiter table_exists fails with an error it has no acceptor for, and when its time is up" {
+    let denied = turns([said(400, "{\"__type\":\"com.amazon.coral.service#AccessDeniedException\",\"Message\":\"not allowed\"}"), table("ACTIVE")])
+    defer turns_over(move denied)
+    provide { std.sys.Clock.Test, TurnFake(denied), aws.dynamodb.DynamoDb.Live } {
+        let out = try aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: "jobs" }, max_wait_s: 300)
+        assert out is .Err(e) && e.kind == .Service && e.code == "AccessDeniedException" && e.message == "not allowed"
+        assert std.sys.Clock.Test.reading() == 0
+    }
+    assert turns_sent(denied).len() == 1
+
+    let never = turns([table("CREATING")])
+    defer turns_over(move never)
+    provide { std.sys.Clock.Test, TurnFake(never), aws.dynamodb.DynamoDb.Live } {
+        let out = try aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: "jobs" }, max_wait_s: 90)
+        assert out is .Err(e) && e.kind == .Wait && e.code == aws.WAITER_TIMEOUT
+        // The last try comes one shortest pause before the time is up, and nothing is slept after it.
+        assert std.sys.Clock.Test.reading() == 70_000_000_000
+    }
+    let tries = turns_sent(never).len()
+    assert tries == 3 || tries == 4
+}
+
+test "the DynamoDB waiter table_not_exists succeeds on the error that says the table is gone" {
+    let w = turns([table("DELETING"), table("DELETING"), said(400, NO_TABLE)])
+    defer turns_over(move w)
+    provide { std.sys.Clock.Test, TurnFake(w), aws.dynamodb.DynamoDb.Live } {
+        aws.dynamodb.waiters.table_not_exists(aws.dynamodb.DescribeTableInput { table_name: "jobs" }, max_wait_s: 300)?
+    }
+    assert turns_sent(w).len() == 3
+}
+
+test "a DynamoDB waiter follows a path with a filter and a count" {
+    // Every destination is disabled or failed to enable: the waiter for an active one gives up.
+    let w = turns([
+        said(200, "{\"KinesisDataStreamDestinations\":[{\"DestinationStatus\":\"ENABLING\"}]}"),
+        said(200, "{\"KinesisDataStreamDestinations\":[{\"DestinationStatus\":\"ENABLE_FAILED\"},{\"DestinationStatus\":\"DISABLED\"}]}"),
+    ])
+    defer turns_over(move w)
+    provide { std.sys.Clock.Test, TurnFake(w), aws.dynamodb.DynamoDb.Live } {
+        let out = try aws.dynamodb.waiters.kinesis_streaming_destination_active(aws.dynamodb.DescribeKinesisStreamingDestinationInput { table_name: "jobs" }, max_wait_s: 300)
+        assert out is .Err(e) && e.kind == .Wait && e.code == aws.WAITER_FAILED
+    }
+    assert turns_sent(w).len() == 2
+    let active = turns([said(200, "{\"KinesisDataStreamDestinations\":[{\"DestinationStatus\":\"DISABLED\"},{\"DestinationStatus\":\"ACTIVE\"}]}")])
+    defer turns_over(move active)
+    provide { std.sys.Clock.Test, TurnFake(active), aws.dynamodb.DynamoDb.Live } {
+        aws.dynamodb.waiters.kinesis_streaming_destination_active(aws.dynamodb.DescribeKinesisStreamingDestinationInput { table_name: "jobs" }, max_wait_s: 300)?
+    }
+}
+
+priv fn listing(keys: str, more: str) -> aws.HttpResponse {
+    said(200, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>my-bucket</Name>${keys}${more}</ListBucketResult>")
+}
+
+test "S3 list_objects_v2 pages follow the continuation token, whatever IsTruncated says" {
+    let w = turns([
+        listing("<Contents><Key>a.txt</Key><Size>1</Size></Contents><Contents><Key>b.txt</Key><Size>2</Size></Contents>", "<IsTruncated>true</IsTruncated><NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken>"),
+        // The model names the token and nothing else: a page that hands one over has a next.
+        listing("<Contents><Key>c.txt</Key><Size>3</Size></Contents>", "<IsTruncated>false</IsTruncated><NextContinuationToken>t2</NextContinuationToken>"),
+        listing("", "<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>"),
+    ])
+    defer turns_over(move w)
+    provide { TurnFake(w), aws.s3.S3.Live } {
+        let keys: Vec<str> = []
+        let pages = aws.Pages.of(aws.s3.ListObjectsV2Request { bucket: "my-bucket", prefix: .Some("docs/"), max_keys: .Some(2) })
+        while aws.s3.pages.list_objects_v2(mut pages)? is .Some(page) {
+            for object in page.contents ?? [] {
+                if object.key is .Some(key) { keys.push(key.clone()) }
+            }
+        }
+        assert keys == ["a.txt", "b.txt", "c.txt"]
+    }
+    assert turns_sent(w) == [
+        "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F (bucket my-bucket)",
+        "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F&continuation-token=1ueGcxLPRx1Tr%2FXYExHnhbYLgveDs2J%2Fwm36Hy4vbOwM%3D (bucket my-bucket)",
+        "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F&continuation-token=t2 (bucket my-bucket)",
+    ]
+}
+
+test "the S3 waiters bucket_exists and object_exists ask while the answer is 404" {
+    // A HEAD has no body: the status is all the error says, and 404 is `NotFound`.
+    let w = turns([said(404, ""), said(404, ""), said(200, "")])
+    defer turns_over(move w)
+    provide { std.sys.Clock.Test, TurnFake(w), aws.s3.S3.Live } {
+        aws.s3.waiters.bucket_exists(aws.s3.HeadBucketRequest { bucket: "my-bucket" }, max_wait_s: 60)?
+        // Two pauses: 5 s, then between 5 s and 10 s.
+        let waited_s = std.sys.Clock.Test.reading() / 1_000_000_000
+        assert waited_s >= 10 && waited_s <= 15
+    }
+    assert turns_sent(w) == ["HeadBucket / (bucket my-bucket)", "HeadBucket / (bucket my-bucket)", "HeadBucket / (bucket my-bucket)"]
+
+    let object = turns([said(404, ""), said(200, "")])
+    defer turns_over(move object)
+    provide { std.sys.Clock.Test, TurnFake(object), aws.s3.S3.Live } {
+        aws.s3.waiters.object_exists(aws.s3.HeadObjectRequest { bucket: "my-bucket", key: "a b.txt" }, max_wait_s: 60)?
+    }
+    assert turns_sent(object) == ["HeadObject /a%20b.txt (bucket my-bucket)", "HeadObject /a%20b.txt (bucket my-bucket)"]
+
+    // 403 is no acceptor's: the wait ends with it at once.
+    let denied = turns([said(403, ""), said(200, "")])
+    defer turns_over(move denied)
+    provide { std.sys.Clock.Test, TurnFake(denied), aws.s3.S3.Live } {
+        let out = try aws.s3.waiters.bucket_exists(aws.s3.HeadBucketRequest { bucket: "my-bucket" }, max_wait_s: 60)
+        assert out is .Err(e) && e.kind == .Service && e.status == 403
+    }
+    assert turns_sent(denied).len() == 1
+
+    let gone = turns([said(200, ""), said(404, "")])
+    defer turns_over(move gone)
+    provide { std.sys.Clock.Test, TurnFake(gone), aws.s3.S3.Live } {
+        aws.s3.waiters.bucket_not_exists(aws.s3.HeadBucketRequest { bucket: "my-bucket" }, max_wait_s: 60)?
+        aws.s3.waiters.object_not_exists(aws.s3.HeadObjectRequest { bucket: "my-bucket", key: "k" }, max_wait_s: 60)?
+    }
+    assert turns_sent(gone).len() == 3
+}
+
+priv const QUERY_FORM: str = "/ "
+
+priv fn users(names: Vec<str>, marker: str) -> aws.HttpResponse {
+    let members = ""
+    for name in names {
+        members.push("<member><Path>/</Path><UserName>${name}</UserName><UserId>AIDACKCEVSQ6C2EXAMPLE</UserId><Arn>arn:aws:iam::123456789012:user/${name}</Arn><CreateDate>2012-09-05T19:38:48Z</CreateDate></member>")
+    }
+    let more = if marker.is_empty() { "<IsTruncated>false</IsTruncated>" } else { "<IsTruncated>true</IsTruncated><Marker>${marker}</Marker>" }
+    said(200, "<ListUsersResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><ListUsersResult><Users>${members}</Users>${more}</ListUsersResult><ResponseMetadata><RequestId>7a62c49f-347e-4fc4-9331-6e8eEXAMPLE</RequestId></ResponseMetadata></ListUsersResponse>")
+}
+
+test "IAM list_users pages send the marker of one answer in the form of the next request" {
+    let w = turns([users(["Andrew", "Jackie"], "m 1"), users(["Zoe"], "")])
+    defer turns_over(move w)
+    provide { TurnFake(w), aws.iam.Iam.Live } {
+        let names: Vec<str> = []
+        let pages = aws.Pages.of(aws.iam.ListUsersRequest { path_prefix: .Some("/") })
+        while aws.iam.pages.list_users(mut pages)? is .Some(page) {
+            for user in page.users {
+                names.push(user.user_name.clone())
+            }
+        }
+        assert names == ["Andrew", "Jackie", "Zoe"]
+    }
+    assert turns_sent(w) == [
+        "ListUsers ${QUERY_FORM}Action=ListUsers&Version=2010-05-08&PathPrefix=%2F",
+        "ListUsers ${QUERY_FORM}Action=ListUsers&Version=2010-05-08&PathPrefix=%2F&Marker=m%201",
+    ]
+}
+
+test "the IAM waiter instance_profile_exists knows the error by the code the service gives it" {
+    let missing = said(404, "<ErrorResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><Error><Type>Sender</Type><Code>NoSuchEntity</Code><Message>Instance Profile web cannot be found.</Message></Error><RequestId>r</RequestId></ErrorResponse>")
+    let found = said(200, "<GetInstanceProfileResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><GetInstanceProfileResult><InstanceProfile><InstanceProfileId>AIPAD5ARO2C5EXAMPLE3G</InstanceProfileId><Roles/><InstanceProfileName>web</InstanceProfileName><Path>/</Path><Arn>arn:aws:iam::123456789012:instance-profile/web</Arn><CreateDate>2012-05-09T16:11:10Z</CreateDate></InstanceProfile></GetInstanceProfileResult><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></GetInstanceProfileResponse>")
+    let w = turns([missing.clone(), missing, found])
+    defer turns_over(move w)
+    provide { std.sys.Clock.Test, TurnFake(w), aws.iam.Iam.Live } {
+        aws.iam.waiters.instance_profile_exists(aws.iam.GetInstanceProfileRequest { instance_profile_name: "web" }, max_wait_s: 40)?
+        // Two pauses: 1 s, then between 1 s and 2 s.
+        let waited_ms = std.sys.Clock.Test.reading() / 1_000_000
+        assert waited_ms >= 2000 && waited_ms <= 3000
+    }
+    assert turns_sent(w).len() == 3
+}
+
+priv fn instances(states: Vec<str>, token: str) -> aws.HttpResponse {
+    let items = ""
+    for state in states {
+        items.push("<item><instanceId>i-1</instanceId><instanceState><code>16</code><name>${state}</name></instanceState></item>")
+    }
+    let reservations = if states.is_empty() { "" } else { "<item><reservationId>r-1</reservationId><instancesSet>${items}</instancesSet></item>" }
+    let next = if token.is_empty() { "" } else { "<nextToken>${token}</nextToken>" }
+    said(200, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><DescribeInstancesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>r</requestId><reservationSet>${reservations}</reservationSet>${next}</DescribeInstancesResponse>")
+}
+
+test "EC2 describe_instances pages and the waiter instance_running read an ec2Query answer" {
+    let w = turns([instances(["running"], "t1"), instances(["running", "stopped"], "")])
+    defer turns_over(move w)
+    provide { TurnFake(w), aws.ec2.Ec2.Live } {
+        let seen: u64 = 0
+        let pages = aws.Pages.of(aws.ec2.DescribeInstancesRequest { max_results: .Some(5) })
+        while aws.ec2.pages.describe_instances(mut pages)? is .Some(page) {
+            for reservation in page.reservations ?? [] {
+                seen += (reservation.instances ?? []).len()
+            }
+        }
+        assert seen == 3
+    }
+    assert turns_sent(w) == [
+        "DescribeInstances ${QUERY_FORM}Action=DescribeInstances&Version=2016-11-15&MaxResults=5",
+        "DescribeInstances ${QUERY_FORM}Action=DescribeInstances&Version=2016-11-15&NextToken=t1&MaxResults=5",
+    ]
+
+    // Not there yet, then one of two pending, then both running.
+    let unknown = said(400, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code><Message>The instance ID 'i-1' does not exist</Message></Error></Errors><RequestID>r</RequestID></Response>")
+    let started = turns([unknown, instances(["running", "pending"], ""), instances(["running", "running"], "")])
+    defer turns_over(move started)
+    provide { std.sys.Clock.Test, TurnFake(started), aws.ec2.Ec2.Live } {
+        aws.ec2.waiters.instance_running(aws.ec2.DescribeInstancesRequest { instance_ids: .Some(["i-1"]) }, max_wait_s: 600)?
+        aws.ec2.waiters.instance_exists(aws.ec2.DescribeInstancesRequest { instance_ids: .Some(["i-1"]) }, max_wait_s: 600)?
+    }
+    assert turns_sent(started).len() == 4
+
+    // An instance that is going away will not run: the wait fails on that answer.
+    let leaving = turns([instances(["running", "shutting-down"], "")])
+    defer turns_over(move leaving)
+    provide { std.sys.Clock.Test, TurnFake(leaving), aws.ec2.Ec2.Live } {
+        let out = try aws.ec2.waiters.instance_running(aws.ec2.DescribeInstancesRequest { instance_ids: .Some(["i-1"]) }, max_wait_s: 600)
+        assert out is .Err(e) && e.kind == .Wait && e.code == aws.WAITER_FAILED && e.message == "InstanceRunning: try 1 got an answer that says what is waited for will not come"
+    }
+    // No reservation is no instance yet: with no time to wait, one try and no more.
+    let empty = turns([instances([], "")])
+    defer turns_over(move empty)
+    provide { std.sys.Clock.Test, TurnFake(empty), aws.ec2.Ec2.Live } {
+        let out = try aws.ec2.waiters.instance_exists(aws.ec2.DescribeInstancesRequest {}, max_wait_s: 0)
+        assert out is .Err(e) && e.kind == .Wait && e.code == aws.WAITER_TIMEOUT
+    }
+    assert turns_sent(empty).len() == 1
+}

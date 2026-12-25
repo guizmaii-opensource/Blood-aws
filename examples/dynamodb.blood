@@ -26,8 +26,9 @@ priv fn shown(value: aws.dynamodb.AttributeValue) -> str {
 }
 
 /// Polls until the table can take writes, as the `TableExists` waiter of the model does: a
-/// table that DescribeTable does not know yet is one to wait for. Waiters are not generated,
-/// so this is one by hand: it looks twice a second, for a minute.
+/// table that DescribeTable does not know yet is one to wait for. The generated
+/// `aws.dynamodb.waiters.table_exists` pauses 20 seconds at least, as the model says; this one
+/// by hand looks twice a second, for a minute, which suits an emulator.
 priv fn wait_until_active() needs { aws.dynamodb.DynamoDb, std.sys.Clock } fails { aws.Error } {
     loop (tries: u32 = 0) {
         let described = try aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: TABLE })

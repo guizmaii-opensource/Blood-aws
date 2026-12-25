@@ -963,6 +963,139 @@ priv fn render_endpoint_rules(p: Plan) -> str {
     out
 }
 
+/// The functions that ask for the pages of the paginated operations, one each, in a namespace
+/// of their own. Empty when the service has none.
+priv fn render_pages(p: Plan) -> str {
+    let out = header(p)
+    out.push("namespace ${p.package}.pages\n")
+    let written = false
+    for op in p.ops {
+        if !op.paginated || !op.pages_skipped.is_empty() { continue }
+        written = true
+        out.push("\n")
+        out.push(doc_lines("The next page of `${op.wire}`, or `.None` after the last: see `aws.Pages`. `${op.token_got}` of an answer is `${op.token_sent}` of the next request.", ""))
+        out.push("pub fn ${op.name}(mut pages: aws.Pages<${p.package}.${op.input}>) -> Option<${p.package}.${op.output}> needs { ${p.package}.${p.service} } fails { aws.Error } {\n")
+        out.push("    if pages.done { return .None }\n")
+        out.push("    let page = ${p.package}.${p.service}.${op.name}(pages.input)?\n")
+        out.push("    pages.done = aws.internal.${op.last_page}(mut pages.input.${op.token_field}, ${op.next_token})\n")
+        out.push("    .Some(page)\n")
+        out.push("}\n")
+    }
+    if !written { return "" }
+    for op in p.ops {
+        if op.paginated && !op.pages_skipped.is_empty() { out.push("\n// not written: ${op.wire}: ${op.pages_skipped}\n") }
+    }
+    out
+}
+
+/// Writes into `out` the statements that write the value `from` down as `v` says, and returns
+/// the expression that is the value. `n` numbers the names the statements bind.
+priv fn render_view(v: ViewDef, from: str, indent: str, mut n: u64, mut out: str) -> str {
+    if v.kind == "text" { return ".Text(${from}.clone())" }
+    if v.kind == "enum" { return ".Text(${from}.value.clone())" }
+    if v.kind == "bool" { return ".Bool(${from})" }
+    if v.kind == "number" { return ".Number(${from}.to_f64())" }
+    if v.kind == "double" { return ".Number(${from})" }
+    let id = n
+    n += 1
+    if v.kind == "list" {
+        out.push("${indent}let l${id}: Vec<aws.jmespath.Value> = []\n")
+        out.push("${indent}for v${id} in ${from} {\n")
+        let item = render_view(v.inner[0], "v${id}", "${indent}    ", mut n, mut out)
+        out.push("${indent}    l${id}.push(${item})\n")
+        out.push("${indent}}\n")
+        return ".List(l${id})"
+    }
+    out.push("${indent}let o${id} = aws.jmespath.Members {}\n")
+    if v.kind == "map" {
+        out.push("${indent}for k${id} in ${from}.keys_view() {\n")
+        out.push("${indent}    if ${from}.get_view(k${id}) is .Some(v${id}) {\n")
+        let value = render_view(v.inner[0], "v${id}", "${indent}        ", mut n, mut out)
+        out.push("${indent}        o${id}.put(k${id}, ${value})\n")
+        out.push("${indent}    }\n")
+        out.push("${indent}}\n")
+        return "o${id}.done()"
+    }
+    for m in v.inner {
+        if m.required {
+            let value = render_view(m, "${from}.${m.field}", indent, mut n, mut out)
+            out.push("${indent}o${id}.put(${string_literal(m.key)}, ${value})\n")
+        } else {
+            let got = n
+            n += 1
+            out.push("${indent}if ${from}.${m.field} is .Some(m${got}) {\n")
+            let value = render_view(m, "m${got}", "${indent}    ", mut n, mut out)
+            out.push("${indent}    o${id}.put(${string_literal(m.key)}, ${value})\n")
+            out.push("${indent}}\n")
+        }
+    }
+    "o${id}.done()"
+}
+
+priv fn render_acceptor(a: AcceptorDef) -> str {
+    if a.matcher == "answered" { return "aws.Acceptor.answered(${a.flag}, .${a.state})" }
+    if a.matcher == "failed" { return "aws.Acceptor.failed(${string_literal(a.text)}, .${a.state})" }
+    "aws.Acceptor.output(${string_literal(a.path)}, .${a.how}, ${string_literal(a.text)}, .${a.state})"
+}
+
+/// The waiters of the service, one function each, in a namespace of their own, and for each
+/// operation they call the function that writes its answer down for their paths. Empty when
+/// the service has none.
+priv fn render_waiters(p: Plan) -> str {
+    let out = header(p)
+    out.push("namespace ${p.package}.waiters\n")
+    let written = false
+    for op in p.ops {
+        let viewed = !op.view.is_empty()
+        if viewed {
+            out.push("\n")
+            out.push(doc_lines("The answer of `${op.wire}` as the paths of its waiters see it: the members they name, under their names in the model.", ""))
+            out.push("priv fn ${view_fn(op.name)}(out: ${p.package}.${op.output}) -> aws.jmespath.Value {\n")
+            let n: u64 = 0
+            let whole = ViewDef { key: "", field: "", required: true, kind: "object", inner: op.view.clone() }
+            let body = ""
+            let value = render_view(whole, "out", "    ", mut n, mut body)
+            out.push(body)
+            out.push("    ${value}\n")
+            out.push("}\n")
+        }
+        for w in op.waiters {
+            if !w.skipped.is_empty() { continue }
+            written = true
+            out.push("\n")
+            let doc = first_paragraph(w.doc)
+            if !doc.is_empty() {
+                out.push(doc_lines(doc, ""))
+                out.push("///\n")
+            }
+            out.push(doc_lines("The waiter `${w.wire}`: calls `${op.wire}` until its answer is the one waited for, pausing between ${w.min_delay} and ${w.max_delay} seconds. See `aws.Waiter`.", ""))
+            let input = if op.input.is_empty() { "" } else { "input: ${p.package}.${op.input}, " }
+            out.push("pub fn ${w.name}(${input}options: aws.WaitOptions) needs { ${p.package}.${p.service}, std.sys.Clock } fails { aws.Error } {\n")
+            out.push("    let waiter = aws.Waiter {\n")
+            out.push("        name: ${string_literal(w.wire)},\n")
+            out.push("        min_delay_s: ${w.min_delay},\n")
+            out.push("        max_delay_s: ${w.max_delay},\n")
+            out.push("        acceptors: [\n")
+            for a in w.acceptors {
+                out.push("            ${render_acceptor(a)},\n")
+            }
+            out.push("        ],\n")
+            out.push("    }\n")
+            let call = "${p.package}.${p.service}.${op.name}(${if op.input.is_empty() { "" } else { "input" }})"
+            let view = if viewed { "{ out => ${view_fn(op.name)}(out) }" } else { "{ _ => aws.jmespath.Value.Null }" }
+            out.push("    waiter.wait(options, { => try ${call} }, ${view})?\n")
+            out.push("}\n")
+        }
+    }
+    if !written { return "" }
+    for op in p.ops {
+        for w in op.waiters {
+            if !w.skipped.is_empty() { out.push("\n// not written: ${w.wire}: ${w.skipped}\n") }
+        }
+    }
+    out
+}
+
 /// The generated package, file by file.
 priv fn render(p: Plan) -> Vec<OutFile> {
     let files: Vec<OutFile> = [
@@ -973,6 +1106,10 @@ priv fn render(p: Plan) -> Vec<OutFile> {
         OutFile { name: "errors.blood", text: render_errors(p) },
     ]
     if !p.endpoint_rules.is_empty() { files.push(OutFile { name: "endpoint_rules.blood", text: render_endpoint_rules(p) }) }
+    let pages = render_pages(p)
+    if !pages.is_empty() { files.push(OutFile { name: "pages.blood", text: pages }) }
+    let waiters = render_waiters(p)
+    if !waiters.is_empty() { files.push(OutFile { name: "waiters.blood", text: waiters }) }
     files
 }
 
@@ -997,6 +1134,23 @@ priv fn summary(p: Plan) -> str {
     out.push(counted(p.errors.len(), "error", "errors"))
     out.push(", ${skipped.len()} skipped")
     if !skipped.is_empty() { out.push(" (${join_names(skipped)})") }
+    // The pages and the waiters are said only where a model has some, and those that are not
+    // written with the reason, as a skipped operation would be in the file it is missing from.
+    let paged: u64 = 0
+    let waiters: u64 = 0
+    let unpaged: Vec<str> = []
+    let unwaited: Vec<str> = []
+    for op in p.ops {
+        if op.paginated && op.pages_skipped.is_empty() { paged += 1 }
+        if op.paginated && !op.pages_skipped.is_empty() { unpaged.push("${op.wire}: ${op.pages_skipped}") }
+        for w in op.waiters {
+            if w.skipped.is_empty() { waiters += 1 } else { unwaited.push("${w.wire}: ${w.skipped}") }
+        }
+    }
+    if paged > 0 || !unpaged.is_empty() { out.push(", ${paged} paginated") }
+    if !unpaged.is_empty() { out.push(" and ${unpaged.len()} not (${std.text.join(unpaged, "; ")})") }
+    if waiters > 0 || !unwaited.is_empty() { out.push(", ${counted(waiters, "waiter", "waiters")}") }
+    if !unwaited.is_empty() { out.push(" and ${unwaited.len()} not (${std.text.join(unwaited, "; ")})") }
     // A default that is not written is said here, where a skipped operation is: the member
     // starts at zero although its model says otherwise, and nothing else would tell.
     let dropped: Vec<str> = []

@@ -1,0 +1,178 @@
+/// The expressions are those of the waiters in AWS's models, each with the name of a waiter
+/// that has it.
+namespace aws.jmespath
+
+priv fn shown(v: Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { value } => if value { "true" } else { "false" },
+        // A whole number is written without a fraction, as JSON has it.
+        .Number { value } => if value == value.to_i64().to_f64() { "${value.to_i64()}" } else { "${value}" },
+        .Text { value } => std.json.encode(value),
+        .List { items } => {
+            let parts: Vec<str> = []
+            for item in items {
+                parts.push(shown(item))
+            }
+            "[${std.text.join(parts, ",")}]"
+        }
+        .Object { keys, values } => {
+            let parts: Vec<str> = []
+            for i in 0..keys.len() {
+                parts.push("${std.json.encode(keys[i])}:${shown(values[i])}")
+            }
+            "{${std.text.join(parts, ",")}}"
+        }
+    }
+}
+
+/// What `expression` gives in the JSON document `doc`, as JSON.
+priv fn found(expression: str, doc: str) -> str {
+    let e = try parse(expression)
+    let .Ok(parsed) = e else { return "not read" }
+    let json = try std.json.Value.parse(doc)
+    let .Ok(value) = json else { return "not JSON" }
+    shown(search(parsed, Value.of_json(value)))
+}
+
+priv fn refusal(expression: str) -> str {
+    let e = try parse(expression)
+    match e {
+        .Ok(_) => "read",
+        .Err(b) => "${b.at}: ${b.reason}",
+    }
+}
+
+test "a path names a member, and a member of a member" {
+    // DynamoDB TableExists, ECS-style lower case, CloudWatch-style nesting.
+    assert found("Table.TableStatus", "{\"Table\":{\"TableStatus\":\"ACTIVE\"}}") == "\"ACTIVE\""
+    assert found("status", "{\"status\":\"DONE\"}") == "\"DONE\""
+    assert found("Step.Status.State", "{\"Step\":{\"Status\":{\"State\":\"RUNNING\"}}}") == "\"RUNNING\""
+    // What is not there is null, at any depth, and so is a member of what is no object.
+    assert found("Table.TableStatus", "{}") == "null"
+    assert found("Table.TableStatus", "{\"Table\":{}}") == "null"
+    assert found("Table.TableStatus", "{\"Table\":\"text\"}") == "null"
+    assert found("\"Table\".TableStatus", "{\"Table\":{\"TableStatus\":\"x\"}}") == "\"x\""
+    assert found("@", "[1,true,null,\"a\"]") == "[1,true,null,\"a\"]"
+}
+
+test "a projection gives the member of every item, without the items that lack it" {
+    // EC2 VpcAvailable, RDS DBInstanceAvailable.
+    assert found("Vpcs[].State", "{\"Vpcs\":[{\"State\":\"pending\"},{\"State\":\"available\"},{}]}") == "[\"pending\",\"available\"]"
+    assert found("Vpcs[].State", "{\"Vpcs\":[]}") == "[]"
+    assert found("Vpcs[].State", "{}") == "null"
+    assert found("Vpcs[].State", "{\"Vpcs\":\"none\"}") == "null"
+    // EC2 InstanceRunning: a list in each item of a list.
+    let reservations = "{\"Reservations\":[{\"Instances\":[{\"State\":{\"Name\":\"running\"}},{\"State\":{\"Name\":\"pending\"}}]},{\"Instances\":[{\"State\":{\"Name\":\"running\"}}]},{}]}"
+    assert found("Reservations[].Instances[].State.Name", reservations) == "[\"running\",\"pending\",\"running\"]"
+    // EC2 SpotInstanceRequestFulfilled, ELB v2 TargetInService.
+    assert found("SpotInstanceRequests[].Status.Code", "{\"SpotInstanceRequests\":[{\"Status\":{\"Code\":\"fulfilled\"}}]}") == "[\"fulfilled\"]"
+    assert found("items[*].name", "{\"items\":[{\"name\":\"a\"},{\"name\":\"b\"}]}") == "[\"a\",\"b\"]"
+    // `[]` takes one level of lists apart and keeps what is no list.
+    assert found("[]", "[[1,2],3,[[4]]]") == "[1,2,3,[4]]"
+}
+
+test "a star gives the values of an object" {
+    // SES IdentityExists.
+    let doc = "{\"VerificationAttributes\":{\"a.example\":{\"VerificationStatus\":\"Success\"},\"b.example\":{\"VerificationStatus\":\"Pending\"}}}"
+    assert found("VerificationAttributes.*.VerificationStatus", doc) == "[\"Success\",\"Pending\"]"
+    assert found("VerificationAttributes.*.VerificationStatus", "{\"VerificationAttributes\":[]}") == "null"
+    assert found("*", "{\"a\":1,\"b\":2}") == "[1,2]"
+}
+
+test "length counts a list, a string and an object" {
+    // RDS DBInstanceDeleted, EC2 PasswordDataAvailable, EC2 KeyPairExists.
+    assert found("length(DBInstances) == `0`", "{\"DBInstances\":[]}") == "true"
+    assert found("length(DBInstances) == `0`", "{\"DBInstances\":[{}]}") == "false"
+    assert found("length(PasswordData) > `0`", "{\"PasswordData\":\"\"}") == "false"
+    assert found("length(PasswordData) > `0`", "{\"PasswordData\":\"c2VjcmV0\"}") == "true"
+    assert found("length(KeyPairs[].KeyName) > `0`", "{\"KeyPairs\":[{\"KeyName\":\"k\"},{}]}") == "true"
+    assert found("length(KeyPairs[].KeyName) > `0`", "{\"KeyPairs\":[{}]}") == "false"
+    assert found("length(Reservations[]) > `0`", "{\"Reservations\":[{}]}") == "true"
+    assert found("length(@)", "{\"a\":1,\"b\":2}") == "2"
+    assert found("length(@)", "\"héllo\"") == "5"
+    // A member that is not there has no length: the comparison is not true.
+    assert found("length(DBInstances) == `0`", "{}") == "false"
+    assert found("length(PasswordData) > `0`", "{}") == "null"
+    assert found("length(n)", "{\"n\":3}") == "null"
+}
+
+test "comparisons, and, or and not" {
+    // Glue-style and Bedrock-style status checks.
+    assert found("status != 'DELETING'", "{\"status\":\"ACTIVE\"}") == "true"
+    assert found("status != 'DELETING'", "{\"status\":\"DELETING\"}") == "false"
+    assert found("status != 'CANCELLING' && status != 'CANCELLED'", "{\"status\":\"RUNNING\"}") == "true"
+    assert found("status != 'CANCELLING' && status != 'CANCELLED'", "{\"status\":\"CANCELLED\"}") == "false"
+    assert found("a == b", "{\"a\":[1,{\"x\":null}],\"b\":[1,{\"x\":null}]}") == "true"
+    assert found("a == b", "{\"a\":{\"x\":1,\"y\":2},\"b\":{\"y\":2,\"x\":1}}") == "true"
+    assert found("a == b", "{\"a\":1,\"b\":\"1\"}") == "false"
+    assert found("a < b", "{\"a\":1,\"b\":2}") == "true"
+    assert found("a <= b", "{\"a\":2,\"b\":2}") == "true"
+    assert found("a >= b", "{\"a\":1,\"b\":2}") == "false"
+    // Only numbers have an order.
+    assert found("a < b", "{\"a\":\"1\",\"b\":\"2\"}") == "null"
+    // `&&` and `||` give one of their sides, as it is.
+    assert found("a || b", "{\"a\":\"\",\"b\":\"fallback\"}") == "\"fallback\""
+    assert found("a || b", "{\"a\":\"first\",\"b\":\"fallback\"}") == "\"first\""
+    assert found("a && b", "{\"a\":[],\"b\":1}") == "[]"
+    assert found("!a", "{\"a\":{}}") == "true"
+    assert found("!a", "{\"a\":0}") == "false"
+    // `&&` holds tighter than `||`, and a comparison tighter than both.
+    assert found("a == `1` || b == `1` && c == `1`", "{\"a\":1,\"b\":2,\"c\":2}") == "true"
+    assert found("(a == `1` || b == `1`) && c == `1`", "{\"a\":1,\"b\":2,\"c\":2}") == "false"
+    assert found("a | length(@)", "{\"a\":[1,2,3]}") == "3"
+}
+
+test "a filter keeps the items its condition is true for" {
+    // ECS ServicesStable.
+    let stable = "length(services[?!(length(deployments) == `1` && runningCount == desiredCount)]) == `0`"
+    assert found(stable, "{\"services\":[{\"deployments\":[{}],\"runningCount\":2,\"desiredCount\":2}]}") == "true"
+    assert found(stable, "{\"services\":[{\"deployments\":[{}],\"runningCount\":1,\"desiredCount\":2}]}") == "false"
+    assert found(stable, "{\"services\":[{\"deployments\":[{},{}],\"runningCount\":2,\"desiredCount\":2}]}") == "false"
+    assert found(stable, "{\"services\":[]}") == "true"
+    // DynamoDB KinesisStreamingDestinationDisabled.
+    let disabled = "length(KinesisDataStreamDestinations) > `0`  && length(KinesisDataStreamDestinations[?DestinationStatus == 'DISABLED' || DestinationStatus == 'ENABLE_FAILED']) ==  length(KinesisDataStreamDestinations)"
+    assert found(disabled, "{\"KinesisDataStreamDestinations\":[{\"DestinationStatus\":\"DISABLED\"},{\"DestinationStatus\":\"ENABLE_FAILED\"}]}") == "true"
+    assert found(disabled, "{\"KinesisDataStreamDestinations\":[{\"DestinationStatus\":\"DISABLED\"},{\"DestinationStatus\":\"ACTIVE\"}]}") == "false"
+    assert found(disabled, "{\"KinesisDataStreamDestinations\":[]}") == "false"
+    assert found("items[?n > `1`].name", "{\"items\":[{\"n\":1,\"name\":\"a\"},{\"n\":2,\"name\":\"b\"},{\"n\":3}]}") == "[\"b\"]"
+    assert found("[?@ == 'x']", "[\"x\",\"y\",\"x\"]") == "[\"x\",\"x\"]"
+}
+
+test "a list of expressions, and contains" {
+    // Auto Scaling GroupInService.
+    let in_service = "contains(AutoScalingGroups[].[length(Instances[?LifecycleState=='InService']) >= MinSize][], `false`)"
+    let both = "{\"AutoScalingGroups\":[{\"MinSize\":1,\"Instances\":[{\"LifecycleState\":\"InService\"}]},{\"MinSize\":2,\"Instances\":[{\"LifecycleState\":\"InService\"},{\"LifecycleState\":\"Pending\"}]}]}"
+    assert found("AutoScalingGroups[].[length(Instances[?LifecycleState=='InService']) >= MinSize][]", both) == "[true,false]"
+    assert found(in_service, both) == "true"
+    assert found(in_service, "{\"AutoScalingGroups\":[{\"MinSize\":1,\"Instances\":[{\"LifecycleState\":\"InService\"}]}]}") == "false"
+    assert found("contains(name, 'bc')", "{\"name\":\"abcd\"}") == "true"
+    assert found("contains(name, 'x')", "{\"name\":\"abcd\"}") == "false"
+    assert found("contains(n, `1`)", "{\"n\":1}") == "null"
+    assert found("[a, b.c]", "{\"a\":1,\"b\":{\"c\":2}}") == "[1,2]"
+    assert found("[a, b]", "{\"a\":1}") == "[1,null]"
+}
+
+test "literals" {
+    assert found("`\"a\"`", "{}") == "\"a\""
+    assert found("`[1, {\"a\": true}]`", "{}") == "[1,{\"a\":true}]"
+    assert found("'it\\'s'", "{}") == "\"it's\""
+    assert found("`false`", "{}") == "false"
+}
+
+test "what is not supported is refused by name, and so is what is no expression" {
+    assert refusal("Table.TableStatus") == "read"
+    assert refusal("a[0]") == "2: an index `[n]` or a slice is not supported"
+    assert refusal("a[:1]") == "2: a slice `[from:to]` is not supported"
+    assert refusal("{a: b}") == "0: a hash `{name: expression}` is not supported"
+    assert refusal("sort_by(a, &b)") == "11: an expression reference `&expression` is not supported"
+    assert refusal("keys(a)") == "0: the function `keys` is not supported: `length` and `contains` are"
+    assert refusal("length(a, b)") == "0: `length` takes 1 arguments, not 2"
+    assert refusal("a.") == "2: expected a name, `*` or `[` after the dot"
+    assert refusal("a b") == "2: the expression ends before this"
+    assert refusal("a ==") == "4: expected an expression here"
+    assert refusal("'open") == "0: the quote opened here is not closed"
+    assert refusal("`not json`") == "0: the literal between the backticks is not JSON"
+    assert refusal("a[?b") == "4: expected `]` here"
+    assert refusal("a # b") == "2: this character starts nothing JMESPath has"
+}

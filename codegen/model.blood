@@ -113,6 +113,47 @@ priv struct Member {
     priv default: str = ""
 }
 
+/// `smithy.api#paginated`, on an operation or as what a service says for all of its own: the
+/// member of the input that takes the token, the one of the output that gives the next (a
+/// path: `Result.NextToken`), the one that holds the items and the one that takes the size
+/// of a page. Each is empty where the trait does not name it.
+priv struct Paging {
+    /// Whether the shape has the trait at all: an operation may have it empty, and take every
+    /// name from the service.
+    priv present: bool = false
+    priv input_token: str = ""
+    priv output_token: str = ""
+    priv items: str = ""
+    priv page_size: str = ""
+}
+
+/// One acceptor of a waiter.
+priv struct AcceptorModel {
+    /// `success`, `failure` or `retry`.
+    priv state: str
+    /// The member of the matcher: `success`, `errorType`, `output` or `inputOutput`.
+    priv matcher: str
+    /// Of `success`: whether the call is to succeed.
+    priv flag: bool = false
+    /// Of `errorType`: the name of the error. Of a path matcher: what is expected.
+    priv text: str = ""
+    /// Of a path matcher: the JMESPath expression and the comparator.
+    priv path: str = ""
+    priv comparator: str = ""
+}
+
+/// One waiter of an operation's `smithy.waiters#waitable`.
+priv struct WaiterModel {
+    /// `TableExists`.
+    priv name: str
+    /// HTML.
+    priv doc: str = ""
+    /// Seconds; Smithy's 2 and 120 where the trait gives none.
+    priv min_delay: u64 = 2
+    priv max_delay: u64 = 120
+    priv acceptors: Vec<AcceptorModel> = []
+}
+
 priv struct Shape {
     priv id: str
     /// The part of `id` after `#`.
@@ -183,6 +224,10 @@ priv struct Shape {
     priv query_error_code: str = ""
     /// The HTTP status of an error: see `error_status`. 0 for a shape that is none.
     priv error_status: u16 = 0
+    /// `smithy.api#paginated` on an operation, without what the service says for all.
+    priv paging: Paging = Paging {}
+    /// The waiters of an operation (`smithy.waiters#waitable`), in the order of the model.
+    priv waiters: Vec<WaiterModel> = []
 }
 
 /// What the service shape's traits say.
@@ -211,6 +256,9 @@ priv struct ServiceTraits {
     /// The id of the operation that says where the operations with a discovered endpoint
     /// go: `aws.api#clientEndpointDiscovery`'s `operation`.
     priv discovery_operation: str = ""
+    /// `smithy.api#paginated` on the service: what holds for each paginated operation that
+    /// does not say otherwise.
+    priv paging: Paging = Paging {}
 }
 
 priv struct Model {
@@ -409,6 +457,57 @@ priv fn static_params_text(traits: Option<std.json.DocNode>) -> str {
     out
 }
 
+priv fn paging_of(traits: Option<std.json.DocNode>) -> Paging {
+    let .Some(node) = traits else { return Paging {} }
+    let .Some(said) = node.get("smithy.api#paginated") else { return Paging {} }
+    Paging {
+        present: true,
+        input_token: text_at(said, "inputToken"),
+        output_token: text_at(said, "outputToken"),
+        items: text_at(said, "items"),
+        page_size: text_at(said, "pageSize"),
+    }
+}
+
+priv fn read_acceptor(node: std.json.DocNode) -> AcceptorModel {
+    let out = AcceptorModel { state: text_at(node, "state"), matcher: "" }
+    let .Some(matcher) = node.get("matcher") else { return out }
+    // A matcher is a union: it has one member.
+    let it = matcher.fields()
+    while it.next(matcher) is .Some(field) {
+        out.matcher = field.key_str()
+        if out.matcher == "success" {
+            out.flag = field.value.as_bool() ?? false
+        } else if out.matcher == "errorType" {
+            out.text = field.value.as_str() ?? ""
+        } else {
+            out.path = text_at(field.value, "path")
+            out.text = text_at(field.value, "expected")
+            out.comparator = text_at(field.value, "comparator")
+        }
+    }
+    out
+}
+
+/// Appends the waiters of an operation's `smithy.waiters#waitable`.
+priv fn read_waiters(traits: Option<std.json.DocNode>, mut into: Vec<WaiterModel>) {
+    let .Some(node) = traits else { return }
+    let .Some(waiters) = node.get("smithy.waiters#waitable") else { return }
+    let it = waiters.fields()
+    while it.next(waiters) is .Some(field) {
+        let w = WaiterModel { name: field.key_str(), doc: text_at(field.value, "documentation") }
+        if field.value.get("minDelay") is .Some(given) && given.as_u64() is .Some(seconds) { w.min_delay = seconds }
+        if field.value.get("maxDelay") is .Some(given) && given.as_u64() is .Some(seconds) { w.max_delay = seconds }
+        if field.value.get("acceptors") is .Some(acceptors) {
+            let each = acceptors.elems()
+            while each.next(acceptors) is .Some(acceptor) {
+                w.acceptors.push(read_acceptor(acceptor))
+            }
+        }
+        into.push(w)
+    }
+}
+
 /// The traits that bind a member to a place of an HTTP message, in the order Smithy checks.
 priv const HTTP_BINDINGS: [(str, str); 7] = [
     ("smithy.api#httpLabel", "label"),
@@ -538,6 +637,8 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
         shape.static_params = static_params_text(traits)
         shape.discovered = trait_flag(traits, "aws.api#clientDiscoveredEndpoint", "required")
+        shape.paging = paging_of(traits)
+        read_waiters(traits, mut shape.waiters)
         if traits is .Some(given) {
             shape.auth_given = given.get("smithy.api#auth") is .Some(_)
             texts_at(given, "smithy.api#auth", mut shape.auth)
@@ -571,6 +672,7 @@ priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
     let out = ServiceTraits { version: text_at(node, "version") }
     let .Some(traits) = node.get("traits") else { return out }
     out.title = text_at(traits, "smithy.api#title")
+    out.paging = paging_of(node.get("traits"))
     if traits.get("aws.api#service") is .Some(api) {
         out.sdk_id = text_at(api, "sdkId")
         out.endpoint_prefix = text_at(api, "endpointPrefix")

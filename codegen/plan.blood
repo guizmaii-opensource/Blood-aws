@@ -5,6 +5,8 @@ namespace aws.codegen
 priv struct Field {
     /// The field as written: `queue_url`, `r#type`.
     priv name: str
+    /// The member's name in the model: `QueueUrl`. A waiter's paths name members so.
+    priv member: str = ""
     /// For a member of a union, the variant it is: `ToolUse`. Empty for a field.
     priv variant: str = ""
     /// The member's key in a JSON body: its Smithy name, or in restJson1 its
@@ -182,6 +184,53 @@ priv struct RuleParam {
     priv required: bool
 }
 
+/// One acceptor of a waiter, as it is written.
+priv struct AcceptorDef {
+    /// The `aws.WaitState`: `Success`, `Failure` or `Retry`.
+    priv state: str
+    /// The constructor of `aws.Acceptor`: `answered`, `failed` or `output`.
+    priv matcher: str
+    /// Of `answered`: whether the call is to succeed.
+    priv flag: bool = false
+    /// Of `failed`: the code of the error, as `aws.Error.code` holds it. Of `output`: what is
+    /// expected.
+    priv text: str = ""
+    /// Of `output`: the JMESPath expression, and the `aws.Comparator`: `StringEquals`.
+    priv path: str = ""
+    priv how: str = ""
+}
+
+/// One waiter of an operation.
+priv struct WaiterDef {
+    /// The function as written: `table_exists`. Empty for a waiter that is not written.
+    priv name: str
+    /// Its name in the model: `TableExists`.
+    priv wire: str
+    /// HTML.
+    priv doc: str
+    priv min_delay: u64
+    priv max_delay: u64
+    priv acceptors: Vec<AcceptorDef>
+    /// Why the waiter is not written; empty when it is.
+    priv skipped: str
+}
+
+/// A part of an answer the paths of an operation's waiters name: how its value is written
+/// down for JMESPath to look at.
+priv struct ViewDef {
+    /// The member's name in the model, which is its key. Empty for an item of a list and for
+    /// a value of a map.
+    priv key: str
+    /// The field of the structure, and whether it is there without an `Option`.
+    priv field: str
+    priv required: bool
+    /// `text`, `enum` (the `value` of a generated enum), `bool`, `number` (anything with
+    /// `to_f64`), `double`, `object`, `list` or `map`.
+    priv kind: str
+    /// The members of an object that a path names; the item of a list; the value of a map.
+    priv inner: Vec<ViewDef>
+}
+
 priv struct OpDef {
     /// The function as written: `send_message`.
     priv name: str
@@ -255,6 +304,23 @@ priv struct OpDef {
     /// Of the variant that takes its body as it comes: the request is signed without the hash of
     /// its body, because the operation or the service (Amazon S3) takes it so.
     priv unhashed: bool = false
+    /// The model marks the operation as paginated (`smithy.api#paginated`).
+    priv paginated: bool = false
+    /// Why its pages have no function; empty when they have one.
+    priv pages_skipped: str = ""
+    /// The field of the input that takes the token (`next_token`); the token of an answer
+    /// `page` as written, an `Option` (`page.next_token`); and the function of the runtime
+    /// that holds one against the other: `last_page` for strings, `last_page_of` otherwise.
+    priv token_field: str = ""
+    priv next_token: str = ""
+    priv last_page: str = ""
+    /// What the model calls the two tokens: `ExclusiveStartKey`, `LastEvaluatedKey`.
+    priv token_sent: str = ""
+    priv token_got: str = ""
+    /// The waiters of the operation, those that are not written included.
+    priv waiters: Vec<WaiterDef> = []
+    /// The members of the output the paths of the written waiters name.
+    priv view: Vec<ViewDef> = []
 }
 
 priv struct Plan {
@@ -1237,6 +1303,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
         let default_dropped = if required && kind_at(model, m.target) is .Some(kind) { default_dropped(kind, ty, m.default) } else { "" }
         fields.push(Field {
             name,
+            member: m.name.clone(),
             variant,
             wire,
             float: is_float_type(ty),
@@ -1517,6 +1584,338 @@ priv fn error_reason(model: Model, at: u64, protocol: str, dropped: Set<u64>) ->
 }
 
 /// Decides what to generate for `model`, which was read from the file called `source`.
+/// The field of the structure `ty` that is the member `member` of its shape.
+priv fn member_field(structs: Vec<StructDef>, ty: str, member: str) -> Option<Field> {
+    let .Some(at) = find_struct(structs, ty) else { return .None }
+    for f in structs[at].fields {
+        if f.member == member { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// The token of an answer, read from `from` along the members `path` names, as an `Option`:
+/// `page.next_token`, or for `Result.NextToken` a look into the member that may not be there.
+/// Fails with why it cannot be written. `depth` numbers the names it binds.
+priv fn token_read(model: Model, structs: Vec<StructDef>, names: Vec<str>, shape: str, path: str, from: str, depth: u64) -> (str, str) fails { Error } {
+    let cut = (try path.find(".")).ok()
+    let head: str = if cut is .Some(at) { path[0..at].clone() } else { path.clone() }
+    let .Some(at) = find_shape(model, shape) else { fail refuse("the answer has no member `${head}`") }
+    if model.shapes[at].kind != .Structure { fail refuse("`${head}` is asked of what is no structure") }
+    let .Some(f) = member_field(structs, names[at], head) else { fail refuse("the answer has no member `${head}`") }
+    if f.ty.starts_with("aws.Boxed<") { fail refuse("`${head}` is held in a box") }
+    let .Some(cut_at) = cut else {
+        // Only what is read out of a member that may not be there has to be a copy.
+        let read = if f.required { ".Some(${from}.${f.name}.clone())" } else if depth == 0 { "${from}.${f.name}" } else { "${from}.${f.name}.clone()" }
+        return (read, f.ty.clone())
+    }
+    let target = ""
+    for m in model.shapes[at].members {
+        if m.name == head { target = m.target.clone() }
+    }
+    let rest: str = path[cut_at + 1..].clone()
+    if f.required { return token_read(model, structs, names, target, rest, "${from}.${f.name}", depth)? }
+    let inner = "inner${depth}"
+    let (read, ty) = token_read(model, structs, names, target, rest, inner, depth + 1)?
+    ("if ${from}.${f.name} is .Some(${inner}) { ${read} } else { .None }", ty)
+}
+
+/// Decides how the pages of the paginated operation `op` are asked for, or why they are not.
+priv fn plan_pages(model: Model, structs: Vec<StructDef>, names: Vec<str>, protocol: str, shape: Shape, paging: Paging, mut op: OpDef) {
+    op.paginated = true
+    if !op.skipped.is_empty() {
+        op.pages_skipped = "the operation is not generated"
+        return
+    }
+    if !op.answer.is_empty() || op.input.is_empty() || op.output.is_empty() {
+        op.pages_skipped = "the operation has no input and answer that come whole"
+        return
+    }
+    if paging.input_token.is_empty() || paging.output_token.is_empty() {
+        op.pages_skipped = "the model names no token"
+        return
+    }
+    let .Some(sent) = member_field(structs, op.input, paging.input_token) else {
+        op.pages_skipped = "the input has no member `${paging.input_token}`"
+        return
+    }
+    if sent.required || sent.ty.starts_with("aws.Boxed<") {
+        op.pages_skipped = "the token `${paging.input_token}` of the input is not optional"
+        return
+    }
+    let read = try token_read(model, structs, names, shape.output, paging.output_token, "page", 0)
+    let (got, ty) = match read {
+        .Ok(found) => found,
+        .Err(e) => {
+            op.pages_skipped = e.message.clone()
+            return
+        }
+    }
+    if ty != sent.ty {
+        op.pages_skipped = "the token is a `${sent.ty}` in the input and a `${ty}` in the answer"
+        return
+    }
+    // A token that is no string is held against the last one by its JSON.
+    if ty != "str" && (is_rest(protocol) && protocol != "restJson1" || is_query(protocol) || is_cbor(protocol)) {
+        op.pages_skipped = "the token is a `${ty}`, and only a service that speaks JSON can tell two of them apart"
+        return
+    }
+    op.token_field = sent.name.clone()
+    op.token_sent = paging.input_token.clone()
+    op.token_got = paging.output_token.clone()
+    op.next_token = got
+    op.last_page = if ty == "str" { "last_page" } else { "last_page_of" }
+}
+
+/// Where a walk along a waiter's path stands: at a value of the shape `shape`, reached by
+/// `path` (member names and `*` for the items of a list or the values of a map, each after a
+/// `/`); `lists` deep in lists that the expression made, not the model. `computed` is a
+/// value no shape describes: a literal, a comparison, a count.
+priv struct Reached {
+    priv shape: str
+    priv path: str
+    priv lists: u64 = 0
+    priv computed: bool = false
+}
+
+priv fn computed() -> Reached {
+    Reached { shape: "", path: "", computed: true }
+}
+
+/// The items of the list at `at`: one list the expression made less, or the members of a
+/// list of the model.
+priv fn items_reached(model: Model, at: Reached) -> Reached fails { Error } {
+    if at.computed { return computed() }
+    if at.lists > 0 { return Reached { shape: at.shape.clone(), path: at.path.clone(), lists: at.lists - 1 } }
+    let .Some(shape) = shape_at(model, at.shape) else { fail refuse("it takes the items of what is no list") }
+    if shape.kind != .List { fail refuse("it takes the items of `${shape.name}`, which is no list") }
+    Reached { shape: shape.element.clone(), path: "${at.path}/*" }
+}
+
+/// Walks the expression `e` from `at`, notes every member it names in `paths`, and says
+/// where it ends. Fails with why no answer can be written down for it.
+priv fn walk_path(model: Model, e: aws.jmespath.Expr, at: Reached, mut paths: Set<str>) -> Reached fails { Error } {
+    match e {
+        .Current => at.clone(),
+        .Field { name } => {
+            if at.computed || at.lists > 0 { fail refuse("it asks `${name}` of what is no structure") }
+            let .Some(shape) = shape_at(model, at.shape) else { fail refuse("it asks `${name}` of what is no structure") }
+            if shape.kind != .Structure { fail refuse("it asks `${name}` of `${shape.name}`, which is no structure") }
+            for m in shape.members {
+                if m.name != name { continue }
+                let path = "${at.path}/${name}"
+                let _ = paths.insert(path.clone())
+                return Reached { shape: m.target.clone(), path }
+            }
+            fail refuse("`${shape.name}` has no member `${name}`")
+        }
+        .Sub { left, right } => walk_path(model, right, walk_path(model, left, at, mut paths)?, mut paths)?,
+        .Flatten { of } => {
+            let list = walk_path(model, of, at, mut paths)?
+            if list.computed { return list }
+            // One level of lists goes: of those the expression made, or of the model's.
+            if list.lists > 1 { return Reached { shape: list.shape.clone(), path: list.path.clone(), lists: list.lists - 1 } }
+            let items = items_reached(model, list)?
+            if list.lists == 0 && shape_at(model, items.shape) is .Some(inner) && inner.kind == .List {
+                return Reached { shape: inner.element.clone(), path: "${items.path}/*", lists: 1 }
+            }
+            if list.lists == 1 && shape_at(model, list.shape) is .Some(inner) && inner.kind == .List {
+                return Reached { shape: inner.element.clone(), path: "${list.path}/*", lists: 1 }
+            }
+            if list.lists == 1 { return list }
+            Reached { shape: items.shape.clone(), path: items.path.clone(), lists: 1 }
+        }
+        .Project { of, each } => {
+            let items = items_reached(model, walk_path(model, of, at, mut paths)?)?
+            let end = walk_path(model, each, items, mut paths)?
+            if end.computed { return end }
+            Reached { shape: end.shape.clone(), path: end.path.clone(), lists: end.lists + 1 }
+        }
+        .Values { of, each } => {
+            let map = walk_path(model, of, at, mut paths)?
+            if map.computed || map.lists > 0 { fail refuse("it takes the values of what is no map") }
+            let .Some(shape) = shape_at(model, map.shape) else { fail refuse("it takes the values of what is no map") }
+            if shape.kind != .Map { fail refuse("it takes the values of `${shape.name}`, which is no map") }
+            let end = walk_path(model, each, Reached { shape: shape.element.clone(), path: "${map.path}/*" }, mut paths)?
+            if end.computed { return end }
+            Reached { shape: end.shape.clone(), path: end.path.clone(), lists: end.lists + 1 }
+        }
+        .Filter { of, keep, each } => {
+            let items = items_reached(model, walk_path(model, of, at, mut paths)?)?
+            let _ = walk_path(model, keep, items, mut paths)?
+            let end = walk_path(model, each, items, mut paths)?
+            if end.computed { return end }
+            Reached { shape: end.shape.clone(), path: end.path.clone(), lists: end.lists + 1 }
+        }
+        .List { items } => {
+            for item in items {
+                let _ = walk_path(model, item, at, mut paths)?
+            }
+            computed()
+        }
+        .Literal { .. } => computed(),
+        .Compare { left, right, .. } => {
+            let _ = walk_path(model, left, at, mut paths)?
+            let _ = walk_path(model, right, at, mut paths)?
+            computed()
+        }
+        .And { left, right } => {
+            let _ = walk_path(model, left, at, mut paths)?
+            let _ = walk_path(model, right, at, mut paths)?
+            computed()
+        }
+        .Or { left, right } => {
+            let _ = walk_path(model, left, at, mut paths)?
+            let _ = walk_path(model, right, at, mut paths)?
+            computed()
+        }
+        .Not { of } => {
+            let _ = walk_path(model, of, at, mut paths)?
+            computed()
+        }
+        .Call { args, .. } => {
+            for arg in args {
+                let _ = walk_path(model, arg, at, mut paths)?
+            }
+            computed()
+        }
+    }
+}
+
+/// How the value of the shape `id` at `path` is written down, with the members under it
+/// that `paths` holds. Fails with why it cannot be.
+priv fn view_of(model: Model, structs: Vec<StructDef>, names: Vec<str>, id: str, path: str, paths: Set<str>, key: str, field: str, required: bool) -> ViewDef fails { Error } {
+    let simple = match kind_at(model, id) {
+        .Some(.String) => "text",
+        .Some(.Enum) => "enum",
+        .Some(.Boolean) => "bool",
+        .Some(.Byte) | .Some(.Short) | .Some(.Integer) | .Some(.IntEnum) | .Some(.Long) | .Some(.BigInteger) | .Some(.Float) => "number",
+        .Some(.Double) | .Some(.BigDecimal) => "double",
+        .Some(.Structure) | .Some(.List) | .Some(.Map) => "",
+        _ => fail refuse("it looks at `${shape_name(id)}`, which is no text, number, boolean, structure, list or map"),
+    }
+    if !simple.is_empty() { return ViewDef { key: key.clone(), field: field.clone(), required, kind: simple, inner: [] } }
+    let .Some(at) = find_shape(model, id) else { fail missing(id, key) }
+    let shape = model.shapes[at]
+    let inner: Vec<ViewDef> = []
+    if shape.kind != .Structure {
+        if shape.sparse { fail refuse("it looks into `${shape.name}`, whose values may be null") }
+        inner.push(view_of(model, structs, names, shape.element, "${path}/*", paths, "", "", true)?)
+        return ViewDef { key: key.clone(), field: field.clone(), required, kind: if shape.kind == .List { "list" } else { "map" }, inner }
+    }
+    for m in shape.members {
+        let below = "${path}/${m.name}"
+        if !paths.contains(below) { continue }
+        let .Some(f) = member_field(structs, names[at], m.name) else { fail refuse("`${shape.name}` is generated without its member `${m.name}`") }
+        if f.ty.starts_with("aws.Boxed<") { fail refuse("`${m.name}` of `${shape.name}` is held in a box") }
+        inner.push(view_of(model, structs, names, m.target, below, paths, m.name, f.name, f.required)?)
+    }
+    ViewDef { key: key.clone(), field: field.clone(), required, kind: "object", inner }
+}
+
+/// `stringEquals` as `StringEquals`; empty for a word that is not among `known`.
+priv fn known_variant(word: str, known: Vec<str>) -> str {
+    for k in known {
+        if k == word { return capitalized(word) }
+    }
+    ""
+}
+
+/// The code of the error among `ids` whose shape is called `name`.
+priv fn code_named(model: Model, ids: Vec<str>, name: str, aws_query: bool) -> Option<str> {
+    for id in ids {
+        if shape_at(model, id) is .Some(error) {
+            if error.name == name { return .Some(error_code(error, aws_query)) }
+        }
+    }
+    .None
+}
+
+/// One acceptor as it is written. Fails with why its waiter cannot be written; notes the
+/// members its path names in `paths`.
+priv fn acceptor_def(model: Model, op: Shape, service_errors: Vec<str>, aws_query: bool, a: AcceptorModel, mut paths: Set<str>) -> AcceptorDef fails { Error } {
+    let state = known_variant(a.state, ["success", "failure", "retry"])
+    if state.is_empty() { fail refuse("an acceptor has the state `${a.state}`") }
+    if a.matcher == "success" { return AcceptorDef { state, matcher: "answered", flag: a.flag } }
+    if a.matcher == "errorType" {
+        // The model names the error by its shape, or by what the service calls it: the
+        // second is what `aws.Error.code` holds, and what the first is turned into.
+        let code = if (try a.text.find("#")).ok() is .Some(hash) { a.text[hash + 1..].clone() } else { a.text.clone() }
+        let known = code_named(model, op.errors, code, aws_query) ?? (code_named(model, service_errors, code, aws_query) ?? code)
+        return AcceptorDef { state, matcher: "failed", text: known }
+    }
+    if a.matcher != "output" { fail refuse("an acceptor matches with `${a.matcher}`, and only `success`, `errorType` and `output` are written") }
+    let how = known_variant(a.comparator, ["stringEquals", "booleanEquals", "allStringEquals", "anyStringEquals"])
+    if how.is_empty() { fail refuse("an acceptor compares with `${a.comparator}`") }
+    let read = try aws.jmespath.parse(a.path)
+    let e = match read {
+        .Ok(e) => e,
+        .Err(b) => fail refuse("the path `${a.path}` is not read: ${b.reason}"),
+    }
+    let walked = try walk_path(model, e, Reached { shape: op.output.clone(), path: "" }, mut paths)
+    if walked is .Err(why) { fail refuse("the path `${a.path}` cannot be followed: ${why.message}") }
+    AcceptorDef { state, matcher: "output", text: a.text.clone(), path: a.path.clone(), how }
+}
+
+/// Decides the waiters of the operation `shape`: the functions and what each looks at.
+priv fn plan_waiters(model: Model, structs: Vec<StructDef>, names: Vec<str>, shape: Shape, service_errors: Vec<str>, aws_query: bool, mut taken: Set<str>, mut op: OpDef) {
+    let all: Set<str> = []
+    for w in shape.waiters {
+        let acceptors: Vec<AcceptorDef> = []
+        let paths: Set<str> = []
+        let skipped = if !op.skipped.is_empty() {
+            "its operation ${op.wire} is not generated"
+        } else if !op.answer.is_empty() {
+            "its operation ${op.wire} answers with events"
+        } else {
+            ""
+        }
+        for a in w.acceptors {
+            if !skipped.is_empty() { break }
+            let made = try acceptor_def(model, shape, service_errors, aws_query, a, mut paths)
+            match made {
+                .Ok(def) => acceptors.push(def),
+                .Err(e) => { skipped = e.message.clone() },
+            }
+        }
+        // What the paths name has to be something that can be written down.
+        if skipped.is_empty() && !paths.is_empty() {
+            let viewed = try view_of(model, structs, names, shape.output, "", paths, "", "", true)
+            if viewed is .Err(e) { skipped = e.message.clone() }
+        }
+        let name = ""
+        if skipped.is_empty() {
+            name = unique_snake(field_name(w.name), taken)
+            let _ = taken.insert(name.clone())
+            for path in paths.items_view() {
+                let _ = all.insert(path.clone())
+            }
+        }
+        op.waiters.push(WaiterDef { name, wire: w.name.clone(), doc: w.doc.clone(), min_delay: w.min_delay, max_delay: w.max_delay, acceptors, skipped })
+    }
+    if all.is_empty() { return }
+    // Every path was written down once already, for its own waiter.
+    let viewed = try view_of(model, structs, names, shape.output, "", all, "", "", true)
+    if viewed is .Ok(whole) { op.view = whole.inner.clone() }
+}
+
+/// `op` for a variant of it: the pages and the waiters belong to the operation itself.
+priv fn without_helpers(op: OpDef) -> OpDef {
+    let variant = op.clone()
+    variant.paginated = false
+    variant.pages_skipped = ""
+    variant.token_field = ""
+    variant.waiters = []
+    variant.view = []
+    variant
+}
+
+/// The function that writes down the answer of the operation `op` for its waiters:
+/// `answer_of_describe_table`.
+priv fn view_fn(op: str) -> str {
+    let base: str = if op.starts_with("r#") { op[2..].clone() } else { op.clone() }
+    "answer_of_${base}"
+}
+
 priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     if model.services.is_empty() { fail refuse("it defines no service") }
     if model.services.len() > 1 { fail refuse("it defines ${model.services.len()} services; a model must define one") }
@@ -1803,7 +2202,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         let params_fn = if rule_params.is_empty() { "" } else { "${package_name(traits.sdk_id)}.endpoint.${name}" }
         let host_prefix = if rules_place_prefix(structs, input, op.host_prefix, rule_params) { "" } else { op.host_prefix.clone() }
         let op_auth = if !op.auth_given { service_auth.clone() } else if op.auth.is_empty() { "none" } else { auth_of(op.auth) }
-        ops.push(OpDef {
+        let planned = OpDef {
             name,
             wire: op.name.clone(),
             doc: op.doc.clone(),
@@ -1826,7 +2225,25 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             events: if streams[k] is .Some(found) { names[found.union].clone() } else { "" },
             sends: if sends[k] is .Some(found) { names[found.union].clone() } else { "" },
             http2: http2_events && streams[k] is .Some(_) && sends[k] is .None,
-        })
+        }
+        // What the operation says of its pages wins over what the service says of all.
+        let paging = Paging {
+            input_token: if op.paging.input_token.is_empty() { traits.paging.input_token.clone() } else { op.paging.input_token.clone() },
+            output_token: if op.paging.output_token.is_empty() { traits.paging.output_token.clone() } else { op.paging.output_token.clone() },
+        }
+        if op.paging.present {
+            plan_pages(model, structs, names, protocol, op, paging, mut planned)
+        }
+        ops.push(planned)
+    }
+    // The waiters are named once every operation is: the function that writes an answer down
+    // for them takes its name first.
+    let waiter_names: Set<str> = []
+    for o in ops {
+        let _ = waiter_names.insert(view_fn(o.name))
+    }
+    for k in 0..ops.len() {
+        plan_waiters(model, structs, names, model.shapes[op_ats[k]], service_shape.errors, protocol == "awsQuery", mut waiter_names, mut ops[k])
     }
     // The operation that tells where the others go is known once every name is.
     let finder = ""
@@ -1872,7 +2289,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         if !payload_field.is_empty() {
             let name = unique_snake("${base}_stream", fn_names)
             let _ = fn_names.insert(name.clone())
-            let variant = whole.clone()
+            let variant = without_helpers(whole)
             variant.name = name.clone()
             variant.answer = "bytes"
             variant.whole = whole.name.clone()
@@ -1885,7 +2302,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         if !body_field.is_empty() {
             let name = unique_snake("${base}_upload", fn_names)
             let _ = fn_names.insert(name.clone())
-            let variant = whole.clone()
+            let variant = without_helpers(whole)
             variant.name = name.clone()
             variant.streamed = ""
             variant.sends_whole = whole.name.clone()

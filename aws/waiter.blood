@@ -1,0 +1,210 @@
+namespace aws
+
+/// What a waiter makes of one answer.
+@derive(Copy, Eq)
+pub enum WaitState {
+    /// What was waited for is there.
+    Success
+    /// It will not come: the wait fails.
+    Failure
+    /// Not yet: ask again after a pause.
+    Retry
+}
+
+/// How the value a path names is held against what an acceptor expects.
+@derive(Copy, Eq)
+pub enum Comparator {
+    /// The value is that string.
+    StringEquals
+    /// The value is that boolean, written `true` or `false`.
+    BooleanEquals
+    /// The value is a list with at least one item, and every item is that string.
+    AllStringEquals
+    /// The value is a list, and one of its items is that string.
+    AnyStringEquals
+}
+
+pub fn Comparator.name(c: Comparator) -> str {
+    match c {
+        .StringEquals => "stringEquals",
+        .BooleanEquals => "booleanEquals",
+        .AllStringEquals => "allStringEquals",
+        .AnyStringEquals => "anyStringEquals",
+    }
+}
+
+/// What an acceptor looks at.
+pub enum Matcher {
+    /// Whether the call succeeded (`true`) or failed (`false`).
+    Answered { ok: bool }
+    /// The call failed with this code, as `Error.code` holds it.
+    Failed { code: str }
+    /// The call succeeded, and the part of its answer the JMESPath expression `path` names is
+    /// `expected` under `how`.
+    Output { path: str, how: Comparator, expected: str }
+}
+
+/// One rule of a waiter: an answer that `matcher` matches puts the wait in `state`.
+pub struct Acceptor {
+    pub matcher: Matcher
+    pub state: WaitState
+}
+
+pub fn Acceptor.answered(ok: bool, state: WaitState) -> Acceptor {
+    Acceptor { matcher: .Answered(ok), state }
+}
+
+pub fn Acceptor.failed(code: str, state: WaitState) -> Acceptor {
+    Acceptor { matcher: .Failed(code.clone()), state }
+}
+
+pub fn Acceptor.output(path: str, how: Comparator, expected: str, state: WaitState) -> Acceptor {
+    Acceptor { matcher: .Output { path: path.clone(), how, expected: expected.clone() }, state }
+}
+
+/// A waiter of a model (`smithy.waiters#waitable`): the rules that say of each answer whether
+/// what is waited for is there, and how long to pause between two calls. The generator writes
+/// one function for each, in the namespace `waiters` of the service's package:
+///
+/// ```blood
+/// aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: "jobs" }, max_wait_s: 300)?
+/// ```
+///
+/// The function makes its calls through the service, so a fake of the service answers them,
+/// and pauses on `std.sys.Clock`.
+pub struct Waiter {
+    /// Its name in the model: `TableExists`.
+    pub name: str
+    /// The shortest and the longest pause, in seconds. The model's, or Smithy's 2 and 120.
+    pub min_delay_s: u64 = 2
+    pub max_delay_s: u64 = 120
+    /// The first that matches an answer decides. An answer none matches means another try; an
+    /// error none matches ends the wait, and is its failure.
+    pub acceptors: Vec<Acceptor>
+}
+
+/// How long a wait may take.
+pub struct WaitOptions {
+    /// The longest the wait may take, in seconds, calls and pauses together. No call is cut
+    /// short for it: the wait ends when the time that is left is no longer than the shortest
+    /// pause.
+    pub max_wait_s: u64
+    /// Other pauses than the waiter's own, in seconds.
+    pub min_delay_s: Option<u64> = .None
+    pub max_delay_s: Option<u64> = .None
+}
+
+/// The code of the failure of a wait whose answer an acceptor took for the end of all hope.
+pub const WAITER_FAILED: str = "WaiterFailed"
+/// The code of the failure of a wait that ran out of time.
+pub const WAITER_TIMEOUT: str = "WaiterTimeout"
+
+priv fn text_is(v: aws.jmespath.Value, expected: str) -> bool {
+    v is .Text(text) && text == expected
+}
+
+priv fn holds(how: Comparator, got: aws.jmespath.Value, expected: str) -> bool {
+    match how {
+        .StringEquals => text_is(got, expected),
+        .BooleanEquals => got is .Bool(flag) && expected == (if flag { "true" } else { "false" }),
+        .AllStringEquals => {
+            let .List(items) = got else { return false }
+            for item in items {
+                if !text_is(item, expected) { return false }
+            }
+            !items.is_empty()
+        }
+        .AnyStringEquals => {
+            let .List(items) = got else { return false }
+            for item in items {
+                if text_is(item, expected) { return true }
+            }
+            false
+        }
+    }
+}
+
+/// The state after a call that succeeded. `doc` is its answer as JMESPath sees it: the members
+/// under their names in the model.
+pub fn Waiter.after_output(w: Waiter, doc: aws.jmespath.Value) -> WaitState fails { Error } {
+    for a in w.acceptors {
+        match a.matcher {
+            .Answered { ok } => { if ok { return a.state } },
+            .Failed { .. } => {},
+            .Output { path, how, expected } => {
+                let read = try aws.jmespath.parse(path)
+                let e = match read {
+                    .Ok(e) => e,
+                    .Err(b) => fail Error { kind: .Config, code: "BadWaiter", message: "${w.name}: the path `${path}` is not read: ${b.reason} (at ${b.at})" },
+                }
+                if holds(how, aws.jmespath.search(e, doc), expected) { return a.state }
+            },
+        }
+    }
+    .Retry
+}
+
+/// The state after a call that failed with `e`.
+pub fn Waiter.after_error(w: Waiter, e: Error) -> WaitState {
+    for a in w.acceptors {
+        match a.matcher {
+            .Answered { ok } => { if !ok { return a.state } },
+            .Failed { code } => { if e.code == code { return a.state } },
+            .Output { .. } => {},
+        }
+    }
+    .Failure
+}
+
+/// The pause after try number `attempt`, in milliseconds, as Smithy's waiters have it: the
+/// shortest pause doubled for each try behind, at most the longest; then somewhere between
+/// the shortest and that, by `entropy`; and when what is `left` of the wait allows no pause
+/// after this one, all that is left but one shortest pause, so that the last try comes late.
+/// At least a millisecond.
+pub fn wait_delay_ms(min_ms: u64, max_ms: u64, attempt: u64, left_ms: u64, entropy: u64) -> u64 {
+    let doubled = if attempt > 32 { max_ms } else { min_ms << (attempt - 1) }
+    let top = if doubled > max_ms { max_ms } else { doubled }
+    let delay = if top > min_ms { min_ms + entropy % (top - min_ms + 1) } else { min_ms }
+    if left_ms <= delay + min_ms { delay = if left_ms > min_ms { left_ms - min_ms } else { 0 } }
+    if delay == 0 { 1 } else { delay }
+}
+
+/// Waits: makes `call` until the acceptors of `w` say of an answer that what is waited for is
+/// there, pausing in between. `view` gives an answer as JMESPath sees it.
+///
+/// It fails with the error of a call that ends the wait; with kind `Wait` and code
+/// `WaiterFailed` when an answer does; and with kind `Wait` and code `WaiterTimeout` when
+/// `options.max_wait_s` leaves no time for another try.
+pub fn Waiter.wait<O>(w: Waiter, options: WaitOptions, call: () -> Result<O, Error>, view: O -> aws.jmespath.Value) needs { std.sys.Clock } fails { Error } {
+    let min_ms = (options.min_delay_s ?? w.min_delay_s) * 1000
+    let longest = (options.max_delay_s ?? w.max_delay_s) * 1000
+    let max_ms = if longest < min_ms { min_ms } else { longest }
+    let total_ms = options.max_wait_s * 1000
+    let started = std.sys.Clock.now()
+    loop (attempt: u64 = 1) {
+        let got = call()
+        let state = match got {
+            .Ok(output) => {
+                let after = w.after_output(view(output))?
+                if after == .Failure {
+                    fail Error { kind: .Wait, code: WAITER_FAILED, message: "${w.name}: try ${attempt} got an answer that says what is waited for will not come" }
+                }
+                after
+            }
+            .Err(e) => {
+                let after = w.after_error(e)
+                if after == .Failure { fail e }
+                after
+            }
+        }
+        if state == .Success { break }
+        let spent_ms = (std.sys.Clock.now() - started) / 1_000_000
+        // What is left has to hold a pause and leave time after it.
+        if spent_ms >= total_ms || total_ms - spent_ms <= min_ms {
+            fail Error { kind: .Wait, code: WAITER_TIMEOUT, message: "${w.name}: not there after ${attempt} tries in ${spent_ms / 1000} s, and the wait may take ${options.max_wait_s} s" }
+        }
+        let pause = wait_delay_ms(min_ms, max_ms, attempt, total_ms - spent_ms, std.sys.Clock.now())
+        std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+        continue(attempt + 1)
+    }
+}

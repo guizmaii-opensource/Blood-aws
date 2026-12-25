@@ -80,12 +80,14 @@ trap 'exit 1' HUP INT QUIT PIPE TERM
 # builds whatever state the generated packages are in: Blood refuses a whole workspace over
 # one file that does not parse, and the generator's own tests depend on the generated
 # packages.
-mkdir -p "$work/ws/codegen"
-printf 'Workspace { members: ["codegen"], toolchain: "%s" }\n' "$blood_version" > "$work/ws/workspace.blood"
-for file in "$root"/codegen/*.blood; do
+# The runtime is copied with it: the generator reads the paths of the waiters with the
+# runtime's JMESPath.
+mkdir -p "$work/ws/codegen" "$work/ws/aws"
+printf 'Workspace { members: ["aws", "codegen"], toolchain: "%s" }\n' "$blood_version" > "$work/ws/workspace.blood"
+for file in "$root"/codegen/*.blood "$root"/aws/*.blood; do
     case $file in
         *_tests.blood) ;;
-        *) cp "$file" "$work/ws/codegen/" ;;
+        *) cp "$file" "$work/ws/$(basename "$(dirname "$file")")/" ;;
     esac
 done
 (cd "$work/ws" && blood build aws.codegen.main --release -o "$work/aws-codegen" > /dev/null)

@@ -1,0 +1,613 @@
+/// JMESPath, as far as the waiters of AWS's models use it: the language a waiter's acceptor
+/// names a part of an answer in (`Table.TableStatus`, `Reservations[].Instances[].State.Name`,
+/// `length(services[?!(runningCount == desiredCount)]) == `0``).
+///
+/// What is read: identifiers, quoted or not; `a.b`; `a | b`; `[]`; `[*]`; `.*`; filters
+/// `[?cond]`; lists `[a, b]`; `@`; the literals `` `json` `` and `'text'`; the comparisons
+/// `==`, `!=`, `<`, `<=`, `>` and `>=`; `&&`, `||`, `!` and parentheses; and the functions
+/// `length` and `contains`. `parse` refuses the rest of the language by name: an index or a
+/// slice (`[0]`, `[1:3]`), a hash `{a: b}`, an expression reference `&a` and every other
+/// function. No waiter of the 459 models uses any of them.
+namespace aws.jmespath
+
+/// A value an expression is searched in, and what a search gives: what JSON can say.
+pub enum Value {
+    Null
+    Bool { value: bool }
+    Number { value: f64 }
+    Text { value: str }
+    List { items: Vec<Value> }
+    /// The members in the order they were given; `values[i]` is the value of `keys[i]`.
+    Object { keys: Vec<str>, values: Vec<Value> }
+}
+
+/// The members of an object, gathered one at a time: how a generated waiter writes down the
+/// part of an answer its acceptors look at.
+pub struct Members {
+    pub keys: Vec<str> = []
+    pub values: Vec<Value> = []
+}
+
+pub fn Members.put(mut m: Members, key: str, move value: Value) {
+    m.keys.push(key.clone())
+    m.values.push(move value)
+}
+
+pub fn Members.done(move m: Members) -> Value {
+    .Object { keys: m.keys, values: m.values }
+}
+
+/// The value a JSON document says.
+pub fn Value.of_json(json: std.json.Value) -> Value {
+    match json {
+        .Null => .Null,
+        .Bool { value } => .Bool(value),
+        .Number { value } => .Number(std.num.parse_f64(value.text) ?? 0.0),
+        .Str { value } => .Text(value.clone()),
+        .List { items } => {
+            let out: Vec<Value> = []
+            for i in 0..items.len() {
+                out.push(Value.of_json(items[i]))
+            }
+            .List(out)
+        }
+        .Object { keys, values } => {
+            let m = Members {}
+            for i in 0..keys.len() {
+                m.put(keys[i], Value.of_json(values[i]))
+            }
+            m.done()
+        }
+    }
+}
+
+/// Whether two values are the same: what `==` asks, and `contains`.
+pub fn Value.same(a: Value, b: Value) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool { value } => b is .Bool(other) && other == value,
+        .Number { value } => b is .Number(other) && other == value,
+        .Text { value } => b is .Text(other) && other == value,
+        .List { items } => {
+            let .List(others) = b else { return false }
+            if others.len() != items.len() { return false }
+            for i in 0..items.len() {
+                if !items[i].same(others[i]) { return false }
+            }
+            true
+        }
+        .Object { keys, values } => {
+            let .Object { keys: other_keys, values: other_values } = b else { return false }
+            if other_keys.len() != keys.len() { return false }
+            for i in 0..keys.len() {
+                let found = false
+                for k in 0..other_keys.len() {
+                    if other_keys[k] == keys[i] && values[i].same(other_values[k]) { found = true }
+                }
+                if !found { return false }
+            }
+            true
+        }
+    }
+}
+
+/// What JMESPath takes for true: anything but `false`, `null`, and an empty string, list or
+/// object.
+pub fn Value.truthy(v: Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { .. } => true,
+        .Text { value } => !value.is_empty(),
+        .List { items } => !items.is_empty(),
+        .Object { keys, .. } => !keys.is_empty(),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Comparison {
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+}
+
+/// An expression, parsed.
+pub enum Expr {
+    /// `@`: the value the expression is searched in.
+    Current
+    /// `name`: the member of an object; `null` in anything else.
+    Field { name: str }
+    /// `left.right` and `left | right`: `right`, searched in what `left` gives.
+    Sub { left: Expr, right: Expr }
+    /// `of[]`: the items of a list, those of the lists among them in their place.
+    Flatten { of: Expr }
+    /// `each` for every item of the list `of`, without the items it gives `null` for.
+    Project { of: Expr, each: Expr }
+    /// `of.*`: the same over the values of an object.
+    Values { of: Expr, each: Expr }
+    /// `of[?keep]`: `each` for the items of the list `of` that `keep` is true for.
+    Filter { of: Expr, keep: Expr, each: Expr }
+    /// `[a, b]`: the list of what each gives.
+    List { items: Vec<Expr> }
+    /// `` `json` `` and `'text'`.
+    Literal { value: Value }
+    Compare { how: Comparison, left: Expr, right: Expr }
+    And { left: Expr, right: Expr }
+    Or { left: Expr, right: Expr }
+    Not { of: Expr }
+    /// `length(x)` and `contains(x, y)`.
+    Call { name: str, args: Vec<Expr> }
+}
+
+/// Why an expression is not read: where in its text, and what is wrong there.
+pub struct Bad {
+    pub at: u64
+    pub reason: str
+}
+
+@derive(Copy, Eq)
+priv enum Tok {
+    Name
+    Quoted
+    Raw
+    Literal
+    Dot
+    Star
+    Open
+    Close
+    Flatten
+    Filter
+    LParen
+    RParen
+    Comma
+    At
+    And
+    Or
+    Pipe
+    Not
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    End
+}
+
+priv struct Token {
+    priv kind: Tok
+    /// The name, or what is between the quotes.
+    priv text: str = ""
+    priv at: u64
+}
+
+priv fn bad(at: u64, reason: str) -> Bad {
+    Bad { at, reason: reason.clone() }
+}
+
+priv fn is_name_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+/// The text from `from` up to the next `quote` that no backslash stands before, and the place
+/// after that quote. A backslash before the quote is dropped; any other stays.
+priv fn quoted(text: str, from: u64, quote: u8) -> (str, u64) fails { Bad } {
+    let out: Vec<u8> = []
+    loop (i: u64 = from) {
+        if i >= text.len() { fail bad(from - 1, "the quote opened here is not closed") }
+        let c = text.byte(i)
+        if c == quote { break (std.text.from_utf8_lossy(out), i + 1) }
+        if c == '\\' && i + 1 < text.len() && text.byte(i + 1) == quote {
+            out.push(quote)
+            continue(i + 2)
+        }
+        out.push(c)
+        continue(i + 1)
+    }
+}
+
+priv fn tokens(text: str) -> Vec<Token> fails { Bad } {
+    let out: Vec<Token> = []
+    loop (i: u64 = 0) {
+        if i >= text.len() { break }
+        let c = text.byte(i)
+        let next: u8 = if i + 1 < text.len() { text.byte(i + 1) } else { 0 }
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { continue(i + 1) }
+        if is_name_start(c) {
+            let end = i + 1
+            while end < text.len() && (is_name_start(text.byte(end)) || is_digit(text.byte(end))) {
+                end += 1
+            }
+            out.push(Token { kind: .Name, text: text[i..end].clone(), at: i })
+            continue(end)
+        }
+        if c == '"' || c == '\'' || c == '`' {
+            let (inner, end) = quoted(text, i + 1, c)?
+            let kind: Tok = if c == '"' { .Quoted } else if c == '\'' { .Raw } else { .Literal }
+            out.push(Token { kind, text: inner, at: i })
+            continue(end)
+        }
+        let two: Option<Tok> = if c == '[' && next == ']' {
+            .Some(.Flatten)
+        } else if c == '[' && next == '?' {
+            .Some(.Filter)
+        } else if c == '&' && next == '&' {
+            .Some(.And)
+        } else if c == '|' && next == '|' {
+            .Some(.Or)
+        } else if c == '=' && next == '=' {
+            .Some(.Eq)
+        } else if c == '!' && next == '=' {
+            .Some(.Ne)
+        } else if c == '<' && next == '=' {
+            .Some(.Le)
+        } else if c == '>' && next == '=' {
+            .Some(.Ge)
+        } else {
+            .None
+        }
+        if two is .Some(kind) {
+            out.push(Token { kind, at: i })
+            continue(i + 2)
+        }
+        let one: Tok = match c {
+            '.' => .Dot,
+            '*' => .Star,
+            '[' => .Open,
+            ']' => .Close,
+            '(' => .LParen,
+            ')' => .RParen,
+            ',' => .Comma,
+            '@' => .At,
+            '|' => .Pipe,
+            '!' => .Not,
+            '<' => .Lt,
+            '>' => .Gt,
+            '{' | '}' => fail bad(i, "a hash `{name: expression}` is not supported"),
+            '&' => fail bad(i, "an expression reference `&expression` is not supported"),
+            ':' => fail bad(i, "a slice `[from:to]` is not supported"),
+            _ => {
+                if is_digit(c) || c == '-' { fail bad(i, "an index `[n]` or a slice is not supported") }
+                fail bad(i, "this character starts nothing JMESPath has")
+            },
+        }
+        out.push(Token { kind: one, at: i })
+        continue(i + 1)
+    }
+    out.push(Token { kind: .End, at: text.len() })
+    out
+}
+
+/// How tightly a token holds what is on its left, as the JMESPath grammar ranks them.
+priv fn power(kind: Tok) -> u64 {
+    match kind {
+        .Pipe => 1,
+        .Or => 2,
+        .And => 3,
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge => 5,
+        .Flatten => 9,
+        .Star => 20,
+        .Filter => 21,
+        .Dot => 40,
+        .Not => 45,
+        .Open => 55,
+        .LParen => 60,
+        _ => 0,
+    }
+}
+
+priv struct Parser {
+    priv tokens: Vec<Token>
+    priv at: u64 = 0
+}
+
+priv fn Parser.peek(p: Parser) -> Tok {
+    p.tokens[p.at].kind
+}
+
+priv fn Parser.here(p: Parser) -> u64 {
+    p.tokens[p.at].at
+}
+
+/// The token at hand, which the parser then leaves behind. The last one, `End`, stays.
+priv fn Parser.take(mut p: Parser) -> Token {
+    let token = p.tokens[p.at].clone()
+    if p.at + 1 < p.tokens.len() { p.at += 1 }
+    token
+}
+
+priv fn Parser.expect(mut p: Parser, kind: Tok, what: str) fails { Bad } {
+    if p.peek() != kind { fail bad(p.here(), "expected ${what} here") }
+    let _ = p.take()
+}
+
+/// What follows a projection and is done for each of its items: nothing, a `.name`, or
+/// another bracket.
+priv fn Parser.each(mut p: Parser, hold: u64) -> Expr fails { Bad } {
+    if power(p.peek()) < 10 { return .Current }
+    if p.peek() == .Dot {
+        let _ = p.take()
+        return p.after_dot(hold)?
+    }
+    if p.peek() == .Open || p.peek() == .Filter { return p.expression(hold)? }
+    fail bad(p.here(), "expected `.`, `[` or the end of the projection here")
+}
+
+/// What stands after a dot: a name, `*`, or a list `[a, b]`.
+priv fn Parser.after_dot(mut p: Parser, hold: u64) -> Expr fails { Bad } {
+    let kind = p.peek()
+    if kind == .Name || kind == .Quoted || kind == .Star { return p.expression(hold)? }
+    if kind == .Open {
+        let _ = p.take()
+        return p.list()?
+    }
+    fail bad(p.here(), "expected a name, `*` or `[` after the dot")
+}
+
+/// The expressions of a list `[a, b]`, whose `[` is behind.
+priv fn Parser.list(mut p: Parser) -> Expr fails { Bad } {
+    let items: Vec<Expr> = []
+    loop {
+        items.push(p.expression(0)?)
+        if p.peek() != .Comma { break }
+        let _ = p.take()
+    }
+    p.expect(.Close, "`]`")?
+    .List(items)
+}
+
+/// `of[?keep]`, whose `[?` is behind.
+priv fn Parser.filter(mut p: Parser, move of: Expr) -> Expr fails { Bad } {
+    let keep = p.expression(0)?
+    p.expect(.Close, "`]`")?
+    let each: Expr = if p.peek() == .Flatten { .Current } else { p.each(power(.Filter))? }
+    .Filter { of, keep, each }
+}
+
+/// `of[*]`, whose `[` is behind: nothing else may follow a `[` that comes after a value.
+priv fn Parser.wildcard(mut p: Parser, move of: Expr) -> Expr fails { Bad } {
+    if p.peek() != .Star { fail bad(p.here(), "an index `[n]` or a slice is not supported") }
+    let _ = p.take()
+    p.expect(.Close, "`]`")?
+    .Project { of, each: p.each(power(.Star))? }
+}
+
+/// The start of an expression.
+priv fn Parser.first(mut p: Parser) -> Expr fails { Bad } {
+    let token = p.take()
+    match token.kind {
+        .Name => {
+            if p.peek() != .LParen { return .Field(token.text) }
+            let _ = p.take()
+            let args: Vec<Expr> = []
+            if p.peek() != .RParen {
+                loop {
+                    args.push(p.expression(0)?)
+                    if p.peek() != .Comma { break }
+                    let _ = p.take()
+                }
+            }
+            p.expect(.RParen, "`)`")?
+            let wanted: u64 = if token.text == "length" { 1 } else if token.text == "contains" { 2 } else { 0 }
+            if wanted == 0 { fail bad(token.at, "the function `${token.text}` is not supported: `length` and `contains` are") }
+            if args.len() != wanted { fail bad(token.at, "`${token.text}` takes ${wanted} arguments, not ${args.len()}") }
+            .Call { name: token.text, args }
+        }
+        .Quoted => .Field(token.text),
+        .Raw => .Literal(.Text(token.text)),
+        .Literal => {
+            let json = try std.json.Value.parse(token.text)
+            match json {
+                .Ok(value) => .Literal(Value.of_json(value)),
+                .Err(_) => fail bad(token.at, "the literal between the backticks is not JSON"),
+            }
+        }
+        .At => .Current,
+        .Star => .Values { of: .Current, each: p.each(power(.Star))? },
+        .Flatten => .Project { of: .Flatten(.Current), each: p.each(power(.Flatten))? },
+        .Filter => p.filter(.Current)?,
+        .Not => .Not(p.expression(power(.Not))?),
+        .Open => {
+            if p.peek() == .Star { return p.wildcard(.Current)? }
+            p.list()?
+        }
+        .LParen => {
+            let inner = p.expression(0)?
+            p.expect(.RParen, "`)`")?
+            inner
+        }
+        _ => fail bad(token.at, "expected an expression here"),
+    }
+}
+
+/// `left`, and the operator after it with what that takes.
+priv fn Parser.then(mut p: Parser, move left: Expr) -> Expr fails { Bad } {
+    let token = p.take()
+    match token.kind {
+        .Dot => {
+            if p.peek() == .Star {
+                let _ = p.take()
+                return .Values { of: left, each: p.each(power(.Dot))? }
+            }
+            .Sub { left, right: p.after_dot(power(.Dot))? }
+        }
+        .Pipe => .Sub { left, right: p.expression(power(.Pipe))? },
+        .Or => .Or { left, right: p.expression(power(.Or))? },
+        .And => .And { left, right: p.expression(power(.And))? },
+        .Eq => .Compare { how: .Eq, left, right: p.expression(5)? },
+        .Ne => .Compare { how: .Ne, left, right: p.expression(5)? },
+        .Lt => .Compare { how: .Lt, left, right: p.expression(5)? },
+        .Le => .Compare { how: .Le, left, right: p.expression(5)? },
+        .Gt => .Compare { how: .Gt, left, right: p.expression(5)? },
+        .Ge => .Compare { how: .Ge, left, right: p.expression(5)? },
+        .Flatten => .Project { of: .Flatten(left), each: p.each(power(.Flatten))? },
+        .Filter => p.filter(move left)?,
+        .Open => p.wildcard(move left)?,
+        _ => fail bad(token.at, "expected an operator here"),
+    }
+}
+
+/// An expression that ends before the first operator that holds no tighter than `hold`.
+priv fn Parser.expression(mut p: Parser, hold: u64) -> Expr fails { Bad } {
+    let left = p.first()?
+    while hold < power(p.peek()) {
+        left = p.then(move left)?
+    }
+    left
+}
+
+/// Reads an expression.
+pub fn parse(text: str) -> Expr fails { Bad } {
+    let p = Parser { tokens: tokens(text)? }
+    let e = p.expression(0)?
+    if p.peek() != .End { fail bad(p.here(), "the expression ends before this") }
+    e
+}
+
+priv fn items_of(v: Value) -> Option<Vec<Value>> {
+    if v is .List(items) { return .Some(items.clone()) }
+    .None
+}
+
+/// `each` for every one of `items`, without the `null`s.
+priv fn projected(items: Vec<Value>, each: Expr) -> Value {
+    let out: Vec<Value> = []
+    for item in items {
+        let got = search(each, item)
+        if !(got is .Null) { out.push(got) }
+    }
+    .List(out)
+}
+
+priv fn number_of(v: Value) -> Option<f64> {
+    if v is .Number(n) { return .Some(n) }
+    .None
+}
+
+priv fn compared(how: Comparison, a: Value, b: Value) -> Value {
+    if how == .Eq { return .Bool(a.same(b)) }
+    if how == .Ne { return .Bool(!a.same(b)) }
+    // Only numbers have an order: for anything else the answer is `null`.
+    let .Some(x) = number_of(a) else { return .Null }
+    let .Some(y) = number_of(b) else { return .Null }
+    .Bool(match how {
+        .Lt => x < y,
+        .Le => x <= y,
+        .Gt => x > y,
+        _ => x >= y,
+    })
+}
+
+priv fn called(name: str, args: Vec<Value>) -> Value {
+    if name == "length" && args.len() == 1 {
+        let n: u64 = match args[0] {
+            .Text { value } => {
+                let count: u64 = 0
+                for _ in value.chars() {
+                    count += 1
+                }
+                count
+            }
+            .List { items } => items.len(),
+            .Object { keys, .. } => keys.len(),
+            // JMESPath calls the length of anything else an error: no acceptor matches it.
+            _ => return .Null,
+        }
+        return .Number(n.to_f64())
+    }
+    if name == "contains" && args.len() == 2 {
+        match args[0] {
+            .Text { value } => {
+                let .Text(part) = args[1] else { return .Bool(false) }
+                return .Bool(std.text.contains(value, part))
+            }
+            .List { items } => {
+                for item in items {
+                    if item.same(args[1]) { return .Bool(true) }
+                }
+                return .Bool(false)
+            }
+            _ => return .Null,
+        }
+    }
+    .Null
+}
+
+/// What the expression `e` gives in `doc`. Where JMESPath would stop with an error, a
+/// `length` of a number or an order between two strings, the answer is `null`.
+pub fn search(e: Expr, doc: Value) -> Value {
+    match e {
+        .Current => doc.clone(),
+        .Field { name } => {
+            let .Object { keys, values } = doc else { return .Null }
+            for i in 0..keys.len() {
+                if keys[i] == name { return values[i].clone() }
+            }
+            .Null
+        }
+        .Sub { left, right } => search(right, search(left, doc)),
+        .Flatten { of } => {
+            let .Some(items) = items_of(search(of, doc)) else { return .Null }
+            let out: Vec<Value> = []
+            for item in items {
+                if item is .List(inner) {
+                    for one in inner {
+                        out.push(one.clone())
+                    }
+                } else {
+                    out.push(item.clone())
+                }
+            }
+            .List(out)
+        }
+        .Project { of, each } => {
+            let .Some(items) = items_of(search(of, doc)) else { return .Null }
+            projected(items, each)
+        }
+        .Values { of, each } => {
+            let .Object { values, .. } = search(of, doc) else { return .Null }
+            projected(values, each)
+        }
+        .Filter { of, keep, each } => {
+            let .Some(items) = items_of(search(of, doc)) else { return .Null }
+            let kept: Vec<Value> = []
+            for item in items {
+                if search(keep, item).truthy() { kept.push(item.clone()) }
+            }
+            projected(kept, each)
+        }
+        .List { items } => {
+            if doc is .Null { return .Null }
+            let out: Vec<Value> = []
+            for item in items {
+                out.push(search(item, doc))
+            }
+            .List(out)
+        }
+        .Literal { value } => value.clone(),
+        .Compare { how, left, right } => compared(how, search(left, doc), search(right, doc)),
+        .And { left, right } => {
+            let first = search(left, doc)
+            if first.truthy() { search(right, doc) } else { first }
+        }
+        .Or { left, right } => {
+            let first = search(left, doc)
+            if first.truthy() { first } else { search(right, doc) }
+        }
+        .Not { of } => .Bool(!search(of, doc).truthy()),
+        .Call { name, args } => {
+            let given: Vec<Value> = []
+            for arg in args {
+                given.push(search(arg, doc))
+            }
+            called(name, given)
+        }
+    }
+}

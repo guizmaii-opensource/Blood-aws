@@ -15,8 +15,9 @@ priv fn describe(bus_arn: str) -> aws.eventbridgev2.DescribeEventBusResponse nee
 }
 
 /// Polls until the bus takes events, as the `EventBusActive` waiter of the model does: a bus
-/// is made in the state CREATING. Waiters are not generated, so this is one by hand: it looks
-/// twice a second, for a minute.
+/// is made in the state CREATING. The generated `aws.eventbridgev2.waiters.event_bus_active`
+/// pauses 2 seconds at least, as the model says; this one by hand looks twice a second, for a
+/// minute, which suits an emulator.
 priv fn wait_until_active(bus_arn: str) needs { aws.eventbridgev2.EventBridgeV2, std.sys.Clock } fails { aws.Error } {
     loop (tries: u32 = 0) {
         // An enum of the model is an open string: `BusState.ACTIVE` is one of its constants,
