@@ -125,9 +125,19 @@ structure, an `impl` of [`aws.EventUnion`](/reference/api/events#aws-EventUnion)
 
 `of_event` is given the name the message carries and its payload, and answers `.None` for a name it
 does not know, which `aws.Events` passes over. A member that is a blob or a text is the payload as
-it is; a structure is read from it in the protocol of the service. `error_code` turns the name an
-exception carries in the stream into the code of its error, where the two differ: Bedrock Runtime
-sends `throttlingException` for its `ThrottlingException`.
+it is; a structure is read from it in the protocol of the service.
+
+A stream that the model lets end with errors says two more things about them, as the one of Bedrock
+Runtime's `InvokeModelWithResponseStream` does:
+
+<<< @/.vitepress/excerpts/generated-event-errors.blood
+
+`error_code` turns the name an exception carries in the stream into the code of its error, where
+the two differ: Bedrock Runtime sends `throttlingException` for its `ThrottlingException`.
+`error_status` is the HTTP status the model gives that error: its `httpError`, or 500 for a fault
+of the service and 400 for one of the caller where the model names none. An error in a stream
+travels without a status, and `aws.Events` goes by this one to say whether it is
+[retryable](/guide/errors#in-a-stream).
 
 ## `enums.blood`
 

@@ -33,7 +33,7 @@ What it returns is an `aws.Streamed<GetObjectOutput>`:
 | `object.output` | The output of the operation as the status and the headers give it: the length, the type, the ETag, the metadata. Its `body` stays `.None` |
 | `object.next()` | The next piece, of {{ $size(65536) }} at most (`aws.PIECE`); `.None` when the body is over |
 | `object.read(most)` | The next bytes, `most` of them at most |
-| `object.rest()` | Everything that is left, in memory, and the answer closed |
+| `object.rest()` | Everything that is left, in memory, and the answer closed, whether that succeeds or fails. More than {{ $size(1073741824) }} fails as `ResponseTooLarge`, as a response that comes whole does; `object.body.rest_within(most)` sets a bound of your own |
 | `object.close()` | Closes the answer |
 
 Three things follow from the body still being on the wire.
@@ -76,7 +76,7 @@ function that streams its response:
 |---|---|
 | `answer.output` | What the head of the response said: here the status and the version that ran |
 | `answer.next()` | The next event; `.None` when the service has sent its last |
-| `answer.rest()` | Every event that is left, in memory, and the answer closed |
+| `answer.rest()` | Every event that is left, in memory, and the answer closed, whether that succeeds or fails |
 | `answer.close()` | Closes the answer. It is linear too |
 
 An event is the union of the model as the generator writes every union: a structure of optional
@@ -86,6 +86,9 @@ members, of which the service sets one. So a loop over a stream is a chain of
 The same with a model on Amazon Bedrock, which answers `ConverseStream` a few words at a time:
 
 <<< @/../examples/guide.blood#events-converse{blood}
+
+[`examples.bedrock.main`](/guide/examples#bedrock) is a whole program around this call, and CI runs
+it against AWS Emulator.
 
 ### What can come down a stream
 
@@ -99,7 +102,9 @@ The same with a model on Amazon Bedrock, which answers `ConverseStream` a few wo
 | Bytes that are no event stream, or a damaged frame | Fails as `MalformedEvent`, and so does every `next` after it |
 | Nothing more: the body ended as it should | `.None` |
 
-Every failure of a stream carries the request id of the response it came in.
+Every failure of `next()` carries the request id of the response it came in, as `request_id`: an
+error the service sent, an event that cannot be read, and a connection that broke or went quiet
+alike.
 
 The frames are checked as they are read: each message of `application/vnd.amazon.eventstream` carries
 two CRC-32 checksums, and one that does not add up is refused. [`aws.eventstream`](/reference/api/eventstream)
@@ -136,8 +141,23 @@ What the layers around a call do with one that streams:
 |---|---|
 | [`aws.Call.Retry`](/guide/retries-logging) | Sends the call again until a response has begun, a call that timed out before its first byte included. It never retries a read: a stream that breaks in the middle is the caller's to start again |
 | [`aws.Call.Logged`](/guide/retries-logging#logging) | Logs the call when its response has begun, with the time to that moment |
-| A layer of your own that wraps `send` | Sees the request, and the status and the headers of the response |
+| A layer of your own that wraps `send` and ends in `..` | Sees the request, and the status and the headers of the response. The `..` passes the reading and the closing on |
+| A layer of your own that does not end in `..` | Gets every answer whole: see below |
 | A task that is cancelled | The read it waits in fails as `Cancelled`, and `defer` closes the answer on the way out |
+
+### A layer without `..` {#whole-through-a-layer}
+
+A layer that wraps `aws.Call` or `aws.Transport` passes on what it does not give by ending in `..`,
+and the reading and the closing of an open response are among that. A layer that gives `send` and
+stops there passes neither on. Every such layer written for 0.2.0 is one: `aws.Transport` had `send`
+alone then, and `aws.Call` had `send` and `token`.
+
+So a client asks before it asks for an open response: `aws.Call.streams()`, which `aws.Call.Live`
+passes on to the transport. The answer is no unless every layer on the way passes the question on.
+Through a layer without `..` the call is therefore answered whole, as every call was in 0.2.0, and
+`next()` reads that answer from memory. Nothing breaks, and nothing arrives early either: an object
+is held whole, up to {{ $size(1073741824) }}, and a stream that does not end runs into
+`request_timeout_ms`. Ending the layer in `..` is the cure.
 
 ## Connections {#connections}
 

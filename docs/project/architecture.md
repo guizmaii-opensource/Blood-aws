@@ -67,7 +67,9 @@ next to what they test.
 
 An operation that returns an `aws.Streamed` or an `aws.Events` takes the same steps with one
 difference: its request says `streamed`, so the transport returns when the response has begun, with
-a number for the body that is still coming. The client reads the output from the status and the
+a number for the body that is still coming. It says so only when `aws.Call.streams()` answers yes,
+which is the case when every layer between the client and the transport passes on the reading and
+the closing of such a response. The client reads the output from the status and the
 headers, or in the awsJson and rpcv2Cbor protocols from the first message of the stream, and hands
 the body on as it is asked for it, through `aws.Call.read` and down to the transport. See
 [Streams](/guide/streams).

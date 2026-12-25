@@ -137,3 +137,10 @@ For the others, what is known is that the declarations compile against the runti
 runtime's handling of each protocol is tested, and that [their endpoint rules](#endpoints) give the
 endpoints the models' own tests expect. Whether every member of every operation of every service
 travels as that service expects is not something a type checker can show.
+
+The same holds for the {{ $n($t.event_stream_operations) }} operations that answer with a stream of
+events, with one thing to add. The clients with such an operation that tests call are those of
+Bedrock Runtime, Lambda and Amazon S3, which speak restJson1 and restXml. No client of an awsJson or
+an rpcv2Cbor service with one is checked in. For those two protocols the tests cover the runtime,
+which reads the output from the first message of the stream, and what the generator writes, as
+text. No test calls a generated client of that kind.

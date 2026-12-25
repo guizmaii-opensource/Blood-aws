@@ -489,7 +489,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 595 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 607 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the eleven generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -715,8 +715,8 @@ documentation website, a request that waits on a descriptor, and answers read as
 arrive. What remains, in rough order of value:
 
 1. **A request accepted by AWS.** Nothing here has been run with real credentials, and
-   rpcv2Cbor has not met a service at all: AWS Emulator has none of the eight services that
-   speak nothing else. A read-only call for each protocol would settle it.
+   rpcv2Cbor has not met a service at all: none of the examples speaks it. A read-only call
+   for each protocol would settle it.
 2. **The other half of streaming.** An answer is read as it arrives, bytes or events. What
    a program sends is still whole in memory, an S3 object included, and the 11 operations
    that send a stream of events or need HTTP/2 are skipped (Amazon Transcribe's streaming,
