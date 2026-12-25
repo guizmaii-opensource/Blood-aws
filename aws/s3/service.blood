@@ -308,6 +308,16 @@ pub shareable service S3 {
     @aws.op(name: "GetObject", method: "GET", uri: "/{Bucket}/{Key+}?x-id=GetObject", bucket: "Bucket")
     fn get_object(input: GetObjectRequest) -> GetObjectOutput fails { aws.Error }
 
+    /// Retrieves an object from Amazon S3.
+    ///
+    /// `get_object` with its answer as it arrives, an `aws.Streamed`: the payload is read piece by
+    /// piece and is not kept in memory, and `body` stays unset in the output. The answer has to be
+    /// closed.
+    ///
+    /// Errors: `InvalidObjectState`, `NoSuchKey`.
+    @aws.op(name: "GetObject", method: "GET", uri: "/{Bucket}/{Key+}?x-id=GetObject", bucket: "Bucket")
+    fn get_object_stream(input: GetObjectRequest) -> aws.Streamed<GetObjectOutput> fails { aws.Error }
+
     /// Returns the access control list (ACL) of an object. To use this operation, you must have
     /// s3:GetObjectAcl permissions or READ_ACP access to the object. For more information, see
     /// Mapping of ACL permissions and access policy permissions in the Amazon S3 User Guide
@@ -322,6 +332,17 @@ pub shareable service S3 {
     /// Errors: `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchKey`.
     @aws.op(name: "GetObjectAnnotation", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=GetObjectAnnotation", bucket: "Bucket")
     fn get_object_annotation(input: GetObjectAnnotationRequest) -> GetObjectAnnotationOutput fails { aws.Error }
+
+    /// Retrieves an annotation from an Amazon S3 object. To use this operation, you must have the
+    /// s3:GetObjectAnnotation permission.
+    ///
+    /// `get_object_annotation` with its answer as it arrives, an `aws.Streamed`: the payload is
+    /// read piece by piece and is not kept in memory, and `annotation_payload` stays unset in the
+    /// output. The answer has to be closed.
+    ///
+    /// Errors: `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchKey`.
+    @aws.op(name: "GetObjectAnnotation", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=GetObjectAnnotation", bucket: "Bucket")
+    fn get_object_annotation_stream(input: GetObjectAnnotationRequest) -> aws.Streamed<GetObjectAnnotationOutput> fails { aws.Error }
 
     /// Retrieves all of the metadata from an object without returning the object itself. This
     /// operation is useful if you're interested only in an object's metadata.
@@ -354,11 +375,30 @@ pub shareable service S3 {
     @aws.op(name: "GetObjectTorrent", method: "GET", uri: "/{Bucket}/{Key+}?torrent", bucket: "Bucket")
     fn get_object_torrent(input: GetObjectTorrentRequest) -> GetObjectTorrentOutput fails { aws.Error }
 
+    /// Returns torrent files from a bucket. BitTorrent can save you bandwidth when you're
+    /// distributing large files.
+    ///
+    /// `get_object_torrent` with its answer as it arrives, an `aws.Streamed`: the payload is read
+    /// piece by piece and is not kept in memory, and `body` stays unset in the output. The answer
+    /// has to be closed.
+    @aws.op(name: "GetObjectTorrent", method: "GET", uri: "/{Bucket}/{Key+}?torrent", bucket: "Bucket")
+    fn get_object_torrent_stream(input: GetObjectTorrentRequest) -> aws.Streamed<GetObjectTorrentOutput> fails { aws.Error }
+
     /// Retrieves a single part of an in-progress or completed multipart upload.
     ///
     /// Errors: `InvalidObjectState`, `NoSuchBucket`, `NoSuchPart`, `NoSuchUpload`.
     @aws.op(name: "GetPart", method: "GET", uri: "/{Bucket}/{Key+}?part", bucket: "Bucket")
     fn get_part(input: GetPartRequest) -> GetPartOutput fails { aws.Error }
+
+    /// Retrieves a single part of an in-progress or completed multipart upload.
+    ///
+    /// `get_part` with its answer as it arrives, an `aws.Streamed`: the payload is read piece by
+    /// piece and is not kept in memory, and `body` stays unset in the output. The answer has to be
+    /// closed.
+    ///
+    /// Errors: `InvalidObjectState`, `NoSuchBucket`, `NoSuchPart`, `NoSuchUpload`.
+    @aws.op(name: "GetPart", method: "GET", uri: "/{Bucket}/{Key+}?part", bucket: "Bucket")
+    fn get_part_stream(input: GetPartRequest) -> aws.Streamed<GetPartOutput> fails { aws.Error }
 
     /// Retrieves the PublicAccessBlock configuration for an Amazon S3 bucket. This operation
     /// returns the bucket-level configuration only. To understand the effective public access
@@ -648,7 +688,17 @@ pub shareable service S3 {
     @aws.op(name: "RestoreObject", method: "POST", uri: "/{Bucket}/{Key+}?restore", bucket: "Bucket")
     fn restore_object(input: RestoreObjectRequest) -> RestoreObjectOutput fails { aws.Error }
 
-    // skipped: SelectObjectContent: its output member `Payload` is an event stream (`SelectObjectContentEventStream`)
+    /// This action filters the contents of an Amazon S3 object based on a simple structured query
+    /// language (SQL) statement. In the request, along with the SQL expression, you must also
+    /// specify a data serialization format (JSON, CSV, or Apache Parquet) of the object. Amazon S3
+    /// uses this format to parse object data into records, and returns only records that match the
+    /// specified SQL expression. You must also specify the data serialization format for the
+    /// response.
+    ///
+    /// The answer is a stream of events, an `aws.Events`: `next` hands them over one at a time, as
+    /// the service sends them, and the answer has to be closed.
+    @aws.op(name: "SelectObjectContent", method: "POST", uri: "/{Bucket}/{Key+}?select&select-type=2", bucket: "Bucket")
+    fn select_object_content(input: SelectObjectContentRequest) -> aws.Events<SelectObjectContentOutput, SelectObjectContentEventStream> fails { aws.Error }
 
     /// Updates the annotation table configuration for an Amazon S3 bucket's metadata configuration.
     /// Use this operation to enable or disable the annotation table, or to update its associated

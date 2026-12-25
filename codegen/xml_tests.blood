@@ -221,10 +221,18 @@ priv const XML_MODEL: str = r#"{
         },
         "com.example#Events": {
             "type": "union",
-            "members": {"Tick": {"target": "com.example#Tick"}},
+            "members": {
+                "Tick": {"target": "com.example#Tick"},
+                "Records": {"target": "com.example#Records"},
+                "Stats": {"target": "com.example#StatsEvent"},
+                "End": {"target": "com.example#End"}
+            },
             "traits": {"smithy.api#streaming": {}}
         },
         "com.example#Tick": {"type": "structure", "members": {"At": {"target": "smithy.api#Timestamp"}}},
+        "com.example#Records": {"type": "structure", "members": {"Payload": {"target": "smithy.api#Blob", "traits": {"smithy.api#eventPayload": {}}}}},
+        "com.example#StatsEvent": {"type": "structure", "members": {"Details": {"target": "com.example#Label", "traits": {"smithy.api#eventPayload": {}}}}},
+        "com.example#End": {"type": "structure", "members": {}},
         "com.example#Transform": {
             "type": "operation",
             "input": {"target": "com.example#DepotRef"},
@@ -315,7 +323,7 @@ test "a restXml service is planned with the names its XML has" {
     assert p.protocol == "restXml"
     assert p.xml_namespace == "https://depot.example.com/doc/2022-02-02/"
     assert p.target_prefix == ""
-    assert generated_ops(p) == 7
+    assert generated_ops(p) == 8
     assert the_op(p, "PutRules").checksum && !the_op(p, "PutCrate").checksum
     // An operation that the model sends to a host of its own is generated like any other:
     // where it goes is the business of the endpoint rules, which its fixed parameters reach.
@@ -327,7 +335,7 @@ test "a restXml service is planned with the names its XML has" {
     assert sent.name == "rules" && sent.place == "payload" && sent.place_name == "data" && sent.required
     let read = the_field(p, "GetRulesOutput", "RuleDocument")
     assert read.name == "rules" && read.place == "payload" && !read.required
-    // A stream is a blob held in memory.
+    // A stream that is sent is a blob held in memory.
     let body = the_field(p, "PutCrateRequest", "Body")
     assert body.place == "payload" && body.place_name == "blob" && body.ty == "aws.Blob"
 
@@ -363,11 +371,10 @@ test "a restXml service is planned with the names its XML has" {
 
 test "an operation whose XML cannot be written is skipped, and says why" {
     let p = xml_plan()
-    assert the_op(p, "Watch").skipped == "its output member `Events` is an event stream (`Events`)"
     assert the_op(p, "PutMark").skipped == "its input member `Mark` is an attribute of the body's root element"
     assert the_op(p, "PutIndex").skipped == "its input member `Index` is a map in the body's root element whose entries have names of their own"
     let names = struct_names(p)
-    assert !names.contains("WatchOutput") && !names.contains("Tick") && !names.contains("PutMarkRequest") && !names.contains("PutIndexRequest")
+    assert !names.contains("PutMarkRequest") && !names.contains("PutIndexRequest")
 
     let .Ok(q) = plan_text(xml_with("\"Note\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#xmlName\": \"Comment\"}}", "\"Note\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#xmlNamespace\": {\"uri\": \"https://example.com/notes\"}}}")) else {
         assert false
@@ -397,6 +404,12 @@ pub shareable service Depot {
     @aws.op(name: "GetCrate", method: "GET", uri: "/{Depot}/{Key+}")
     fn get_crate(input: CrateRef) -> GetCrateOutput fails { aws.Error }
 
+    /// `get_crate` with its answer as it arrives, an `aws.Streamed`: the payload is read piece by
+    /// piece and is not kept in memory, and `body` stays unset in the output. The answer has to be
+    /// closed.
+    @aws.op(name: "GetCrate", method: "GET", uri: "/{Depot}/{Key+}")
+    fn get_crate_stream(input: CrateRef) -> aws.Streamed<GetCrateOutput> fails { aws.Error }
+
     @aws.op(name: "GetPlace", method: "GET", uri: "/{Depot}?place")
     fn get_place(input: DepotRef) -> GetPlaceOutput fails { aws.Error }
 
@@ -416,7 +429,10 @@ pub shareable service Depot {
     @aws.op(name: "Transform", method: "POST", uri: "/{Depot}?transform")
     fn transform(input: DepotRef) fails { aws.Error }
 
-    // skipped: Watch: its output member `Events` is an event stream (`Events`)
+    /// The answer is a stream of events, an `aws.Events`: `next` hands them over one at a time, as
+    /// the service sends them, and the answer has to be closed.
+    @aws.op(name: "Watch", method: "GET", uri: "/{Depot}?watch")
+    fn watch(input: DepotRef) -> aws.Events<WatchOutput, Events> fails { aws.Error }
 }
 "#
 }
@@ -467,6 +483,35 @@ pub struct CrateRef {
 pub struct DepotRef {
     @aws.Http(label: "Depot")
     pub depot: str
+}
+
+@derive(aws.Xml, Default)
+pub struct End {}
+
+/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
+/// is set. An error the model has in this union ends the stream as the failure of `next`.
+@derive(Default)
+pub struct Events {
+    pub tick: Option<Tick> = .None
+    pub records: Option<Records> = .None
+    pub stats: Option<StatsEvent> = .None
+    pub end: Option<End> = .None
+}
+
+impl aws.EventUnion for Events {
+    fn of_event(name: str, payload: [u8]) -> Option<Events> fails { aws.Error } {
+        match name {
+            "Tick" => .Some(Events { tick: .Some(aws.internal.event_xml<Tick>(payload)?) }),
+            "Records" => .Some(Events { records: .Some(Records { payload: .Some(aws.Blob.from_bytes(payload)) }) }),
+            "Stats" => .Some(Events { stats: .Some(StatsEvent { details: .Some(aws.internal.event_xml<Label>(payload)?) }) }),
+            "End" => .Some(Events { end: .Some(aws.internal.event_xml<End>(payload)?) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        name.clone()
+    }
 }
 
 @derive(aws.RestOutput, Default)
@@ -533,6 +578,12 @@ pub struct PutRulesRequest {
 }
 
 @derive(aws.Xml, Default)
+pub struct Records {
+    @aws.Xml(name: "Payload")
+    pub payload: Option<aws.Blob> = .None
+}
+
+@derive(aws.Xml, Default)
 pub struct Rule {
     @aws.Xml(name: "ID")
     pub id: str
@@ -575,9 +626,25 @@ pub struct RuleSet {
     pub flags: Option<Map<str, str>> = .None
 }
 
+@derive(aws.Xml, Default)
+pub struct StatsEvent {
+    @aws.Xml(name: "Details")
+    pub details: Option<Label> = .None
+}
+
+@derive(aws.Xml, Default)
+pub struct Tick {
+    @aws.Xml(name: "At")
+    pub at: Option<aws.Timestamp> = .None
+}
+
 /// The value of a union member that carries no data. On the wire it is an empty element.
 @derive(aws.Xml, Default)
 pub struct Unit {}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml")
+pub struct WatchOutput {}
 "#
 }
 
@@ -614,5 +681,6 @@ impl aws.Xml for Status {
 }
 
 test "the summary of a restXml service names its protocol" {
-    assert summary(xml_plan()) == "aws.depot: service Depot (Depot 2022-02-02), protocol restXml, 7 operations, 15 structures, 2 enums, 0 errors, 3 skipped (PutIndex, PutMark, Watch)"
+    // An operation counts once, however many ways the client has to read its answer.
+    assert summary(xml_plan()) == "aws.depot: service Depot (Depot 2022-02-02), protocol restXml, 8 operations, 21 structures, 2 enums, 0 errors, 2 skipped (PutIndex, PutMark)"
 }

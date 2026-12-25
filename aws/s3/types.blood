@@ -807,6 +807,9 @@ pub struct Condition {
     pub key_prefix_equals: Option<str> = .None
 }
 
+@derive(aws.Xml, Default)
+pub struct ContinuationEvent {}
+
 @derive(aws.RestOutput, Default)
 @aws.Http(format: "xml")
 pub struct CopyObjectOutput {
@@ -2171,6 +2174,11 @@ pub struct EncryptionConfiguration {
     @aws.Xml(name: "UseSourceMultiRegionKey")
     pub use_source_multi_region_key: Option<UseSourceMultiRegionKey> = .None
 }
+
+/// A message that indicates the request is complete and no more messages will be sent. You should
+/// not assume that the request is complete until the client receives an EndEvent.
+@derive(aws.Xml, Default)
+pub struct EndEvent {}
 
 /// Container for all error elements.
 @derive(aws.Xml, Default)
@@ -5799,6 +5807,28 @@ pub struct PolicyStatus {
     pub is_public: Option<bool> = .None
 }
 
+/// This data type contains information about progress of an operation.
+@derive(aws.Xml, Default)
+pub struct Progress {
+    /// The current number of object bytes scanned.
+    @aws.Xml(name: "BytesScanned")
+    pub bytes_scanned: Option<i64> = .None
+    /// The current number of uncompressed object bytes processed.
+    @aws.Xml(name: "BytesProcessed")
+    pub bytes_processed: Option<i64> = .None
+    /// The current number of bytes of records payload data returned.
+    @aws.Xml(name: "BytesReturned")
+    pub bytes_returned: Option<i64> = .None
+}
+
+/// This data type contains information about the progress event of an operation.
+@derive(aws.Xml, Default)
+pub struct ProgressEvent {
+    /// The Progress event details.
+    @aws.Xml(name: "Details")
+    pub details: Option<Progress> = .None
+}
+
 /// The PublicAccessBlock configuration that you want to apply to this Amazon S3 bucket. You can
 /// enable the configuration options in any combination. Bucket-level settings work alongside
 /// account-level settings (which may inherit from organization-level policies). For more
@@ -7131,6 +7161,20 @@ pub struct RecordExpiration {
     pub days: Option<i32> = .None
 }
 
+/// The container for the records event.
+@derive(aws.Xml, Default)
+pub struct RecordsEvent {
+    /// The byte array of partial, one or more result records. S3 Select doesn't guarantee that a
+    /// record will be self-contained in one record frame. To ensure continuous streaming of data,
+    /// S3 Select might split the same record across multiple record frames instead of aggregating
+    /// the results in memory. Some S3 clients (for example, the SDK for Java) handle this behavior
+    /// by creating a ByteStream out of the response by default. Other clients might not handle this
+    /// behavior by default. In those cases, you must aggregate the results on the client side and
+    /// parse the response.
+    @aws.Xml(name: "Payload")
+    pub payload: Option<aws.Blob> = .None
+}
+
 /// Specifies how requests are redirected. In the event of an error, you can specify a different
 /// error code to return.
 @derive(aws.Xml, Default)
@@ -7388,6 +7432,15 @@ pub struct RequestPaymentConfiguration {
     pub payer: Payer
 }
 
+/// Container for specifying if periodic QueryProgress messages should be sent.
+@derive(aws.Xml, Default)
+pub struct RequestProgress {
+    /// Specifies whether periodic QueryProgress frames should be sent. Valid values: TRUE, FALSE.
+    /// Default value: FALSE.
+    @aws.Xml(name: "Enabled")
+    pub enabled: Option<bool> = .None
+}
+
 @derive(aws.RestOutput, Default)
 @aws.Http(format: "xml")
 pub struct RestoreObjectOutput {
@@ -7599,6 +7652,122 @@ pub struct SSEKMSEncryption {
 @derive(aws.Xml, Default)
 pub struct SSES3 {}
 
+/// Specifies the byte range of the object to get the records from. A record is processed when its
+/// first byte is contained by the range. This parameter is optional, but when specified, it must
+/// not be empty. See RFC 2616, Section 14.35.1 about how to specify the start and end of the range.
+@derive(aws.Xml, Default)
+pub struct ScanRange {
+    /// Specifies the start of the byte range. This parameter is optional. Valid values:
+    /// non-negative integers. The default value is 0. If only start is supplied, it means scan from
+    /// that point to the end of the file. For example, <scanrange><start>50</start></scanrange>
+    /// means scan from byte 50 until the end of the file.
+    @aws.Xml(name: "Start")
+    pub start: Option<i64> = .None
+    /// Specifies the end of the byte range. This parameter is optional. Valid values: non-negative
+    /// integers. The default value is one less than the size of the object being queried. If only
+    /// the End parameter is supplied, it is interpreted to mean scan the last N bytes of the file.
+    /// For example, <scanrange><end>50</end></scanrange> means scan the last 50 bytes.
+    @aws.Xml(name: "End")
+    pub end: Option<i64> = .None
+}
+
+/// The container for selecting objects from a content event stream.
+///
+/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
+/// is set. An error the model has in this union ends the stream as the failure of `next`.
+@derive(Default)
+pub struct SelectObjectContentEventStream {
+    /// The Records Event.
+    pub records: Option<RecordsEvent> = .None
+    /// The Stats Event.
+    pub stats: Option<StatsEvent> = .None
+    /// The Progress Event.
+    pub progress: Option<ProgressEvent> = .None
+    /// The Continuation Event.
+    pub cont: Option<ContinuationEvent> = .None
+    /// The End Event.
+    pub end: Option<EndEvent> = .None
+}
+
+impl aws.EventUnion for SelectObjectContentEventStream {
+    fn of_event(name: str, payload: [u8]) -> Option<SelectObjectContentEventStream> fails { aws.Error } {
+        match name {
+            "Records" => .Some(SelectObjectContentEventStream { records: .Some(RecordsEvent { payload: .Some(aws.Blob.from_bytes(payload)) }) }),
+            "Stats" => .Some(SelectObjectContentEventStream { stats: .Some(StatsEvent { details: .Some(aws.internal.event_xml<Stats>(payload)?) }) }),
+            "Progress" => .Some(SelectObjectContentEventStream { progress: .Some(ProgressEvent { details: .Some(aws.internal.event_xml<Progress>(payload)?) }) }),
+            "Cont" => .Some(SelectObjectContentEventStream { cont: .Some(aws.internal.event_xml<ContinuationEvent>(payload)?) }),
+            "End" => .Some(SelectObjectContentEventStream { end: .Some(aws.internal.event_xml<EndEvent>(payload)?) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        name.clone()
+    }
+}
+
+@derive(aws.RestOutput, Default)
+@aws.Http(format: "xml")
+pub struct SelectObjectContentOutput {}
+
+/// Request to filter the contents of an Amazon S3 object based on a simple Structured Query
+/// Language (SQL) statement. In the request, along with the SQL expression, you must specify a data
+/// serialization format (JSON or CSV) of the object. Amazon S3 uses this to parse object data into
+/// records. It returns only records that match the specified SQL expression. You must also specify
+/// the data serialization format for the response. For more information, see S3Select API
+/// Documentation.
+@derive(aws.RestInput, Default)
+@aws.Http(format: "xml", root: "SelectObjectContentRequest")
+pub struct SelectObjectContentRequest {
+    /// The S3 bucket.
+    @aws.Http(label: "Bucket")
+    pub bucket: str
+    /// The object key.
+    @aws.Http(label: "Key")
+    pub key: str
+    /// The server-side encryption (SSE) algorithm used to encrypt the object. This parameter is
+    /// needed only when the object was created using a checksum algorithm. For more information,
+    /// see Protecting data using SSE-C keys in the Amazon S3 User Guide.
+    @aws.Http(header: "x-amz-server-side-encryption-customer-algorithm")
+    pub sse_customer_algorithm: Option<str> = .None
+    /// The server-side encryption (SSE) customer managed key. This parameter is needed only when
+    /// the object was created using a checksum algorithm. For more information, see Protecting data
+    /// using SSE-C keys in the Amazon S3 User Guide.
+    @aws.Http(header: "x-amz-server-side-encryption-customer-key")
+    pub sse_customer_key: Option<str> = .None
+    /// The MD5 server-side encryption (SSE) customer managed key. This parameter is needed only
+    /// when the object was created using a checksum algorithm. For more information, see Protecting
+    /// data using SSE-C keys in the Amazon S3 User Guide.
+    @aws.Http(header: "x-amz-server-side-encryption-customer-key-MD5")
+    pub sse_customer_key_md5: Option<str> = .None
+    /// The expression that is used to query the object.
+    @aws.Http(body: "Expression")
+    pub expression: str
+    /// The type of the provided expression (for example, SQL).
+    @aws.Http(body: "ExpressionType")
+    pub expression_type: ExpressionType
+    /// Specifies if periodic request progress information should be enabled.
+    @aws.Http(body: "RequestProgress")
+    pub request_progress: Option<RequestProgress> = .None
+    /// Describes the format of the data in the object that is being queried.
+    @aws.Http(body: "InputSerialization")
+    pub input_serialization: InputSerialization
+    /// Describes the format of the data that you want Amazon S3 to return in response.
+    @aws.Http(body: "OutputSerialization")
+    pub output_serialization: OutputSerialization
+    /// Specifies the byte range of the object to get the records from. A record is processed when
+    /// its first byte is contained by the range. This parameter is optional, but when specified, it
+    /// must not be empty. See RFC 2616, Section 14.35.1 about how to specify the start and end of
+    /// the range.
+    @aws.Http(body: "ScanRange")
+    pub scan_range: Option<ScanRange> = .None
+    /// The account ID of the expected bucket owner. If the account ID that you provide does not
+    /// match the actual owner of the bucket, the request fails with the HTTP status code 403
+    /// Forbidden (access denied).
+    @aws.Http(header: "x-amz-expected-bucket-owner")
+    pub expected_bucket_owner: Option<str> = .None
+}
+
 /// Describes the parameters for Select job types.
 @derive(aws.Xml, Default)
 pub struct SelectParameters {
@@ -7719,6 +7888,28 @@ pub struct SseKmsEncryptedObjects {
     /// Amazon Web Services KMS key stored in Amazon Web Services Key Management Service.
     @aws.Xml(name: "Status")
     pub status: SseKmsEncryptedObjectsStatus
+}
+
+/// Container for the stats details.
+@derive(aws.Xml, Default)
+pub struct Stats {
+    /// The total number of object bytes scanned.
+    @aws.Xml(name: "BytesScanned")
+    pub bytes_scanned: Option<i64> = .None
+    /// The total number of uncompressed object bytes processed.
+    @aws.Xml(name: "BytesProcessed")
+    pub bytes_processed: Option<i64> = .None
+    /// The total number of bytes of records payload data returned.
+    @aws.Xml(name: "BytesReturned")
+    pub bytes_returned: Option<i64> = .None
+}
+
+/// Container for the Stats Event.
+@derive(aws.Xml, Default)
+pub struct StatsEvent {
+    /// The Stats event details.
+    @aws.Xml(name: "Details")
+    pub details: Option<Stats> = .None
 }
 
 /// Specifies data related to access patterns to be collected and made available to analyze the

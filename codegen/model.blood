@@ -104,6 +104,10 @@ priv struct Member {
     priv xml_ns_uri: str = ""
     /// `aws.protocols#ec2QueryName`: the member's key in the form of an ec2Query request.
     priv ec2_query_name: str = ""
+    /// `smithy.api#eventPayload`: the member of an event that is the payload of its message.
+    priv event_payload: bool = false
+    /// `smithy.api#eventHeader`: the member of an event that travels as a header of its message.
+    priv event_header: bool = false
 }
 
 priv struct Shape {
@@ -122,7 +126,11 @@ priv struct Shape {
     /// `smithy.api#timestampFormat` on that `member` or `value`.
     priv element_timestamp_format: str = ""
     priv sparse: bool = false
+    /// `smithy.api#streaming`: a blob that is a stream of bytes, or a union that is a stream
+    /// of events.
     priv streaming: bool = false
+    /// `smithy.api#error` on a structure: an error of the service.
+    priv error: bool = false
     /// `smithy.api#timestampFormat` on a timestamp shape.
     priv timestamp_format: str = ""
     /// An operation's input and output targets; `smithy.api#Unit` when it has none.
@@ -184,6 +192,9 @@ priv struct ServiceTraits {
     priv auth: Vec<str> = []
     /// The names of the protocol traits, without their namespace: `awsJson1_0`, `restJson1`.
     priv protocols: Vec<str> = []
+    /// Those of `protocols` in which the service sends event streams over HTTP/2 only: see
+    /// `events_over_http1`.
+    priv http2_events: Vec<str> = []
     /// The `uri` of `smithy.api#xmlNamespace` on the service.
     priv xml_namespace: str = ""
     /// `smithy.rules#endpointRuleSet` as `rule_set_text` writes it; empty when the model has
@@ -411,6 +422,8 @@ priv fn read_members(node: std.json.DocNode, mut into: Vec<Member>) {
             xml_ns_prefix: trait_field(traits, "smithy.api#xmlNamespace", "prefix"),
             xml_ns_uri: trait_field(traits, "smithy.api#xmlNamespace", "uri"),
             ec2_query_name: trait_text(traits, "aws.protocols#ec2QueryName"),
+            event_payload: has_trait(traits, "smithy.api#eventPayload"),
+            event_header: has_trait(traits, "smithy.api#eventHeader"),
         }
         for (name, place) in HTTP_BINDINGS {
             if m.http_place.is_empty() && has_trait(traits, name) {
@@ -446,6 +459,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         doc: trait_text(traits, "smithy.api#documentation"),
         sparse: has_trait(traits, "smithy.api#sparse"),
         streaming: has_trait(traits, "smithy.api#streaming"),
+        error: has_trait(traits, "smithy.api#error"),
         timestamp_format: trait_text(traits, "smithy.api#timestampFormat"),
         media_type: trait_text(traits, "smithy.api#mediaType"),
         xml_name: trait_text(traits, "smithy.api#xmlName"),
@@ -511,6 +525,18 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
     shape
 }
 
+/// Whether a service whose protocol trait is `node` sends event streams over HTTP/1.1: the
+/// versions its `eventStreamHttp` lists, or without it those of its `http`, have `http/1.1`
+/// among them. A trait that lists neither means HTTP/1.1. Amazon Kinesis says
+/// `"http": ["http/1.1", "h2"], "eventStreamHttp": ["h2"]`: its `SubscribeToShard` is not to
+/// be had over HTTP/1.1.
+priv fn events_over_http1(node: std.json.DocNode) -> bool {
+    let versions: Vec<str> = []
+    texts_at(node, "eventStreamHttp", mut versions)
+    if versions.is_empty() { texts_at(node, "http", mut versions) }
+    versions.is_empty() || versions.contains("http/1.1")
+}
+
 priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
     let out = ServiceTraits { version: text_at(node, "version") }
     let .Some(traits) = node.get("traits") else { return out }
@@ -543,7 +569,9 @@ priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
     while it.next(traits) is .Some(field) {
         let name = field.key_str()
         if (try name.find("protocols#")).ok() is .Some(at) {
-            out.protocols.push(name[at + 10..].clone())
+            let protocol: str = name[at + 10..].clone()
+            if !events_over_http1(field.value) { out.http2_events.push(protocol.clone()) }
+            out.protocols.push(protocol)
         }
     }
     out

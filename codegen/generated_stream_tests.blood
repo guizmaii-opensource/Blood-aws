@@ -1,0 +1,310 @@
+/// The generated `aws.lambda` and `aws.s3` at work on answers that are read as they arrive,
+/// without a network: their calls go through the derived `Live` layer into the fake `aws.Call`
+/// of `generated_rest_tests.blood`, which answers with a response it holds whole. The messages
+/// of the event streams are made here, in the format the models describe.
+namespace aws.codegen
+
+priv fn stream_header(name: str, value: str) -> aws.eventstream.Header {
+    aws.eventstream.Header { name: name.clone(), value: aws.eventstream.Value.Text { value: value.clone() } }
+}
+
+/// The message of the event called `name`, whose payload is `payload` of the type `content`.
+priv fn stream_event(name: str, content: str, payload: [u8]) -> Vec<u8> {
+    let headers: Vec<aws.eventstream.Header> = [stream_header(":message-type", "event"), stream_header(":event-type", name)]
+    if !content.is_empty() { headers.push(stream_header(":content-type", content)) }
+    aws.eventstream.encode(aws.eventstream.Message { headers, payload: payload.to_vec() }) ?? []
+}
+
+/// The message of an error the model does not have.
+priv fn stream_error(code: str, message: str) -> Vec<u8> {
+    let headers: Vec<aws.eventstream.Header> = [stream_header(":message-type", "error"), stream_header(":error-code", code), stream_header(":error-message", message)]
+    aws.eventstream.encode(aws.eventstream.Message { headers, payload: [] }) ?? []
+}
+
+/// A fake that answers 200 with `headers` and, for a body, `messages` one after the other.
+priv fn stream_wire(headers: Vec<aws.Header>, messages: Vec<Vec<u8>>) -> std.sync.Shared<std.sync.Mutex<RestWire>> {
+    let body: Vec<u8> = []
+    for m in messages {
+        body.push_bytes(m)
+    }
+    std.sync.Shared.new_mutex<RestWire>(RestWire { sent: [], answer: aws.HttpResponse { status: 200, headers: headers.clone(), body } })
+}
+
+/// What a Lambda function streams back until the stream ends or fails: one word for each
+/// event, and then a full stop or the failure.
+priv fn lambda_told(mut answer: aws.Events<aws.lambda.InvokeWithResponseStreamResponse, aws.lambda.InvokeWithResponseStreamResponseEvent>) -> str needs { aws.Call } {
+    let out = ""
+    loop {
+        let next = try answer.next()
+        match next {
+            .Ok(.Some(event)) => {
+                if event.payload_chunk is .Some(chunk) {
+                    out.push("chunk ${std.text.from_utf8_lossy((chunk.payload ?? aws.Blob { bytes: [] }).bytes)}|")
+                } else if event.invoke_complete is .Some(done) {
+                    out.push("complete ${done.error_code ?? "-"} ${done.log_result ?? "-"}|")
+                } else {
+                    out.push("nothing|")
+                }
+            },
+            .Ok(.None) => {
+                out.push(".")
+                break
+            },
+            .Err(e) => {
+                out.push("!${e.code}: ${e.message}")
+                break
+            },
+        }
+    }
+    out
+}
+
+test "Lambda invoke_with_response_stream hands over what the function writes, chunk by chunk" {
+    let w = stream_wire([
+        aws.Header { name: "X-Amz-Executed-Version", value: "7" },
+        aws.Header { name: "Content-Type", value: "application/vnd.amazon.eventstream" },
+        aws.Header { name: "x-amzn-RequestId", value: "c6af9ac6-7b61-11e6-9a41-93e8deadbeef" },
+    ], [
+        stream_event("PayloadChunk", "application/octet-stream", std.bytes.of_str("{\"thumb")),
+        stream_event("PayloadChunk", "application/octet-stream", std.bytes.of_str("nail\":1}")),
+        // An event a newer Lambda might send is passed over.
+        stream_event("Heartbeat", "application/json", std.bytes.of_str("{}")),
+        stream_event("InvokeComplete", "application/json", std.bytes.of_str("{\"LogResult\":\"bG9n\"}")),
+    ])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let answer = aws.lambda.Lambda.invoke_with_response_stream(aws.lambda.InvokeWithResponseStreamRequest {
+            function_name: "resize",
+            qualifier: .Some("live"),
+            invocation_type: .Some(aws.lambda.ResponseStreamingInvocationType.REQUEST_RESPONSE),
+            payload: .Some(aws.Blob.from_text("{\"width\":64}")),
+        })?
+        defer answer.close()
+        // The head of the answer is the output, less the stream.
+        assert answer.output.status_code == .Some(200)
+        assert answer.output.executed_version == .Some("7")
+        assert answer.output.response_stream_content_type == .Some("application/vnd.amazon.eventstream")
+        assert lambda_told(mut answer) == "chunk {\"thumb|chunk nail\":1}|complete - bG9n|."
+        // A stream that has ended stays ended.
+        assert answer.next()? is .None
+    }
+    assert rest_sent(w) == [
+        "POST /2021-11-15/functions/resize/response-streaming-invocations?Qualifier=live [X-Amz-Invocation-Type: RequestResponse] [content-type: application/octet-stream] (as it arrives) {\"width\":64}",
+    ]
+}
+
+test "a Lambda stream that the function fails in says so in its last event" {
+    let w = stream_wire([], [
+        stream_event("PayloadChunk", "application/octet-stream", std.bytes.of_str("half")),
+        stream_event("InvokeComplete", "application/json", std.bytes.of_str("{\"ErrorCode\":\"Runtime.ExitError\",\"ErrorDetails\":\"exit status 1\"}")),
+    ])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let answer = aws.lambda.Lambda.invoke_with_response_stream(aws.lambda.InvokeWithResponseStreamRequest { function_name: "resize" })?
+        defer answer.close()
+        assert answer.output.executed_version is .None
+        let first = answer.next()?
+        assert first is .Some(_)
+        let .Some(last) = answer.next()? else {
+            assert false
+            return
+        }
+        let .Some(done) = last.invoke_complete else {
+            assert false
+            return
+        }
+        assert done.error_code == .Some("Runtime.ExitError") && done.error_details == .Some("exit status 1") && done.log_result is .None
+        assert last.payload_chunk is .None
+    }
+}
+
+test "a Lambda call that fails before it answers leaves no stream behind" {
+    let w = rest_wire(404, [aws.Header { name: "x-amzn-ErrorType", value: "ResourceNotFoundException" }], "{\"Message\":\"Function not found: arn:aws:lambda:eu-west-1:123456789012:function:resize\",\"Type\":\"User\"}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let called = try aws.lambda.Lambda.invoke_with_response_stream(aws.lambda.InvokeWithResponseStreamRequest { function_name: "resize" })
+        match called {
+            .Ok(answer) => {
+                answer.close()
+                assert false
+            },
+            .Err(e) => {
+                assert e.code == aws.lambda.error.RESOURCE_NOT_FOUND_EXCEPTION
+                assert e.status == 404
+                assert e.message == "Function not found: arn:aws:lambda:eu-west-1:123456789012:function:resize"
+            },
+        }
+    }
+    // The label of the path is asked for before anything is sent.
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let called = try aws.lambda.Lambda.invoke_with_response_stream(aws.lambda.InvokeWithResponseStreamRequest { function_name: "" })
+        match called {
+            .Ok(answer) => {
+                answer.close()
+                assert false
+            },
+            .Err(e) => {
+                assert e.kind == .Serialization && e.code == "InvalidInput"
+                assert e.message == "InvokeWithResponseStream: `FunctionName` must not be empty: it is part of the request's address"
+            },
+        }
+    }
+    assert rest_sent(w).len() == 1
+}
+
+/// What S3 Select answers until the stream ends or fails: one word for each event.
+priv fn select_told(mut answer: aws.Events<aws.s3.SelectObjectContentOutput, aws.s3.SelectObjectContentEventStream>) -> str needs { aws.Call } {
+    let out = ""
+    loop {
+        let next = try answer.next()
+        match next {
+            .Ok(.Some(event)) => {
+                if event.records is .Some(records) {
+                    out.push("records ${std.text.from_utf8_lossy((records.payload ?? aws.Blob { bytes: [] }).bytes)}|")
+                } else if event.stats is .Some(stats) {
+                    let details = stats.details ?? aws.s3.Stats {}
+                    out.push("stats ${details.bytes_scanned ?? -1}/${details.bytes_processed ?? -1}/${details.bytes_returned ?? -1}|")
+                } else if event.progress is .Some(progress) {
+                    let details = progress.details ?? aws.s3.Progress {}
+                    out.push("progress ${details.bytes_scanned ?? -1}|")
+                } else if event.cont is .Some(_) {
+                    out.push("cont|")
+                } else if event.end is .Some(_) {
+                    out.push("end|")
+                } else {
+                    out.push("nothing|")
+                }
+            },
+            .Ok(.None) => {
+                out.push(".")
+                break
+            },
+            .Err(e) => {
+                out.push("!${e.code}: ${e.message}")
+                break
+            },
+        }
+    }
+    out
+}
+
+priv fn select_request() -> aws.s3.SelectObjectContentRequest {
+    aws.s3.SelectObjectContentRequest {
+        bucket: "my-bucket",
+        key: "people.csv",
+        expression: "SELECT s.name FROM S3Object s WHERE s.age > 30",
+        expression_type: aws.s3.ExpressionType.SQL,
+        input_serialization: aws.s3.InputSerialization { csv: .Some(aws.s3.CSVInput { file_header_info: .Some(aws.s3.FileHeaderInfo.USE) }) },
+        output_serialization: aws.s3.OutputSerialization { json: .Some(aws.s3.JSONOutput { record_delimiter: .Some(",") }) },
+    }
+}
+
+test "S3 select_object_content sends its query as XML and reads the records as events" {
+    let w = stream_wire([aws.Header { name: "x-amz-request-id", value: "656c76696e6727732072657175657374" }], [
+        stream_event("Records", "application/octet-stream", std.bytes.of_str("{\"name\":\"Ada\"},")),
+        stream_event("Cont", "", []),
+        stream_event("Progress", "text/xml", std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Progress><BytesScanned>512</BytesScanned><BytesProcessed>1024</BytesProcessed><BytesReturned>16</BytesReturned></Progress>")),
+        stream_event("Records", "application/octet-stream", std.bytes.of_str("{\"name\":\"Grace\"},")),
+        stream_event("Stats", "text/xml", std.bytes.of_str("<Stats xmlns=\"\"><BytesScanned>1024</BytesScanned><BytesProcessed>2048</BytesProcessed><BytesReturned>34</BytesReturned></Stats>")),
+        stream_event("End", "", []),
+    ])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let answer = aws.s3.S3.select_object_content(select_request())?
+        defer answer.close()
+        assert select_told(mut answer) == "records {\"name\":\"Ada\"},|cont|progress 512|records {\"name\":\"Grace\"},|stats 1024/2048/34|end|."
+    }
+    assert rest_sent(w) == [
+        "POST /people.csv?select&select-type=2 [content-type: application/xml] (bucket my-bucket) (as it arrives) <SelectObjectContentRequest ${S3_XMLNS}><Expression>SELECT s.name FROM S3Object s WHERE s.age &gt; 30</Expression><ExpressionType>SQL</ExpressionType><InputSerialization><CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV></InputSerialization><OutputSerialization><JSON><RecordDelimiter>,</RecordDelimiter></JSON></OutputSerialization></SelectObjectContentRequest>",
+    ]
+}
+
+test "an error S3 Select sends in its stream is the failure of the next event" {
+    let w = stream_wire([aws.Header { name: "x-amz-request-id", value: "656c76696e6727732072657175657374" }], [
+        stream_event("Records", "application/octet-stream", std.bytes.of_str("{\"name\":\"Ada\"},")),
+        stream_error("InternalError", "We encountered an internal error. Please try again."),
+        stream_event("End", "", []),
+    ])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let answer = aws.s3.S3.select_object_content(select_request())?
+        defer answer.close()
+        assert select_told(mut answer) == "records {\"name\":\"Ada\"},|!InternalError: We encountered an internal error. Please try again."
+        // What ended the stream ends it again for whoever asks once more.
+        let again = try answer.next()
+        match again {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.code == "InternalError" && e.kind == .Service
+                assert e.request_id == "656c76696e6727732072657175657374"
+            },
+        }
+    }
+}
+
+test "S3 get_object_stream hands the object over as it arrives, and get_object whole" {
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: "ETag", value: "\"fba9dede5f27731c9771645a39863328\"" },
+        aws.Header { name: "Content-Length", value: "10" },
+        aws.Header { name: "Content-Type", value: "text/plain" },
+        aws.Header { name: "x-amz-meta-author", value: "me" },
+    ]
+    let w = rest_wire(200, headers, "0123456789")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "notes.txt", range: .Some("bytes=0-9") })?
+        defer object.close()
+        // What the headers say is there before the object is: the output, without its payload.
+        assert object.output.content_length == .Some(10)
+        assert object.output.content_type == .Some("text/plain")
+        assert object.output.e_tag == .Some("\"fba9dede5f27731c9771645a39863328\"")
+        assert (object.output.metadata ?? []).get("author")? == "me"
+        assert object.output.body is .None
+        assert std.text.from_utf8_lossy(object.read(4)? ?? []) == "0123"
+        assert std.text.from_utf8_lossy(object.next()? ?? []) == "456789"
+        assert object.next()? is .None
+    }
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let out = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "notes.txt", range: .Some("bytes=0-9") })?
+        assert (out.body ?? aws.Blob { bytes: [] }).to_text()? == "0123456789"
+        assert out.content_length == .Some(10)
+    }
+    // One operation on the wire, asked for in two ways.
+    assert rest_sent(w) == [
+        "GET /notes.txt?x-id=GetObject [Range: bytes=0-9] (bucket my-bucket) (as it arrives)",
+        "GET /notes.txt?x-id=GetObject [Range: bytes=0-9] (bucket my-bucket)",
+    ]
+}
+
+test "an S3 object that is not there fails get_object_stream as it fails get_object" {
+    let w = rest_wire(404, [aws.Header { name: "x-amz-request-id", value: "4442587FB7D0A2F9" }], "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message><Key>notes.txt</Key></Error>")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let called = try aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "notes.txt" })
+        match called {
+            .Ok(object) => {
+                object.close()
+                assert false
+            },
+            .Err(e) => {
+                assert e.code == aws.s3.error.NO_SUCH_KEY
+                assert e.status == 404
+                assert e.message == "The specified key does not exist."
+                assert e.request_id == "4442587FB7D0A2F9"
+            },
+        }
+    }
+}
+
+test "the other S3 answers with a payload of bytes have a variant each" {
+    let w = rest_wire(200, [aws.Header { name: "x-amz-request-charged", value: "requester" }], "d8:announce")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let torrent = aws.s3.S3.get_object_torrent_stream(aws.s3.GetObjectTorrentRequest { bucket: "my-bucket", key: "film.mkv" })?
+        assert torrent.output.request_charged == .Some(aws.s3.RequestCharged.REQUESTER)
+        assert torrent.output.body is .None
+        // `rest` is the answer read to its end, and closed.
+        assert std.text.from_utf8_lossy(torrent.rest()?) == "d8:announce"
+    }
+    assert rest_sent(w) == ["GET /film.mkv?torrent (bucket my-bucket) (as it arrives)"]
+}
