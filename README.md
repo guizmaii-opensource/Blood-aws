@@ -125,7 +125,7 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
 - **Endpoints from the models.** Each client carries the endpoint rule set of its service, and
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket.
-- **Tested.** 607 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **Tested.** 609 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and ten example programs against
   AWS Emulator on every push.
 

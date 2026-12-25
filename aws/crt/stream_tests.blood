@@ -596,6 +596,91 @@ priv fn leave_it_open(req: aws.HttpRequest) -> u64 needs { Native, std.sys.Clock
     }
 }
 
+/// Reads one request and answers with `bytes`, as they are, and then closes the connection.
+priv fn answer_and_hang_up(conn: std.os.Fd, bytes: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    if !read_request(conn) { return }
+    std.sys.Net.send(conn, bytes)?
+}
+
+priv fn serve_and_hang_up(listener: std.os.Fd, bytes: str) needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try answer_and_hang_up(conn, bytes)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => (),
+    }
+}
+
+/// What a client sees of a response it asked for as it arrives: whether it came open, each
+/// piece, and how it ended.
+priv fn read_to_the_end(req: aws.HttpRequest) -> str needs { aws.Transport } fails { aws.Error } {
+    let resp = aws.Transport.send(req)?
+    if resp.stream == 0 { return "whole ${resp.status}: ${resp.text()}" }
+    defer aws.Transport.close(resp.stream)
+    let out = "open ${resp.status}:"
+    for _ in 0..8u64 {
+        let got = try aws.Transport.read(resp.stream, 64)
+        match got {
+            .Ok(bytes) => {
+                if bytes.is_empty() {
+                    out.push(" end")
+                    break
+                }
+                out.push(" ${std.text.from_utf8_lossy(bytes)}")
+            },
+            .Err(e) => {
+                out.push(" !${e.code} retryable=${e.retryable}")
+                break
+            },
+        }
+    }
+    out
+}
+
+/// The response `bytes`, after which the server hangs up, as a client that asked for it as it
+/// arrives sees it. The timeout is long: an end that is noticed is no `Timeout`.
+priv fn seen_of(bytes: str) -> str needs { std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.sys.Clock, Native } fails { aws.Error, std.sys.IoError } {
+    provide { aws.CredentialsProvider.Static(example_creds()), Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 60_000 }) } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/cut")
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { read_to_the_end(req)? }
+            serve_and_hang_up(listener, bytes)
+            std.tasks.Task.join(move client)
+        }
+        match outcome {
+            .Ok(text) => text,
+            .Err(e) => "failed: ${e.code}: ${e.message}",
+        }
+    }
+}
+
+test "a body that is cut short fails the read, and is not taken for its end" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Native } {
+        // Three bytes of a hundred, and then the connection ends: what came is handed over,
+        // and the read after it fails. A download that broke is not a short download.
+        assert seen_of("HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc")? == "open 200: abc !ConnectionError retryable=true"
+        // The same in chunks: the chunk of length 0 that ends such a body never came.
+        assert seen_of("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n")? == "open 200: abc !ConnectionError retryable=true"
+    }
+}
+
+test "a body that ends where it says it does is read to that end, however it says so" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Native } {
+        // No body at all, said in three ways: the end is there at once.
+        assert seen_of("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")? == "open 200: end"
+        assert seen_of("HTTP/1.1 204 No Content\r\n\r\n")? == "open 204: end"
+        assert seen_of("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n")? == "open 200: end"
+        // A body with neither a length nor chunks ends where its connection does, and that end
+        // is an end.
+        assert seen_of("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nabc")? == "open 200: abc end"
+    }
+}
+
 test "a layer that ends closes the responses that are still open on it" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Native } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
