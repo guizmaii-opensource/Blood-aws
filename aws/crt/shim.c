@@ -2806,7 +2806,8 @@ uint32_t blood_aws_stream_wait(void *entered, uint64_t slice_ms) {
     return news ? 1 : 0;
 }
 
-/* How many bytes of the body wait to be taken: for the shim's own checks. */
+/* How many bytes of the body wait to be taken right now: what a reader makes room for before it
+ * reads, and what the shim's own checks look at. More may have come by the time it reads. */
 size_t blood_aws_stream_held(void *entered) {
     struct ba_http_call *call = entered;
     if (call == NULL) {

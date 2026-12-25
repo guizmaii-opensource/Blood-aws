@@ -1,0 +1,659 @@
+namespace aws.crt
+
+// Responses that are read as they arrive, against servers that this file plays on the loopback
+// address: what `shim_check.c` checks from C, seen from Blood, through the layers a program uses.
+
+/// Reads one request off `conn`, its body included: false when the peer went before a whole one
+/// came.
+priv fn read_request(conn: std.os.Fd) -> bool needs { std.sys.Net } {
+    let seen = std.bytes.Bytes.new()
+    loop {
+        let text = std.text.from_utf8_lossy(seen.view_of())
+        let head_end = try std.text.find(text, "\r\n\r\n")
+        if head_end is .Ok(end) {
+            if seen.len() >= end + 4 + content_length(text[0..end]) { return true }
+        }
+        if (std.sys.Net.recv_upto(conn, mut seen, 4096) ?? 0) == 0 { return false }
+    }
+}
+
+/// Waits until `flag` holds `wanted` or more, for twenty seconds at most, and says whether it does.
+priv fn wait_for(flag: std.sync.Atomic<u64>, wanted: u64) -> bool needs { std.sys.Clock } {
+    loop (tries: u64 = 0) {
+        if flag.load(std.sync.Ordering.SeqCst) >= wanted { break true }
+        if tries >= 4000 { break false }
+        std.sys.Clock.sleep(std.time.millis(5))
+        continue(tries + 1)
+    }
+}
+
+priv fn streamed_get(port: u16, path: str) -> aws.HttpRequest {
+    aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}${path}", streamed: true }
+}
+
+/// Ten bytes in two halves: the second goes out once `read` says that the first was read, and
+/// the answer is whether it was.
+priv fn halves(conn: std.os.Fd, read: std.sync.Atomic<u64>) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if !read_request(conn) { return false }
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nx-served-by: blood\r\n\r\nhello")?
+    let in_time = wait_for(read, 1)
+    std.sys.Net.send(conn, "world")?
+    in_time
+}
+
+/// Serves one connection with `halves`: whether the client read the first half of the response
+/// while the second was not sent yet.
+priv fn serve_in_halves(listener: std.os.Fd, read: std.sync.Atomic<u64>) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let served = halves(conn, read) ?? false
+            std.sys.Net.close(move conn) ?? ()
+            served
+        },
+        .Err(_) => false,
+    }
+}
+
+/// What a client sees of the response in halves, through `aws.Transport`: the head, each piece
+/// and the end, with `read` set between the two pieces.
+priv fn read_halves(req: aws.HttpRequest, read: std.sync.Atomic<u64>) -> str needs { aws.Transport } fails { aws.Error } {
+    let resp = aws.Transport.send(req)?
+    if resp.stream == 0 {
+        fail aws.Error { kind: .Config, code: "NotOpen", message: "the response came whole: ${resp.text()}" }
+    }
+    defer aws.Transport.close(resp.stream)
+    let first = aws.Transport.read(resp.stream, 64)?
+    read.store(1, std.sync.Ordering.SeqCst)
+    let second = aws.Transport.read(resp.stream, 64)?
+    let end = aws.Transport.read(resp.stream, 64)?
+    let again = aws.Transport.read(resp.stream, 64)?
+    "${resp.status} ${resp.header("content-length") ?? "?"} ${resp.header("x-served-by") ?? "?"} ${resp.body.len()}: ${std.text.from_utf8_lossy(first)}|${std.text.from_utf8_lossy(second)}|${end.len()}|${again.len()}"
+}
+
+test "a response that was asked for as it arrives is read while the server is still sending" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/object")
+        let read = std.sync.Atomic.new<u64>(0)
+        let early = std.sync.Atomic.new<u64>(0)
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { read_halves(req, read)? }
+            if serve_in_halves(listener, read) { early.store(1, std.sync.Ordering.SeqCst) }
+            std.tasks.Task.join(move client)
+        }
+        // The head, no body in it, and the two halves as two pieces; then the end, twice.
+        assert outcome? == "200 10 blood 0: hello|world|0|0"
+        // The first half was in the client's hands before the server sent the second.
+        assert early.load(std.sync.Ordering.SeqCst) == 1
+    }
+}
+
+/// The same client, waiting inside the shim for the response and for each piece, as on a
+/// platform that gives no descriptor to wait on.
+priv fn read_halves_in_c(req: aws.HttpRequest, read: std.sync.Atomic<u64>) -> str needs { Native, std.sys.Poll } fails { aws.Error } {
+    let handle: Handle = open_handle(Options { proxy_from_env: false })?
+    defer close_handle(handle)
+    let resp = send_on(handle, req, 10_000, .InC)?
+    if resp.stream == 0 {
+        fail aws.Error { kind: .Config, code: "NotOpen", message: "the response came whole: ${resp.text()}" }
+    }
+    defer Native.stream_close(handle.id, resp.stream)
+    let first = read_on(handle, resp.stream, 64, 10_000, .InC)?
+    read.store(1, std.sync.Ordering.SeqCst)
+    let second = read_on(handle, resp.stream, 64, 10_000, .InC)?
+    let end = read_on(handle, resp.stream, 64, 10_000, .InC)?
+    "${resp.status}: ${std.text.from_utf8_lossy(first)}|${std.text.from_utf8_lossy(second)}|${end.len()}"
+}
+
+test "a reader that waits inside the shim gets the pieces all the same" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Native } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/in-c")
+        let read = std.sync.Atomic.new<u64>(0)
+        let early = std.sync.Atomic.new<u64>(0)
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { read_halves_in_c(req, read)? }
+            if serve_in_halves(listener, read) { early.store(1, std.sync.Ordering.SeqCst) }
+            std.tasks.Task.join(move client)
+        }
+        assert outcome? == "200: hello|world|0"
+        assert early.load(std.sync.Ordering.SeqCst) == 1
+    }
+}
+
+/// The same once more with a `Runtime` of the client's own.
+priv fn read_halves_on_a_runtime(req: aws.HttpRequest, read: std.sync.Atomic<u64>) -> str needs { Native, std.sys.Poll } fails { aws.Error } {
+    let rt = Runtime.open(Options { proxy_from_env: false })?
+    defer Runtime.close(move rt)
+    let resp = rt.send(req, 10_000)?
+    if resp.stream == 0 {
+        fail aws.Error { kind: .Config, code: "NotOpen", message: "the response came whole: ${resp.text()}" }
+    }
+    let first = try rt.read_response(resp.stream, 3, 10_000)
+    read.store(1, std.sync.Ordering.SeqCst)
+    let rest = try rt.read_response(resp.stream, 64, 10_000)
+    let last = try rt.read_response(resp.stream, 64, 10_000)
+    rt.close_response(resp.stream)
+    // Closed: no longer one to read from, and closing it again does nothing.
+    let closed = try rt.read_response(resp.stream, 64, 10_000)
+    rt.close_response(resp.stream)
+    let after = if closed is .Err(e) { e.code.clone() } else { "read" }
+    "${std.text.from_utf8_lossy(first?)}|${std.text.from_utf8_lossy(rest?)}|${std.text.from_utf8_lossy(last?)}|${after}"
+}
+
+test "a Runtime reads and closes an open response itself" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Native } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/runtime")
+        let read = std.sync.Atomic.new<u64>(0)
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { read_halves_on_a_runtime(req, read)? }
+            let _ = serve_in_halves(listener, read)
+            std.tasks.Task.join(move client)
+        }
+        // Three bytes were asked for first, and three came; the rest of the half that was there
+        // came next, and then the other half.
+        assert outcome? == "hel|lo|world|ResponseClosed"
+    }
+}
+
+/// How many bytes `flood` sends at a time, and how many times.
+priv const FLOOD_BLOCK: u64 = 65_536
+priv const FLOOD_BLOCKS: u64 = 512
+
+priv fn flood_block() -> Vec<u8> {
+    let block = std.Vec.zeroed_u8(FLOOD_BLOCK)
+    for i in 0..FLOOD_BLOCK {
+        block[i] = (i % 251).to_u8()
+    }
+    block
+}
+
+/// Sends 32 MiB as fast as the connection takes them, and counts what went out in `sent`.
+priv fn flood(conn: std.os.Fd, sent: std.sync.Atomic<u64>) needs { std.sys.Net } fails { std.sys.IoError } {
+    if !read_request(conn) { return }
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: ${FLOOD_BLOCK * FLOOD_BLOCKS}\r\n\r\n")?
+    let block = flood_block()
+    for _ in 0..FLOOD_BLOCKS {
+        std.sys.Net.send(conn, block)?
+        let _ = sent.fetch_add(FLOOD_BLOCK, std.sync.Ordering.SeqCst)
+    }
+}
+
+priv fn serve_flood(listener: std.os.Fd, sent: std.sync.Atomic<u64>) needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try flood(conn, sent)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => (),
+    }
+}
+
+priv struct Flooded {
+    /// What the server had sent when the client, which had read nothing for a while, began.
+    sent_before: u64
+    total: u64
+    pieces: u64
+    largest: u64
+    crc: u32
+}
+
+/// Opens the flood, reads nothing for a while, and then all of it.
+priv fn read_flood(req: aws.HttpRequest, sent: std.sync.Atomic<u64>) -> Flooded needs { aws.Transport, std.sys.Clock } fails { aws.Error } {
+    let resp = aws.Transport.send(req)?
+    if resp.stream == 0 {
+        fail aws.Error { kind: .Config, code: "NotOpen", message: "the response came whole" }
+    }
+    defer aws.Transport.close(resp.stream)
+    std.sys.Clock.sleep(std.time.millis(400))
+    let out = Flooded { sent_before: sent.load(std.sync.Ordering.SeqCst), total: 0, pieces: 0, largest: 0, crc: 0 }
+    loop {
+        let piece = aws.Transport.read(resp.stream, 1_000_000)?
+        if piece.is_empty() { break }
+        out.total += piece.len()
+        out.pieces += 1
+        if piece.len() > out.largest { out.largest = piece.len() }
+        out.crc = std.hash.crc32_from(out.crc, piece)
+    }
+    out
+}
+
+test "a reader that takes its time holds the server up, and then gets every byte" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 30_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/flood")
+        let sent = std.sync.Atomic.new<u64>(0)
+        let outcome = scope {
+            let client: std.tasks.Task<Flooded, aws.Error> = fork { read_flood(req, sent)? }
+            serve_flood(listener, sent)
+            std.tasks.Task.join(move client)
+        }
+        let got = outcome?
+        let total = FLOOD_BLOCK * FLOOD_BLOCKS
+        // While nobody read, the server did not get rid of its megabytes: the transport took a
+        // window's worth, the system's buffers some more, and the rest waited at the server.
+        assert got.sent_before < total
+        assert got.total == total
+        // No piece is larger than what the transport holds, whatever was asked for; and what it
+        // held while nobody read came as more than a first few bytes.
+        assert got.largest <= STREAM_WINDOW
+        assert got.largest > SMALL_READ
+        let block = flood_block()
+        let expected: u32 = 0
+        for _ in 0..FLOOD_BLOCKS {
+            expected = std.hash.crc32_from(expected, block)
+        }
+        assert got.crc == expected
+    }
+}
+
+priv fn not_there(conn: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    if !read_request(conn) { return }
+    std.sys.Net.send(conn, "HTTP/1.1 404 Not Found\r\ncontent-length: 9\r\nx-amzn-requestid: r-404\r\n\r\nnot there")?
+}
+
+priv fn serve_not_there(listener: std.os.Fd) needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try not_there(conn)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => (),
+    }
+}
+
+test "a response that is not a success comes whole, however it was asked for" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/missing")
+        let outcome = scope {
+            let client: std.tasks.Task<aws.HttpResponse, aws.Error> = fork { aws.Transport.send(req)? }
+            serve_not_there(listener)
+            std.tasks.Task.join(move client)
+        }
+        let resp = outcome?
+        assert resp.status == 404
+        assert resp.stream == 0
+        assert resp.text() == "not there"
+        assert (resp.header("x-amzn-requestid") ?? "") == "r-404"
+    }
+}
+
+/// One connection, three requests: a short response, then one that announces a megabyte and
+/// sends ten bytes of it, and then whatever the client does. Says what the connection saw.
+priv fn short_then_long(conn: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    if !read_request(conn) { return "no first request" }
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nfirst")?
+    if !read_request(conn) { return "no second request on the connection of the first" }
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 1000000\r\n\r\n0123456789")?
+    if read_request(conn) { return "a third request on a connection whose response was cut" }
+    "used twice, then closed"
+}
+
+/// What the server of "a response read to its end gives its connection back" saw: the first
+/// connection, and that a second one came with a request.
+priv fn serve_short_then_long(listener: std.os.Fd) -> str needs { std.sys.Net } {
+    let first = try std.sys.Net.accept(listener)
+    let seen = match first {
+        .Ok(conn) => {
+            let told = short_then_long(conn) ?? "the first connection broke"
+            std.sys.Net.close(move conn) ?? ()
+            told
+        },
+        .Err(_) => "nobody connected",
+    }
+    let second = try std.sys.Net.accept(listener)
+    match second {
+        .Ok(conn) => {
+            let asked = read_request(conn)
+            std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nthird") ?? ()
+            std.sys.Net.close(move conn) ?? ()
+            if asked { "${seen}; a new connection for the third" } else { "${seen}; a new connection without a request" }
+        },
+        .Err(_) => "${seen}; no new connection",
+    }
+}
+
+/// A response read to its end, one closed after ten bytes of a megabyte, and a third request.
+priv fn end_then_cut(port: u16) -> str needs { aws.Transport } fails { aws.Error } {
+    let first = aws.Transport.send(streamed_get(port, "/first"))?
+    let one = try aws.Transport.read(first.stream, 64)
+    let end = try aws.Transport.read(first.stream, 64)
+    aws.Transport.close(first.stream)
+
+    let second = aws.Transport.send(streamed_get(port, "/second"))?
+    let ten = try aws.Transport.read(second.stream, 10)
+    aws.Transport.close(second.stream)
+    let closed = try aws.Transport.read(second.stream, 10)
+
+    let third = aws.Transport.send(aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/third", streamed: true })?
+    let whole = try aws.Transport.read(third.stream, 64)
+    aws.Transport.close(third.stream)
+    let after = if closed is .Err(e) { e.code.clone() } else { "read" }
+    "${std.text.from_utf8_lossy(one?)}|${(end?).len()} ${std.text.from_utf8_lossy(ten?)}|${after} ${std.text.from_utf8_lossy(whole?)}"
+}
+
+test "a response read to its end gives its connection back, and one that is closed early costs it" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        // One connection for the endpoint: a response that held on to it would stop the next call.
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000, max_connections: 1 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let seen = ""
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { end_then_cut(port)? }
+            seen = serve_short_then_long(listener)
+            std.tasks.Task.join(move client)
+        }
+        assert outcome? == "first|0 0123456789|ResponseClosed third"
+        assert seen == "used twice, then closed; a new connection for the third"
+    }
+}
+
+/// Six bytes, the last three once `waited` says the client has waited in vain for them.
+priv fn stalled(conn: std.os.Fd, waited: std.sync.Atomic<u64>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if !read_request(conn) { return }
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\nabc")?
+    let _ = wait_for(waited, 1)
+    std.sys.Net.send(conn, "def")?
+    // The connection is kept until the client is through with it.
+    let _ = wait_for(waited, 2)
+}
+
+priv fn serve_stalled(listener: std.os.Fd, waited: std.sync.Atomic<u64>) needs { std.sys.Net, std.sys.Clock } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try stalled(conn, waited)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => (),
+    }
+}
+
+/// Reads the stalled response: what came, how the read that got nothing failed, and what came
+/// once the server went on.
+priv fn read_stalled(req: aws.HttpRequest, waited: std.sync.Atomic<u64>) -> str needs { aws.Transport } fails { aws.Error } {
+    let resp = aws.Transport.send(req)?
+    defer aws.Transport.close(resp.stream)
+    let first = try aws.Transport.read(resp.stream, 64)
+    let late = try aws.Transport.read(resp.stream, 64)
+    waited.store(1, std.sync.Ordering.SeqCst)
+    let rest = try aws.Transport.read(resp.stream, 64)
+    let end = try aws.Transport.read(resp.stream, 64)
+    waited.store(2, std.sync.Ordering.SeqCst)
+    let how = match late {
+        .Ok(bytes) => "read ${bytes.len()}",
+        .Err(e) => "${e.kind.name()} ${e.code} ${e.retryable}: ${e.message}",
+    }
+    "${std.text.from_utf8_lossy(first?)}|${how}|${std.text.from_utf8_lossy(rest?)}|${(end?).len()}"
+}
+
+test "a read that gets nothing in time fails as a timeout, and the response is still open" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 300 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/stalled")
+        let waited = std.sync.Atomic.new<u64>(0)
+        let started = std.sys.Clock.now()
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { read_stalled(req, waited)? }
+            serve_stalled(listener, waited)
+            std.tasks.Task.join(move client)
+        }
+        let took_ms = (std.sys.Clock.now() - started) / 1_000_000
+        assert outcome? == "abc|transport Timeout true: nothing came of the response for 300 ms: it is still open, and a read waits again|def|0"
+        assert took_ms >= 300 && took_ms < 10_000
+    }
+}
+
+/// Three bytes of six, and then nothing until the client has gone.
+priv fn half_and_wait(conn: std.os.Fd, reading: std.sync.Atomic<u64>) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if !read_request(conn) { return false }
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\nabc")?
+    wait_for(reading, 1)
+}
+
+test "cancelling a task ends the read it waits in" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 60_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/cancelled")
+
+        let started = std.sys.Clock.now()
+        let reading = std.sync.Atomic.new<u64>(0)
+        let cancelled = std.sync.Atomic.new<u64>(0)
+        let accepted = scope {
+            let client: std.tasks.Task<(), std.tasks.NoError> = fork {
+                let got = try aws.Transport.send(req)
+                if got is .Ok(resp) && resp.stream != 0 {
+                    let first = try aws.Transport.read(resp.stream, 64)
+                    if first is .Ok(bytes) && bytes.len() == 3 { reading.store(1, std.sync.Ordering.SeqCst) }
+                    // The rest never comes, and the transport would wait a minute for it.
+                    let more = try aws.Transport.read(resp.stream, 64)
+                    if more is .Err(e) && e.kind == .Transport && e.code == "Cancelled" && !e.retryable {
+                        cancelled.store(1, std.sync.Ordering.SeqCst)
+                    }
+                    aws.Transport.close(resp.stream)
+                }
+            }
+            let accepted = try std.sys.Net.accept(listener)
+            if accepted is .Ok(conn) {
+                let _ = try half_and_wait(conn, reading)
+                // The client has its three bytes and asks for more: give it a moment to wait.
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
+            std.tasks.Task.cancel(move client)
+            accepted
+        }
+        let took_ms = (std.sys.Clock.now() - started) / 1_000_000
+        match accepted {
+            .Ok(conn) => std.sys.Net.close(move conn) ?? (),
+            .Err(_) => assert false,
+        }
+        assert reading.load(std.sync.Ordering.SeqCst) == 1
+        assert cancelled.load(std.sync.Ordering.SeqCst) == 1
+        assert took_ms < 10_000
+    }
+}
+
+test "a number that names no open response is not read from, and a read of nothing is refused" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let never = try aws.Transport.read(4_000_000_000, 64)
+        assert never is .Err(e) && e.kind == .Config && e.code == "ResponseClosed" && !e.retryable
+        let none = try aws.Transport.read(0, 64)
+        assert none is .Err(e) && e.code == "ResponseClosed"
+        aws.Transport.close(4_000_000_000)
+        aws.Transport.close(0)
+
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/nothing")
+        let read = std.sync.Atomic.new<u64>(1)
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork {
+                let resp = aws.Transport.send(req)?
+                defer aws.Transport.close(resp.stream)
+                let nothing = try aws.Transport.read(resp.stream, 0)
+                if nothing is .Err(e) { "${e.kind.name()} ${e.code}" } else { "read" }
+            }
+            let _ = serve_in_halves(listener, read)
+            std.tasks.Task.join(move client)
+        }
+        assert outcome? == "config InvalidRequest"
+    }
+}
+
+/// Three bytes of a thousand, and then the wait for the client to go: whether it went.
+priv fn until_gone(conn: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    if !read_request(conn) { return false }
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nabc")?
+    // Nothing more is sent, and nothing more is asked: the next thing to read is the end.
+    let seen = std.bytes.Bytes.new()
+    std.sys.Net.recv_upto(conn, mut seen, 16)? == 0
+}
+
+priv fn serve_until_gone(listener: std.os.Fd) -> bool needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            // A connection that breaks under the read has ended too.
+            let gone = until_gone(conn) ?? true
+            std.sys.Net.close(move conn) ?? ()
+            gone
+        },
+        .Err(_) => false,
+    }
+}
+
+/// Opens a response inside a layer of its own, reads three bytes, and lets the layer end with
+/// the response open.
+priv fn leave_it_open(req: aws.HttpRequest) -> u64 needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error } {
+    provide { aws.CredentialsProvider.Static(example_creds()), Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }) } {
+        let resp = aws.Transport.send(req)?
+        aws.Transport.read(resp.stream, 64)?.len()
+    }
+}
+
+test "a layer that ends closes the responses that are still open on it" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Clock.Live, Native } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = streamed_get(port, "/left-open")
+        let gone = false
+        let outcome = scope {
+            let client: std.tasks.Task<u64, aws.Error> = fork { leave_it_open(req)? }
+            gone = serve_until_gone(listener)
+            std.tasks.Task.join(move client)
+        }
+        assert outcome? == 3
+        // The server was 997 bytes short of its response when its connection ended.
+        assert gone
+    }
+}
+
+priv fn demo_fetch() -> aws.Request {
+    aws.Request {
+        api: aws.Api { sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "restJson1", version: "2020-01-01" },
+        operation: "Fetch",
+        method: "GET",
+        path: "/object",
+        headers: [],
+        body: [],
+        streamed: true,
+    }
+}
+
+/// The response in halves as a generated client reads it: through `aws.Call`, as an `aws.Body`.
+priv fn body_in_halves(read: std.sync.Atomic<u64>) -> str needs { aws.Call } fails { aws.Error } {
+    let body = aws.Body.of(aws.Call.send(demo_fetch())?)
+    defer body.close()
+    let first = body.next()?
+    read.store(1, std.sync.Ordering.SeqCst)
+    let second = body.next()?
+    let end = body.next()?
+    "${std.text.from_utf8_lossy(first ?? [])}|${std.text.from_utf8_lossy(second ?? [])}|${end is .None}"
+}
+
+test "an aws.Body reads an open response through aws.Call and the CRT" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        std.sys.Random.Fixed,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let config = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:${port}" }
+        let read = std.sync.Atomic.new<u64>(0)
+        let early = std.sync.Atomic.new<u64>(0)
+        provide { aws.Call.Live(config) } {
+            let outcome = scope {
+                let client: std.tasks.Task<str, aws.Error> = fork { body_in_halves(read)? }
+                if serve_in_halves(listener, read) { early.store(1, std.sync.Ordering.SeqCst) }
+                std.tasks.Task.join(move client)
+            }
+            assert outcome? == "hello|world|true"
+            assert early.load(std.sync.Ordering.SeqCst) == 1
+        }
+    }
+}
