@@ -48,8 +48,13 @@ priv layer Reeled(status: u16, body: str, piece: u64, breaks_at: u64): Transport
     fn send(req: HttpRequest) -> HttpResponse fails { Error } {
         reel.with { mut r => r.sent.push(req.clone()) }
         let length = Header { name: "content-length", value: "${body.len()}" }
-        if req.streamed { return HttpResponse { status, headers: [length], stream: REEL } }
-        HttpResponse { status, headers: [length], body: std.bytes.of_str(body) }
+        let id = Header { name: "x-amzn-RequestId", value: "reel-1" }
+        if req.streamed { return HttpResponse { status, headers: [length, id], stream: REEL } }
+        HttpResponse { status, headers: [length, id], body: std.bytes.of_str(body) }
+    }
+
+    fn streams() -> bool {
+        true
     }
 
     fn read(stream: u64, most: u64) -> Vec<u8> fails { Error } {
@@ -219,9 +224,36 @@ test "a body that breaks hands over what came before, and then the failure" {
         assert std.text.from_utf8_lossy(body.next()? ?? []) == "efg"
         let broken = try body.next()
         assert broken is .Err(e) && e.kind == .Transport && e.code == "ConnectionError"
+        // The failure names the request whose response broke: the transport did not.
+        assert broken is .Err(e) && e.request_id == "reel-1" && e.retryable
         // And again, as often as it is asked for.
         let again = try body.next()
-        assert again is .Err(_)
+        assert again is .Err(e) && e.request_id == "reel-1"
+    }
+}
+
+test "the rest of a body is not kept beyond what is kept at once, and the body is closed" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 4, 0), Call.Live(there()) } {
+        // Ten bytes, of which eight may be kept: the third piece is one too many.
+        let kept = try Body.of(Call.send(fetch(true))?).rest_within(8)
+        assert kept is .Err(e) && e.kind == .Transport && e.code == "ResponseTooLarge" && e.request_id == "reel-1"
+        assert ReelCtl.closed() == [REEL]
+    }
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 4, 0), Call.Live(there()) } {
+        assert std.text.from_utf8_lossy(Body.of(Call.send(fetch(true))?).rest_within(10)?) == "abcdefghij"
+        assert ReelCtl.closed() == [REEL]
+    }
+    // A body that came whole is held to the same bound, from where it was read to.
+    provide { Canned("abc") } {
+        let whole = Body.of_bytes(std.bytes.of_str("abcdefghij"))
+        let first = try whole.read(4)
+        let kept = try whole.rest_within(5)
+        assert first is .Ok(.Some(four)) && std.text.from_utf8_lossy(four) == "abcd"
+        assert kept is .Err(e) && e.code == "ResponseTooLarge"
+        let fits = Body.of_bytes(std.bytes.of_str("abcdefghij"))
+        let again = try fits.read(4)
+        let rest = try fits.rest_within(6)
+        assert again is .Ok(.Some(_)) && rest is .Ok(six) && std.text.from_utf8_lossy(six) == "efghij"
     }
 }
 
@@ -238,7 +270,8 @@ test "a read of no bytes is refused" {
         let body = Body.of(Call.send(fetch(true))?)
         defer body.close()
         let none = try body.read(0)
-        assert none is .Err(e) && e.kind == .Config && e.code == "InvalidRequest"
+        // Nothing was asked of the response, so the failure is not one of it.
+        assert none is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && e.request_id.is_empty()
         assert ReelCtl.reads() == 0
     }
 }
@@ -296,3 +329,160 @@ test "the rest of a streamed answer closes it" {
         assert ReelCtl.closed() == [REEL]
     }
 }
+
+// A layer over a transport. Against 0.2.0 one gave `send`, which was all `Transport` had; it
+// gives nothing else now either, and so is asked for whole responses only.
+
+priv layer Stamped: Transport needs { Transport } {
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let stamped = req.clone()
+        stamped.headers.push(Header { name: "x-stamp", value: "1" })
+        Transport.send(stamped)?
+    }
+}
+
+/// The same layer as one is written now: `..` passes on what it does not give.
+priv layer StampedOn: Transport needs { Transport } {
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let stamped = req.clone()
+        stamped.headers.push(Header { name: "x-stamp", value: "1" })
+        Transport.send(stamped)?
+    }
+    ..
+}
+
+/// A call that asks for its answer as it arrives, and what became of it: whether the transport
+/// was asked for an open response, the first piece of the body, and how often the reel was
+/// read from and closed.
+priv fn through_a_stamp() -> str needs { Call, ReelCtl } fails { Error } {
+    let resp = Call.send(fetch(true))?
+    let open = resp.stream != 0
+    let body = Body.of(move resp)
+    let first = try body.next()
+    body.close()
+    let sent = ReelCtl.sent()[0]
+    let piece = match first {
+        .Ok(.Some(bytes)) => std.text.from_utf8_lossy(bytes),
+        .Ok(.None) => "the end",
+        .Err(e) => "${e.code}: ${e.message}",
+    }
+    "stamped=${sent.header("x-stamp") ?? "-"} asked=${sent.streamed} open=${open} first=${piece} reads=${ReelCtl.reads()} closed=${ReelCtl.closed().len()}"
+}
+
+test "a layer over the transport that passes on `send` alone is asked for whole responses" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 3, 0), Stamped, Call.Live(there()) } {
+        assert !Call.streams()
+        // No response came back open, so none is left that the layer neither reads nor closes.
+        assert through_a_stamp()? == "stamped=1 asked=false open=false first=abcdefghij reads=0 closed=0"
+    }
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 3, 0), StampedOn, Call.Live(there()) } {
+        assert Call.streams()
+        assert through_a_stamp()? == "stamped=1 asked=true open=true first=abc reads=1 closed=1"
+    }
+}
+
+// What `Call.Retry` and `Call.Logged` do with a call that is answered as it arrives: both wrap
+// the sending of it, and neither a read.
+
+priv struct Flaky {
+    fail_first: u64
+    sends: u64
+    reads: u64
+    closed: u64
+}
+
+priv shareable service FlakyCtl {
+    fn sends() -> u64
+    fn reads() -> u64
+    fn closed() -> u64
+}
+
+priv fn new_flaky(fail_first: u64) -> std.sync.Mutex<Flaky> {
+    std.sync.Mutex.new(Flaky { fail_first, sends: 0, reads: 0, closed: 0 })
+}
+
+/// Counts a send, and says whether it is one of those that time out.
+priv fn flaky_send(mut s: Flaky) -> bool {
+    s.sends += 1
+    s.sends <= s.fail_first
+}
+
+/// A transport whose first `fail_first` exchanges time out before a response begins, and whose
+/// next one answers open; every read of that response breaks.
+priv layer FlakyNet(fail_first: u64): Transport, Signer, FlakyCtl {
+    let state: std.sync.Mutex<Flaky> = new_flaky(fail_first)
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let late = state.with { mut s => flaky_send(mut s) }
+        if late { fail Error { kind: .Transport, code: "Timeout", message: "timed out waiting for the response", retryable: true } }
+        HttpResponse { status: 200, headers: [Header { name: "x-amzn-requestid", value: "r-9" }], stream: 9 }
+    }
+
+    fn streams() -> bool {
+        true
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { Error } {
+        state.with { mut s => s.reads += 1 }
+        fail Error { kind: .Transport, code: "ConnectionError", message: "the connection broke", retryable: true }
+    }
+
+    fn close(stream: u64) {
+        state.with { mut s => s.closed += 1 }
+    }
+
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
+    }
+
+    fn sends() -> u64 {
+        state.with { mut s => s.sends }
+    }
+
+    fn reads() -> u64 {
+        state.with { mut s => s.reads }
+    }
+
+    fn closed() -> u64 {
+        state.with { mut s => s.closed }
+    }
+}
+
+/// A call that is answered open, and one read of its body: how often the call had been sent
+/// when its answer came, how the read ended, and what the transport counted in the end.
+priv fn open_then_read() -> str needs { Call, FlakyCtl } fails { Error } {
+    let body = Body.of(Call.send(fetch(true))?)
+    let sends = FlakyCtl.sends()
+    let read = try body.next()
+    body.close()
+    let how = match read {
+        .Ok(_) => "read",
+        .Err(e) => "${e.code} retryable=${e.retryable} request=${e.request_id}",
+    }
+    "sends=${sends} ${how} reads=${FlakyCtl.reads()} sends=${FlakyCtl.sends()} closed=${FlakyCtl.closed()}"
+}
+
+test "Retry sends a call again until its response has begun, and never a read of it" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, LogTape, FlakyNet(2), Call.Live(there()), Call.Retry(RetryPolicy {}), Call.Logged } {
+        // Two tries timed out and the third was answered. The read that then broke says that
+        // another try can succeed, and nothing made one: half an answer cannot be sent again.
+        assert open_then_read()? == "sends=3 ConnectionError retryable=true request=r-9 reads=1 sends=3 closed=1"
+        // `Logged` outside `Retry` writes one line for the call: when its response began.
+        let lines = LogCtl.lines()
+        assert lines.len() == 1
+        assert lines[0].level == .Info && lines[0].msg == "aws call"
+        assert std.text.starts_with(lines[0].fields, "service=Demo operation=Fetch status=200 ")
+    }
+    // `Logged` under `Retry` writes a line for each try.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, LogTape, FlakyNet(2), Call.Live(there()), Call.Logged, Call.Retry(RetryPolicy {}) } {
+        assert open_then_read()? == "sends=3 ConnectionError retryable=true request=r-9 reads=1 sends=3 closed=1"
+        assert LogCtl.lines().len() == 3
+    }
+    // A call whose every try times out fails as that, with nothing left open.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, FlakyNet(9), Call.Live(there()), Call.Retry(RetryPolicy {}) } {
+        let called = try Call.send(fetch(true))
+        assert called is .Err(e) && e.code == "Timeout"
+        assert FlakyCtl.sends() == 3 && FlakyCtl.closed() == 0
+    }
+}
+

@@ -3,6 +3,10 @@ namespace aws
 /// How many bytes `Body.next` asks for at a time.
 pub const PIECE: u64 = 65_536
 
+/// The most `Body.rest` keeps in memory of a body, in bytes: 1 GiB, which is what the transport
+/// takes of a response that comes whole.
+pub const MOST_AT_ONCE: u64 = 1_073_741_824
+
 /// The body of a response, read piece by piece.
 ///
 /// An operation whose answer is a stream of bytes hands one over in an `aws.Streamed`. The
@@ -31,18 +35,21 @@ pub linear struct Body {
     /// A body that came whole: its bytes, of which those from `at` on are still to hand over.
     priv held: Vec<u8>
     priv at: u64
+    /// What the response called its request: a read that fails says so.
+    priv request_id: str
 }
 
 /// The body of `resp`: what is still on the wire when the response is open, and the bytes it
 /// came with when it is whole. An open response is closed by closing its body.
 pub fn Body.of(move resp: HttpResponse) -> Body {
+    let request_id = aws.internal.request_id(resp)
     let HttpResponse { body, stream, .. } = resp
-    Body { stream, held: body, at: 0 }
+    Body { stream, held: body, at: 0, request_id }
 }
 
 /// A body that is `bytes` and nothing else: what a fake of a generated client answers with.
 pub fn Body.of_bytes(bytes: [u8]) -> Body {
-    Body { stream: 0, held: bytes.to_vec(), at: 0 }
+    Body { stream: 0, held: bytes.to_vec(), at: 0, request_id: "" }
 }
 
 /// The next bytes of the body: at most `most` of them, which is at least 1, and at least one.
@@ -51,13 +58,17 @@ pub fn Body.of_bytes(bytes: [u8]) -> Body {
 /// It waits for as long as the transport waits for more (`aws.crt.Options.request_timeout_ms`)
 /// and then fails as `Timeout`; the body is still open then, and reading again waits again. It
 /// fails as well when the connection broke before the end, after everything that came before
-/// the break was handed over.
+/// the break was handed over. Such a failure carries the request id of the response.
 pub fn Body.read(mut b: Body, most: u64) -> Option<Vec<u8>> needs { Call } fails { Error } {
     if most == 0 {
         fail Error { kind: .Config, code: "InvalidRequest", message: "a read asks for at least one byte" }
     }
     if b.stream != 0 {
-        let piece = Call.read(b.stream, most)?
+        let read = try Call.read(b.stream, most)
+        let piece = match read {
+            .Ok(bytes) => bytes,
+            .Err(e) => fail aws.internal.in_request(e, b.request_id),
+        }
         if piece.is_empty() { return .None }
         return .Some(piece)
     }
@@ -74,11 +85,22 @@ pub fn Body.next(mut b: Body) -> Option<Vec<u8>> needs { Call } fails { Error } 
 }
 
 /// Everything that is left of the body, in memory, and the body closed: for an answer that is
-/// known to be small.
+/// known to be small. More than `MOST_AT_ONCE` bytes fail as `ResponseTooLarge`, as a response
+/// that comes whole does.
+///
+/// A failure closes the body too, a wait that ran out among them: what was read until then is
+/// gone, and the body cannot be asked again. `next` is what reads on after a `Timeout`.
 pub fn Body.rest(move b: Body) -> Vec<u8> needs { Call } fails { Error } {
+    b.rest_within(MOST_AT_ONCE)?
+}
+
+/// `rest` with a bound of the caller's: everything that is left of the body if that is `most`
+/// bytes at most, and `ResponseTooLarge` if it is more. The body is closed either way.
+pub fn Body.rest_within(move b: Body, most: u64) -> Vec<u8> needs { Call } fails { Error } {
     if b.stream == 0 {
         // A body that came whole is its bytes already: nothing to ask for, and nothing to close.
-        let Body { held, at, .. } = b
+        let Body { held, at, request_id, .. } = b
+        if held.len() - at > most { fail too_large(most, request_id) }
         if at == 0 { return held }
         return held[at..].to_vec()
     }
@@ -86,9 +108,19 @@ pub fn Body.rest(move b: Body) -> Vec<u8> needs { Call } fails { Error } {
     let out: Vec<u8> = []
     loop {
         let .Some(piece) = b.next()? else { break }
+        if out.len() + piece.len() > most { fail too_large(most, b.request_id) }
         out.push_bytes(piece)
     }
     out
+}
+
+priv fn too_large(most: u64, request_id: str) -> Error {
+    Error {
+        kind: .Transport,
+        code: "ResponseTooLarge",
+        message: "the rest of the body is more than the ${most} bytes that are kept in memory at once: `next` reads it piece by piece",
+        request_id: request_id.clone(),
+    }
 }
 
 /// Closes the body. Before its end, the exchange ends here and its connection with it.
@@ -139,7 +171,8 @@ pub fn Streamed.read<O>(mut s: Streamed<O>, most: u64) -> Option<Vec<u8>> needs 
     s.body.read(most)?
 }
 
-/// Everything that is left of the body, in memory, and the answer closed: `Body.rest`.
+/// Everything that is left of the body, in memory, and the answer closed, whether it succeeds
+/// or fails: `Body.rest`.
 pub fn Streamed.rest<O>(move s: Streamed<O>) -> Vec<u8> needs { Call } fails { Error } {
     let Streamed { body, .. } = s
     body.rest()?

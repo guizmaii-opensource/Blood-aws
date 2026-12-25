@@ -43,7 +43,17 @@ impl EventUnion for EvFeed {
         match name {
             "tooFast" => "ThrottlingException",
             "broken" => "StreamBrokenException",
+            "fell" => "InternalServerException",
             _ => name.clone(),
+        }
+    }
+
+    fn error_status(name: str) -> u16 {
+        match name {
+            "tooFast" => 429,
+            "broken" => 424,
+            "fell" => 500,
+            _ => 0,
         }
     }
 }
@@ -187,6 +197,10 @@ priv layer Spooled(hex: str, piece: u64, stall_every: u64, cut: u64): Call, Spoo
 
     fn token() -> str fails { Error } {
         "token"
+    }
+
+    fn streams() -> bool {
+        true
     }
 
     fn read(stream: u64, most: u64) -> Vec<u8> fails { Error } {
@@ -398,6 +412,39 @@ test "an error of the model ends the stream as the failure of next" {
     provide { Spooled(ev_tape([ev_exception("broken", "not json")]), 8, 0, 0) } {
         assert ev_asked(1)? == "!service StreamBrokenException:  [req-1] status=0 retryable=false|"
     }
+    // A fault of the service is one another try can get past, as it is when it is the response
+    // of a call: its name says nothing of that, and the status the model gives it does. The
+    // failure itself has no status, since the response it came in began as a success.
+    provide { Spooled(ev_tape([ev_exception("fell", "{\"message\":\"try again\"}")]), 8, 0, 0) } {
+        assert ev_asked(1)? == "!service InternalServerException: try again [req-1] status=0 retryable=true|"
+    }
+}
+
+/// The error of the model `code`, as the response of a call and as the message that ends a
+/// stream: whether each says that another try can succeed.
+priv fn ev_retryable(code: str, status: u16) -> str {
+    let whole = aws.internal.error_of("restJson1", HttpResponse {
+        status,
+        headers: [Header { name: "x-amzn-errortype", value: code.clone() }],
+        body: std.bytes.of_str("{\"message\":\"m\"}"),
+    })
+    let streamed = aws.internal.event_exception("restJson1", code, status, std.bytes.of_str("{\"message\":\"m\"}"), "r")
+    "${code} ${whole.retryable} ${streamed.retryable}"
+}
+
+test "an error that ends a stream is as retryable as the same error of a call" {
+    // Errors of Bedrock's ConverseStream and of Kinesis' SubscribeToShard, each with the
+    // status its model gives it: three faults of the service, throttling, and two that another
+    // try does not get past.
+    assert ev_retryable("InternalServerException", 500) == "InternalServerException true true"
+    assert ev_retryable("ServiceUnavailableException", 503) == "ServiceUnavailableException true true"
+    assert ev_retryable("InternalFailureException", 500) == "InternalFailureException true true"
+    assert ev_retryable("ThrottlingException", 429) == "ThrottlingException true true"
+    assert ev_retryable("ValidationException", 400) == "ValidationException false false"
+    assert ev_retryable("ModelStreamErrorException", 424) == "ModelStreamErrorException false false"
+    // Without the status, only a name tells: what an error the model does not have goes by.
+    assert !aws.internal.event_exception("restJson1", "InternalServerException", 0, [], "r").retryable
+    assert aws.internal.event_exception("restJson1", "ThrottlingException", 0, [], "r").retryable
 }
 
 test "an error the model does not have says its code and message in headers" {
@@ -431,7 +478,8 @@ test "a response that ends inside a message fails, as often as it is asked" {
         let told = ev_asked(3)?
         let failure = "!serialization MalformedEvent: the response ended inside a message, "
         assert told.starts_with("tick 1|${failure}")
-        assert told.ends_with(" bytes into it [] status=0 retryable=false|")
+        // The failure names the request, as an error the service sends in the stream does.
+        assert told.ends_with(" bytes into it [req-1] status=0 retryable=false|")
         assert std.text.count(told, failure) == 2
     }
 }
@@ -486,7 +534,8 @@ test "a timeout leaves the stream where it was" {
         // A timeout before the first message is the failure of the call: there is no output yet
         // to return, and the response is closed.
         let called = try ev_patiently()
-        assert called is .Err(e) && e.code == "Timeout" && e.status == 200 && e.request_id == "req-1"
+        // No status: the wait ran out under a response, and no response said so.
+        assert called is .Err(e) && e.code == "Timeout" && e.status == 0 && e.request_id == "req-1"
         assert SpoolCtl.closed() == 1
     }
 }
@@ -496,7 +545,7 @@ test "a connection that breaks is the failure of next, after what came before" {
     provide { Spooled(tape, 8, 0, 30) } {
         let told = ev_asked(3)?
         assert told.starts_with("tick 1|")
-        assert told.ends_with("!transport ConnectionError: the connection broke [] status=0 retryable=true|")
+        assert told.ends_with("!transport ConnectionError: the connection broke [req-1] status=0 retryable=true|")
     }
 }
 
@@ -619,9 +668,9 @@ test "the payload of an XML event is read whatever its root is called" {
     assert wrong is .Err(e) && e.code == "MalformedEvent" && e.message.starts_with("its payload is not the XML the model describes: ")
 
     // The message of an error is read in the format of the protocol.
-    let xml = aws.internal.event_exception("restXml", "NoSuchThing", std.bytes.of_str("<NoSuchThing><Message>gone</Message></NoSuchThing>"), "r")
+    let xml = aws.internal.event_exception("restXml", "NoSuchThing", 404, std.bytes.of_str("<NoSuchThing><Message>gone</Message></NoSuchThing>"), "r")
     assert xml.code == "NoSuchThing" && xml.message == "gone" && xml.request_id == "r" && xml.kind == .Service
-    let json = aws.internal.event_exception("restJson1", "", std.bytes.of_str("{\"errorMessage\":\"odd\"}"), "")
+    let json = aws.internal.event_exception("restJson1", "", 0, std.bytes.of_str("{\"errorMessage\":\"odd\"}"), "")
     assert json.code == "UnknownError" && json.message == "odd"
 }
 
@@ -706,3 +755,86 @@ test "a reader hands over the messages of a body as they are" {
         assert ev_types(two) == "!MalformedEvent|!MalformedEvent|!MalformedEvent|!MalformedEvent|"
     }
 }
+
+// Which request a failure belongs to, and what the first message of a stream can be.
+
+/// Calls `Listen` and asks its stream for `asks` events: for each ask, what came, and for a
+/// failure its code and the request id it carries.
+priv fn ev_ids(asks: u64) -> str needs { Call } fails { Error } {
+    let feed = aws.internal.call_json_events<EvAsk, EvStarted, EvFeed>(ev_api("awsJson1_0"), "Listen", "", "", EvAsk {})?
+    defer feed.close()
+    let out = ""
+    for _ in 0..asks {
+        let next = try feed.next()
+        match next {
+            .Ok(.Some(e)) => out.push("${ev_shown(e)}|"),
+            .Ok(.None) => out.push(".|"),
+            .Err(e) => out.push("!${e.code} [${e.request_id}]|"),
+        }
+    }
+    out
+}
+
+test "every failure of a stream names the request of its response" {
+    let first = ev_event("tick", "{\"n\":1}")
+    let second = ev_event("tick", "{\"n\":2}")
+
+    // An error the service sends, and a payload that cannot be read.
+    provide { Spooled(ev_tape([first.clone(), ev_error("InternalError", "gone")]), 8, 0, 0) } {
+        assert ev_ids(2)? == "tick 1|!InternalError [req-1]|"
+    }
+    provide { Spooled(ev_tape([first.clone(), ev_event("tick", "{\"n\":\"x\"}")]), 8, 0, 0) } {
+        assert ev_ids(2)? == "tick 1|!MalformedEvent [req-1]|"
+    }
+
+    // A message that was damaged on the way, and a response that ends inside one.
+    let damaged: Vec<u8> = []
+    damaged.push_bytes(first)
+    damaged.push_bytes(second)
+    damaged[first.len() + 20] = damaged[first.len() + 20] ^ 0xff
+    provide { Spooled(std.enc.hex_str(damaged), 8, 0, 0) } {
+        assert ev_ids(2)? == "tick 1|!MalformedEvent [req-1]|"
+    }
+    let whole = ev_tape([first.clone(), second.clone()])
+    provide { Spooled(whole[0..whole.len() - 20].clone(), 8, 0, 0) } {
+        assert ev_ids(2)? == "tick 1|!MalformedEvent [req-1]|"
+    }
+
+    // A connection that breaks, and a wait that runs out: the transport knows of no request,
+    // and the answer does.
+    let tape = ev_tape([first.clone(), second.clone(), ev_event("done", "")])
+    provide { Spooled(tape, 8, 0, 30) } {
+        assert ev_ids(3)? == "tick 1|tick 2|!ConnectionError [req-1]|"
+    }
+    let slow = ev_tape([first.clone(), ev_event("tick", "{\"n\":2,\"note\":\"late\"}"), ev_event("done", "")])
+    provide { Spooled(slow, 64, 3, 0) } {
+        assert ev_ids(4)? == "tick 1|!Timeout [req-1]|tick 2 late|!Timeout [req-1]|"
+    }
+}
+
+/// Calls `Listen` and says how the call went and what its first `asks` asks gave.
+priv fn ev_listened(asks: u64) -> str needs { Call } {
+    match try ev_ids(asks) {
+        .Ok(told) => "returned: ${told}",
+        .Err(e) => "the call failed: ${e.kind.name()} ${e.code} [${e.request_id}] status=${e.status}",
+    }
+}
+
+test "a stream that begins with an error lets the call return, and fails the first event" {
+    // An error of the model before any output: the call returns, and the first ask fails.
+    provide { Spooled(ev_tape([ev_exception("tooFast", "{\"message\":\"slow down\"}"), ev_event("tick", "{\"n\":1}")]), 8, 0, 0) } {
+        assert ev_listened(2) == "returned: !ThrottlingException [req-1]|!ThrottlingException [req-1]|"
+    }
+    provide { Spooled(ev_tape([ev_error("InternalFailure", "gone")]), 8, 0, 0) } {
+        assert ev_listened(1) == "returned: !InternalFailure [req-1]|"
+    }
+    // An exception that does not say which.
+    provide { Spooled(ev_tape([ev_message([":message-type", "exception"], std.bytes.of_str("{\"message\":\"m\"}"))]), 8, 0, 0) } {
+        assert ev_listened(1) == "returned: !UnknownError [req-1]|"
+    }
+    // A kind of message nobody knows, and an initial response that comes late: both passed over.
+    provide { Spooled(ev_tape([ev_message([":message-type", "ping"], []), ev_event("tick", "{\"n\":1}"), ev_event("initial-response", "{\"sessionId\":\"late\"}"), ev_event("done", "")]), 8, 0, 0) } {
+        assert ev_listened(3) == "returned: tick 1|done|.|"
+    }
+}
+

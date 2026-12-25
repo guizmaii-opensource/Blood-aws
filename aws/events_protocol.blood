@@ -44,6 +44,13 @@ pub fn event_xml<T: aws.Xml + std.Default>(payload: [u8]) -> T fails { aws.Error
     }
 }
 
+/// `e`, the failure of a read, as the failure of a read of the response whose request was
+/// `request_id`: a failure that names a request already keeps the one it names.
+pub fn in_request(e: aws.Error, request_id: str) -> aws.Error {
+    let named = if e.request_id.is_empty() { request_id.clone() } else { e.request_id.clone() }
+    aws.Error { kind: e.kind, code: e.code.clone(), message: e.message.clone(), status: e.status, request_id: named, retryable: e.retryable }
+}
+
 /// The failure to read the event called `name`, said with that name.
 pub fn event_unread(name: str, e: aws.Error, request_id: str) -> aws.Error {
     aws.Error { kind: e.kind, code: e.code.clone(), message: "event `${name}`: ${e.message}", status: e.status, request_id: request_id.clone() }
@@ -80,15 +87,17 @@ priv fn exception_message(protocol: str, payload: [u8]) -> str {
 
 /// The failure a stream ends with when the service sends one of the errors of the model in it
 /// (`:message-type: exception`): `code` is the code of that error, and `payload` its structure.
-/// No status goes with it: the response that carries the stream began as a success.
-pub fn event_exception(protocol: str, code: str, payload: [u8], request_id: str) -> aws.Error {
+/// No status goes with it: the response that carries the stream began as a success. `modeled`
+/// is the status the model gives the error, 0 where it gives none: the failure is one another
+/// try can get past when that status says so, as it would had the error been the response.
+pub fn event_exception(protocol: str, code: str, modeled: u16, payload: [u8], request_id: str) -> aws.Error {
     let name = if code.is_empty() { "UnknownError" } else { code.clone() }
     aws.Error {
         kind: .Service,
         code: name.clone(),
         message: exception_message(protocol, payload),
         request_id: request_id.clone(),
-        retryable: throttled(0, name) || transient(0, name),
+        retryable: throttled(modeled, name) || transient(modeled, name),
     }
 }
 
@@ -122,9 +131,12 @@ priv fn opening(mut messages: aws.eventstream.Reader) -> Opening needs { aws.Cal
     Opening { output: first.payload.clone(), first: .None }
 }
 
-/// The failure to learn the output of a call whose response `status` and `request_id` name.
+/// The failure to learn the output of a call whose response `status` and `request_id` name. A
+/// response that cannot be read has the status it came with. A connection that broke or went
+/// quiet under it is no answer of the service: it keeps the status it has, which is none.
 priv fn in_response(e: aws.Error, status: u16, request_id: str) -> aws.Error {
-    aws.Error { kind: e.kind, code: e.code.clone(), message: e.message.clone(), status, request_id: request_id.clone(), retryable: e.retryable }
+    let said = if e.kind == .Transport { e.status } else { status }
+    aws.Error { kind: e.kind, code: e.code.clone(), message: e.message.clone(), status: said, request_id: request_id.clone(), retryable: e.retryable }
 }
 
 /// An awsJson operation that answers with events. The output is what the first message says of
@@ -132,7 +144,7 @@ priv fn in_response(e: aws.Error, status: u16, request_id: str) -> aws.Error {
 pub fn call_json_events<I: std.Json, O: std.Json, E: aws.EventUnion>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
     let body = json_body<I>(input, token)?
     let req = json_request(api, operation, host_prefix, move body)
-    req.streamed = true
+    req.streamed = aws.Call.streams()
     let resp = aws.Call.send(req)?
     let status = resp.status
     let id = request_id(resp)
@@ -159,7 +171,7 @@ pub fn call_json_events<I: std.Json, O: std.Json, E: aws.EventUnion>(api: aws.Ap
 pub fn call_cbor_events<I: aws.Cbor, O: aws.Cbor, E: aws.EventUnion>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
     let body = cbor_body<I>(input, token)?
     let req = cbor_request(api, operation, host_prefix, EVENT_STREAM, true, move body)
-    req.streamed = true
+    req.streamed = aws.Call.streams()
     let resp = aws.Call.send(req)?
     let status = resp.status
     let id = request_id(resp)
@@ -198,7 +210,7 @@ pub fn call_cbor_events<I: aws.Cbor, O: aws.Cbor, E: aws.EventUnion>(api: aws.Ap
 /// headers of the response, so the call returns as soon as those are there.
 pub fn call_rest_events<I: aws.RestInput, O: aws.RestOutput, E: aws.EventUnion>(api: aws.Api, op: aws.RestOp, input: I) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
     let req = rest_request(api, op, bound<I>(api, input)?)?
-    req.streamed = true
+    req.streamed = aws.Call.streams()
     let resp = aws.Call.send(req)?
     let head = aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), stream: HEAD_ONLY }
     let id = request_id(resp)

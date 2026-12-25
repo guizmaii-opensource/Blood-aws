@@ -128,7 +128,29 @@ test "a transport that answers whole is read the same way" {
     }
 }
 
+/// A `Call` that answers every call whole, with a session that is a number.
+priv layer EvNumbered(body: str): Call {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        HttpResponse { status: 200, headers: [Header { name: "x-session", value: "7" }], body: std.bytes.of_str(body) }
+    }
+
+    fn token() -> str fails { Error } {
+        "token"
+    }
+}
+
 test "a payload the model requires is empty in the output of a streamed answer" {
+    provide { EvNumbered("12345"), EvRestDemo.Live } {
+        let answer = EvRestDemo.count_stream(EvRestAsk { feed: "f" })?
+        defer answer.close()
+        assert answer.output.session == .Some(7)
+        // The member has to hold something, and holds nothing: the payload is the body.
+        assert answer.output.body.bytes.is_empty()
+        assert ev_pieces<EvCounted>(mut answer)? == "12345"
+    }
+}
+
+test "a streamed answer whose head cannot be read fails the call, and closes the response" {
     provide { Spooled(ev_hex("12345"), 2, 0, 0), EvRestDemo.Live } {
         // The header is not the number the output wants: the call fails as a whole one would,
         // and the response it opened is closed.
@@ -231,5 +253,64 @@ test "a fake of a client answers with a body of its own" {
         defer answer.close()
         assert answer.output.session == .Some("fake")
         assert ev_pieces<EvFetched>(mut answer)? == "bytes"
+    }
+}
+
+// A layer between a client and what sends its calls. One that ends in `..` passes on what it
+// does not give, the reading and the closing of an open response among it. One that gives
+// `send` and `token` and stops there, as every such layer written against 0.2.0 does, passes
+// neither on: a client asks before it asks for an open response, and takes its answer whole.
+
+priv layer EvPassedOn: Call needs { Call } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        Call.send(req)?
+    }
+    ..
+}
+
+priv layer EvPassed: Call needs { Call } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        Call.send(req)?
+    }
+
+    fn token() -> str fails { Error } {
+        Call.token()?
+    }
+}
+
+/// `Fetch` as it arrives, and what the spool saw of the call: whether it asked for an open
+/// response, whether the spool was read from, and how often it was closed.
+priv fn ev_fetched_through() -> str needs { EvRestDemo, Call, SpoolCtl } fails { Error } {
+    let fetched = EvRestDemo.fetch_stream(EvRestAsk { feed: "f" })?
+    let session = (fetched.output.session ?? "-").clone()
+    let bytes = fetched.rest()?
+    "${session} ${std.text.from_utf8_lossy(bytes)} asked=${SpoolCtl.sent()[0].streamed} read=${SpoolCtl.reads() > 0} closed=${SpoolCtl.closed()}"
+}
+
+/// The same of `Listen`, which answers with events.
+priv fn ev_listened_through() -> str needs { EvJsonDemo, Call, SpoolCtl } fails { Error } {
+    let feed = EvJsonDemo.listen(EvAsk {})?
+    let told = ev_told<EvStarted>(mut feed)
+    feed.close()
+    "${told} asked=${SpoolCtl.sent()[0].streamed} read=${SpoolCtl.reads() > 0} closed=${SpoolCtl.closed()}"
+}
+
+test "a layer that ends in `..` passes an open response on, and one without it gets answers whole" {
+    let tape = ev_tape([ev_event("tick", "{\"n\":1}"), ev_event("done", "")])
+    provide { Spooled(ev_hex("hello world"), 4, 0, 0), EvPassedOn, EvRestDemo.Live } {
+        assert Call.streams()
+        assert ev_fetched_through()? == "s-9 hello world asked=true read=true closed=1"
+    }
+    provide { Spooled(tape, 8, 0, 0), EvPassedOn, EvJsonDemo.Live } {
+        assert ev_listened_through()? == "tick 1|done|. asked=true read=true closed=1"
+    }
+    // The same calls through the layer that stops at `token`: nothing is asked for open, so
+    // nothing is left open with nobody to read it or to close it.
+    provide { Spooled(ev_hex("hello world"), 4, 0, 0), EvPassed, EvRestDemo.Live } {
+        assert !Call.streams()
+        assert ev_fetched_through()? == "s-9 hello world asked=false read=false closed=0"
+    }
+    provide { Spooled(tape, 8, 0, 0), EvPassed, EvJsonDemo.Live } {
+        assert ev_listened_through()? == "tick 1|done|. asked=false read=false closed=0"
     }
 }

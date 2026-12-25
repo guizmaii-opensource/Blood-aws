@@ -56,10 +56,23 @@ pub fn HttpResponse.text(r: HttpResponse) -> str {
 /// The response is whole, unless the request was `streamed` and the transport hands such
 /// responses over as they arrive: then a successful one comes back open (`HttpResponse.stream`),
 /// with its status and headers, and its body is asked for with `read`. A transport that only
-/// answers whole needs neither `read` nor `close`: the two have bodies here, so a layer that
-/// gives `send` alone is a whole `Transport`.
+/// answers whole needs neither `read` nor `close`: the operations after `send` have bodies
+/// here, so a layer that gives `send` alone is a whole `Transport`, and one that answers whole.
+///
+/// A layer that wraps another transport ends in `..`, which passes on what it does not give.
+/// One that passes on `send` alone is a whole `Transport` too, and is asked for whole
+/// responses only: see `streams`.
 pub shareable service Transport {
     fn send(req: HttpRequest) -> HttpResponse fails { Error }
+
+    /// Whether a `streamed` request may be sent here: whether this transport hands a response
+    /// over as it arrives, and then gives `read` and `close` for it. Whoever wants a response
+    /// that way asks this first, and asks for a whole one on a no, as `Call.Live` does.
+    ///
+    /// The answer here is no. That is right for a layer that answers whole, and it is what
+    /// keeps a layer that wraps another transport and passes on `send` alone from handing over
+    /// an open response of the transport beneath it, which it would neither read nor close.
+    fn streams() -> bool { false }
 
     /// The next bytes of the body of the open response `stream`: at most `most` of them, which
     /// is at least 1, and at least one, as soon as there is one. An empty answer is the end of
@@ -73,7 +86,7 @@ pub shareable service Transport {
         fail Error {
             kind: .Config,
             code: "ResponseClosed",
-            message: "this transport hands no response over as it arrives, so it has no open response ${stream} to read from",
+            message: "this transport hands no response over as it arrives, so it has no open response ${stream} to read from: a layer that wraps a transport passes `read` and `close` on, which ending in `..` does",
         }
     }
 
