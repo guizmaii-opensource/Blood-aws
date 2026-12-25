@@ -140,7 +140,8 @@ A client is a `service` declaration that `@derive(aws.Client)` implements. Blood
 derive, and that deriver looks at every type its operations reach. For the largest services
 ({{ $list($facts.coverage.written_out.clients.map((c) => c.title)) }}) the generator writes the
 implementation out instead: the same code the deriver would have written. It does the same for the
-JSON of a structure too wide for `@derive(std.Json)`. Nothing changes for the caller. See
+JSON of a structure too wide for `@derive(std.Json)` and, on the branch of 0.5.0 and in no release,
+for the JSON of a structure with a float among its members. Nothing changes for the caller. See
 [Generated packages](/reference/generated-packages#written-out).
 
 ## Updating the models

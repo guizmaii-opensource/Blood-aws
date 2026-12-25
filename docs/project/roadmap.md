@@ -12,7 +12,7 @@ Each version has an issue in the repository that lists what it holds. None has a
 |---|---|---|
 | 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, done |
 | 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, done but for what is said [below](#streaming) |
-| 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a> |
+| 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a>, two parts done on its branch, in no release: see [below](#typed-errors-unions-and-defaults) |
 | 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a> |
 | 0.7.0 | The rest of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
 | 0.8.0 | Credentials and endpoints, the remaining gaps | <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a> |
@@ -66,6 +66,16 @@ each operation, instead of one `aws.Error` matched by code. A union could be a s
 structure of optional members, and the generator could read the defaults the models give. Limits
 says what a caller sees of each today, under [errors](/project/limits#errors),
 [unions](/project/limits#unions) and [defaults](/project/limits#defaults).
+
+Two parts are done on the branch of 0.5.0, and are in no release:
+
+- **Done:** the [defaults of the models](/project/limits#defaults). A required member whose model
+  gives it a default other than the zero value starts at that default:
+  {{ $n($t.required_members_with_default) }} members in {{ $t.services_with_such_defaults }}
+  services. Left: 4 of them are members of the output of a REST operation, and are still read as the
+  zero value when an answer leaves them out;
+- **Done:** [NaN and the infinities in a JSON body](/project/limits#floats), written and read as
+  the strings Smithy names them by.
 
 ### Retries, pagination and waiters
 

@@ -632,10 +632,19 @@ and `AutonomousDatabase` and its summary (104 each) of Oracle Database@AWS, whos
 titled `odb`. The derivers of this project run with a budget of their own, so a structure of
 two thousand members derives `aws.Cbor`.
 
+Width is no longer the only reason to write a structure's JSON out. On the branch of 0.5.0,
+in no release, a JSON structure with a float among its members is written out too, 1,188
+structures in 174 services: `std.json` writes a float that is NaN or infinite as `null`
+where Smithy wants the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and its
+`impl std.Json` for `f32` and `f64` cannot be replaced from a package. The float members go
+through a trait of the runtime, `aws.JsonFloat` (`aws/json_float.blood`).
+
 Known gaps in what is generated, beyond the protocols:
 
 - A union is a structure of optional members. Nothing checks that exactly one is set.
-- A required member missing from a response decodes as its zero value, not as an error.
+- A required member missing from a response decodes as its zero value, not as an error. On
+  the branch of 0.5.0, in no release, it decodes as the model's default where the model
+  gives one that is not the zero value, except as a member of a REST output itself.
 
 ## What Blood made easy, and what it made hard
 

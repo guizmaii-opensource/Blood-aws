@@ -36,7 +36,9 @@ way: what the service did not send is `.None`.
 <<< @/../examples/guide.blood#call-optional{blood}
 
 ::: warning A required member that is missing from an answer
-It decodes as its zero value: an empty text, `0`, `false`. It is not an error.
+It decodes as its zero value: an empty text, `0`, `false`. It is not an error. On the branch of
+0.5.0, in no release, a few required members start at the default their model gives and decode as
+it: see [Limits](/project/limits#defaults).
 :::
 
 ## Types

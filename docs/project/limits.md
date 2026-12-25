@@ -310,12 +310,24 @@ kept.
 
 ## Floats that are not numbers {#floats}
 
-In a JSON body, a float that is NaN or infinite does not travel. Smithy has them written there as the
-strings `"NaN"`, `"Infinity"` and `"-Infinity"`. The bodies are read and written by Blood's
-`std.json`, which writes such a float as `null` and reads no string as a float. So a restJson1 input
+On the branch of 0.5.0, in no release, a float that is NaN or infinite travels in a JSON body as
+Smithy has it: as the string `"NaN"`, `"Infinity"` or `"-Infinity"`, written and read, in the awsJson
+protocols and in restJson1. Blood's `std.json` writes such a float as `null` and reads no string as a
+float, and its `impl std.Json` for the floats cannot be replaced from a package. So the generator
+does not hand a float to it. A structure of a JSON body with a float among its members, or a list or
+a map of floats, has its `impl std.Json` [written out](/reference/generated-packages#wide-json):
+{{ $n($t.float_json_structures) }} structures in {{ $t.services_with_float_json }} services. A float
+that is a member of the JSON body of a REST input or output is marked
+[`@aws.Http(float: true)`](/reference/attributes#rest):
+{{ $n($t.float_body_members) }} members in {{ $t.services_with_float_body_members }} services. A
+string in the place of a float that names none of the three fails with `MalformedResponse`.
+
+In 0.4.0 and the releases before it such a float does not travel in a JSON body: a restJson1 input
 leaves the member out, an awsJson input sends it as `null`, and an answer that holds one fails with
-`MalformedResponse`. In a header, a query parameter, a form, an XML body and a CBOR body they travel
-as Smithy says.
+`MalformedResponse`.
+
+In a header, a query parameter, a form, an XML body and a CBOR body they travel as Smithy says, in
+the releases too.
 
 ## Unions {#unions}
 
@@ -323,13 +335,28 @@ A union is a structure of optional members; nothing checks that exactly one is s
 
 ## Defaults of the models {#defaults}
 
-A model may give a member a default value (`smithy.api#default`), and the generator does not read it.
-For a member that is not required, nothing is lost: it is an `Option`, and left unset it is not sent,
-so the service applies its default. A required member starts at Blood's zero value, `0`, `false` or
-`""`, and for {{ $n($t.required_members_with_default) }} members in
-{{ $t.services_with_such_defaults }} services the model's default is something else, such as the
-port 3128 of Device Farm's `DeviceProxy`. A structure literal has to name a required member anyway;
-only one built with `default()` carries the zero where the model wanted its default.
+A model may give a member a default value (`smithy.api#default`). For a member that is not required,
+the generator does nothing with it and nothing is lost: the member is an `Option`, and left unset it
+is not sent, so the service applies its default.
+
+A required member starts at Blood's zero value, `0`, `false` or `""`, unless the model's default is
+something else. On the branch of 0.5.0, in no release, the generator reads that default and writes
+it as the initializer of the field, `pub port: i32 = 3128` for Device Farm's `DeviceProxy`:
+{{ $n($t.required_members_with_default) }} members in {{ $t.services_with_such_defaults }} services,
+of which 21 are string enums, 2 floats, 2 integers, 2 booleans and 1 a long. Such a member has the
+model's default in a structure built with `default()` and in a literal that does not name it, and
+it is sent. A JSON structure whose answer leaves the member out is read with that default too.
+
+What is left: a member of the output of a REST operation itself, which is read from the body one
+member at a time, is still read as the zero value when the answer leaves it out. That is 4 of those
+members: `status` of DataZone's `CreateDataProductOutput`, `CreateDataProductRevisionOutput` and
+`GetDataProductOutput`, and `costScaleFactor` of Deadline Cloud's `GetFarmResponse`. A timestamp, a
+blob and a document keep the zero value whatever the model says; today's models give none of them
+another default on a required member.
+
+In 0.4.0 and the releases before it the generator does not read the defaults: every required member
+starts at the zero value, and a structure built with `default()` carries the zero where the model
+wanted its default.
 
 ## One error type {#errors}
 

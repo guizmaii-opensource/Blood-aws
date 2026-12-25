@@ -113,6 +113,13 @@ Both read one attribute, `@aws.Http(...)`, on each member and, for a few keys, o
 
 <!--@include: @/.vitepress/excerpts/keys-http.md-->
 
+`float` is on the branch of 0.5.0 and in no release. The generator writes it on a member of the JSON
+body the members share (`body`), when the member is an `f32` or an `f64`, or a list or a map of them:
+`@aws.Http(body: "costScaleFactor", float: true)`. The derivers then write and read the member with
+`aws.internal.put_json_float` and `aws.internal.get_json_float`, so that NaN and the infinities
+travel as the strings `"NaN"`, `"Infinity"` and `"-Infinity"`. It does nothing on a member that
+travels anywhere else, or in an XML body. See [Limits](/project/limits#floats).
+
 A generated input, and the service operation that uses it:
 
 <<< @/.vitepress/excerpts/generated-rest.blood
@@ -175,5 +182,7 @@ A deriver is pure: it sees the declaration and nothing else. It cannot read a fi
 Smithy model; that is the generator's job. And Blood bounds the work of one derive, which is why
 {{ $word($t.written_out_clients) }} services have their client written out, and why a structure too
 wide for `@derive(std.Json)` has its JSON written out as well: see
-[Generated packages](/reference/generated-packages#written-out).
+[Generated packages](/reference/generated-packages#written-out). On the branch of 0.5.0, in no
+release, the JSON of a structure with a float among its members is written out too, for another
+reason: `std.Json` cannot write a float that is no number.
 [Research](/research#what-blood-made-easy-and-what-it-made-hard) has the longer account.

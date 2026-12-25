@@ -128,9 +128,11 @@ function readModel(path) {
       return Boolean(trait && trait.required)
     }).length,
     // The members that are required and have a default other than the zero value of their
-    // type: the generated structure starts them at Blood's zero value all the same.
+    // type: the generated structure starts them at that default. An error's structure is
+    // left out: the generator writes none for it, an error being a code and a message.
     nonZeroDefaults: Object.values(shapes).reduce((count, shape) => {
       if (shape.type !== 'structure') return count
+      if (shape.traits && 'smithy.api#error' in shape.traits) return count
       for (const member of Object.values(shape.members || {})) {
         const memberTraits = member.traits || {}
         if (!('smithy.api#required' in memberTraits) || 'smithy.api#clientOptional' in memberTraits) continue
@@ -261,7 +263,7 @@ function measurePackage(root, name) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
   }
-  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
+  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, floatJson: 0, floatMembers: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
   for (const file of readdirSync(dir).sort()) {
     // The sources alone: `.blood` is also the name of the directory Blood kept its cache in, up to 0.0.22.
     if (!file.endsWith('.blood') || statSync(join(dir, file)).isDirectory()) continue
@@ -280,6 +282,11 @@ function measurePackage(root, name) {
     // A structure too wide for `@derive(std.Json)` has its `impl std.Json` written out, under
     // a comment that says so.
     out.wideJson += (text.toString('utf8').match(/^\/\/ \d+ members are more than `@derive\(std\.Json\)` expands\.$/gm) ?? []).length
+    // So has a structure of a JSON body with a float among its members, under a comment of
+    // its own. A float that is a member of the JSON body of a REST input or output is marked
+    // for the derivers instead.
+    out.floatJson += (text.toString('utf8').match(/^\/\/ Written out, not derived: `std\.Json` cannot write a float that is no number\.$/gm) ?? []).length
+    out.floatMembers += (text.toString('utf8').match(/^ {4}@aws\.Http\(.*\bfloat: true.*\)$/gm) ?? []).length
   }
   return out
 }
@@ -394,6 +401,8 @@ function main() {
       if (measured.unsigned > 0) entry.unsigned = measured.unsigned
       if (measured.writtenOut) entry.written_out = true
       if (measured.wideJson > 0) entry.wide_json = measured.wideJson
+      if (measured.floatJson > 0) entry.float_json = measured.floatJson
+      if (measured.floatMembers > 0) entry.float_members = measured.floatMembers
       if (measured.events.length > 0) entry.event_functions = measured.events
       if (measured.streamed.length > 0) entry.streamed_functions = measured.streamed
       if (measured.uploaded.length > 0) entry.upload_functions = measured.uploaded
@@ -467,6 +476,12 @@ function main() {
     written_out_clients: 0,
     wide_json_structures: 0,
     services_with_wide_json: 0,
+    // The JSON structures written out because one of their members is a float, and the
+    // floats in the JSON bodies of REST inputs and outputs, which are marked `float: true`.
+    float_json_structures: 0,
+    services_with_float_json: 0,
+    float_body_members: 0,
+    services_with_float_body_members: 0,
     // What is read as it arrives: the operations that answer with events, and the variants
     // that hand a payload over in pieces (`{operation}_stream`), which are counted beside
     // the operations and not among them.
@@ -522,6 +537,14 @@ function main() {
         totals.wide_json_structures += s.wide_json
         totals.services_with_wide_json += 1
         writtenOut.json.push({ model: s.model, title: s.title, structures: s.wide_json })
+      }
+      if (s.float_json) {
+        totals.float_json_structures += s.float_json
+        totals.services_with_float_json += 1
+      }
+      if (s.float_members) {
+        totals.float_body_members += s.float_members
+        totals.services_with_float_body_members += 1
       }
       if (s.event_functions) {
         totals.event_stream_operations += s.event_functions.length

@@ -174,6 +174,9 @@ In all of them:
 
 - a member the model requires is a plain field, and any other member an `Option` that defaults to
   `.None`;
+- on the branch of 0.5.0, in no release: a required member whose model gives it a default other than
+  the zero value has that default as its initializer, `pub port: i32 = 3128`. A literal may leave it
+  out. See [Limits](/project/limits#defaults);
 - a list is a `Vec`, a map a `Map<str, V>`;
 - a union is a structure whose members are all optional;
 - a member that would make a structure hold itself is behind `aws.Boxed<T>`.
@@ -296,8 +299,21 @@ structure of 250 members is derived, one of 260 is refused when its members are 
 500 when they are optional. The generator stops asking at 200. For a
 wider structure it writes `impl std.Json` out, one line for a member each way, with the functions of
 <SourceLink path="aws/json_object.blood" />. It reads and writes the JSON the deriver's code would.
-Structures written out on today's models: {{ $n($t.wide_json_structures) }}, in
+Structures written out for their width on today's models: {{ $n($t.wide_json_structures) }}, in
 {{ $list($facts.coverage.written_out.json.map((s) => s.title)) }}.
+
+On the branch of 0.5.0, in no release, width is not the only reason. `std.Json` writes a float that
+is NaN or infinite as `null`, and its impl for `f32` and `f64` cannot be replaced from a package. So
+a structure of a JSON body with a float among its members, or a list or a map of floats, has its
+`impl std.Json` written out the same way, under the comment
+``// Written out, not derived: `std.Json` cannot write a float that is no number.`` The float members
+go through the trait `aws.JsonFloat` of <SourceLink path="aws/json_float.blood" />, which writes and
+reads the strings `"NaN"`, `"Infinity"` and `"-Infinity"`; the other members are written and read as
+before. That is {{ $n($t.float_json_structures) }} structures in
+{{ $t.services_with_float_json }} services. The input or the output of a REST operation derives no
+`std.Json`: a float among the members of its JSON body is marked `@aws.Http(float: true)` instead,
+{{ $n($t.float_body_members) }} members in {{ $t.services_with_float_body_members }} services.
+[Limits](/project/limits#floats) says what a caller sees.
 
 Blood 0.0.19 stopped sooner, near a hundred members, on the deriver's budget of steps. The generator
 wrote five structures out then, in three services.
