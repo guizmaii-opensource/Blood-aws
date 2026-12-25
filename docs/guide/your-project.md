@@ -120,14 +120,45 @@ checkout, and with the pushed commit as GitHub serves it. Each time it makes a p
 packages, and checks, builds and runs the program. When a release is tagged, it does so a third time,
 with the tag.
 
+## Moving to another release {#moving}
+
+The packages of this library are released together, so they move together:
+
+1. In `package.blood`, write the new tag in the line of every package of this library.
+2. Run `blood pkg lock`, which fetches that tag and writes `package.lock` again.
+
+```sh
+blood pkg lock
+blood check
+```
+
+Nothing else does it, on Blood 0.0.22. `blood pkg add` with the new tag, for one package while the
+others are at the old one, changes nothing, and `blood pkg update` keeps what a tag pins:
+
+```text
+pkg: `aws` exceeds its package.blood edge: incompatible versions 0.2.0 and 0.1.0
+pkg: update: unchanged
+```
+
+Once the tags are changed, `blood check` stops until the lock file is written again:
+
+```text
+error: package.lock: `aws` exceeds its package.blood edge: the ref pin
+```
+
+A release is written against one Blood, and pins the libraries of the CRT. Before the two steps,
+install the Blood the release names and give the project that pin, with `blood toolchain use`, then
+run `scripts/build-crt.sh` and `scripts/install-crt.sh` again from a clone of the release. The first
+builds only what is no longer up to date.
+
 ## What is missing {#missing}
 
 - **Only the checked-in clients can be named.** The other services are
   [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
   like these.
-- **`v{{ $facts.library_version }}` links on Linux only.** macOS came after it: there, clone `main`
-  for the CRT and depend on the branch, with `--branch main` in place of the `@` and its tag, until
-  the next release.
+- **A release is written against one Blood.** `v{{ $facts.library_version }}` is written against
+  Blood {{ $facts.blood_version }}. `v0.1.0` was written against 0.0.19: Blood 0.0.22 does not
+  compile it, and it links on Linux only.
 - **Not on Windows.** A package that is fetched has no place to find the CRT there, so this way of
   depending on the library is for Linux and macOS: see [Limits](/project/limits#platform).
 - **The CRT is built from source**, by the two scripts above.

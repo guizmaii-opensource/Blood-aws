@@ -504,7 +504,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
   does the same with the pushed commit, fetched from GitHub.
 - Nine examples end to end against AWS's own local emulator, below.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
-- GitHub Actions runs all but the last on every push, in about five minutes once its caches
+- GitHub Actions runs all but the last on every push, in about ten minutes once its caches
   are warm, and sends one request to the real Amazon SQS itself
   (`scripts/check-real-aws.sh`).
 
@@ -726,7 +726,7 @@ documentation website. What remains, in rough order of value:
 9. **Windows for a program of your own.** The workspace builds there. A package fetched
    from Git has no place to find the CRT, and a request waits inside a C call: Blood's
    poller takes sockets only on Windows.
-10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` is
+10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` was
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
     rest of the clients. Only ten of the 459 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,

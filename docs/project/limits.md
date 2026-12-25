@@ -243,8 +243,9 @@ adaptive retry strategies of the official SDKs, with their retry quotas, are not
 
 ## Platform {#platform}
 
-Linux on x86-64 and arm64, and macOS on arm64. CI runs the tests on each of them. macOS came after
-`v{{ $facts.library_version }}`, which links on Linux only.
+Linux on x86-64 and arm64, and macOS on arm64. On each of them CI runs the tests, and builds a
+program outside the workspace that depends on the packages from Git. macOS came with `v0.2.0`:
+`v0.1.0` links on Linux only.
 
 Windows on x86-64, inside a clone of this repository only. Blood has published a toolchain for it
 since 0.0.21 and calls it experimental. CI builds the CRT there in Git Bash, type-checks the
