@@ -14,7 +14,9 @@ pub shareable service Signer {
 
     /// The access key id of the credentials this signer signs with: no secret, and what tells
     /// one caller from another. Empty where the signer does not say, which is the answer
-    /// here. `Call.Discovery` keeps the address it found for the caller it found it for.
+    /// here. `Call.Discovery` keeps the address it found for the caller it found it for, and
+    /// `Call.S3Express` the session of a directory bucket: for a signer that answers nothing
+    /// here it keeps none, and asks for a session with every call.
     fn key_id() -> str fails { Error } { "" }
 
     /// Signs `req` with Signature Version 4A (`AWS4-ECDSA-P256-SHA256`), the signature that
@@ -46,7 +48,7 @@ pub shareable service Signer {
         fail Error {
             kind: .Config,
             code: "NoSessionSigning",
-            message: "this signer signs with its own credentials and not with those of an S3 Express session (${req.method} for ${signing_name} in ${signing_region}, session key ${session.access_key_id}): `aws.Signer.SigV4` and the layers of `aws.crt` sign with both",
+            message: "this signer signs with its own credentials and not with those of an S3 Express session (${req.method} for ${signing_name} in ${signing_region}): `aws.Signer.SigV4` and the layers of `aws.crt` sign with both",
         }
     }
 
@@ -141,6 +143,17 @@ pub layer Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock } {
         let creds = CredentialsProvider.credentials()?
         aws.sigv4.presign(req, creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s)?
     }
+}
+
+/// Whether `text` holds a control character: a byte below the space, as a line break is, or
+/// the one above the tilde. What is written into a header as it is must hold none: a line
+/// break would end the header and start one of its own.
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 0x20 || c == 0x7f { return true }
+    }
+    false
 }
 
 namespace aws.sigv4
@@ -390,6 +403,19 @@ priv fn session_checked(session: aws.Credentials) fails { aws.Error } {
     }
 }
 
+/// Refuses credentials whose access key id or token holds a control character: both are
+/// written into headers of the request as they are (`authorization`, and the header of the
+/// token), and a line break in one would write a header of its own. The message names the
+/// member and not what it holds.
+priv fn header_safe(creds: aws.Credentials) fails { aws.Error } {
+    let member = if aws.has_control(creds.access_key_id) { "access_key_id" } else if aws.has_control(creds.session_token) { "session_token" } else { return }
+    fail aws.Error {
+        kind: .Credentials,
+        code: "InvalidCredentials",
+        message: "`Credentials.${member}` holds a control character, a line break for one, and it is written into a header of the request as it is: nothing is signed with such credentials",
+    }
+}
+
 /// `sign_traced`, with the token of `creds` in the header `token_header`.
 priv fn signed_with(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp, token_header: str) -> (aws.HttpRequest, Trace) fails { aws.Error } {
     if std.text.contains(written_authority(req.url), "@") {
@@ -401,6 +427,7 @@ priv fn signed_with(req: aws.HttpRequest, creds: aws.Credentials, signing_region
     let url = try { std.url.parse(req.url)? } catch {
         std.Malformed { .. } => fail bad("the URL of the request is not an absolute URL"),
     }
+    header_safe(creds)?
     let amz_date = std.time.format_civil(std.time.utc(now), "%Y%m%dT%H%M%SZ")
     let date = amz_date[0..8].clone()
 

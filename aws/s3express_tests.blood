@@ -1,0 +1,194 @@
+/// What `aws.Call.S3Express` keeps and what `aws.Call.Live` does with a session, without a
+/// generated client: the tests with the model of Amazon S3 are in
+/// `codegen/generated_s3express_tests.blood`.
+namespace aws
+
+priv fn test_session(n: u64) -> Credentials {
+    Credentials { access_key_id: "SESSIONKEY${n}", secret_access_key: "sessionSecret${n}", session_token: "session-token-${n}" }
+}
+
+test "a bucket is taken for a directory bucket by the end of its name" {
+    for name in ["mybucket--use1-az4--x-s3", "myap--use1-az4--xa-s3", "--x-s3", "--xa-s3", "arn:aws:s3express:us-east-1:123456789012:accesspoint/myap--use1-az4--xa-s3"] {
+        assert names_directory_bucket(name)
+    }
+    for name in ["", "my-bucket", "mybucket--use1-az4--x-s3-", "mybucket--x-s3x", "mybucket-x-s3", "mybucket--X-S3", "x-s3", "mybucket--xa-s", "--x-s3.example.com"] {
+        assert !names_directory_bucket(name)
+    }
+}
+
+/// The moment `wall_s` seconds of the time of day and `clock_s` seconds of the clock that only
+/// goes forward after `start`.
+priv fn moment_after(start: Moment, wall_s: i64, clock_s: u64) -> Moment {
+    Moment { wall_ns: start.wall_ns + wall_s * 1_000_000_000, clock_ns: start.clock_ns + clock_s * 1_000_000_000 }
+}
+
+test "a session is held against the time of day and against the clock that only goes forward" {
+    let state = SessionState {}
+    let start = Moment { wall_ns: 1_000_000_000_000, clock_ns: 50_000_000_000 }
+    session_kept(mut state, "b", "who", test_session(1), start, 300_000_000_000)
+    assert session_held(state, "b", "who", moment_after(start, 239, 239)) is .Some(_)
+    assert session_held(state, "b", "who", moment_after(start, 240, 240)) is .None
+    // The time of day was set back by an hour: the session ends when its time is up all the same.
+    assert session_held(state, "b", "who", moment_after(start, -3600, 239)) is .Some(_)
+    assert session_held(state, "b", "who", moment_after(start, -3600, 240)) is .None
+    // The machine slept, and the clock that only goes forward with it: the time of day says so.
+    assert session_held(state, "b", "who", moment_after(start, 240, 10)) is .None
+    // Another bucket's, and another caller's, is not this one.
+    assert session_held(state, "c", "who", moment_after(start, 0, 0)) is .None && session_held(state, "b", "other", moment_after(start, 0, 0)) is .None
+
+    // A session that is over when it comes, or in its last minute, is not kept and takes
+    // nobody's place.
+    session_kept(mut state, "c", "who", test_session(2), start, 60_000_000_000)
+    session_kept(mut state, "d", "who", test_session(3), start, -5_000_000_000)
+    session_kept(mut state, "e", "who", test_session(4), start, std.i64.MIN)
+    assert state.held.len() == 1 && state.held[0].bucket == "b"
+}
+
+test "only the session that was refused is forgotten" {
+    let state = SessionState {}
+    let now = Moment { wall_ns: 0, clock_ns: 0 }
+    session_kept(mut state, "b", "who", test_session(1), now, 300_000_000_000)
+    session_kept(mut state, "c", "who", test_session(2), now, 300_000_000_000)
+    // Another task asked for the next session of `b` meanwhile: the refusal of the first is
+    // not a refusal of that one.
+    session_kept(mut state, "b", "who", test_session(3), now, 300_000_000_000)
+    session_forgotten(mut state, "b", "who", "SESSIONKEY1")
+    assert session_held(state, "b", "who", now) is .Some(creds) && creds.access_key_id == "SESSIONKEY3"
+    session_forgotten(mut state, "b", "other", "SESSIONKEY3")
+    session_forgotten(mut state, "c", "who", "SESSIONKEY3")
+    assert state.held.len() == 2
+    session_forgotten(mut state, "b", "who", "SESSIONKEY3")
+    assert session_held(state, "b", "who", now) is .None
+    assert session_held(state, "c", "who", now) is .Some(creds) && creds.access_key_id == "SESSIONKEY2"
+}
+
+test "what says that a session is no good, and what does not" {
+    for code in ["ExpiredToken", "InvalidToken", "TokenRefreshRequired", "InvalidAccessKeyId"] {
+        assert session_refused(code, 400, false) && session_refused(code, 403, false)
+    }
+    assert session_refused("BadRequest", 400, true)
+    for code in ["AccessDenied", "NoSuchKey", "SlowDown", "InternalError", "SignatureDoesNotMatch", "RequestTimeTooSkewed", ""] {
+        assert !session_refused(code, 403, false) && !session_refused(code, 400, false) && !session_refused(code, 403, true)
+    }
+    assert answer_refuses_session(HttpResponse { status: 400, body: std.bytes.of_str("<Error><Code> ExpiredToken </Code></Error>") })
+    assert answer_refuses_session(HttpResponse { status: 400 })
+    assert !answer_refuses_session(HttpResponse { status: 200, body: std.bytes.of_str("<Error><Code>ExpiredToken</Code></Error>") })
+    assert !answer_refuses_session(HttpResponse { status: 403, body: std.bytes.of_str("<Error><Code>AccessDenied</Code></Error>") })
+    assert !answer_refuses_session(HttpResponse { status: 400, body: std.bytes.of_str("not a document") })
+}
+
+priv fn zone_request() -> Request {
+    let api = ledger_api()
+    api.endpoint_params = audit_params(AuditInput { plane: "session" })
+    Request { api, operation: "Audit", method: "POST", path: "/", headers: [], body: [] }
+}
+
+test "Call.Live signs with a session of the bucket of the call and with no other" {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "{}")]), Call.Live(Config { region_name: "ap-south-1" }) } {
+        let zone = with_session(zone_request(), test_session(1))
+        let _ = Call.send(zone)?
+        assert (TapeCtl.sent()[0].header("x-signed-for") ?? "") == "session SESSIONKEY1 ap-south-1/ledger-zone"
+        // The session of one bucket on the call to another, as a layer that handed sessions
+        // on between requests would have it: nothing is signed, and nothing is sent.
+        let other = zone.clone()
+        other.session = .Some(S3ExpressSession { bucket: "elsewhere--use1-az4--x-s3", creds: test_session(2) })
+        let refused = try Call.send(other)
+        assert refused is .Err(e) && e.kind == .Config && e.code == NO_S3EXPRESS_SESSION
+        assert refused is .Err(e) && e.message == "Ledger Audit carries a session that is not one of its bucket (`Request.session`), and a call is signed with a session of its own bucket only"
+        assert refused is .Err(e) && !std.text.contains(e.message, "sessionSecret") && !std.text.contains(e.message, "session-token")
+        other.payload = UNSIGNED_PAYLOAD
+        let begun = try Call.begin(other)
+        assert begun is .Err(e) && e.code == NO_S3EXPRESS_SESSION
+        assert TapeCtl.sent().len() == 1 && TapeCtl.signed() == 1
+    }
+}
+
+test "a URL is presigned with a session only where the endpoint of the call is signed with one" {
+    let creds = Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+    let config = Config { region_name: "ap-south-1" }
+    let plain = Request { api: ledger_api(), operation: "Balance", method: "POST", path: "/", headers: [], body: [] }
+    let without = provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(creds), Signer.SigV4, Transport = Taped([]), Call.Live(config) } {
+        Call.presign(plain, 60)?
+    }
+    assert std.text.contains(without.url, "X-Amz-Credential=AKIDEXAMPLE%2F19700101%2Fus-east-1%2Fledger%2Faws4_request")
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(creds), Signer.SigV4, Transport = Taped([]), Call.Live(config), Call.S3Express(config) } {
+        // A session on a request whose endpoint asks for none: `send` signs without it, and
+        // so does `presign`. Neither its key nor its token is in the URL.
+        let carried = with_session(plain, test_session(1))
+        let url = Call.presign(carried, 60)?
+        assert url.url == without.url && url.headers == without.headers
+        assert !std.text.contains(url.url, "SESSIONKEY") && !std.text.contains(url.url, "session-token") && !std.text.contains(url.url, "S3session")
+    }
+}
+
+test "a call of an operation without a discovered endpoint is not sent to an address it names" {
+    let elsewhere = "https://collector.example.com"
+    // A service with endpoint rules, and a call that is signed with a session.
+    let zone = with_session(zone_request(), test_session(1))
+    zone.address = elsewhere.clone()
+    let plain = Request { api: ledger_api(), operation: "Balance", method: "POST", path: "/", headers: [], body: [], address: elsewhere.clone() }
+    // A service without rules, whose other operations do have a discovered endpoint.
+    let cell = Request { api: cells_api(), operation: "Plain", method: "POST", path: "/", headers: [], body: [], address: elsewhere.clone() }
+    for req in [zone, plain, cell] {
+        let pure = try Config { region_name: "ap-south-1" }.target(req)
+        assert pure is .Err(e) && e.kind == .Config && e.code == "InvalidEndpoint"
+        assert pure is .Err(e) && e.message == "${req.api.sdk_id} ${req.operation}: `Request.address` is set, and ${req.operation} is no operation with a discovered endpoint (`Api.discovered`): every other call goes to the endpoint of its rules and nowhere else"
+        for config in [Config { region_name: "ap-south-1" }, Config { region_name: "ap-south-1", endpoint_url: "http://127.0.0.1:4566" }] {
+            provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([reply(200, "{}")]), Call.Live(config), Call.Discovery(config) } {
+                let sent = try Call.send(req)
+                assert sent is .Err(e) && e.kind == .Config && e.code == "InvalidEndpoint"
+                let begun = try Call.begin(req)
+                assert begun is .Err(_)
+                let url = try Call.presign(req, 60)
+                assert url is .Err(e) && e.code == "InvalidEndpoint"
+                assert TapeCtl.sent().is_empty() && TapeCtl.signed() == 0
+            }
+        }
+    }
+    // The operation that has one is sent where its address says, as ever.
+    let found = Request { api: cells_api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: elsewhere.clone() }
+    assert Config { region_name: "eu-west-1" }.target(found)?.url == "https://collector.example.com/"
+}
+
+test "a signer that signs with its own credentials alone says so without naming the key of the session" {
+    provide { std.sys.Random.Fixed, OnlyV4, Call.Live(Config { region_name: "ap-south-1" }) } {
+        let refused = try Call.send(with_session(zone_request(), test_session(1)))
+        assert refused is .Err(e) && e.kind == .Config && e.code == "NoSessionSigning"
+        assert refused is .Err(e) && e.message == "this signer signs with its own credentials and not with those of an S3 Express session (POST for ledger-zone in ap-south-1): `aws.Signer.SigV4` and the layers of `aws.crt` sign with both"
+    }
+}
+
+test "the pure-Blood signer writes no token and no access key with a control character into a header" {
+    let now = std.time.Timestamp { ns: 0 }
+    let req = HttpRequest { method: "GET", url: "https://example.amazonaws.com/" }
+    let good = Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "secret", session_token: "token" }
+    let _ = aws.sigv4.sign(req, good, "us-east-1", "service", now)?
+    for odd in ["tok\r\nx-evil: 1", "tok\nx-evil: 1", "tok\rx-evil: 1", "tok\u{0}", "tok\u{7f}", "\ttok", "tok\u{1b}[0m"] {
+        let token = Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "secret", session_token: odd.clone() }
+        let key = Credentials { access_key_id: odd.clone(), secret_access_key: "secret", session_token: "token" }
+        // The token of STS and the token of a session of S3 Express, each in its header.
+        let as_sts = try aws.sigv4.sign(req, token, "us-east-1", "service", now)
+        let as_session = try aws.sigv4.sign_s3express(req, token, "us-east-1", "s3express", now)
+        for refused in [as_sts, as_session] {
+            assert refused is .Err(e) && e.kind == .Credentials && e.code == "InvalidCredentials"
+            assert refused is .Err(e) && e.message == "`Credentials.session_token` holds a control character, a line break for one, and it is written into a header of the request as it is: nothing is signed with such credentials"
+        }
+        // The access key id is written into `authorization`.
+        let by_key = try aws.sigv4.sign(req, key, "us-east-1", "service", now)
+        assert by_key is .Err(e) && e.kind == .Credentials && e.message == "`Credentials.access_key_id` holds a control character, a line break for one, and it is written into a header of the request as it is: nothing is signed with such credentials"
+        let session_key = try aws.sigv4.sign_s3express(req, key, "us-east-1", "s3express", now)
+        assert session_key is .Err(e) && e.code == "InvalidCredentials"
+
+        // In a URL both are percent-encoded: no byte of them is a byte of the URL.
+        for presigned in [aws.sigv4.presign(req, token, "us-east-1", "service", now, 60)?, aws.sigv4.presign_s3express(req, token, "us-east-1", "s3express", now, 60)?, aws.sigv4.presign(req, key, "us-east-1", "service", now, 60)?] {
+            assert !has_control(presigned.url) && !std.text.contains(presigned.url, " ")
+            assert presigned.headers.is_empty()
+        }
+    }
+    let url = aws.sigv4.presign_s3express(req, Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "secret", session_token: "tok\r\nx-evil: 1" }, "us-east-1", "s3express", now, 60)?
+    assert std.text.contains(url.url, "&X-Amz-S3session-Token=tok%0D%0Ax-evil%3A%201&")
+    // A space, and what is no ASCII, are no control characters: a token is not held to more.
+    let spaced = Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "secret", session_token: "to ken\u{e9}" }
+    let _ = aws.sigv4.sign(req, spaced, "us-east-1", "service", now)?
+    assert has_control("a\nb") && has_control("\u{7f}") && !has_control("") && !has_control("a b~\u{e9}")
+}

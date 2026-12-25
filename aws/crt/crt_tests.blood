@@ -1004,3 +1004,50 @@ test "the CRT layers sign for an S3 Express session as the Blood signer does" {
         assert by_hand is .Err(e) && e.kind == .Credentials && !std.text.contains(e.message, "sessionSecret")
     }
 }
+
+/// The headers of a call that is begun and whose body ends with a CRC32, as `aws.Call.Live`
+/// hands them to a signer.
+priv fn trailer_headers() -> Vec<aws.Header> {
+    [
+        aws.Header { name: "content-encoding", value: "aws-chunked" },
+        aws.Header { name: "x-amz-sdk-checksum-algorithm", value: "CRC32" },
+        aws.Header { name: "x-amz-trailer", value: "x-amz-checksum-crc32" },
+        aws.Header { name: "x-amz-decoded-content-length", value: "10" },
+    ]
+}
+
+test "the CRT layers sign a body that ends with its checksum for an S3 Express session and with Signature Version 4A" {
+    provide {
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false }),
+    } {
+        // For a session: what botocore 1.45.8 signs for the same request, session and time
+        // (`S3ExpressAuth.add_auth` of a request whose checksum is a trailer), which is also
+        // what `hmac` and `hashlib` of Python make of the canonical request written by hand.
+        let session = aws.Credentials { access_key_id: "SESSIONKEY1", secret_access_key: "sessionSecret1/abc+def", session_token: "session-token-1" }
+        let express = aws.HttpRequest { method: "PUT", url: "https://mybucket--use1-az4--x-s3.s3express-use1-az4.us-east-1.amazonaws.com/k?x-id=PutObject", headers: trailer_headers(), payload: aws.STREAMING_UNSIGNED_TRAILER }
+        let by_session = aws.Signer.sign_s3express(express, "us-east-1", "s3express", session)?
+        assert authorization(by_session) == "AWS4-HMAC-SHA256 Credential=SESSIONKEY1/19700101/us-east-1/s3express/aws4_request, SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-s3session-token;x-amz-sdk-checksum-algorithm;x-amz-trailer, Signature=e63cbf17b386f158a54c9e9d35f8fbd861b593b988a9b83546ebf177a16ecc4e"
+        assert (by_session.header("x-amz-content-sha256") ?? "") == "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
+        assert (by_session.header("x-amz-s3session-token") ?? "") == "session-token-1" && by_session.header("x-amz-security-token") is .None
+        assert authorization(aws.sigv4.sign_s3express(express, session, "us-east-1", "s3express", std.sys.Clock.wall())?) == authorization(by_session)
+
+        // With Signature Version 4A, at the instant of the suite. The string to sign is made
+        // by hand (Python, `hashlib`) from the canonical request of a `PUT /k?x-id=PutObject`
+        // to a Multi-Region Access Point with these headers, the regions `*` and the word
+        // `STREAMING-UNSIGNED-PAYLOAD-TRAILER` for the body: the signature verifies over it.
+        std.sys.Clock.Test.advance(std.time.seconds(1440938160))
+        let point = aws.HttpRequest { method: "PUT", url: "https://mfzwi23gnjvgw.mrap.accesspoint.s3-global.amazonaws.com/k?x-id=PutObject", headers: trailer_headers(), payload: aws.STREAMING_UNSIGNED_TRAILER }
+        let signed = aws.Signer.sign_v4a(point, "*", "s3")?
+        let string_to_sign = "AWS4-ECDSA-P256-SHA256\n20150830T123600Z\n20150830/s3/aws4_request\nf9a93ceace8ffc6e2bf4a435e93b1fa85855437dbe20f97add7535603ca46ea1"
+        assert std.text.starts_with(authorization(signed), "AWS4-ECDSA-P256-SHA256 Credential=AKIDEXAMPLE/20150830/s3/aws4_request, SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-region-set;x-amz-sdk-checksum-algorithm;x-amz-trailer, Signature=")
+        assert (signed.header("x-amz-content-sha256") ?? "") == "STREAMING-UNSIGNED-PAYLOAD-TRAILER" && (signed.header("x-amz-region-set") ?? "") == "*"
+        assert verifies_v4a(string_to_sign, authorization(signed))
+        // Not over a body that is said to be unsigned and to end with nothing.
+        let plain = aws.HttpRequest { method: "PUT", url: point.url.clone(), headers: trailer_headers(), payload: aws.UNSIGNED_PAYLOAD }
+        assert !verifies_v4a(string_to_sign, authorization(aws.Signer.sign_v4a(plain, "*", "s3")?))
+    }
+}

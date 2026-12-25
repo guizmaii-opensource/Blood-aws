@@ -87,6 +87,19 @@ priv fn address_checked(req: Request) fails { Error } {
     }
 }
 
+/// Refuses a `Request.address` on a call that takes none: only an operation with a discovered
+/// endpoint goes anywhere but where the rules of its service say. Any other call that names an
+/// address would be signed for its service, with the caller's credentials or with a session,
+/// and sent to a host that is not the service's, so it is not sent at all.
+priv fn address_taken(req: Request) fails { Error } {
+    if req.address.is_empty() || req.discovered() { return }
+    fail Error {
+        kind: .Config,
+        code: "InvalidEndpoint",
+        message: "${req.api.sdk_id} ${req.operation}: `Request.address` is set, and ${req.operation} is no operation with a discovered endpoint (`Api.discovered`): every other call goes to the endpoint of its rules and nowhere else",
+    }
+}
+
 /// Whose calls these are, as far as the signer says: the access key id it signs with, else
 /// the account of its credentials, else nothing.
 priv fn caller_of(req: Request) -> str needs { Signer } fails { Error } {

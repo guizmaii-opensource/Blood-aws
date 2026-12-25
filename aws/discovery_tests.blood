@@ -15,6 +15,11 @@ priv shareable service Cells {
     fn plain(input: EchoInput) -> EchoOutput fails { Error }
 }
 
+/// What the model of `Cells` says, for the tests of other files.
+priv fn cells_api() -> Api {
+    Cells.api()
+}
+
 priv fn cell(name: str, minutes: u64) -> Result<HttpResponse, Error> {
     reply(200, "{\"Endpoints\":[{\"Address\":\"${name}.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":${minutes}}]}")
 }

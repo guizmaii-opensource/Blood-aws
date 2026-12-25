@@ -346,6 +346,11 @@ priv shareable service Ledger {
     fn replicate() fails { Error }
 }
 
+/// What the model of `Ledger` says, for the tests of other files.
+priv fn ledger_api() -> Api {
+    Ledger.api()
+}
+
 /// What one `Ledger.balance` call with `config` was sent to and signed for: `url region/name`.
 priv fn balance_with(config: Config) -> str needs { std.sys.Random } {
     provide { Taped([reply(200, "{}")]), Call.Live(config), Ledger.Live } {
@@ -487,7 +492,7 @@ test "a stream of events and a presigned URL are refused for an endpoint that is
         assert TapeCtl.sent().is_empty() && TapeCtl.signed() == 0
 
         // With a session the call is signed with it, for the region and the name of the endpoint.
-        zone.session = .Some(Credentials { access_key_id: "SESSIONKEY", secret_access_key: "s", session_token: "t" })
+        zone.session = .Some(S3ExpressSession { bucket: "", creds: Credentials { access_key_id: "SESSIONKEY", secret_access_key: "s", session_token: "t" } })
         let _ = Call.send(zone)?
         assert (TapeCtl.sent()[0].header("x-signed-for") ?? "") == "session SESSIONKEY ap-south-1/ledger-zone"
         // A session on a call whose endpoint asks for none changes nothing.

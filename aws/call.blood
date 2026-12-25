@@ -103,7 +103,9 @@ pub struct Request {
     /// Where the call goes instead of the endpoint its rules give: `https://` and a host
     /// name, nothing more (`https://cell-1.example.amazonaws.com`), the address endpoint
     /// discovery found for it. `aws.Call.Discovery` sets it. Anything else is refused as
-    /// `InvalidEndpoint` before the call is signed. Not used with `Config.endpoint_url`.
+    /// `InvalidEndpoint` before the call is signed, and so is an address on a call of an
+    /// operation that has no discovered endpoint (`Request.discovered`): no other call is
+    /// sent anywhere but where its rules say. Not used with `Config.endpoint_url`.
     pub address: str = ""
     /// Not empty: the region the call goes to and is signed for, in place of
     /// `Config.region_name`. A call that is presigned for the region a copy comes from says
@@ -133,13 +135,15 @@ pub struct Request {
     /// the call again for. An operation that reads its answer as it arrives leaves this empty,
     /// and `aws.Body` checks at the end of the body.
     pub checksum_answers: str = ""
-    /// The credentials of the session the call is signed with, for a call to a directory
-    /// bucket of S3 Express One Zone, which is signed with those and not with the caller's
-    /// own. `aws.Call.S3Express` sets it. It holds a secret key: a layer that writes requests
-    /// down leaves it out. `Call.Live` looks at it only for an endpoint whose rules ask for
-    /// the signature of a session (`sigv4-s3express`), and refuses such a call without one
-    /// as `NoS3ExpressSession`.
-    pub session: Option<Credentials> = .None
+    /// The session the call is signed with, for a call to a directory bucket of S3 Express
+    /// One Zone, which is signed with the credentials of a session of the bucket and not with
+    /// the caller's own. `aws.Call.S3Express` sets it, and nobody else can: what is in an
+    /// `aws.S3ExpressSession`, a secret key, is neither written nor read outside this package,
+    /// so a layer that writes requests down cannot write it down. `Call.Live` looks at it only
+    /// for an endpoint whose rules ask for the signature of a session (`sigv4-s3express`),
+    /// refuses such a call without one as `NoS3ExpressSession`, and refuses one that carries
+    /// the session of another bucket the same way.
+    pub session: Option<S3ExpressSession> = .None
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -355,6 +359,7 @@ priv fn patterned(config: Config, req: Request) -> str fails { Error } {
         fail Error { kind: .Config, code: aws.rules.NO_ENDPOINT, message: "${req.api.sdk_id} has no endpoint rules, so its FIPS and dual-stack endpoints are not known" }
     }
     let custom = !config.endpoint_url.is_empty()
+    address_taken(req)?
     if !custom && !req.address.is_empty() { address_checked(req)? }
     let base = if custom || req.address.is_empty() { config.endpoint(req.api.endpoint_prefix)? } else { req.address.clone() }
     let path = req.path.clone()
@@ -558,7 +563,9 @@ pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
 priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint) -> Target fails { Error } {
     let custom = !config.endpoint_url.is_empty()
     // A discovered address stands in for the URL of the rules; what they say of signing stays.
-    // The field is anybody's to set, so it is held to what a discovery may answer.
+    // The field is anybody's to set, so it is held to what a discovery may answer, and taken
+    // of an operation with a discovered endpoint alone.
+    address_taken(req)?
     if !custom && !req.address.is_empty() { address_checked(req)? }
     let base = std.text.trim_matches(if custom || req.address.is_empty() { endpoint.url } else { req.address }, "/")
     // S3 in path style: the rules end the URL with the bucket, and an operation on the bucket
@@ -684,7 +691,7 @@ priv fn signed_as(target: Target, req: Request, http: HttpRequest) -> HttpReques
                 message: "${req.api.sdk_id} ${req.operation} goes to a directory bucket, whose calls are signed with the credentials of a session of the bucket, and nobody asked for one: provide `aws.Call.S3Express(config)` after `aws.Call.Live`, or set `Config.s3_disable_express_session_auth`",
             }
         }
-        return Signer.sign_s3express(http, target.signing_region, target.signing_name, session)?
+        return Signer.sign_s3express(http, target.signing_region, target.signing_name, session_keys(req, session)?)?
     }
     Signer.sign(http, target.signing_region, target.signing_name)?
 }
