@@ -525,8 +525,8 @@ test "a download writes the object to the file" {
         let sent = Sent.requests()
         assert sent.len() == 1 && sent[0].operation == "GetObject"
         assert sent[0].method == "GET" && sent[0].path == "/notes/a.txt?x-id=GetObject"
-        // What tells a transport to hand the response over as it arrives.
-        assert sent[0].streamed
+        // The fake does not say that it `streams`, so the answer was asked for whole.
+        assert !sent[0].streamed
     }
 }
 // #endregion test-stream-call
@@ -674,7 +674,7 @@ test "ask writes a model's answer out as it comes, and counts its tokens" {
         assert std.sys.Stdio.Capture.stdout_text()? == "Light scatters."
 
         let sent = Sent.requests()
-        assert sent.len() == 1 && sent[0].operation == "ConverseStream" && sent[0].streamed
+        assert sent.len() == 1 && sent[0].operation == "ConverseStream" && !sent[0].streamed
         assert sent[0].path == "/model/some.model-v1%3A0/converse-stream"
         assert std.text.from_utf8_lossy(sent[0].body) == "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"Why is the sky blue?\"}]}]}"
     }
@@ -763,6 +763,12 @@ priv layer Trickled(pieces: Vec<Vec<u8>>): aws.Call, Closed {
 
     fn token() -> str fails { aws.Error } {
         "token-1"
+    }
+
+    /// Yes: this layer hands a response over open, and then reads it and closes it. A client
+    /// asks, and takes its answer whole from a layer that leaves this out.
+    fn streams() -> bool {
+        true
     }
 
     fn read(stream: u64, most: u64) -> Vec<u8> fails { aws.Error } {

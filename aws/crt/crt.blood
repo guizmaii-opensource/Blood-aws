@@ -202,7 +202,8 @@ pub struct Options {
     /// Bounds credential resolution, which may call the instance metadata service, the
     /// container endpoint or STS.
     pub credentials_timeout_ms: u64 = 30_000
-    /// Connections kept per endpoint.
+    /// Connections kept per endpoint for the calls that are answered whole, and as many again
+    /// for those that may be answered as they arrive, which have a pool of their own.
     pub max_connections: u32 = 16
 }
 
@@ -223,8 +224,9 @@ priv struct Handle {
     id: u64
 }
 
-/// A running CRT: event loops, a DNS cache, a TLS context, one connection pool per endpoint and
-/// the default credential provider chain.
+/// A running CRT: event loops, a DNS cache, a TLS context, the connection pools of each endpoint
+/// (one for the calls that are answered whole, one for those that may be answered as they
+/// arrive) and the default credential provider chain.
 ///
 /// It is linear, because the C side frees it: a runtime is closed exactly once, with
 /// `Runtime.close`, and can be neither copied nor left behind. Like every linear value it stays
@@ -763,6 +765,10 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
         send_on(handle, req, options.request_timeout_ms, .OnDescriptor)?
     }
 
+    fn streams() -> bool {
+        true
+    }
+
     fn read(stream: u64, most: u64) -> Vec<u8> fails { aws.Error } {
         read_on(handle, stream, most, options.request_timeout_ms, .OnDescriptor)?
     }
@@ -788,6 +794,10 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
 
     fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
         send_on(handle, req, options.request_timeout_ms, .OnDescriptor)?
+    }
+
+    fn streams() -> bool {
+        true
     }
 
     fn read(stream: u64, most: u64) -> Vec<u8> fails { aws.Error } {

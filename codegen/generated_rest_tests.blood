@@ -46,6 +46,12 @@ priv layer RestFake(w: std.sync.Shared<std.sync.Mutex<RestWire>>): aws.Call {
     fn token() -> str fails { aws.Error } {
         "token-1"
     }
+
+    /// Yes, so that a test sees which calls ask for their answer as it arrives. Every answer
+    /// here comes whole all the same, which a layer that streams may do.
+    fn streams() -> bool {
+        true
+    }
 }
 
 test "Scheduler create_schedule puts the name in the path and the rest in a JSON body" {

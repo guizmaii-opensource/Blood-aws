@@ -310,8 +310,9 @@ pub fn encode(m: Message) -> Vec<u8> fails { TooLarge } {
 /// }
 /// ```
 ///
-/// A decoder that refused something is done: where the next message starts is not known any
-/// more, and `next` refuses again.
+/// A decoder that refused something is done, and `next` refuses again. It does not look for
+/// the message after the one it refused, not even where the lengths of that one were sound and
+/// say where the next begins: a service that sends what the format does not have is not read on.
 pub struct Decoder {
     /// What was fed and not handed over yet starts at `at`.
     priv held: Vec<u8> = []

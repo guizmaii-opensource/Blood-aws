@@ -12,6 +12,13 @@ pub trait EventUnion {
     /// it: `throttlingException` is `ThrottlingException`. A name the union does not have is
     /// its own code.
     fn error_code(name: str) -> str
+
+    /// The HTTP status the model gives the error whose member is called `name`: what the
+    /// service answers with when the error comes before the stream and not in it. It says
+    /// whether the error is one that another try can get past, as the status of an error
+    /// response does. 0 for a name the union does not have, and where the model has no error
+    /// in the stream.
+    fn error_status(name: str) -> u16 { 0 }
 }
 
 /// The answer of an operation that answers with events: the rest of its output, and the events
@@ -107,14 +114,20 @@ pub fn Events.next<O, E: EventUnion>(mut ev: Events<O, E>) -> Option<E> needs { 
         let message = match std.mem.take(mut ev.first) {
             .Some(held) => held,
             .None => {
-                let .Some(read) = ev.messages.next()? else { return .None }
-                read
+                // A stream that breaks, goes quiet or is no stream of events: the failure says
+                // which request it was, as an error the service sends in the stream does.
+                let read = try ev.messages.next()
+                match read {
+                    .Ok(.Some(one)) => one,
+                    .Ok(.None) => return .None,
+                    .Err(e) => fail aws.internal.in_request(e, ev.request_id),
+                }
             },
         }
         let kind = message.text(":message-type") ?? "event"
         if kind == "exception" {
             let name = message.text(":exception-type") ?? ""
-            let e = aws.internal.event_exception(ev.protocol, E.error_code(name), message.payload, ev.request_id)
+            let e = aws.internal.event_exception(ev.protocol, E.error_code(name), E.error_status(name), message.payload, ev.request_id)
             ev.ended = .Some(same(e))
             fail e
         }
@@ -136,7 +149,8 @@ pub fn Events.next<O, E: EventUnion>(mut ev: Events<O, E>) -> Option<E> needs { 
 
 /// Every event that is left, in memory, and the answer closed: for a stream that is known to be
 /// short. An error the service ends the stream with is the failure of this call, and the events
-/// before it are lost with it.
+/// before it are lost with it. So they are when a wait runs out: any failure closes the answer,
+/// which cannot be asked again. `next` is what reads on after a `Timeout`.
 pub fn Events.rest<O, E: EventUnion>(move ev: Events<O, E>) -> Vec<E> needs { Call } fails { Error } {
     defer ev.close()
     let out: Vec<E> = []

@@ -715,6 +715,6 @@ priv fn streamed<O: aws.RestOutput>(move resp: aws.HttpResponse) -> aws.Streamed
 /// payload as an `aws.Body`.
 pub fn call_rest_stream<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I) -> aws.Streamed<O> needs { aws.Call } fails { aws.Error } {
     let req = rest_request(api, op, bound<I>(api, input)?)?
-    req.streamed = true
+    req.streamed = aws.Call.streams()
     streamed<O>(aws.Call.send(req)?)?
 }

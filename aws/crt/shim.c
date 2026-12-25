@@ -120,8 +120,9 @@
 #define BA_MAX_HEADERS ((size_t)1 << 20)
 #endif
 
-/* Connection pools a runtime keeps, one for each scheme, host and port: past that, the one that
- * was asked for longest ago is given up. */
+/* Connection pools a runtime keeps. Each scheme, host and port has up to two, one for the calls
+ * that are answered whole and one for those that may be answered as a stream: past that many, the
+ * one that was asked for longest ago is given up. */
 #ifndef BA_MAX_POOLS
 #define BA_MAX_POOLS ((size_t)256)
 #endif
