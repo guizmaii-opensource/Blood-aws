@@ -970,10 +970,11 @@ priv const PATHS_MODEL: str = r#"{
                         "Shelves": {"required": false, "type": "stringArray"},
                         "Owner": {"required": false, "type": "string"},
                         "Lost": {"required": false, "type": "string"},
+                        "Aisles": {"required": false, "type": "stringArray"},
                         "Unused": {"required": false, "type": "stringArray"}
                     },
                     "rules": [
-                        {"conditions": [{"fn": "isSet", "argv": [{"ref": "Shelves"}]}, {"fn": "isSet", "argv": [{"ref": "Owner"}]}, {"fn": "isSet", "argv": [{"ref": "Lost"}]}], "endpoint": {"url": "https://{Owner}.depot.{Region}.example.com"}, "type": "endpoint"},
+                        {"conditions": [{"fn": "isSet", "argv": [{"ref": "Shelves"}]}, {"fn": "isSet", "argv": [{"ref": "Owner"}]}, {"fn": "isSet", "argv": [{"ref": "Lost"}]}, {"fn": "isSet", "argv": [{"ref": "Aisles"}]}], "endpoint": {"url": "https://{Owner}.depot.{Region}.example.com"}, "type": "endpoint"},
                         {"conditions": [], "endpoint": {"url": "https://depot.{Region}.example.com"}, "type": "endpoint"}
                     ]
                 }
@@ -986,6 +987,7 @@ priv const PATHS_MODEL: str = r#"{
                 "Shelves": {"path": "keys(Items)"},
                 "Owner": {"path": "Sender.Name"},
                 "Lost": {"path": "Sender.Nowhere"},
+                "Aisles": {"path": "keys(Bins)"},
                 "Unused": {"path": "Moves[*].Shelf"}
             }}
         },
@@ -994,9 +996,11 @@ priv const PATHS_MODEL: str = r#"{
             "members": {
                 "Items": {"target": "com.example#Items", "traits": {"smithy.api#required": {}}},
                 "Sender": {"target": "com.example#Sender"},
-                "Moves": {"target": "com.example#Moves"}
+                "Moves": {"target": "com.example#Moves"},
+                "Bins": {"target": "com.example#Bins"}
             }
         },
+        "com.example#Bins": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "com.example#Sender"}},
         "com.example#Items": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "com.example#Moves"}},
         "com.example#Moves": {"type": "list", "member": {"target": "com.example#Move"}},
         "com.example#Move": {"type": "structure", "members": {"Shelf": {"target": "smithy.api#String"}}},
@@ -1008,9 +1012,10 @@ test "an operation hands the rules what the model's paths find in its input" {
     let p = planned(PATHS_MODEL)
     let moved = the_op(p, "MoveThings")
     // `Unused` is a parameter no rule looks at, and `Sender.Nowhere` names no member.
-    assert moved.rule_paths.len() == 2
+    assert moved.rule_paths.len() == 3
     assert moved.rule_paths[0].name == "Shelves" && moved.rule_paths[0].path == "keys(Items)"
     assert moved.rule_paths[1].name == "Owner" && moved.rule_paths[1].path == "Sender.Name"
+    assert moved.rule_paths[2].name == "Aisles" && moved.rule_paths[2].path == "keys(Bins)"
     assert moved.rule_paths_skipped.len() == 1
     assert moved.rule_params.is_empty()
     assert moved.params_fn == "aws.depot.endpoint.move_things"
@@ -1042,9 +1047,18 @@ pub fn move_things(input: aws.depot.MoveThingsInput) -> Vec<aws.rules.Param> {
         o5.put("Name", .Text(m4.name.clone()))
         o0.put("Sender", o5.done())
     }
+    if input.bins is .Some(m6) {
+        let o7 = aws.jmespath.Members {}
+        for k7 in m6.keys_view() {
+            let o8 = aws.jmespath.Members {}
+            o7.put(k7, o8.done())
+        }
+        o0.put("Bins", o7.done())
+    }
     let seen = o0.done()
     aws.internal.endpoint_param_at(mut out, "Shelves", "keys(Items)", seen)
     aws.internal.endpoint_param_at(mut out, "Owner", "Sender.Name", seen)
+    aws.internal.endpoint_param_at(mut out, "Aisles", "keys(Bins)", seen)
     out
 }
 

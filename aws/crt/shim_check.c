@@ -145,6 +145,8 @@ void *blood_aws_sign(
 int32_t blood_aws_credentials_get(
     uint64_t, uint64_t, uint8_t *, size_t, size_t *, uint8_t *, size_t, size_t *, uint8_t *, size_t, size_t *, uint8_t *,
     size_t, size_t *, uint8_t *, size_t, size_t *);
+int32_t blood_aws_credentials_identity(
+    uint64_t, uint64_t, uint8_t *, size_t, size_t *, uint8_t *, size_t, size_t *, uint8_t *, size_t, size_t *);
 uint32_t blood_aws_result_status(const void *);
 size_t blood_aws_result_headers_len(const void *);
 size_t blood_aws_result_body_len(const void *);
@@ -2590,6 +2592,19 @@ static void s_check_credential_chain(struct server *server) {
     CHECK(ak_len == 11 && memcmp(ak, "AKIDEXAMPLE", 11) == 0 && sk_len == 40 && tok_len == 0, "chain credentials");
     CHECK(acct_len == 0, "an account nobody named: %zu bytes", acct_len);
 
+    /* Who they belong to, without the secret: the key id, and no account where nobody named one. */
+    uint8_t who[128];
+    size_t who_len = 0;
+    acct_len = 7;
+    code = blood_aws_credentials_identity(
+        rt, 5000, who, sizeof(who), &who_len, acct, sizeof(acct), &acct_len, err, sizeof(err), &err_len);
+    CHECK(code == 0, "identity: code %d: %.*s", code, (int)err_len, err);
+    CHECK(who_len == 11 && memcmp(who, "AKIDEXAMPLE", 11) == 0, "the key id of the chain: %zu bytes", who_len);
+    CHECK(acct_len == 0, "the identity's account nobody named: %zu bytes", acct_len);
+    code = blood_aws_credentials_identity(
+        rt, 5000, who, 4, &who_len, acct, sizeof(acct), &acct_len, err, sizeof(err), &err_len);
+    CHECK(code == -6, "small key id buffer: code %d", code);
+
     /* A buffer too small for a key is an error, not a truncated key. */
     uint8_t small[4];
     size_t small_len = 0;
@@ -2619,6 +2634,30 @@ static void s_check_credential_chain(struct server *server) {
         &acct_len, err, sizeof(err), &err_len);
     CHECK(code == 0, "chain with an account: code %d: %.*s", code, (int)err_len, err);
     CHECK(acct_len == 12 && memcmp(acct, "111122223333", 12) == 0, "the account of the chain: %zu bytes", acct_len);
+    acct_len = 0;
+    who_len = 0;
+    code = blood_aws_credentials_identity(
+        rt, 5000, who, sizeof(who), &who_len, acct, sizeof(acct), &acct_len, err, sizeof(err), &err_len);
+    CHECK(code == 0, "identity with an account: code %d: %.*s", code, (int)err_len, err);
+    CHECK(who_len == 11 && memcmp(who, "AKIDEXAMPLE", 11) == 0, "the key id beside an account: %zu bytes", who_len);
+    CHECK(acct_len == 12 && memcmp(acct, "111122223333", 12) == 0, "the identity's account: %zu bytes", acct_len);
+    /*
+     * An account that does not fit its buffer reads as empty, not cut, and fails neither lookup:
+     * the keys still come out.
+     */
+    uint8_t tight[11];
+    memset(tight, 'x', sizeof(tight));
+    acct_len = 7;
+    code = blood_aws_credentials_identity(
+        rt, 5000, who, sizeof(who), &who_len, tight, sizeof(tight), &acct_len, err, sizeof(err), &err_len);
+    CHECK(code == 0 && who_len == 11, "identity with a small account buffer: code %d: %.*s", code, (int)err_len, err);
+    CHECK(acct_len == 0 && tight[0] == 'x', "an account longer than its buffer: %zu bytes", acct_len);
+    acct_len = 7;
+    code = blood_aws_credentials_get(
+        rt, 5000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, tight, sizeof(tight),
+        &acct_len, err, sizeof(err), &err_len);
+    CHECK(code == 0 && ak_len == 11 && sk_len == 40, "credentials with a small account buffer: code %d: %.*s", code, (int)err_len, err);
+    CHECK(acct_len == 0 && tight[0] == 'x', "an account longer than the buffer of the credentials: %zu bytes", acct_len);
     blood_aws_runtime_free(rt);
     unsetenv("AWS_ACCOUNT_ID");
     CHECK(s_crt_threads_settled() == 0, "threads left after the chain with an account: %d", s_crt_threads());
@@ -2631,6 +2670,9 @@ static void s_check_credential_chain(struct server *server) {
         rt, 5000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, acct, sizeof(acct),
         &acct_len, err, sizeof(err), &err_len);
     CHECK(code == -4 && err_len > 0, "empty chain: code %d: %.*s", code, (int)err_len, err);
+    code = blood_aws_credentials_identity(
+        rt, 5000, who, sizeof(who), &who_len, acct, sizeof(acct), &acct_len, err, sizeof(err), &err_len);
+    CHECK(code == -4 && err_len > 0, "empty chain identity: code %d: %.*s", code, (int)err_len, err);
     signed_req = blood_aws_sign(
         rt, B("GET"), B("https://example.amazonaws.com/"), NULL, 0, NULL, 0, B("us-east-1"), B("service"), SUITE_TIME,
         NULL, 0, NULL, 0, NULL, 0, 5000, &code, err, sizeof(err), &err_len);
@@ -3059,6 +3101,11 @@ static void s_check_refused_as_closed(uint64_t rt, const char *what) {
         sizeof(acct), &acct_len, err, sizeof(err) - 1, &err_len);
     err[err_len] = '\0';
     CHECK(code == -9 && strstr((char *)err, "this runtime is closed") != NULL, "%s: credentials: code %d: %s", what, code, err);
+
+    code = blood_aws_credentials_identity(
+        rt, 1000, ak, sizeof(ak), &ak_len, acct, sizeof(acct), &acct_len, err, sizeof(err) - 1, &err_len);
+    err[err_len] = '\0';
+    CHECK(code == -9 && strstr((char *)err, "this runtime is closed") != NULL, "%s: an identity: code %d: %s", what, code, err);
 
     CHECK(blood_aws_runtime_pool_count(rt) == 0, "%s: its pools: %zu", what, blood_aws_runtime_pool_count(rt));
     blood_aws_runtime_free(rt); /* and closing it changes nothing */

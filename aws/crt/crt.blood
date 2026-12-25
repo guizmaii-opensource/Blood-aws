@@ -62,7 +62,7 @@ priv const ERR_CAP: u64 = 512
 /// token; the ones it issues today are a few hundred bytes to a few thousand. A longer one fails
 /// the call as `CrtFailure` instead of coming back cut.
 priv const KEY_CAP: u64 = 8192
-/// Room for an account id, which is twelve digits.
+/// Room for an account id, which is twelve digits. A longer one reads as none.
 priv const ACCOUNT_CAP: u64 = 256
 
 /// The C symbols of `shim.c`. Provide it next to a layer of this package:
@@ -204,6 +204,17 @@ pub shareable extern service Native {
         mut err_buf: [u8],
         mut err_len: std.ffi.CSize,
     ) -> i32 = "blood_aws_credentials_get"
+
+    priv fn credentials_identity(
+        runtime: u64,
+        timeout_ms: u64,
+        mut access_key: [u8],
+        mut access_key_len: std.ffi.CSize,
+        mut account: [u8],
+        mut account_len: std.ffi.CSize,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> i32 = "blood_aws_credentials_identity"
 
     priv fn result_status(result: std.ffi.MutPtr<u8>) -> u32 = "blood_aws_result_status"
 
@@ -979,6 +990,41 @@ priv fn credentials_on(h: Handle, timeout_ms: u64) -> aws.Credentials needs { Na
     }
 }
 
+/// Whose the credentials of the default chain are.
+priv struct Identity {
+    key_id: str
+    account_id: str
+}
+
+/// The access key id of the chain's credentials and the account their source names. Neither
+/// is a secret, and nothing else of the credentials is copied into Blood memory: asking for
+/// the account does not break what `Runtime.sign_with_chain` promises of the secret key.
+priv fn identity_on(h: Handle, timeout_ms: u64) -> Identity needs { Native } fails { aws.Error } {
+    let access_key = std.Vec.zeroed_u8(KEY_CAP)
+    let access_key_len = std.ffi.CSize.from_u64(0)
+    let account = std.Vec.zeroed_u8(ACCOUNT_CAP)
+    let account_len = std.ffi.CSize.from_u64(0)
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let code = Native.credentials_identity(
+        h.id,
+        timeout_ms,
+        mut access_key.slice_mut(0, KEY_CAP),
+        mut access_key_len,
+        mut account.slice_mut(0, ACCOUNT_CAP),
+        mut account_len,
+        mut err_buf.slice_mut(0, ERR_CAP),
+        mut err_len,
+    )
+    if code != 0 {
+        fail failure(code, err_text(err_buf, err_len.to_u64(), "no credentials were found"), true)
+    }
+    Identity {
+        key_id: std.text.from_utf8_lossy(access_key[0..access_key_len.to_u64()]),
+        account_id: std.text.from_utf8_lossy(account[0..account_len.to_u64()]),
+    }
+}
+
 /// The CRT's name and description of one of its error codes, as in `AWS_ERROR_SUCCESS: Success.`
 pub fn error_text(code: i32) -> str needs { Native } {
     let out = std.Vec.zeroed_u8(ERR_CAP)
@@ -1040,8 +1086,13 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
         sign_with_chain_on(handle, req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
     }
 
+    // The account and the key id are no secrets, and are asked for without the secret key.
     fn account_id() -> str fails { aws.Error } {
-        credentials_on(handle, options.credentials_timeout_ms)?.account_id
+        identity_on(handle, options.credentials_timeout_ms)?.account_id
+    }
+
+    fn key_id() -> str fails { aws.Error } {
+        identity_on(handle, options.credentials_timeout_ms)?.key_id
     }
 
     // The events of a stream are signed in Blood, with the credentials the chain resolves:
@@ -1119,6 +1170,10 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
 
     fn account_id() -> str fails { aws.Error } {
         aws.CredentialsProvider.credentials()?.account_id
+    }
+
+    fn key_id() -> str fails { aws.Error } {
+        aws.CredentialsProvider.credentials()?.access_key_id
     }
 
     fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str, key_id: str) -> aws.EventSigned fails { aws.Error } {

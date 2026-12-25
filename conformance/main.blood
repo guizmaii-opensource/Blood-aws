@@ -1,6 +1,6 @@
 namespace aws.conformance
 
-priv const USAGE: str = "usage: aws.conformance MODELS_DIR [GENERATED_DIR]\n\nMODELS_DIR is the `models` directory of a checkout of github.com/aws/api-models-aws.\nEvaluates every endpoint test of every model with `aws.rules` and compares the\nendpoint or the error with the one the test expects; the operation inputs of a test are\nrun as calls, with the parameters a client finds for them.\n\nGENERATED_DIR is what `scripts/generate.sh --all` wrote. With it the tests of a model run\na second time on the rule set its generated package carries, and every operation of every\ngenerated service is asked where it goes, the way `aws.Call.Live` asks: what reaches no\nendpoint is listed."
+priv const USAGE: str = "usage: aws.conformance MODELS_DIR [GENERATED_DIR]\n\nMODELS_DIR is the `models` directory of a checkout of github.com/aws/api-models-aws.\nEvaluates every endpoint test of every model with `aws.rules` and compares the\nendpoint or the error with the one the test expects; the operation inputs of a test are\nrun as calls, with the parameters a client finds for them.\n\nGENERATED_DIR is what `scripts/generate.sh --all` wrote. With it the tests of a model run\na second time on the rule set its generated package carries, and every operation of every\ngenerated service is asked where it goes, with the rules and the paths of its package\nand with parameters rebuilt from the model, not by a call through `aws.Call.Live`: what\nreaches no endpoint is listed."
 
 /// How many differences are printed before the rest is only counted.
 priv const SHOWN: u64 = 40
@@ -366,7 +366,8 @@ priv fn generated_package(generated: str, package: str) -> Option<Package> needs
 
 /// Why the operation `operation` of a service with the rule set `rules` cannot be sent in
 /// `region_name` with the parameters `params` from its input; nothing when it can. This is
-/// what `aws.Call.Live` does before it signs.
+/// `aws.Config.target` on a request made up here: the rules `aws.Call.Live` evaluates before
+/// it signs, without the account of the credentials and without a client's own request.
 priv fn unreached(rules: str, operation: str, region_name: str, params: Vec<aws.rules.Param>) -> Option<str> {
     let api = aws.Api {
         sdk_id: "survey",
@@ -416,7 +417,8 @@ priv fn unreached_with_input(rules: str, operation: str, wanted: Vec<str>, cases
 }
 
 /// Asks the generated package where every operation goes for a client that knows its region
-/// and nothing else, as `aws.Call.Live` would; an operation that goes nowhere that way and
+/// and nothing else, with the rules `aws.Call.Live` would evaluate and parameters rebuilt
+/// from the model in place of a client's call; an operation that goes nowhere that way and
 /// hands the rules members of its input is asked again with the values the model's own tests
 /// use for them.
 priv fn survey(service: str, package: Package, cases: Option<std.json.DocNode>, mut tally: Tally) {

@@ -774,6 +774,8 @@ test "a task that outlives its layer is told that the runtime is closed" {
                     codes.push(code_of(try aws.Transport.send(req)))
                     codes.push(code_of(try aws.Signer.sign(req, "eu-west-1", "sqs")))
                     codes.push(code_of(try aws.CredentialsProvider.credentials()))
+                    codes.push(code_of(try aws.Signer.account_id()))
+                    codes.push(code_of(try aws.Signer.key_id()))
                     codes
                 }
                 t
@@ -782,7 +784,7 @@ test "a task that outlives its layer is told that the runtime is closed" {
             std.tasks.Task.join_ok(move late)
         }
         let took_ms = (std.sys.Clock.now() - started) / 1_000_000
-        assert outcome == ["RuntimeClosed", "RuntimeClosed", "RuntimeClosed"]
+        assert outcome == ["RuntimeClosed", "RuntimeClosed", "RuntimeClosed", "RuntimeClosed", "RuntimeClosed"]
         // Nothing was sent and nothing was waited for.
         assert took_ms < 2_000
     }

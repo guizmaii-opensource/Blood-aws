@@ -403,9 +403,10 @@ test "DynamoDB goes to the endpoint of the account its credentials name, as the 
         assert dynamodb_owned(preferred, "111111111111", "jobs") == "POST https://111111111111.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
         // A table named by its ARN is reached in the account of the ARN, not the caller's.
         assert dynamodb_owned(preferred, "111111111111", "arn:aws:dynamodb:us-east-1:222222222222:table/jobs") == "POST https://222222222222.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
-        // Credentials that name no account, or cannot be had here: the regional endpoint.
+        // Credentials that name no account: the regional endpoint.
         assert dynamodb_owned(preferred, "", "jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
-        assert dynamodb_owned(preferred, "nobody", "jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        // Credentials that cannot be had would fail the signing next: the call fails once.
+        assert dynamodb_owned(preferred, "nobody", "jobs") == "NoCredentials: no credentials were found"
         // An account that cannot be part of a host name is refused by the rules.
         assert dynamodb_owned(preferred, "not an account", "jobs") == "NoEndpoint: Credentials-sourced account ID parameter is invalid"
 
@@ -483,5 +484,130 @@ test "DynamoDB's batch and transaction operations hand their rules the tables th
         let disabled = in_region("us-east-1")
         disabled.account_id_endpoint_mode = .Disabled
         assert dynamodb_batch(disabled, "111111111111", [USERS_TABLE]) == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+    }
+}
+
+priv fn dynamodb_batch_write(config: aws.Config, account: str, tables: Vec<str>) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let items: Map<str, Vec<aws.dynamodb.WriteRequest>> = Map.new()
+    for table in tables {
+        items.insert(table.clone(), [aws.dynamodb.WriteRequest { put_request: .Some(aws.dynamodb.PutRequest { item: Map.new() }) }])
+    }
+    let failure = provide { OwnedNetFake(w, account), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
+        failure_of<aws.dynamodb.BatchWriteItemOutput>(try aws.dynamodb.DynamoDb.batch_write_item(aws.dynamodb.BatchWriteItemInput { request_items: items }))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn dynamodb_transact_write(config: aws.Config, account: str, tables: Vec<str>) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let writes: Vec<aws.dynamodb.TransactWriteItem> = []
+    for table in tables {
+        writes.push(aws.dynamodb.TransactWriteItem { put: .Some(aws.dynamodb.Put { item: Map.new(), table_name: table.clone() }) })
+    }
+    let failure = provide { OwnedNetFake(w, account), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
+        failure_of<aws.dynamodb.TransactWriteItemsOutput>(try aws.dynamodb.DynamoDb.transact_write_items(aws.dynamodb.TransactWriteItemsInput { transact_items: writes }))
+    }
+    went(net_sent(w), failure)
+}
+
+test "a DynamoDB batch write and a transaction go, as calls of the client, to the account of the table they name first" {
+    provide { std.sys.Random.Fixed } {
+        let preferred = in_region("us-east-1")
+        let at_users = "POST https://333333333333.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        let at_caller = "POST https://111111111111.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        let regional = "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        // The whole way: the generated `aws.dynamodb.endpoint.*` function reads the tables out
+        // of the input, the client hands them to `aws.Call.Live`, and its rules pick the host.
+        assert dynamodb_batch_write(preferred, "", [USERS_TABLE]) == at_users
+        assert dynamodb_batch_write(preferred, "111111111111", [USERS_TABLE]) == at_users
+        assert dynamodb_batch_write(preferred, "111111111111", ["orders"]) == at_caller
+        assert dynamodb_batch_write(preferred, "", ["orders"]) == regional
+        assert dynamodb_transact_write(preferred, "", [USERS_TABLE, "orders"]) == at_users
+        assert dynamodb_transact_write(preferred, "111111111111", [USERS_TABLE]) == at_users
+        assert dynamodb_transact_write(preferred, "111111111111", ["orders", USERS_TABLE]) == at_caller
+        assert dynamodb_transact_write(preferred, "", ["orders"]) == regional
+        let disabled = in_region("us-east-1")
+        disabled.account_id_endpoint_mode = .Disabled
+        assert dynamodb_batch_write(disabled, "111111111111", [USERS_TABLE]) == regional
+        assert dynamodb_transact_write(disabled, "111111111111", [USERS_TABLE]) == regional
+    }
+}
+
+/// `NetFake` with a signer that notes every time it is asked for the account, which `account`
+/// is; `nobody` has no credentials to tell it from.
+priv layer AskedNetFake(w: std.sync.Shared<std.sync.Mutex<Vec<str>>>, account: str): aws.Transport, aws.Signer {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        let line = "sent to ${req.url}"
+        std.sync.Shared.with_mutex<Vec<str>, bool>(w, |mut lines: Vec<str>| -> bool {
+            lines.push(line)
+            true
+        })
+        aws.HttpResponse { status: 200 }
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        if account == "nobody" { fail aws.Error { kind: .Credentials, code: "NoCredentials", message: "no credentials to sign with" } }
+        aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
+    }
+
+    fn account_id() -> str fails { aws.Error } {
+        std.sync.Shared.with_mutex<Vec<str>, bool>(w, |mut lines: Vec<str>| -> bool {
+            lines.push("asked for the account")
+            true
+        })
+        if account == "nobody" { fail aws.Error { kind: .Credentials, code: "NoCredentials", message: "no credentials to tell the account from" } }
+        if account == "unwell" { fail aws.Error { kind: .Transport, code: "Timeout", message: "the account was not told in time" } }
+        account.clone()
+    }
+}
+
+/// What a `DescribeTable` did with the signer and the network, and how it ended.
+priv fn dynamodb_asked(config: aws.Config, account: str) -> Vec<str> needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { AskedNetFake(w, account), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
+        failure_of<aws.dynamodb.DescribeTableOutput>(try aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: "jobs" }))
+    }
+    let lines = net_sent(w)
+    if failure is .Some(e) { lines.push("${e.code}: ${e.message}") }
+    lines
+}
+
+test "the account is asked for once where it can change the answer, and not at all with an address of your own" {
+    provide { std.sys.Random.Fixed } {
+        let preferred = in_region("us-east-1")
+        assert dynamodb_asked(preferred, "111111111111") == ["asked for the account", "sent to https://111111111111.ddb.us-east-1.amazonaws.com/"]
+        // An emulator is addressed as given whatever the account: nobody waits for credentials
+        // twice, in any mode.
+        let local = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566" }
+        assert dynamodb_asked(local, "111111111111") == ["sent to http://127.0.0.1:4566/"]
+        let local_required = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566", account_id_endpoint_mode: .Required }
+        assert dynamodb_asked(local_required, "") == ["sent to http://127.0.0.1:4566/"]
+        let disabled = in_region("us-east-1")
+        disabled.account_id_endpoint_mode = .Disabled
+        assert dynamodb_asked(disabled, "111111111111") == ["sent to https://dynamodb.us-east-1.amazonaws.com/"]
+        // No credentials: the call fails with their error, once, and the signer is not asked
+        // to wait for them a second time.
+        assert dynamodb_asked(preferred, "nobody") == ["asked for the account", "NoCredentials: no credentials to tell the account from"]
+        // Another failure of the lookup is no reason not to call the regional endpoint,
+        // unless the call must go to the endpoint of its account.
+        assert dynamodb_asked(preferred, "unwell") == ["asked for the account", "sent to https://dynamodb.us-east-1.amazonaws.com/"]
+        let required = in_region("us-east-1")
+        required.account_id_endpoint_mode = .Required
+        assert dynamodb_asked(required, "unwell") == ["asked for the account", "Timeout: the account was not told in time"]
+    }
+}
+
+test "a service whose rules take no account does not ask the signer for one" {
+    provide { std.sys.Random.Fixed } {
+        let w = net()
+        defer net_hang_up(move w)
+        provide { AskedNetFake(w, "111111111111"), aws.Call.Live(in_region("eu-west-1")), aws.sqs.Sqs.Live } {
+            let _ = try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})
+        }
+        assert net_sent(w) == ["sent to https://sqs.eu-west-1.amazonaws.com/"]
     }
 }

@@ -100,9 +100,10 @@ pub struct Request {
     /// the answer before it is read: it looks for such a document in a whole answer to a call
     /// that says this, and sends the call again as it would after any other error.
     pub late_errors: bool = false
-    /// Where the call goes instead of the endpoint its rules give, as a URL without a path:
-    /// the address endpoint discovery found for it. `aws.Call.Discovery` sets it. Not used
-    /// with `Config.endpoint_url`.
+    /// Where the call goes instead of the endpoint its rules give: `https://` and a host
+    /// name, nothing more (`https://cell-1.example.amazonaws.com`), the address endpoint
+    /// discovery found for it. `aws.Call.Discovery` sets it. Anything else is refused as
+    /// `InvalidEndpoint` before the call is signed. Not used with `Config.endpoint_url`.
     pub address: str = ""
     /// Not empty: the operation takes a checksum of the request body, the request has none,
     /// and this is the header that names the algorithm of one (`x-amz-sdk-checksum-algorithm`).
@@ -326,7 +327,8 @@ priv fn patterned(config: Config, req: Request) -> str fails { Error } {
         fail Error { kind: .Config, code: aws.rules.NO_ENDPOINT, message: "${req.api.sdk_id} has no endpoint rules, so its FIPS and dual-stack endpoints are not known" }
     }
     let custom = !config.endpoint_url.is_empty()
-    let base = if custom || req.address.is_empty() { config.endpoint(req.api.endpoint_prefix)? } else { std.text.trim_matches(req.address, "/") }
+    if !custom && !req.address.is_empty() { address_checked(req)? }
+    let base = if custom || req.address.is_empty() { config.endpoint(req.api.endpoint_prefix)? } else { req.address.clone() }
     let path = req.path.clone()
     let in_front = if custom { "" } else { req.host_prefix.clone() }
     if !req.bucket.is_empty() {
@@ -432,16 +434,26 @@ priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, re
     discovery_checked(config, req)?
     let account = ""
     let mode = config.account_id_endpoint_mode
-    if mode != .Disabled && req.api.auth == AUTH_SIGV4 {
-        let asks = cache.with { mut c => try c.binds(req.api.sdk_id, req.api.endpoint_rules, ACCOUNT_BUILT_IN) }
-        if asks.ok() ?? false {
-            // Credentials that cannot be had fail the call where it is signed, with their own
-            // error. Here they only fail a call that must go to the endpoint of its account.
-            account = if mode == .Required { Signer.account_id()? } else { (try Signer.account_id()).ok() ?? "" }
+    let params = rule_params_of(req)
+    // With an address of your own the rules answer it whatever the account is: nobody is asked.
+    if mode != .Disabled && req.api.auth == AUTH_SIGV4 && config.endpoint_url.is_empty() {
+        // One look answers the many rule sets that take no account.
+        let without = built_ins_of(config, "")
+        let first = cache.with { mut c => try c.resolve_unless(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, without, ACCOUNT_BUILT_IN) }
+        match first {
+            .Ok(.Some(endpoint)) => return config.aimed(req, endpoint)?,
+            .Ok(.None) => {},
+            .Err(e) => fail e,
+        }
+        account = match try Signer.account_id() {
+            .Ok(known) => known,
+            // A signer without credentials has none to sign with either: the call fails here
+            // with their error, once, instead of waiting for them a second time. Any other
+            // failure only fails a call that must go to the endpoint of its account.
+            .Err(e) => if mode == .Required || e.kind == .Credentials { fail e } else { "" },
         }
     }
     let built_ins = built_ins_of(config, account)
-    let params = rule_params_of(req)
     let found = cache.with { mut c => try c.resolve(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, built_ins) }
     match found {
         .Ok(endpoint) => config.aimed(req, endpoint)?,
@@ -464,6 +476,13 @@ priv fn has_path(url: str) -> bool {
 /// of an S3 call is their `Bucket`, and `Api.endpoint_params` are the parameters the call
 /// takes from its input. Without rules it is the regional pattern of `Config.endpoint`. A
 /// host prefix goes in front of the host either way, except with `endpoint_url`.
+///
+/// This is not always where `Call.Live` sends the call. It knows nothing of the credentials,
+/// so for a service with an endpoint for each account, such as DynamoDB, it answers the
+/// regional endpoint where `Call.Live` goes to the one of the caller's account (and under
+/// `.Required` it fails where `Call.Live` finds the account). It also parses the rule set
+/// every time it is asked, about a millisecond for the rules of S3, where `Call.Live` keeps
+/// it parsed: ask it for a URL to show, not once for every call.
 pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
     discovery_checked(config, req)?
     if req.api.endpoint_rules.is_empty() {
@@ -478,6 +497,8 @@ pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
 priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint) -> Target fails { Error } {
     let custom = !config.endpoint_url.is_empty()
     // A discovered address stands in for the URL of the rules; what they say of signing stays.
+    // The field is anybody's to set, so it is held to what a discovery may answer.
+    if !custom && !req.address.is_empty() { address_checked(req)? }
     let base = std.text.trim_matches(if custom || req.address.is_empty() { endpoint.url } else { req.address }, "/")
     // S3 in path style: the rules end the URL with the bucket, and an operation on the bucket
     // itself adds no slash to it.
@@ -526,7 +547,9 @@ priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint)
     target
 }
 
-/// The URL the call `req` goes to: `Config.target` without the signing.
+/// The URL the call `req` goes to: `Config.target` without the signing, with the same two
+/// limits: the account of the credentials is not known here, and the rule set is parsed each
+/// time.
 pub fn Config.url(config: Config, req: Request) -> str fails { Error } {
     config.target(req)?.url
 }

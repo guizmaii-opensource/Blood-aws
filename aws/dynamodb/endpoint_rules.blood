@@ -36,10 +36,8 @@ pub fn batch_get_item(input: aws.dynamodb.BatchGetItemInput) -> Vec<aws.rules.Pa
     let o0 = aws.jmespath.Members {}
     let o1 = aws.jmespath.Members {}
     for k1 in input.request_items.keys_view() {
-        if input.request_items.get_view(k1) is .Some(v1) {
-            let o2 = aws.jmespath.Members {}
-            o1.put(k1, o2.done())
-        }
+        let o2 = aws.jmespath.Members {}
+        o1.put(k1, o2.done())
     }
     o0.put("RequestItems", o1.done())
     let seen = o0.done()

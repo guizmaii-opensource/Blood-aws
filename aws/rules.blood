@@ -880,7 +880,7 @@ pub fn resolve(rules: str, operation: str, params: Vec<Param>, built_ins: Vec<Pa
 // --- a cache ----------------------------------------------------------------------------------
 
 /// How many rule sets a `Cache` keeps. A program calls a handful of services; past this
-/// many the cache starts over.
+/// many a new rule set takes the place of one that is kept, and the others stay.
 pub const CACHE_MOST: u64 = 64
 
 /// The rule sets that were asked for, parsed: what `aws.Call.Live` keeps for as long as it
@@ -890,6 +890,8 @@ pub struct Cache {
     priv names: Vec<str> = []
     priv texts: Vec<str> = []
     priv sets: Vec<RuleSet> = []
+    /// What the place a rule set takes in a full cache is drawn from.
+    priv drawn: u64 = 0x9E3779B97F4A7C15
     /// How often a rule set was parsed.
     pub parsed: u64 = 0
 }
@@ -902,20 +904,34 @@ pub fn Cache.new() -> Cache {
 /// Where the cache holds the rule set `rules` of the service `name`, which it parses when
 /// it has not.
 priv fn Cache.at(mut cache: Cache, name: str, rules: str) -> u64 fails { aws.Error } {
+    // The length first: the text of a rule set is long, and is compared in full only with
+    // the one it is. A hash of it would have to be computed for every call, which costs
+    // what the comparison does.
     for i in 0..cache.names.len() {
-        if cache.names[i] == name && cache.texts[i] == rules { return i }
+        if cache.texts[i].len() == rules.len() && cache.names[i] == name && cache.texts[i] == rules { return i }
     }
     let set = RuleSet.parse(rules)?
     cache.parsed += 1
-    if cache.names.len() >= CACHE_MOST {
-        cache.names.clear()
-        cache.texts.clear()
-        cache.sets.clear()
+    if cache.names.len() < CACHE_MOST {
+        cache.names.push(name.clone())
+        cache.texts.push(rules.clone())
+        cache.sets.push(set)
+        return cache.sets.len() - 1
     }
-    cache.names.push(name.clone())
-    cache.texts.push(rules.clone())
-    cache.sets.push(set)
-    cache.sets.len() - 1
+    // Full: one rule set makes room, and the others stay. Which one follows no order: places
+    // taken in turn would hand a program that calls one service more than the cache holds,
+    // one after the other, each rule set just after it went. Drawn, it parses one now and
+    // then. The numbers are xorshift's: shifts and exclusive ors, nothing that overflows.
+    let x = cache.drawn
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    cache.drawn = x
+    let at = x % CACHE_MOST
+    cache.names[at] = name.clone()
+    cache.texts[at] = rules.clone()
+    cache.sets[at] = set
+    at
 }
 
 /// `resolve` for the rule set `rules` of the service `name`, parsed at most once while the
@@ -929,4 +945,13 @@ pub fn Cache.resolve(mut cache: Cache, name: str, rules: str, operation: str, pa
 pub fn Cache.binds(mut cache: Cache, name: str, rules: str, built_in: str) -> bool fails { aws.Error } {
     let at = cache.at(name, rules)?
     cache.sets[at].binds(built_in)
+}
+
+/// `Cache.resolve`, unless the rule set takes a value from the built-in `built_in`: then
+/// nothing, and whoever asked finds that value out and asks `Cache.resolve` with it. One
+/// look into the cache answers both questions for the many rule sets that take none.
+pub fn Cache.resolve_unless(mut cache: Cache, name: str, rules: str, operation: str, params: Vec<Param>, built_ins: Vec<Param>, built_in: str) -> Option<Endpoint> fails { aws.Error } {
+    let at = cache.at(name, rules)?
+    if cache.sets[at].binds(built_in) { return .None }
+    .Some(cache.sets[at].resolve(operation, params, built_ins)?)
 }

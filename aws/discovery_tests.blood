@@ -130,18 +130,89 @@ test "a discovery that fails fails the call, and the next call asks again" {
     }
 }
 
-test "an address that holds for no time is asked for again by the next call" {
-    let script: Vec<Result<HttpResponse, Error>> = [cell("cell-1", 0), said("a"), cell("cell-2", 0), said("b")]
-    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
-        assert cell_written("1") == "a"
-        assert cell_written("2") == "b"
-        assert cells_sent() == [
-            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
-            "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write",
-            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
-            "cell-2.cells.eu-west-1.amazonaws.com Cells_1.Write",
-        ]
+priv fn cell_answer(endpoint: str) -> Result<HttpResponse, Error> {
+    reply(200, "{\"Endpoints\":[${endpoint}]}")
+}
+
+test "an address whose answer names no time, none, or one that cannot be read is kept for a minute" {
+    let answers: Vec<str> = [
+        "{\"Address\":\"cell-1.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":0}",
+        "{\"Address\":\"cell-1.cells.eu-west-1.amazonaws.com\"}",
+        "{\"Address\":\"cell-1.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":\"soon\"}",
+        "{\"Address\":\"cell-1.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":-5}",
+    ]
+    for answer in answers {
+        let script: Vec<Result<HttpResponse, Error>> = [cell_answer(answer), said("a"), said("b"), cell("cell-2", 0), said("c")]
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+            assert cell_written("1") == "a"
+            // Not a question before every call.
+            std.sys.Clock.Test.advance(std.time.seconds(59))
+            assert cell_written("2") == "b"
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            assert cell_written("3") == "c"
+            assert cells_sent() == [
+                "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+                "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write",
+                "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write",
+                "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+                "cell-2.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            ]
+        }
     }
+}
+
+test "a discovery is trusted with a host name and nothing else: the call goes there over HTTPS or not at all" {
+    let hostile: Vec<str> = [
+        "http://plain.example.com", "https://cell-1.cells.eu-west-1.amazonaws.com", "ftp://x", "evil.com/x?", "user@evil.com", "evil.com:8443",
+        "evil.com#", "evil.com?", "//evil.com", " evil.com", "evil..com", "evil.com.", "-evil.com", "evil.com\\n", "[::1]",
+    ]
+    let script: Vec<Result<HttpResponse, Error>> = []
+    for address in hostile {
+        script.push(cell_answer("{\"Address\":\"${address}\",\"CachePeriodInMinutes\":5}"))
+    }
+    script.push(cell("cell-1", 5))
+    script.push(said("a"))
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+        for address in hostile {
+            let refused = try Cells.write(EchoInput { message: "1" })
+            assert refused is .Err(e) && e.code == DISCOVERY_FAILED
+            assert refused is .Err(e) && e.message == "Cells DescribeEndpoints named an address that is not a host name, and Write has nowhere else to go"
+        }
+        // Nothing but the questions went out, each to the regional endpoint.
+        let sent = cells_sent()
+        assert sent.len() == hostile.len()
+        for line in sent {
+            assert line == "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints"
+        }
+        // A host name is what the service answers with, and it is called over HTTPS.
+        assert cell_written("2") == "a"
+        assert TapeCtl.sent()[hostile.len() + 1].url == "https://cell-1.cells.eu-west-1.amazonaws.com/"
+    }
+}
+
+test "an address a request names itself is held to the same: `https://` and a host name" {
+    let odd: Vec<str> = [
+        "http://cell-9.cells.eu-west-1.amazonaws.com", "cell-9.cells.eu-west-1.amazonaws.com", "https://evil.com/x?", "https://user@evil.com",
+        "https://evil.com:8443", "https://evil.com#", "ftp://x", "https://", "https://evil.com/",
+    ]
+    assert discovered_address_ok("https://cell-9.cells.eu-west-1.amazonaws.com")
+    for address in odd {
+        assert !discovered_address_ok(address)
+        let req = Request { api: Cells.api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: address.clone() }
+        let pure = try eu().target(req)
+        assert pure is .Err(e) && e.kind == .Config && e.code == "InvalidEndpoint"
+        // `Call.Live` sends nothing there, with the discovery layer or without.
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([said("a")]), Call.Live(eu()), Call.Discovery(eu()) } {
+            let sent = try Call.send(req)
+            assert sent is .Err(e) && e.code == "InvalidEndpoint"
+            assert sent is .Err(e) && e.message == "Cells Write: the address of the call is not `https://` and a host name, and a call goes nowhere else in place of its endpoint"
+            assert TapeCtl.sent().len() == 0
+        }
+    }
+    // With an address of your own the field is not used, and so not looked at.
+    let local = Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566" }
+    let req = Request { api: Cells.api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: "ftp://x" }
+    assert local.target(req)?.url == "http://127.0.0.1:4566/"
 }
 
 test "a call refused at an address that is no longer the one is sent once more, to a new address" {
@@ -216,12 +287,147 @@ test "tasks that call at once share what one discovery found" {
         }
         let first = CellNetCtl.seen()
         assert first.served == 32 && first.astray == 0
-        // Tasks that found nothing at the same moment each asked; no more than there are tasks.
-        assert first.asked >= 1 && first.asked <= 32
+        // Tasks that found nothing at the same moment waited for the one that asked.
+        assert first.asked == 1
         // From then on nobody asks.
         let again = std.tasks.par_map(words, |word: str| -> str { cell_written(word) })
         assert again.len() == 32
         let second = CellNetCtl.seen()
         assert second.served == 64 && second.astray == 0 && second.asked == first.asked
+    }
+}
+
+priv fn new_gate() -> std.sync.Latch {
+    std.sync.Latch.new(1)
+}
+
+/// A service that has moved from its first cell to a second: a call at the first is refused.
+/// The call that says `slow` is refused late, when the one that says `fast` has been refused,
+/// has asked again and has been served at the second cell.
+priv layer MovedNet: Transport, Signer, CellNetCtl {
+    let net: std.sync.Mutex<CellNet> = new_cell_net()
+    let slow_is_there: std.sync.Latch = new_gate()
+    let fast_is_served: std.sync.Latch = new_gate()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let host = req.header("host") ?? ""
+        if (req.header("x-amz-target") ?? "") == "Cells_1.DescribeEndpoints" {
+            let nth = net.with { mut n =>
+                n.asked += 1
+                n.asked
+            }
+            return HttpResponse { status: 200, body: std.bytes.of_str("{\"Endpoints\":[{\"Address\":\"cell-${nth}.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":10}]}") }
+        }
+        let slow = std.text.contains(std.text.from_utf8_lossy(req.body), "slow")
+        if host == "cell-1.cells.eu-west-1.amazonaws.com" {
+            if slow {
+                slow_is_there.count_down()
+                let _ = fast_is_served.wait_timeout(std.time.seconds(20))
+            } else {
+                let _ = slow_is_there.wait_timeout(std.time.seconds(20))
+            }
+            return HttpResponse { status: 421, headers: [Header { name: "X-Amzn-ErrorType", value: "InvalidEndpointException" }], body: std.bytes.of_str("{\"message\":\"not here\"}") }
+        }
+        net.with { mut n =>
+            n.served += 1
+            if host != "cell-2.cells.eu-west-1.amazonaws.com" { n.astray += 1 }
+        }
+        if !slow { fast_is_served.count_down() }
+        HttpResponse { status: 200, body: std.bytes.of_str("{\"Message\":\"ok\"}") }
+    }
+
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
+    }
+
+    fn seen() -> CellNet {
+        net.with { mut n => CellNet { asked: n.asked, astray: n.astray, served: n.served } }
+    }
+}
+
+test "a call refused at an address another task has replaced since goes to the new one, and forgets nothing" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Random.Fixed, std.sys.Clock.Test, MovedNet, Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+        let words: Vec<str> = ["slow", "fast"]
+        let answers = std.tasks.par_map(words, |word: str| -> str { cell_written(word) })
+        assert answers == ["ok", "ok"]
+        let seen = CellNetCtl.seen()
+        assert seen.served == 2 && seen.astray == 0
+        // One question for the first cell and one for the second: the late refusal at the
+        // first did not throw away the address of the second and ask a third time.
+        assert seen.asked == 2
+    }
+}
+
+priv struct Tenancy {
+    who: str = "a"
+    lines: Vec<str> = []
+}
+
+priv shareable service TenancyCtl {
+    fn becomes(who: str)
+    fn lines() -> Vec<str>
+}
+
+priv fn new_tenancy() -> std.sync.Mutex<Tenancy> {
+    std.sync.Mutex.new(Tenancy {})
+}
+
+/// A signer whose credentials change from one tenant to another, and a service that sends
+/// each tenant to a cell of its own. `told` is how the signer tells who it signs for: by its
+/// `key`, by its `account`, or not at all.
+priv layer Tenants(told: str): Transport, Signer, TenancyCtl {
+    let net: std.sync.Mutex<Tenancy> = new_tenancy()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let who = req.header("x-signed-by") ?? ""
+        if (req.header("x-amz-target") ?? "") == "Cells_1.DescribeEndpoints" {
+            return HttpResponse { status: 200, body: std.bytes.of_str("{\"Endpoints\":[{\"Address\":\"cell-${who}.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":10}]}") }
+        }
+        let line = "${who} at ${req.header("host") ?? ""}"
+        net.with { mut n => n.lines.push(line) }
+        HttpResponse { status: 200, body: std.bytes.of_str("{\"Message\":\"ok\"}") }
+    }
+
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        let headers = req.headers.clone()
+        headers.push(Header { name: "x-signed-by", value: net.with { mut n => n.who.clone() } })
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+
+    fn key_id() -> str fails { Error } {
+        if told != "key" { return "" }
+        net.with { mut n => "AKID${n.who}" }
+    }
+
+    fn account_id() -> str fails { Error } {
+        if told != "account" { return "" }
+        net.with { mut n => "00000000000${n.who}" }
+    }
+
+    fn becomes(who: str) {
+        net.with { mut n => n.who = who.clone() }
+    }
+
+    fn lines() -> Vec<str> {
+        net.with { mut n => n.lines.clone() }
+    }
+}
+
+test "credentials that change to another account are not sent to the address of the first" {
+    let apart: Vec<str> = ["a at cell-a.cells.eu-west-1.amazonaws.com", "b at cell-b.cells.eu-west-1.amazonaws.com", "a at cell-a.cells.eu-west-1.amazonaws.com"]
+    // A signer that says neither who it is nor whose account it signs for gets one address
+    // for the service: the limit the layer states.
+    let together: Vec<str> = ["a at cell-a.cells.eu-west-1.amazonaws.com", "b at cell-a.cells.eu-west-1.amazonaws.com", "a at cell-a.cells.eu-west-1.amazonaws.com"]
+    let ways: Vec<str> = ["key", "account", "nothing"]
+    for told in ways {
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, Tenants(told), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+            assert cell_written("1") == "ok"
+            TenancyCtl.becomes("b")
+            assert cell_written("2") == "ok"
+            TenancyCtl.becomes("a")
+            assert cell_written("3") == "ok"
+            let lines = TenancyCtl.lines()
+            if told == "nothing" { assert lines == together } else { assert lines == apart }
+        }
     }
 }

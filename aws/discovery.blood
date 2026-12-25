@@ -13,9 +13,15 @@ priv const INVALID_ENDPOINT: str = "InvalidEndpointException"
 /// The longest an address is kept, whatever the service says: a week.
 priv const KEPT_AT_MOST_MIN: u64 = 10_080
 
-/// The address of one service, and the reading of the clock up to which it holds.
+/// The shortest an address is kept. An answer that names no time, or none that can be read,
+/// would otherwise put a question before every call.
+priv const KEPT_AT_LEAST_MIN: u64 = 1
+
+/// The address of one service for one caller, and the reading of the clock up to which it
+/// holds.
 priv struct Discovered {
     service: str
+    who: str
     address: str
     until_ns: u64
 }
@@ -28,24 +34,66 @@ priv fn new_discovery() -> std.sync.Mutex<DiscoveryState> {
     std.sync.Mutex.new(DiscoveryState {})
 }
 
-priv fn DiscoveryState.address(s: DiscoveryState, service: str, now_ns: u64) -> Option<str> {
+/// The questions that are on their way, by service and caller: tasks that find no address
+/// at the same moment wait for the one that asks.
+priv fn new_flights() -> std.sync.SingleFlight<str, str, Error> {
+    std.sync.SingleFlight.new()
+}
+
+priv fn end_flights(move flights: std.sync.SingleFlight<str, str, Error>) {
+    flights.release()
+}
+
+priv fn DiscoveryState.address(s: DiscoveryState, service: str, who: str, now_ns: u64) -> Option<str> {
     for one in s.found {
-        if one.service == service && now_ns < one.until_ns { return .Some(one.address.clone()) }
+        if one.service == service && one.who == who && now_ns < one.until_ns { return .Some(one.address.clone()) }
     }
     .None
 }
 
-priv fn DiscoveryState.forget(mut s: DiscoveryState, service: str) {
+/// Forgets where the calls of `who` to `service` go, if that is still `address`: an address
+/// another task has found since is not the one that failed.
+priv fn DiscoveryState.forget(mut s: DiscoveryState, service: str, who: str, address: str) {
     let kept: Vec<Discovered> = []
     for one in s.found {
-        if one.service != service { kept.push(one.clone()) }
+        if one.service != service || one.who != who || one.address != address { kept.push(one.clone()) }
     }
     s.found = kept
 }
 
-priv fn DiscoveryState.keep(mut s: DiscoveryState, service: str, address: str, until_ns: u64) {
-    s.forget(service)
-    s.found.push(Discovered { service: service.clone(), address: address.clone(), until_ns })
+priv fn DiscoveryState.keep(mut s: DiscoveryState, service: str, who: str, address: str, now_ns: u64, until_ns: u64) {
+    // What is past its time goes too: callers come and go, as the keys of a role do.
+    let kept: Vec<Discovered> = []
+    for one in s.found {
+        if (one.service != service || one.who != who) && now_ns < one.until_ns { kept.push(one.clone()) }
+    }
+    kept.push(Discovered { service: service.clone(), who: who.clone(), address: address.clone(), until_ns })
+    s.found = kept
+}
+
+/// Whether `address` is what a call may be sent to in place of the endpoint of its rules:
+/// `https://` and a host name, nothing else. No other scheme, no port, no user, no path.
+pub fn discovered_address_ok(address: str) -> bool {
+    address.starts_with("https://") && address.len() <= 261 && aws.rules.is_valid_host_label(address[8..], true)
+}
+
+/// Refuses a `Request.address` that is not one, before anything is signed for it.
+priv fn address_checked(req: Request) fails { Error } {
+    if discovered_address_ok(req.address) { return }
+    fail Error {
+        kind: .Config,
+        code: "InvalidEndpoint",
+        message: "${req.api.sdk_id} ${req.operation}: the address of the call is not `https://` and a host name, and a call goes nowhere else in place of its endpoint",
+    }
+}
+
+/// Whose calls these are, as far as the signer says: the access key id it signs with, else
+/// the account of its credentials, else nothing.
+priv fn caller_of(req: Request) -> str needs { Signer } fails { Error } {
+    if req.api.auth != AUTH_SIGV4 { return "" }
+    let key = Signer.key_id()?
+    if !key.is_empty() { return key }
+    Signer.account_id()?
 }
 
 priv fn discovery_failed(req: Request, why: str) -> Error {
@@ -54,6 +102,10 @@ priv fn discovery_failed(req: Request, why: str) -> Error {
 
 /// Asks the service of `req` where its calls go: the first endpoint of the answer, as a URL,
 /// and the minutes it holds for.
+///
+/// The address of the answer is a host name (`ingest-cell1.timestream.us-east-1.amazonaws.com`)
+/// and the call goes there over HTTPS. Anything else is refused: an answer is not trusted to
+/// name a scheme, a port, a user or a path.
 priv fn discover(req: Request) -> (str, u64) needs { Call } fails { Error } {
     if req.api.protocol != "awsJson1_0" && req.api.protocol != "awsJson1_1" {
         fail Error { kind: .Config, code: NO_DISCOVERY, message: "${req.api.sdk_id} speaks ${req.api.protocol}, and endpoint discovery is written for the awsJson protocols" }
@@ -84,33 +136,50 @@ priv fn discover(req: Request) -> (str, u64) needs { Call } fails { Error } {
         .None => "",
     }
     if address.is_empty() { fail discovery_failed(req, "named an endpoint without an address") }
+    if !aws.rules.is_valid_host_label(address, true) || address.len() > 253 {
+        fail discovery_failed(req, "named an address that is not a host name")
+    }
     let minutes = match first.get("CachePeriodInMinutes") {
         .Some(written) => written.as_u64() ?? 0,
         .None => 0,
     }
-    let url = if std.text.contains(address, "://") { address } else { "https://${address}" }
-    (url, minutes)
+    ("https://${address}", if minutes < KEPT_AT_LEAST_MIN { KEPT_AT_LEAST_MIN } else { minutes })
+}
+
+/// The address of the calls of `who` to the service of `req`, asked for and kept.
+priv fn found_out(state: std.sync.Mutex<DiscoveryState>, req: Request, who: str) -> str needs { Call, std.sys.Clock } fails { Error } {
+    // A task that waited for the question of another and came too late for its answer finds
+    // the answer here.
+    let known = state.with { mut s => s.address(req.api.sdk_id, who, std.sys.Clock.now()) }
+    if known is .Some(address) { return address }
+    // Not while the state is held: the question is a call.
+    let (address, minutes) = discover(req)?
+    let kept = if minutes > KEPT_AT_MOST_MIN { KEPT_AT_MOST_MIN } else { minutes }
+    let now = std.sys.Clock.now()
+    state.with { mut s => s.keep(req.api.sdk_id, who, address, now, now + kept * 60_000_000_000) }
+    address
 }
 
 /// `req` with the address it goes to, when it is a call with a discovered endpoint: the one
-/// `state` holds, or a new one when it holds none or the one it held is past its time.
-priv fn located(state: std.sync.Mutex<DiscoveryState>, config: Config, req: Request) -> Request needs { Call, std.sys.Clock } fails { Error } {
+/// `state` holds for its caller, or a new one when it holds none or the one it held is past
+/// its time.
+priv fn located(state: std.sync.Mutex<DiscoveryState>, flights: std.sync.SingleFlight<str, str, Error>, config: Config, req: Request) -> Request needs { Call, Signer, std.sys.Clock } fails { Error } {
     // An address of your own is where every call goes: there is nothing to find out.
     if !config.endpoint_url.is_empty() || !req.address.is_empty() || !req.discovered() { return req.clone() }
-    let now = std.sys.Clock.now()
-    let known = state.with { mut s => s.address(req.api.sdk_id, now) }
+    let who = caller_of(req)?
+    let known = state.with { mut s => s.address(req.api.sdk_id, who, std.sys.Clock.now()) }
     let out = req.clone()
     if known is .Some(address) {
         out.address = address
         return out
     }
-    // Not while the state is held: two tasks that both find nothing both ask, and the later
-    // answer stays.
-    let (address, minutes) = discover(req)?
-    let kept = if minutes > KEPT_AT_MOST_MIN { KEPT_AT_MOST_MIN } else { minutes }
-    let until = std.sys.Clock.now() + kept * 60_000_000_000
-    state.with { mut s => s.keep(req.api.sdk_id, address, until) }
-    out.address = address
+    // One task asks, and those that find nothing meanwhile take its answer.
+    let asked = try flights.run_cloned("${req.api.sdk_id} ${who}", || -> Result<str, Error> { try found_out(state, req, who) })
+    out.address = match asked {
+        .Ok(.Ok(address)) => address,
+        .Ok(.Err(e)) => fail e,
+        .Err(_) => fail Error { kind: .Transport, code: "Cancelled", message: "${req.api.sdk_id} ${req.operation} was cancelled while ${req.api.discovery} was asked where it goes" },
+    }
     out
 }
 
@@ -119,40 +188,57 @@ priv fn located(state: std.sync.Mutex<DiscoveryState>, config: Config, req: Requ
 /// An operation the regional endpoint does not handle (`Api.discovered`: the operations of
 /// Amazon Timestream Write and Query) is sent to the address the service's
 /// `DescribeEndpoints` returns. The layer asks once and keeps the address for the minutes
-/// the answer names (`CachePeriodInMinutes`), for every task that calls through it; then it
-/// asks again. A discovery that fails fails the call, with the error of `DescribeEndpoints`
-/// or as `EndpointDiscoveryFailed`. A call the service refuses as `InvalidEndpointException`
-/// is sent once more, to an address asked for anew. Every other call passes untouched, and
-/// so does every call when `config.endpoint_url` is set. Provide it after `Call.Live`, and
-/// before a retry layer:
+/// the answer names (`CachePeriodInMinutes`; one minute when it names none, a week at most),
+/// for every task that calls through it; then it asks again. Tasks that find no address at
+/// the same moment send one question between them. A discovery that fails fails the call,
+/// with the error of `DescribeEndpoints` or as `EndpointDiscoveryFailed`, which is also what
+/// an answer is refused as whose address is anything but a host name: the call goes there
+/// over HTTPS. A call the service refuses as `InvalidEndpointException` is sent once more, to
+/// an address asked for anew. Every other call passes untouched, and so does every call when
+/// `config.endpoint_url` is set.
+///
+/// An address is kept for the caller it was given to: the access key id the signer signs
+/// with (`Signer.key_id`), else the account of its credentials (`Signer.account_id`), so a
+/// program whose credentials change from one account to another does not send the calls of
+/// one to the address of the other. A signer that tells neither, as one of your own does
+/// unless it answers one of the two, gets one address for a service whoever it signs for:
+/// provide a `Call.Discovery` for each caller then. The signer is asked before the call is
+/// signed, so credentials that change between the two are not noticed for that one call.
+///
+/// Provide it after `Call.Live`, and before a retry layer:
 ///
 /// ```blood
 /// provide { ..., aws.Call.Live(config), aws.Call.Discovery(config), aws.timestreamwrite.TimestreamWrite.Live } { ... }
 /// ```
 ///
 /// Without it `Call.Live` refuses such an operation as `NoEndpointDiscovery`.
-pub layer Call.Discovery(config: Config): Call needs { Call, std.sys.Clock } {
+pub layer Call.Discovery(config: Config): Call needs { Call, Signer, std.sys.Clock } {
     let state: std.sync.Mutex<DiscoveryState> = new_discovery()
+    let flights: std.sync.SingleFlight<str, str, Error> = new_flights()
+    defer end_flights(move flights)
 
     fn send(req: Request) -> HttpResponse fails { Error } {
-        let first = try Call.send(located(state, config, req)?)
+        let aimed = located(state, flights, config, req)?
+        let first = try Call.send(aimed)
         match first {
             .Ok(resp) => resp,
             .Err(e) => {
                 if e.code != INVALID_ENDPOINT || !req.discovered() || !req.address.is_empty() || !config.endpoint_url.is_empty() { fail e }
                 // The address is no longer the one: the service did nothing with the call.
-                state.with { mut s => s.forget(req.api.sdk_id) }
-                Call.send(located(state, config, req)?)?
+                // Only that address is forgotten: another task may have found the next one.
+                let who = caller_of(req)?
+                state.with { mut s => s.forget(req.api.sdk_id, who, aimed.address) }
+                Call.send(located(state, flights, config, req)?)?
             },
         }
     }
 
     fn begin(req: Request) -> u64 fails { Error } {
-        Call.begin(located(state, config, req)?)?
+        Call.begin(located(state, flights, config, req)?)?
     }
 
     fn begin_events(req: Request) -> EventsBegun fails { Error } {
-        Call.begin_events(located(state, config, req)?)?
+        Call.begin_events(located(state, flights, config, req)?)?
     }
     ..
 }

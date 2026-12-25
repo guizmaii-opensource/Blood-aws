@@ -3691,6 +3691,65 @@ static int32_t s_resolve(
     return code;
 }
 
+/*
+ * The account of `credentials`, which is no secret and not needed to sign. One that does not fit
+ * `out` reads as empty, as if its source had named none: it is not a reason to fail a lookup of
+ * the keys, and a cut one would name another account.
+ */
+static void s_copy_account(const struct aws_credentials *credentials, uint8_t *out, size_t out_cap, size_t *out_len) {
+    if (out_len == NULL) {
+        return;
+    }
+    struct aws_byte_cursor value = aws_credentials_get_account_id(credentials);
+    *out_len = 0;
+    if (value.len > 0 && value.len <= out_cap && out != NULL) {
+        memcpy(out, value.ptr, value.len);
+        *out_len = value.len;
+    }
+}
+
+/*
+ * Whose the credentials of the default chain are: their access key id and the account their
+ * source names, empty when it names none. Neither is a secret. The secret key and the session
+ * token stay where they are: this is what a caller asks who only wants to know the account.
+ * `timeout_ms`: 0 means 30 seconds.
+ */
+int32_t blood_aws_credentials_identity(
+    uint64_t runtime,
+    uint64_t timeout_ms,
+    uint8_t *access_key,
+    size_t access_key_cap,
+    size_t *access_key_len,
+    uint8_t *account,
+    size_t account_cap,
+    size_t *account_len,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_CLOSED_TEXT);
+        return BA_ERR_CLOSED;
+    }
+    uint64_t deadline = s_now_ns() + s_timeout_ns(timeout_ms, 30000);
+    struct aws_credentials *credentials = NULL;
+    int32_t code =
+        s_resolve(open->rt, deadline, "timed out resolving credentials", &credentials, err_buf, err_cap, err_len);
+    s_leave(open);
+    if (code != BA_OK) {
+        return code;
+    }
+    if (s_copy_field(aws_credentials_get_access_key_id(credentials), access_key, access_key_cap, access_key_len)) {
+        s_set_err(err_buf, err_cap, err_len, "a credential is longer than its buffer");
+        code = BA_ERR_INTERNAL;
+    }
+    s_copy_account(credentials, account, account_cap, account_len);
+    aws_credentials_release(credentials);
+    return code;
+}
+
 /* Resolves credentials through the default chain and copies them out. `timeout_ms`: 0 means 30 seconds. */
 int32_t blood_aws_credentials_get(
     uint64_t runtime,
@@ -3727,12 +3786,12 @@ int32_t blood_aws_credentials_get(
     }
     if (s_copy_field(aws_credentials_get_access_key_id(credentials), access_key, access_key_cap, access_key_len) ||
         s_copy_field(aws_credentials_get_secret_access_key(credentials), secret_key, secret_key_cap, secret_key_len) ||
-        s_copy_field(aws_credentials_get_session_token(credentials), token, token_cap, token_len) ||
-        /* The account the source of the credentials names, empty when it names none. */
-        s_copy_field(aws_credentials_get_account_id(credentials), account, account_cap, account_len)) {
+        s_copy_field(aws_credentials_get_session_token(credentials), token, token_cap, token_len)) {
         s_set_err(err_buf, err_cap, err_len, "a credential is longer than its buffer");
         code = BA_ERR_INTERNAL;
     }
+    /* The account the source of the credentials names, empty when it names none. */
+    s_copy_account(credentials, account, account_cap, account_len);
     aws_credentials_release(credentials);
     return code;
 }

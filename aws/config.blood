@@ -9,7 +9,10 @@ pub enum AccountIdEndpointMode {
     /// (`Credentials.account_id`) or from the ARN a call names its resource by; else to the
     /// regional one. What the SDKs do unless told otherwise.
     Preferred
-    /// Always to the regional endpoint.
+    /// The account of the credentials is not asked for, and the rules of the service are
+    /// told that the endpoints of an account are off. For DynamoDB that is the regional
+    /// endpoint. What the rules of a service do with it is theirs: Kinesis still sends a call
+    /// that names its stream by an ARN to the endpoint of the account in the ARN.
     Disabled
     /// To the account's endpoint, and a call whose account is not known is refused before
     /// anything is sent, as `NoEndpoint`.

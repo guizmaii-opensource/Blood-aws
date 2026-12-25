@@ -12,6 +12,11 @@ pub shareable service Signer {
     /// for a service that has an endpoint for each account, such as DynamoDB.
     fn account_id() -> str fails { Error } { "" }
 
+    /// The access key id of the credentials this signer signs with: no secret, and what tells
+    /// one caller from another. Empty where the signer does not say, which is the answer
+    /// here. `Call.Discovery` keeps the address it found for the caller it found it for.
+    fn key_id() -> str fails { Error } { "" }
+
     /// Signs one event of a request whose body is a stream of events
     /// (`HttpRequest.payload` is `aws.STREAMING_EVENTS`), and returns the message that goes
     /// out: `message`, which is an encoded event-stream message or nothing at all, inside a
@@ -80,6 +85,10 @@ pub layer Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock } {
 
     fn account_id() -> str fails { Error } {
         CredentialsProvider.credentials()?.account_id
+    }
+
+    fn key_id() -> str fails { Error } {
+        CredentialsProvider.credentials()?.access_key_id
     }
 
     fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str, key_id: str) -> EventSigned fails { Error } {

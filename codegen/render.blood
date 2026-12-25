@@ -1067,6 +1067,18 @@ priv fn render_view(v: ViewDef, from: str, indent: str, mut n: u64, mut out: str
     }
     out.push("${indent}let o${id} = aws.jmespath.Members {}\n")
     if v.kind == "map" {
+        // No path looks into the values, as with `keys(RequestItems)`: the keys are all there
+        // is to write down, and no value is fetched to be left unused.
+        if v.inner[0].kind == "object" && v.inner[0].inner.is_empty() {
+            // The number the value would have taken, so that every other name stays as it was.
+            let empty = n
+            n += 1
+            out.push("${indent}for k${id} in ${from}.keys_view() {\n")
+            out.push("${indent}    let o${empty} = aws.jmespath.Members {}\n")
+            out.push("${indent}    o${id}.put(k${id}, o${empty}.done())\n")
+            out.push("${indent}}\n")
+            return "o${id}.done()"
+        }
         out.push("${indent}for k${id} in ${from}.keys_view() {\n")
         out.push("${indent}    if ${from}.get_view(k${id}) is .Some(v${id}) {\n")
         // A value of a map is a view, and a `for` walks the slice of a list seen that way.

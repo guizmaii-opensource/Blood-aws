@@ -466,18 +466,40 @@ test "a cache parses a rule set once, and tells rule sets of one name apart by t
     assert cache.parsed == 3
 }
 
-test "a full cache starts over and still answers" {
+test "a full cache gives one place to a new rule set and keeps the others" {
     let cache = aws.rules.Cache.new()
     let n = aws.rules.CACHE_MOST + 2
     for i in 0..n {
         assert cache.resolve("Service ${i}", host_rules("example.com"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
     }
     assert cache.parsed == n
-    // The last two are in the cache that started over; the first is parsed again.
+    // The one that came last is there.
     assert cache.resolve("Service ${n - 1}", host_rules("example.com"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
     assert cache.parsed == n
-    assert cache.resolve("Service 0", host_rules("example.com"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
-    assert cache.parsed == n + 1
+    // And so are most of the others: a program that calls two services more than the cache
+    // holds, each in turn, parses a few rule sets on its way round, not every one.
+    for round in 0..10 {
+        let before = cache.parsed
+        for i in 0..n {
+            assert cache.resolve("Service ${i}", host_rules("example.com"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
+        }
+        assert cache.parsed - before <= n / 4
+    }
+}
+
+test "one look into the cache says whether a rule set takes a built-in, and resolves it when it does not" {
+    let cache = aws.rules.Cache.new()
+    // `host_rules` takes the region from `AWS::Region` and nothing from the account.
+    let found = cache.resolve_unless("Ledger", host_rules("example.com"), "", [], one("AWS::Region", "eu-west-1"), "AWS::Auth::AccountId")?
+    assert found is .Some(endpoint) && endpoint.url == "https://eu-west-1.example.com"
+    let asks = cache.resolve_unless("Ledger", host_rules("example.com"), "", [], one("AWS::Region", "eu-west-1"), "AWS::Region")?
+    assert asks is .None
+    assert cache.binds("Ledger", host_rules("example.com"), "AWS::Region")?
+    assert cache.parsed == 1
+    // Rule sets of one name and one length are still told apart by their text.
+    let other = cache.resolve_unless("Ledger", host_rules("example.org"), "", [], one("AWS::Region", "eu-west-1"), "AWS::Auth::AccountId")?
+    assert other is .Some(endpoint) && endpoint.url == "https://eu-west-1.example.org"
+    assert cache.parsed == 2
 }
 
 test "the account endpoint mode and the account of the credentials come from the environment" {
