@@ -29,6 +29,11 @@
  *     at once, under each framing of its answer; a server that reads nothing (the writer is held
  *     up, then times out) and one that never answers; an answer asked for early; uploads closed
  *     at every moment, and a runtime freed with uploads open;
+ *   - HTTP/2 without TLS, against a peer this program plays: a request with a body and one
+ *     without on one connection, bodies written in pieces of every size, a response read as a
+ *     stream and one that nobody reads, an exchange written and read at once and one closed
+ *     with its body open, an upload refused with the stream reset, a peer that reads nothing,
+ *     and HTTP/2 asked of a server that speaks HTTP/1.1;
  *   - a response with neither a length nor chunks, read as a stream and taken whole: one that
  *     ends with its connection, which the request behind it is not sent on, and one without a
  *     body, whose connection stays;
@@ -131,6 +136,7 @@ void *blood_aws_sign_as(
     uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
     const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, const uint8_t *, size_t,
     const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, int32_t *, uint8_t *, size_t, size_t *);
+int32_t blood_aws_exchange_write_fd(void *);
 uint64_t blood_aws_clock_ns(void);
 void *blood_aws_sign(
     uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
@@ -198,7 +204,7 @@ static uint64_t s_now_us(void) {
 struct server {
     int fd;
     uint16_t port;
-    int silent;
+    int silent; /* 0: answers. 1: reads and says nothing. 2: speaks HTTP/2 (s_serve_h2). */
     pthread_t thread;
     pthread_mutex_t lock;       /* guards the three fields below */
     int open[SERVER_MAX_OPEN];  /* the connections whose thread still runs */
@@ -763,6 +769,367 @@ static void *s_hold_connection(void *arg) {
     return NULL;
 }
 
+/* ---- a peer that speaks HTTP/2 without TLS, from its first byte ---- */
+
+/*
+ * What this peer does with a request is named in the path: "/~$~$~$" and a word, closed by a
+ * "~". The bytes before the word take more room in HPACK's Huffman code than as they are, so the
+ * CRT writes the path as it is, and this peer finds the word without decoding a header block.
+ *   echo: reads the body and answers with its length and sum, as the upload server does;
+ *   stream: answers with H2_STREAM_BYTES bytes of s_pattern, without a length;
+ *   duplex: answers at once, and sends back each piece of the body as it comes;
+ *   refuse: answers 403 without reading the body, and resets the stream as RFC 9113 8.1 has it;
+ *   deaf: reads the body without ever opening the window again, and never answers.
+ */
+#define H2_MARK "/~$~$~$"
+#define H2_STREAM_BYTES (3u * 1024u * 1024u + 7u)
+
+/* The bytes of body this peer has sent since it was last asked, over all its connections. */
+static atomic_size_t s_h2_sent;
+
+struct h2_peer {
+    int fd;
+    int64_t conn_window;    /* what this peer may still send on the connection */
+    int64_t stream_window;  /* and on the stream at hand */
+    int64_t initial_window; /* what the client's settings give a stream */
+    uint32_t stream;        /* the stream at hand: 0 between two */
+    char kind[16];
+    bool request_ended;
+    bool answered; /* the head of the response went out */
+    uint64_t sum;
+    size_t total;
+    uint8_t *echo; /* duplex: what waits to be sent back */
+    size_t echo_len;
+    uint8_t *block; /* a header block as it is gathered */
+    size_t block_len;
+};
+
+static bool s_recv_all(int fd, uint8_t *buf, size_t len) {
+    size_t have = 0;
+    while (have < len) {
+        ssize_t n = recv(fd, buf + have, len - have, 0);
+        if (n <= 0) {
+            return false;
+        }
+        have += (size_t)n;
+    }
+    return true;
+}
+
+static bool s_h2_frame(int fd, uint8_t type, uint8_t flags, uint32_t stream, const uint8_t *payload, size_t len) {
+    uint8_t head[9] = {(uint8_t)(len >> 16), (uint8_t)(len >> 8), (uint8_t)len,           type,           flags,
+                       (uint8_t)(stream >> 24), (uint8_t)(stream >> 16), (uint8_t)(stream >> 8), (uint8_t)stream};
+    return s_send_all(fd, (const char *)head, sizeof(head)) && (len == 0 || s_send_all(fd, (const char *)payload, len));
+}
+
+static bool s_h2_window(int fd, uint32_t stream, uint32_t by) {
+    uint8_t payload[4] = {(uint8_t)(by >> 24), (uint8_t)(by >> 16), (uint8_t)(by >> 8), (uint8_t)by};
+    return by == 0 || s_h2_frame(fd, 8, 0, stream, payload, sizeof(payload));
+}
+
+/* The head of a response: the status, and "name\nvalue\n" pairs with lowercase names, each
+ * written as a literal that no table keeps. */
+static bool s_h2_head(struct h2_peer *peer, int status, const char *pairs, bool end) {
+    uint8_t block[512];
+    size_t at = 0;
+    if (status == 200) {
+        block[at++] = 0x88; /* the static table's ":status: 200" */
+    } else {
+        block[at++] = 0x08; /* a literal value for the name at index 8, ":status" */
+        block[at++] = 3;
+        at += (size_t)snprintf((char *)block + at, 4, "%03d", status);
+    }
+    while (pairs != NULL && *pairs != '\0') {
+        const char *name_end = strchr(pairs, '\n');
+        const char *value_end = strchr(name_end + 1, '\n');
+        size_t name_len = (size_t)(name_end - pairs);
+        size_t value_len = (size_t)(value_end - name_end - 1);
+        block[at++] = 0x00;
+        block[at++] = (uint8_t)name_len;
+        memcpy(block + at, pairs, name_len);
+        at += name_len;
+        block[at++] = (uint8_t)value_len;
+        memcpy(block + at, name_end + 1, value_len);
+        at += value_len;
+        pairs = value_end + 1;
+    }
+    peer->answered = true;
+    return s_h2_frame(peer->fd, 1, (uint8_t)(0x4 | (end ? 0x1 : 0)), peer->stream, block, at);
+}
+
+static bool s_h2_read_frame(struct h2_peer *peer);
+
+/* Sends a piece of the body of the response, no faster than the client's windows allow: while
+ * they are shut, it reads what the client says. False when the connection or the stream is gone. */
+static bool s_h2_data(struct h2_peer *peer, const uint8_t *data, size_t len, bool end) {
+    uint32_t stream = peer->stream;
+    while (len > 0) {
+        int64_t allowed = peer->conn_window < peer->stream_window ? peer->conn_window : peer->stream_window;
+        if (allowed > 16384) {
+            allowed = 16384;
+        }
+        if ((size_t)(allowed < 0 ? 0 : allowed) > len) {
+            allowed = (int64_t)len;
+        }
+        if (allowed <= 0) {
+            if (!s_h2_read_frame(peer) || peer->stream != stream) {
+                return false;
+            }
+            continue;
+        }
+        bool last = end && (size_t)allowed == len;
+        if (!s_h2_frame(peer->fd, 0, last ? 0x1 : 0, stream, data, (size_t)allowed)) {
+            return false;
+        }
+        atomic_fetch_add(&s_h2_sent, (size_t)allowed);
+        peer->conn_window -= allowed;
+        peer->stream_window -= allowed;
+        data += allowed;
+        len -= (size_t)allowed;
+        if (last) {
+            return true;
+        }
+    }
+    return !end || s_h2_frame(peer->fd, 0, 0x1, stream, NULL, 0);
+}
+
+/* A request has its head: which one it is. */
+static void s_h2_begin(struct h2_peer *peer, uint32_t stream, bool ended) {
+    peer->stream = stream;
+    peer->stream_window = peer->initial_window;
+    peer->request_ended = ended;
+    peer->answered = false;
+    peer->sum = 1469598103934665603ull;
+    peer->total = 0;
+    peer->kind[0] = '\0';
+    const size_t mark_len = sizeof(H2_MARK) - 1;
+    for (size_t i = 0; i + mark_len < peer->block_len; ++i) {
+        if (memcmp(peer->block + i, H2_MARK, mark_len) == 0) {
+            size_t n = 0;
+            for (size_t k = i + mark_len; k < peer->block_len && peer->block[k] != '~' && n < sizeof(peer->kind) - 1; ++k) {
+                peer->kind[n++] = (char)peer->block[k];
+            }
+            peer->kind[n] = '\0';
+            break;
+        }
+    }
+    free(peer->block);
+    peer->block = NULL;
+    peer->block_len = 0;
+}
+
+static bool s_h2_read_frame(struct h2_peer *peer) {
+    uint8_t head[9];
+    if (!s_recv_all(peer->fd, head, sizeof(head))) {
+        return false;
+    }
+    size_t len = ((size_t)head[0] << 16) | ((size_t)head[1] << 8) | head[2];
+    uint8_t type = head[3];
+    uint8_t flags = head[4];
+    uint32_t stream = (((uint32_t)head[5] & 0x7f) << 24) | ((uint32_t)head[6] << 16) | ((uint32_t)head[7] << 8) | head[8];
+    uint8_t *payload = malloc(len == 0 ? 1 : len);
+    if (payload == NULL || !s_recv_all(peer->fd, payload, len)) {
+        free(payload);
+        return false;
+    }
+    const uint8_t *body = payload;
+    size_t body_len = len;
+    if ((type == 0 || type == 1) && (flags & 0x8) != 0 && body_len > 0) { /* padded */
+        size_t pad = body[0];
+        body += 1;
+        body_len = body_len - 1 >= pad ? body_len - 1 - pad : 0;
+    }
+    if (type == 1 && (flags & 0x20) != 0 && body_len >= 5) { /* a priority in front */
+        body += 5;
+        body_len -= 5;
+    }
+    bool ok = true;
+    switch (type) {
+        case 0: /* DATA */
+            if (stream == peer->stream && stream != 0) {
+                for (size_t i = 0; i < body_len; ++i) {
+                    peer->sum = (peer->sum ^ (uint64_t)body[i]) * 1099511628211ull;
+                }
+                peer->total += body_len;
+                if (strcmp(peer->kind, "duplex") == 0 && body_len > 0) {
+                    uint8_t *grown = realloc(peer->echo, peer->echo_len + body_len);
+                    if (grown != NULL) {
+                        memcpy(grown + peer->echo_len, body, body_len);
+                        peer->echo = grown;
+                        peer->echo_len += body_len;
+                    }
+                }
+                if ((flags & 0x1) != 0) {
+                    peer->request_ended = true;
+                }
+                if (strcmp(peer->kind, "deaf") != 0) {
+                    ok = s_h2_window(peer->fd, 0, (uint32_t)len) &&
+                         ((flags & 0x1) != 0 || s_h2_window(peer->fd, stream, (uint32_t)len));
+                }
+            } else {
+                ok = s_h2_window(peer->fd, 0, (uint32_t)len); /* of a stream that is over here */
+            }
+            break;
+        case 1: /* HEADERS */
+        case 9: { /* CONTINUATION */
+            uint8_t *grown = realloc(peer->block, peer->block_len + body_len + 1);
+            if (grown == NULL) {
+                ok = false;
+                break;
+            }
+            memcpy(grown + peer->block_len, body, body_len);
+            peer->block = grown;
+            peer->block_len += body_len;
+            if (type == 1) {
+                peer->request_ended = (flags & 0x1) != 0; /* kept until the block is whole */
+            }
+            if ((flags & 0x4) != 0) {
+                s_h2_begin(peer, stream, peer->request_ended);
+            }
+            break;
+        }
+        case 3: /* RST_STREAM */
+            if (stream == peer->stream) {
+                peer->stream = 0;
+            }
+            break;
+        case 4: /* SETTINGS */
+            if ((flags & 0x1) == 0) {
+                for (size_t i = 0; i + 6 <= len; i += 6) {
+                    uint32_t id = ((uint32_t)payload[i] << 8) | payload[i + 1];
+                    uint32_t value = ((uint32_t)payload[i + 2] << 24) | ((uint32_t)payload[i + 3] << 16) |
+                                     ((uint32_t)payload[i + 4] << 8) | payload[i + 5];
+                    if (id == 4) { /* SETTINGS_INITIAL_WINDOW_SIZE */
+                        peer->stream_window += (int64_t)value - peer->initial_window;
+                        peer->initial_window = value;
+                    }
+                }
+                ok = s_h2_frame(peer->fd, 4, 0x1, 0, NULL, 0);
+            }
+            break;
+        case 6: /* PING */
+            if ((flags & 0x1) == 0) {
+                ok = s_h2_frame(peer->fd, 6, 0x1, 0, payload, len);
+            }
+            break;
+        case 7: /* GOAWAY */
+            ok = false;
+            break;
+        case 8: /* WINDOW_UPDATE */
+            if (len == 4) {
+                int64_t by = (int64_t)((((uint32_t)payload[0] & 0x7f) << 24) | ((uint32_t)payload[1] << 16) |
+                                       ((uint32_t)payload[2] << 8) | payload[3]);
+                if (stream == 0) {
+                    peer->conn_window += by;
+                } else if (stream == peer->stream) {
+                    peer->stream_window += by;
+                }
+            }
+            break;
+        default:
+            break;
+    }
+    free(payload);
+    return ok;
+}
+
+/* What the request at hand asks of this peer now. False when the connection is to end. */
+static bool s_h2_step(struct h2_peer *peer) {
+    if (peer->stream == 0 || peer->block != NULL) {
+        return true;
+    }
+    uint32_t stream = peer->stream;
+    if (strcmp(peer->kind, "echo") == 0) {
+        if (!peer->request_ended) {
+            return true;
+        }
+        char body[96];
+        char pairs[96];
+        int n = snprintf(body, sizeof(body), "len=%zu sum=%016llx", peer->total, (unsigned long long)peer->sum);
+        snprintf(pairs, sizeof(pairs), "content-length\n%d\nx-h2\nyes\n", n);
+        bool ok = s_h2_head(peer, 200, pairs, false) && s_h2_data(peer, (const uint8_t *)body, (size_t)n, true);
+        peer->stream = 0;
+        return ok;
+    }
+    if (strcmp(peer->kind, "stream") == 0) {
+        if (!s_h2_head(peer, 200, "x-h2\nyes\n", false)) {
+            return false;
+        }
+        uint8_t block[8192];
+        size_t at = 0;
+        while (at < H2_STREAM_BYTES && peer->stream == stream) {
+            size_t n = H2_STREAM_BYTES - at < sizeof(block) ? H2_STREAM_BYTES - at : sizeof(block);
+            for (size_t i = 0; i < n; ++i) {
+                block[i] = s_pattern(at + i);
+            }
+            if (!s_h2_data(peer, block, n, at + n == H2_STREAM_BYTES)) {
+                /* The stream was reset, which leaves the connection, or the connection is gone. */
+                return peer->stream != stream && peer->stream == 0 ? true : false;
+            }
+            at += n;
+        }
+        peer->stream = 0;
+        return true;
+    }
+    if (strcmp(peer->kind, "duplex") == 0) {
+        if (!peer->answered && !s_h2_head(peer, 200, "x-h2\nduplex\n", false)) {
+            return false;
+        }
+        while (peer->echo_len > 0 && peer->stream == stream) {
+            uint8_t *piece = peer->echo;
+            size_t len = peer->echo_len;
+            peer->echo = NULL;
+            peer->echo_len = 0;
+            bool ok = s_h2_data(peer, piece, len, false);
+            free(piece);
+            if (!ok) {
+                return peer->stream == 0;
+            }
+        }
+        if (peer->request_ended && peer->stream == stream) {
+            bool ok = s_h2_frame(peer->fd, 0, 0x1, stream, NULL, 0);
+            peer->stream = 0;
+            return ok;
+        }
+        return true;
+    }
+    if (strcmp(peer->kind, "refuse") == 0) {
+        static const uint8_t no_error[4] = {0, 0, 0, 0};
+        bool ok = s_h2_head(peer, 403, "content-length\n9\nx-amzn-requestid\nrefused\n", false) &&
+                  s_h2_data(peer, (const uint8_t *)"not yours", 9, true) &&
+                  s_h2_frame(peer->fd, 3, 0, stream, no_error, sizeof(no_error));
+        peer->stream = 0;
+        return ok;
+    }
+    if (strcmp(peer->kind, "deaf") == 0) {
+        return true;
+    }
+    /* A path this peer does not know: said, so that a check fails with something to read. */
+    bool ok = s_h2_head(peer, 404, "content-length\n7\n", false) && s_h2_data(peer, (const uint8_t *)"no kind", 7, true);
+    peer->stream = 0;
+    return ok;
+}
+
+static void *s_serve_h2(void *arg) {
+    struct connection *connection = arg;
+    static const char preface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    uint8_t opening[sizeof(preface) - 1];
+    struct h2_peer peer;
+    memset(&peer, 0, sizeof(peer));
+    peer.fd = connection->fd;
+    peer.conn_window = 65535;
+    peer.initial_window = 65535;
+    if (s_recv_all(peer.fd, opening, sizeof(opening)) && memcmp(opening, preface, sizeof(opening)) == 0 &&
+        s_h2_frame(peer.fd, 4, 0, 0, NULL, 0)) {
+        while (s_h2_read_frame(&peer) && s_h2_step(&peer)) {
+        }
+    }
+    free(peer.echo);
+    free(peer.block);
+    s_connection_done(connection);
+    return NULL;
+}
+
 static void *s_accept_loop(void *arg) {
     struct server *server = arg;
     for (;;) {
@@ -790,7 +1157,8 @@ static void *s_accept_loop(void *arg) {
             continue;
         }
         pthread_t thread;
-        if (pthread_create(&thread, NULL, server->silent ? s_hold_connection : s_serve_connection, connection) == 0) {
+        void *(*serve)(void *) = server->silent == 2 ? s_serve_h2 : server->silent ? s_hold_connection : s_serve_connection;
+        if (pthread_create(&thread, NULL, serve, connection) == 0) {
             pthread_detach(thread);
         } else {
             s_connection_done(connection);
@@ -3082,6 +3450,9 @@ static void s_check_refused_in_a_row(struct server *server) {
  * that is what shows that such a response opens the window itself. */
 _Static_assert(BA_STREAM_WINDOW < 60000 && 60000 <= BA_MAX_BODY, "the window of a stream must be smaller than 60000 bytes here");
 
+/* How s_open_stream asks: for a stream, and for HTTP/2 where a check says so (s_check_http2). */
+static uint32_t s_open_how = 1;
+
 struct opened {
     bool is_stream;
     uint64_t id;        /* the number of the stream */
@@ -3115,7 +3486,7 @@ static struct opened s_open_stream(
     int32_t fd = -2;
     void *call = blood_aws_http_start(
         rt, (const uint8_t *)method, strlen(method), (const uint8_t *)url, strlen(url), (const uint8_t *)headers,
-        headers == NULL ? 0 : strlen(headers), body, body_len, timeout_ms, with_descriptor ? 1 : 0, 1, &fd, &o.code,
+        headers == NULL ? 0 : strlen(headers), body, body_len, timeout_ms, with_descriptor ? 1 : 0, s_open_how, &fd, &o.code,
         (uint8_t *)o.err, sizeof(o.err) - 1, &err_len);
     o.err[err_len] = '\0';
     if (call == NULL) {
@@ -3921,6 +4292,9 @@ static uint64_t s_sum_of(size_t len) {
 /* Waits as Blood does, on the descriptor or inside the shim, until a piece can be written
  * (`for_answer` 0) or there is an answer (1), or the time of the exchange is up: false then. */
 static bool s_exchange_wait(void *in, int32_t fd, uint32_t for_answer) {
+    if (for_answer == 0 && fd >= 0) {
+        fd = blood_aws_exchange_write_fd(in); /* a writer has a descriptor of its own, or none */
+    }
     for (;;) {
         if (blood_aws_exchange_ready(in, for_answer) != 0) {
             return true;
@@ -4271,6 +4645,249 @@ static void s_check_uploads(struct server *server, uint16_t silent_port) {
     CHECK(s_crt_threads_settled() == 0, "threads left after uploads: %d", s_crt_threads());
 }
 
+/* ---- HTTP/2 ---- */
+
+#define HOW_STREAMED 1u
+#define HOW_HTTP2 2u
+
+/* One whole exchange over HTTP/2 with a body that is there from the start. */
+static struct exchange s_request_h2(uint64_t rt, const char *method, const char *url, const uint8_t *body, size_t body_len, uint64_t timeout_ms) {
+    struct exchange x;
+    memset(&x, 0, sizeof(x));
+    x.code = 1;
+    size_t err_len = 0;
+    int32_t fd = -2;
+    void *call = blood_aws_http_start(
+        rt, (const uint8_t *)method, strlen(method), (const uint8_t *)url, strlen(url), NULL, 0, body, body_len,
+        timeout_ms, 1, HOW_HTTP2, &fd, &x.code, (uint8_t *)x.err, sizeof(x.err) - 1, &err_len);
+    x.err[err_len] = '\0';
+    if (call == NULL) {
+        return x;
+    }
+    if (fd >= 0) {
+        s_wait_on_descriptor(call, fd);
+    } else {
+        blood_aws_http_wait(call, 0);
+    }
+    void *r = blood_aws_http_take(call, &x.code, (uint8_t *)x.err, sizeof(x.err) - 1, &err_len);
+    x.err[err_len] = '\0';
+    blood_aws_http_drop(call);
+    if (r != NULL) {
+        x.ok = true;
+        x.status = blood_aws_result_status(r);
+        x.body_total = blood_aws_result_body_len(r);
+        size_t n = blood_aws_result_copy_body(r, (uint8_t *)x.body, sizeof(x.body) - 1);
+        x.body[n] = '\0';
+        blood_aws_result_free(r);
+    }
+    return x;
+}
+
+/* Hands a piece, or with `len` 0 the end, to an exchange, and waits while it is told to. */
+static int32_t s_write_piece(uint64_t rt, uint64_t id, const uint8_t *data, size_t len) {
+    for (;;) {
+        int32_t fd = -2;
+        void *in = blood_aws_stream_enter(rt, id, &fd);
+        if (in == NULL) {
+            return -9;
+        }
+        uint8_t err[256];
+        size_t err_len = 0;
+        int32_t code = blood_aws_exchange_write(in, data, len, len == 0 ? 1 : 0, err, sizeof(err), &err_len);
+        if (code != PENDING) {
+            blood_aws_stream_leave(in);
+            return code;
+        }
+        bool news = s_exchange_wait(in, fd, 0);
+        blood_aws_stream_leave(in);
+        if (!news) {
+            return -2;
+        }
+    }
+}
+
+/*
+ * The URL that asks the HTTP/2 peer for `kind`. No two are alike: the CRT keeps the headers it
+ * has sent in HPACK's table and names them by their place from then on, and the peer, which
+ * decodes nothing, would not find the word in a path it was sent before.
+ */
+static void s_h2_url(char *url, size_t cap, uint16_t port, const char *kind) {
+    static atomic_int asked;
+    snprintf(url, cap, "http://127.0.0.1:%u" H2_MARK "%s~%d", (unsigned)port, kind, atomic_fetch_add(&asked, 1));
+}
+
+static void s_check_http2(struct server *h2, struct server *h1) {
+    uint64_t rt = s_runtime();
+    char url[160];
+    char expected[96];
+    int before = s_server_accepted(h2);
+
+    /* A request with its body, and the answer: several in a row go over one connection. */
+    size_t len = 100000;
+    uint8_t *body = malloc(len);
+    for (size_t i = 0; i < len; ++i) {
+        body[i] = s_pattern(i);
+    }
+    s_h2_url(url, sizeof(url), h2->port, "echo");
+    snprintf(expected, sizeof(expected), "len=%zu sum=%016llx", len, (unsigned long long)s_sum_of(len));
+    for (int i = 0; i < 5; ++i) {
+        s_h2_url(url, sizeof(url), h2->port, "echo");
+        struct exchange x = s_request_h2(rt, "POST", url, body, len, 5000);
+        CHECK(x.ok && x.status == 200 && strcmp(x.body, expected) == 0, "HTTP/2: a request with a body: code %d, status %u, `%s` (%s)", x.code, x.status, x.body, x.err);
+    }
+    s_h2_url(url, sizeof(url), h2->port, "echo");
+    struct exchange bare = s_request_h2(rt, "GET", url, NULL, 0, 5000);
+    snprintf(expected, sizeof(expected), "len=0 sum=%016llx", (unsigned long long)s_sum_of(0));
+    CHECK(bare.ok && bare.status == 200 && strcmp(bare.body, expected) == 0, "HTTP/2: a request without a body: code %d, `%s` (%s)", bare.code, bare.body, bare.err);
+    CHECK(s_server_accepted(h2) - before == 1, "HTTP/2: six exchanges in a row took %d connections", s_server_accepted(h2) - before);
+    free(body);
+
+    /* A body that is written piece by piece, with a length and without, in pieces of every size. */
+    static const size_t pieces[] = {1, 7, 1000, 4096, BA_STREAM_WINDOW};
+    for (size_t i = 0; i < sizeof(pieces) / sizeof(pieces[0]); ++i) {
+        for (int framed = 0; framed < 2; ++framed) {
+            size_t total = pieces[i] == 1 ? 300 : 200000 + i;
+            char headers[96];
+            headers[0] = '\0';
+            if (framed) {
+                snprintf(headers, sizeof(headers), "content-length\n%zu\n", total);
+            }
+            s_h2_url(url, sizeof(url), h2->port, "echo");
+            struct uploaded u = s_upload(rt, url, headers, total, pieces[i], HOW_HTTP2, 5000, SIZE_MAX);
+            snprintf(expected, sizeof(expected), "len=%zu sum=%016llx", total, (unsigned long long)s_sum_of(total));
+            CHECK(
+                u.code == 0 && u.status == 200 && strcmp(u.body, expected) == 0,
+                "HTTP/2: an upload in pieces of %zu (%s): code %d, status %u, `%s` (%s)", pieces[i],
+                framed ? "a length" : "no length", u.code, u.status, u.body, u.err);
+        }
+    }
+
+    /* A response read as a stream: all of it, in order; and a reader that takes nothing holds
+     * the peer to the window of the stream. */
+    s_h2_url(url, sizeof(url), h2->port, "stream");
+    s_open_how = HOW_STREAMED | HOW_HTTP2;
+    struct opened o = s_open_stream(rt, "GET", url, NULL, NULL, 0, 5000, true);
+    CHECK(o.is_stream && o.status == 200, "HTTP/2: a response as a stream: code %d, status %u (%s)", o.code, o.status, o.err);
+    if (o.is_stream) {
+        CHECK(strstr(o.headers, "x-h2\nyes\n") != NULL, "HTTP/2: the head of a stream: %s", o.headers);
+        struct drained d = s_drain(rt, o.id, 0, 5000, SIZE_MAX);
+        CHECK(d.code == 0 && d.total == H2_STREAM_BYTES && d.in_order, "HTTP/2: a stream read whole: code %d, %zu bytes, in order %d (%s)", d.code, d.total, (int)d.in_order, d.err);
+        blood_aws_stream_close(rt, o.id);
+    }
+    atomic_store(&s_h2_sent, 0);
+    s_h2_url(url, sizeof(url), h2->port, "stream");
+    o = s_open_stream(rt, "GET", url, NULL, NULL, 0, 5000, false);
+    CHECK(o.is_stream, "HTTP/2: a second stream: code %d (%s)", o.code, o.err);
+    if (o.is_stream) {
+        s_pause_ms(300);
+        size_t sent = atomic_load(&s_h2_sent);
+        CHECK(sent > 0 && sent <= BA_STREAM_WINDOW, "HTTP/2: a reader that takes nothing was sent %zu bytes (the window is %zu)", sent, (size_t)BA_STREAM_WINDOW);
+        struct drained d = s_drain(rt, o.id, 0, 777, 100000);
+        CHECK(d.code == 1 && d.total >= 100000 && d.in_order, "HTTP/2: the start of a stream: code %d, %zu bytes (%s)", d.code, d.total, d.err);
+        /* Closed with megabytes to come: the stream ends, and the next call is served. */
+        blood_aws_stream_close(rt, o.id);
+    }
+    s_open_how = HOW_STREAMED;
+    s_h2_url(url, sizeof(url), h2->port, "echo");
+    bare = s_request_h2(rt, "GET", url, NULL, 0, 5000);
+    CHECK(bare.ok && bare.status == 200, "HTTP/2: a call after a stream that was closed early: code %d (%s)", bare.code, bare.err);
+
+    /* Both ways at once: the answer is there before the body has a byte, and each piece that
+     * is written comes back while the body is still open. */
+    s_h2_url(url, sizeof(url), h2->port, "duplex");
+    int32_t code = 1;
+    uint8_t err[256];
+    size_t err_len = 0;
+    uint64_t id = blood_aws_exchange_begin(
+        rt, B("POST"), (const uint8_t *)url, strlen(url), NULL, 0, 5000, HOW_STREAMED | HOW_HTTP2, &code, err, sizeof(err), &err_len);
+    CHECK(id != 0, "HTTP/2: an exchange both ways: code %d: %.*s", code, (int)err_len, err);
+    if (id != 0) {
+        struct uploaded u;
+        memset(&u, 0, sizeof(u));
+        u.id = id;
+        s_upload_answer(rt, &u);
+        CHECK(u.code == 0 && u.is_stream && u.status == 200, "HTTP/2: the answer before the body: code %d, status %u (%s)", u.code, u.status, u.err);
+        if (u.is_stream) {
+            uint8_t piece[BA_STREAM_WINDOW];
+            size_t at = 0;
+            static const size_t sizes[] = {1000, 1, BA_STREAM_WINDOW, 5000};
+            for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+                for (size_t k = 0; k < sizes[i]; ++k) {
+                    piece[k] = s_pattern(at + k);
+                }
+                code = s_write_piece(rt, id, piece, sizes[i]);
+                CHECK(code == 0, "HTTP/2: a piece of %zu written both ways: %d", sizes[i], code);
+                struct drained d = s_drain(rt, id, at, 4096, sizes[i]);
+                CHECK(d.total == sizes[i] && d.in_order, "HTTP/2: a piece of %zu came back as %zu bytes, in order %d: code %d (%s)", sizes[i], d.total, (int)d.in_order, d.code, d.err);
+                at += sizes[i];
+            }
+            code = s_write_piece(rt, id, NULL, 0);
+            CHECK(code == 0, "HTTP/2: the end of a body both ways: %d", code);
+            struct drained d = s_drain(rt, id, at, 4096, SIZE_MAX);
+            CHECK(d.code == 0 && d.total == 0, "HTTP/2: the end of the answer follows the end of the body: code %d, %zu bytes (%s)", d.code, d.total, d.err);
+        }
+        blood_aws_stream_close(rt, id);
+    }
+    /* One left open, with its answer taken and its body unfinished: closed, it is gone. */
+    s_h2_url(url, sizeof(url), h2->port, "duplex");
+    id = blood_aws_exchange_begin(
+        rt, B("POST"), (const uint8_t *)url, strlen(url), NULL, 0, 5000, HOW_STREAMED | HOW_HTTP2, &code, err, sizeof(err), &err_len);
+    if (id != 0) {
+        struct uploaded u;
+        memset(&u, 0, sizeof(u));
+        u.id = id;
+        s_upload_answer(rt, &u);
+        CHECK(u.is_stream, "HTTP/2: a second exchange both ways: code %d (%s)", u.code, u.err);
+        CHECK(s_write_piece(rt, id, (const uint8_t *)"abc", 3) == 0, "HTTP/2: a piece before the closing");
+        blood_aws_stream_close(rt, id);
+        CHECK(s_write_piece(rt, id, (const uint8_t *)"abc", 3) == -9, "HTTP/2: a piece behind the closing");
+    }
+
+    /* A peer that answers before the body and resets the stream: the answer is what the upload
+     * ends with. */
+    s_h2_url(url, sizeof(url), h2->port, "refuse");
+    for (int framed = 0; framed < 2; ++framed) {
+        char headers[96];
+        headers[0] = '\0';
+        size_t total = 8 * 1024 * 1024;
+        if (framed) {
+            snprintf(headers, sizeof(headers), "content-length\n%zu\n", total);
+        }
+        s_h2_url(url, sizeof(url), h2->port, "refuse");
+        struct uploaded u = s_upload(rt, url, headers, total, BA_STREAM_WINDOW, HOW_HTTP2, 5000, SIZE_MAX);
+        CHECK(
+            u.code == 0 && u.status == 403 && strcmp(u.body, "not yours") == 0 && u.taken < total,
+            "HTTP/2: an upload that is refused (%s): code %d, status %u, `%s`, %zu bytes taken (%s)",
+            framed ? "a length" : "no length", u.code, u.status, u.body, u.taken, u.err);
+    }
+
+    /* A peer that reads and never opens its window again: the writer is held up, and the
+     * exchange ends at its time. */
+    s_h2_url(url, sizeof(url), h2->port, "deaf");
+    struct uploaded held = s_upload(rt, url, "", 1024 * 1024, BA_STREAM_WINDOW, HOW_HTTP2, 300, SIZE_MAX);
+    CHECK(
+        held.code == -2 && held.pending > 0 && held.taken < 1024 * 1024 && strstr(held.err, "timed out writing the body") != NULL,
+        "HTTP/2: an upload to a peer that takes no more: code %d, %zu bytes taken, told to wait %zu times (%s)", held.code,
+        held.taken, held.pending, held.err);
+
+    /* A peer that speaks HTTP/1.1 only: the exchange fails, and is not left waiting. */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/echo", (unsigned)h1->port);
+    struct exchange old = s_request_h2(rt, "GET", url, NULL, 0, 3000);
+    CHECK(!old.ok && old.code != 0, "HTTP/2 asked of a peer that speaks HTTP/1.1: code %d, status %u", old.code, old.status);
+
+    /* And HTTP/1.1 goes on beside it, to the same peer that just refused. */
+    struct exchange plain = s_request(rt, "GET", url, NULL, 3000);
+    CHECK(plain.ok, "HTTP/1.1 beside HTTP/2: code %d (%s)", plain.code, plain.err);
+
+    /* A runtime freed with an exchange both ways open. */
+    s_h2_url(url, sizeof(url), h2->port, "duplex");
+    id = blood_aws_exchange_begin(
+        rt, B("POST"), (const uint8_t *)url, strlen(url), NULL, 0, 5000, HOW_STREAMED | HOW_HTTP2, &code, err, sizeof(err), &err_len);
+    CHECK(id != 0, "HTTP/2: an exchange left open: code %d", code);
+    blood_aws_runtime_free(rt);
+    CHECK(s_crt_threads_settled() == 0, "threads left after HTTP/2: %d", s_crt_threads());
+}
+
 int main(void) {
     /* The proxy variables of whoever starts this program say nothing here. */
     s_clear_proxy_variables();
@@ -4325,6 +4942,10 @@ int main(void) {
     s_check_two_responses_streamed(&answering);
     s_check_leaving_as_the_exchange_ends(&answering);
     s_check_uploads(&answering, silent.port);
+    struct server speaking_h2;
+    s_server_start(&speaking_h2, 2);
+    s_check_http2(&speaking_h2, &answering);
+    s_server_stop(&speaking_h2);
     s_check_closed_runtime(answering.port);
     s_check_abandoned_acquisition();
 

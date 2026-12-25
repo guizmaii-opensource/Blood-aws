@@ -20,6 +20,12 @@ pub struct HttpRequest {
     /// digits, or `aws.UNSIGNED_PAYLOAD` for a service that takes a body its signature does not
     /// cover. Empty for every request whose body is `body`: a signer then hashes that.
     pub payload: str = ""
+    /// The request goes over HTTP/2, or not at all: asked for in the TLS handshake, or spoken
+    /// from the first byte where the URL is `http://`. For an exchange that is read and written
+    /// at once, which HTTP/1.1 cannot carry, and for the services that speak nothing else. A
+    /// transport that has no HTTP/2 fails such a request; without this a request goes over
+    /// HTTP/1.1.
+    pub http2: bool = false
 }
 
 /// What a signature says of a body it does not cover. Amazon S3 takes such a request, and so
@@ -146,8 +152,23 @@ pub shareable service Transport {
     /// Ends the body of the request `upload` and returns the response, as `send` does: whole,
     /// or open under the number of the upload when the request was `streamed` and the response
     /// is a success. An end before the bytes the `content-length` said fails as
-    /// `InvalidRequest`.
+    /// `InvalidRequest`. It is `end` and then `answer`.
     fn finish(upload: u64) -> HttpResponse fails { Error } {
         fail Error { kind: .Config, code: "NoUploads", message: "this transport has no request ${upload} to finish: it takes the body of a request whole" }
+    }
+
+    /// Says that the body of the request `upload` is over, and waits for nothing: the half of
+    /// `finish` that an exchange needs whose answer was taken before, with `answer`.
+    fn end(upload: u64) fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this transport has no request ${upload} to end: it takes the body of a request whole" }
+    }
+
+    /// Waits for the response of the request `upload` and returns it, as `finish` does, without
+    /// ending the body: for an exchange that goes both ways (`HttpRequest.http2`), where the
+    /// service answers while the request is still being written. The response of a `streamed`
+    /// request is then read with `read` while `write` goes on, each from a task of its own if
+    /// need be, and the body is ended with `end`. An exchange answers once.
+    fn answer(upload: u64) -> HttpResponse fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this transport has no request ${upload} to answer: it takes the body of a request whole" }
     }
 }

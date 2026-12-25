@@ -157,6 +157,8 @@ pub shareable extern service Native {
 
     priv fn exchange_left_ns(entered: std.ffi.MutPtr<u8>) -> u64 = "blood_aws_exchange_left_ns"
 
+    priv fn exchange_write_fd(entered: std.ffi.MutPtr<u8>) -> i32 = "blood_aws_exchange_write_fd"
+
     priv fn exchange_answer(
         entered: std.ffi.MutPtr<u8>,
         mut open: u32,
@@ -470,7 +472,7 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64, how: Waiting) 
         req.body,
         timeout_ms,
         if how is .OnDescriptor { 1u32 } else { 0u32 },
-        if req.streamed { 1u32 } else { 0u32 },
+        how_of(req),
         mut fd,
         mut code,
         mut err_buf.slice_mut(0, ERR_CAP),
@@ -633,6 +635,13 @@ pub fn Runtime.close_response(rt: Runtime, stream: u64) needs { Native } {
 }
 
 /// What a write to, or the end of, a request that is no longer there fails as.
+/// What the shim is told of an exchange: bit 0, the response of a success is wanted as it
+/// arrives; bit 1, the exchange is one of HTTP/2 or fails.
+priv fn how_of(req: aws.HttpRequest) -> u32 {
+    let how: u32 = if req.streamed { 1u32 } else { 0u32 }
+    if req.http2 { how + 2u32 } else { how }
+}
+
 priv fn upload_closed(upload: u64) -> aws.Error {
     aws.Error {
         kind: .Config,
@@ -657,7 +666,7 @@ priv fn begin_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64) -> u64 needs 
         req.url,
         headers,
         timeout_ms,
-        if req.streamed { 1u32 } else { 0u32 },
+        how_of(req),
         mut code,
         mut err_buf.slice_mut(0, ERR_CAP),
         mut err_len,
@@ -735,6 +744,8 @@ priv fn write_on(h: Handle, upload: u64, piece: [u8], how: Waiting) -> bool need
         fail upload_closed(upload)
     }
     defer Native.stream_leave(entered)
+    // A writer waits on a descriptor of its own: the other is the reader's.
+    fd = Native.exchange_write_fd(entered)
     let at: u64 = 0
     while at < piece.len() {
         let end = if piece.len() - at > STREAM_WINDOW { at + STREAM_WINDOW } else { piece.len() }
@@ -754,15 +765,30 @@ priv fn write_on(h: Handle, upload: u64, piece: [u8], how: Waiting) -> bool need
 }
 
 /// `aws.Transport.finish`: the end of the body of the request `upload`, and the response.
-priv fn finish_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse needs { Native, std.sys.Poll } fails { aws.Error } {
+/// Says that the body is over. An exchange that is over before its body has its answer
+/// already, and one whose time is up says so when it is asked for its answer.
+priv fn end_on(h: Handle, upload: u64, how: Waiting) needs { Native, std.sys.Poll } fails { aws.Error } {
     let fd: i32 = -1
     let .Some(entered) = Native.stream_enter(h.id, upload, mut fd) else {
         fail upload_closed(upload)
     }
     defer Native.stream_leave(entered)
-    // An exchange that is over before its body has its answer already.
     let none: Vec<u8> = []
-    let _ = hand_over(entered, fd, none, true, how)?
+    let _ = hand_over(entered, Native.exchange_write_fd(entered), none, true, how)?
+}
+
+priv fn finish_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse needs { Native, std.sys.Poll } fails { aws.Error } {
+    end_on(h, upload, how)?
+    answer_on(h, upload, how)?
+}
+
+/// Waits for the answer of an exchange, with its body ended or not, and takes it.
+priv fn answer_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse needs { Native, std.sys.Poll } fails { aws.Error } {
+    let fd: i32 = -1
+    let .Some(entered) = Native.stream_enter(h.id, upload, mut fd) else {
+        fail upload_closed(upload)
+    }
+    defer Native.stream_leave(entered)
     loop {
         if Native.exchange_ready(entered, 1) != 0 || Native.exchange_left_ns(entered) == 0 { break }
         if std.tasks.scope_cancelled() { break }
@@ -834,6 +860,7 @@ priv fn sign_request(
         body: req.body.clone(),
         streamed: req.streamed,
         payload: req.payload.clone(),
+        http2: req.http2,
     }
 }
 
@@ -990,6 +1017,14 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
         finish_on(handle, upload, .OnDescriptor)?
     }
 
+    fn end(upload: u64) fails { aws.Error } {
+        end_on(handle, upload, .OnDescriptor)?
+    }
+
+    fn answer(upload: u64) -> aws.HttpResponse fails { aws.Error } {
+        answer_on(handle, upload, .OnDescriptor)?
+    }
+
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         sign_with_chain_on(handle, req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
     }
@@ -1035,6 +1070,14 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
 
     fn finish(upload: u64) -> aws.HttpResponse fails { aws.Error } {
         finish_on(handle, upload, .OnDescriptor)?
+    }
+
+    fn end(upload: u64) fails { aws.Error } {
+        end_on(handle, upload, .OnDescriptor)?
+    }
+
+    fn answer(upload: u64) -> aws.HttpResponse fails { aws.Error } {
+        answer_on(handle, upload, .OnDescriptor)?
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {

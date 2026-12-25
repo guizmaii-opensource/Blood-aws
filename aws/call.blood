@@ -76,6 +76,8 @@ pub struct Request {
     /// Of a call that is begun (`Call.begin`): what its signature says of the body that comes
     /// afterwards, as `HttpRequest.payload` says it.
     pub payload: str = ""
+    /// The call goes over HTTP/2 or not at all, as `HttpRequest.http2` says it.
+    pub http2: bool = false
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -150,6 +152,17 @@ pub shareable service Call {
     /// error response is a response here, and `aws.Upload` is what reads the error in it.
     fn finish(upload: u64) -> HttpResponse fails { Error } {
         fail Error { kind: .Config, code: "NoUploads", message: "this `aws.Call` has no call ${upload} to finish: it takes the body of a call whole" }
+    }
+
+    /// Says that the body of the call `upload` is over, as `Transport.end` does.
+    fn end(upload: u64) fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this `aws.Call` has no call ${upload} to end: it takes the body of a call whole" }
+    }
+
+    /// Waits for the response of the call `upload` without ending its body, as
+    /// `Transport.answer` does, and returns it whatever its status.
+    fn answer(upload: u64) -> HttpResponse fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this `aws.Call` has no call ${upload} to answer: it takes the body of a call whole" }
     }
 }
 
@@ -367,7 +380,7 @@ priv fn authenticated(config: Config, req: Request, streamed: bool) -> HttpReque
     }
     headers.push(Header { name: "host", value: host_of(target.url)? })
     headers.push(Header { name: "user-agent", value: user_agent(config) })
-    let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone(), streamed, payload: req.payload.clone() }
+    let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone(), streamed, payload: req.payload.clone(), http2: req.http2 }
     let signed = if req.api.auth == AUTH_NONE {
         http
     } else if req.api.auth == AUTH_BEARER {
@@ -378,9 +391,10 @@ priv fn authenticated(config: Config, req: Request, streamed: bool) -> HttpReque
     } else {
         fail Error { kind: .Config, code: "UnsupportedAuth", message: "`${req.api.auth}` is no way this client authenticates a request" }
     }
-    // What a signer hands back is a request of its own making: whether the answer is wanted as
-    // it arrives is not its to keep.
+    // What a signer hands back is a request of its own making: how the request travels is not
+    // its to keep.
     signed.streamed = streamed
+    signed.http2 = req.http2
     signed
 }
 
@@ -447,6 +461,14 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
 
     fn finish(upload: u64) -> HttpResponse fails { Error } {
         Transport.finish(upload)?
+    }
+
+    fn end(upload: u64) fails { Error } {
+        Transport.end(upload)?
+    }
+
+    fn answer(upload: u64) -> HttpResponse fails { Error } {
+        Transport.answer(upload)?
     }
 }
 

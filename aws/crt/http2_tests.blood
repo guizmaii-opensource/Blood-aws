@@ -1,0 +1,293 @@
+namespace aws.crt
+
+// HTTP/2, against a peer that this file plays on the loopback address without TLS: enough of
+// the protocol to take one request and answer it. It decodes no header block, so it does what
+// the test that starts it says, whatever the request asks.
+
+priv fn h2_frame(kind: u8, flags: u8, stream: u64, payload: [u8]) -> Vec<u8> {
+    let n = payload.len()
+    let out: Vec<u8> = [
+        ((n >> 16) & 255).to_u8(), ((n >> 8) & 255).to_u8(), (n & 255).to_u8(), kind, flags,
+        ((stream >> 24) & 127).to_u8(), ((stream >> 16) & 255).to_u8(), ((stream >> 8) & 255).to_u8(), (stream & 255).to_u8(),
+    ]
+    for b in payload {
+        out.push(b)
+    }
+    out
+}
+
+priv fn h2_window(stream: u64, by: u64) -> Vec<u8> {
+    let payload: Vec<u8> = [((by >> 24) & 127).to_u8(), ((by >> 16) & 255).to_u8(), ((by >> 8) & 255).to_u8(), (by & 255).to_u8()]
+    h2_frame(8, 0, stream, payload)
+}
+
+/// The head of a response: `:status: 200` from HPACK's static table, and one header written
+/// as a literal that no table keeps.
+priv fn h2_head(stream: u64, name: str, value: str) -> Vec<u8> {
+    let block: Vec<u8> = [0x88, 0x00, name.len().to_u8()]
+    for b in std.bytes.of_str(name) {
+        block.push(b)
+    }
+    block.push(value.len().to_u8())
+    for b in std.bytes.of_str(value) {
+        block.push(b)
+    }
+    h2_frame(1, 0x4, stream, block)
+}
+
+/// Reads until `buf` holds `n` bytes. False when the peer left first.
+priv fn h2_fill(conn: std.os.Fd, mut buf: Vec<u8>, n: u64) -> bool needs { std.sys.Net } {
+    while buf.len() < n {
+        let more = std.bytes.Bytes.new()
+        let got = try std.sys.Net.recv_upto(conn, mut more, 65_536)
+        if !(got is .Ok(k) && k > 0) { return false }
+        for b in more.view_of() {
+            buf.push(b)
+        }
+    }
+    true
+}
+
+/// Serves one request on `conn` and returns the bytes of its body. With `both_ways` the
+/// answer begins with the request and each piece of the body goes back as it comes; without,
+/// the body goes back whole once it has ended.
+priv fn h2_serve(conn: std.os.Fd, both_ways: bool) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf: Vec<u8> = []
+    // The client's opening: 24 bytes that no HTTP/1.1 server takes for a request.
+    if !h2_fill(conn, mut buf, 24) { return 0 }
+    buf = buf[24..buf.len()].to_vec()
+    let none: Vec<u8> = []
+    std.sys.Net.send(conn, h2_frame(4, 0, 0, none))?
+    let body: Vec<u8> = []
+    loop {
+        if !h2_fill(conn, mut buf, 9) { break }
+        let len = (buf[0].to_u64() << 16) + (buf[1].to_u64() << 8) + buf[2].to_u64()
+        let kind = buf[3]
+        let flags = buf[4]
+        let stream = ((buf[5].to_u64() & 127) << 24) + (buf[6].to_u64() << 16) + (buf[7].to_u64() << 8) + buf[8].to_u64()
+        if !h2_fill(conn, mut buf, 9 + len) { break }
+        let payload = buf[9..9 + len].to_vec()
+        buf = buf[9 + len..buf.len()].to_vec()
+        let ended = (kind == 0 || kind == 1) && (flags & 1) != 0
+        if kind == 4 && (flags & 1) == 0 {
+            std.sys.Net.send(conn, h2_frame(4, 1, 0, none))?
+        } else if kind == 6 && (flags & 1) == 0 {
+            std.sys.Net.send(conn, h2_frame(6, 1, 0, payload))?
+        } else if kind == 7 {
+            break
+        } else if kind == 1 {
+            if both_ways { std.sys.Net.send(conn, h2_head(stream, "x-h2", "both ways"))? }
+        } else if kind == 0 && len > 0 {
+            for b in payload {
+                body.push(b)
+            }
+            // The windows open again by what was read.
+            std.sys.Net.send(conn, h2_window(0, len))?
+            if !ended { std.sys.Net.send(conn, h2_window(stream, len))? }
+            if both_ways { std.sys.Net.send(conn, h2_frame(0, 0, stream, payload))? }
+        }
+        if ended {
+            if both_ways {
+                std.sys.Net.send(conn, h2_frame(0, 1, stream, none))?
+            } else {
+                std.sys.Net.send(conn, h2_head(stream, "x-h2", "whole"))?
+                std.sys.Net.send(conn, h2_frame(0, 1, stream, body))?
+            }
+            break
+        }
+    }
+    body.len()
+}
+
+/// Accepts one connection and serves one request on it; the bytes of body it read, or 0.
+priv fn h2_accept(listener: std.os.Fd, both_ways: bool) -> u64 needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let served = try h2_serve(conn, both_ways)
+            std.sys.Net.close(move conn) ?? ()
+            served.ok() ?? 0
+        },
+        .Err(_) => 0,
+    }
+}
+
+priv fn h2_header(resp: aws.HttpResponse, name: str) -> str {
+    for h in resp.headers {
+        if std.text.ascii_lower_str(h.name) == name { return h.value.clone() }
+    }
+    ""
+}
+
+priv fn h2_sent_whole(req: aws.HttpRequest) -> str needs { aws.Transport } fails { aws.Error } {
+    let resp = aws.Transport.send(req)?
+    "${resp.status} ${h2_header(resp, "x-h2")} ${resp.text()}"
+}
+
+test "a request goes over HTTP/2 when it asks to, and its answer comes back" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "POST", url: "http://127.0.0.1:${port}/a", body: std.bytes.of_str("hello over HTTP/2"), http2: true }
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { h2_sent_whole(req)? }
+            assert h2_accept(listener, false) == 17
+            std.tasks.Task.join(move client)
+        }
+        assert outcome? == "200 whole hello over HTTP/2"
+    }
+}
+
+/// An exchange that goes both ways, from one task: the answer is taken before the body has a
+/// byte, and each piece that is written is read back before the next is.
+priv fn h2_both_ways_in_turn(req: aws.HttpRequest) -> Vec<str> needs { aws.Transport } fails { aws.Error } {
+    let said: Vec<str> = []
+    let upload = aws.Transport.begin(req)?
+    defer aws.Transport.close(upload)
+    let resp = aws.Transport.answer(upload)?
+    said.push("${resp.status} ${h2_header(resp, "x-h2")} ${resp.stream == upload}")
+    for piece in ["one", "two!", "and a third"] {
+        if !aws.Transport.write(upload, std.bytes.of_str(piece))? { break }
+        let back: Vec<u8> = []
+        while back.len() < piece.len() {
+            let more = aws.Transport.read(resp.stream, 100)?
+            if more.is_empty() { break }
+            for b in more {
+                back.push(b)
+            }
+        }
+        said.push(std.text.from_utf8_lossy(back))
+    }
+    aws.Transport.end(upload)?
+    said.push("then ${aws.Transport.read(resp.stream, 100)?.len()} bytes")
+    said
+}
+
+test "an exchange over HTTP/2 is read while it is written" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "POST", url: "http://127.0.0.1:${port}/talk", streamed: true, http2: true }
+        let outcome = scope {
+            let client: std.tasks.Task<Vec<str>, aws.Error> = fork { h2_both_ways_in_turn(req)? }
+            assert h2_accept(listener, true) == 18
+            std.tasks.Task.join(move client)
+        }
+        assert outcome? == ["200 both ways true", "one", "two!", "and a third", "then 0 bytes"]
+    }
+}
+
+/// Writes `pieces` pieces of a thousand bytes and ends the body.
+priv fn h2_writer(upload: u64, pieces: u64) -> u64 needs { aws.Transport } fails { aws.Error } {
+    let written: u64 = 0
+    for i in 0..pieces {
+        let piece = std.Vec.filled<u8>(1000, (97 + i % 26).to_u8())
+        if !aws.Transport.write(upload, piece)? { break }
+        written += 1000
+    }
+    aws.Transport.end(upload)?
+    written
+}
+
+/// Reads an open response to its end: how many bytes came, and whether each was the one
+/// `h2_writer` puts at its place.
+priv fn h2_reader(stream: u64) -> (u64, bool) needs { aws.Transport } fails { aws.Error } {
+    let read: u64 = 0
+    let in_order = true
+    loop {
+        let more = aws.Transport.read(stream, 4096)?
+        if more.is_empty() { break }
+        for b in more {
+            if b != (97 + (read / 1000) % 26).to_u8() { in_order = false }
+            read += 1
+        }
+    }
+    (read, in_order)
+}
+
+/// The same from two tasks: one writes the body while this one reads what comes back.
+priv fn h2_both_ways_at_once(req: aws.HttpRequest, pieces: u64) -> (u64, u64, bool) needs { aws.Transport, std.tasks.Tasks } fails { aws.Error } {
+    let upload = aws.Transport.begin(req)?
+    defer aws.Transport.close(upload)
+    let resp = aws.Transport.answer(upload)?
+    let (reading, writing) = scope {
+        let writer: std.tasks.Task<u64, aws.Error> = fork { h2_writer(upload, pieces)? }
+        let reading = try h2_reader(resp.stream)
+        (reading, std.tasks.Task.join(move writer))
+    }
+    let (read, in_order) = reading?
+    (writing?, read, in_order)
+}
+
+test "one task writes an exchange over HTTP/2 while another reads it" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "POST", url: "http://127.0.0.1:${port}/talk", streamed: true, http2: true }
+        let outcome = scope {
+            let client: std.tasks.Task<(u64, u64, bool), aws.Error> = fork { h2_both_ways_at_once(req, 300)? }
+            assert h2_accept(listener, true) == 300_000
+            std.tasks.Task.join(move client)
+        }
+        let (written, read, in_order) = outcome?
+        assert written == 300_000 && read == 300_000 && in_order
+    }
+}
+
+test "HTTP/2 asked of a server that speaks HTTP/1.1 fails, and the plain request beside it goes through" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 5_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let asked = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/a", http2: true }
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { h2_sent_whole(asked)? }
+            // The opening of HTTP/2 reads as a request to this server, which answers it.
+            let _ = serve_upload(listener, false)
+            std.tasks.Task.join(move client)
+        }
+        assert outcome is .Err(e) && e.kind == .Transport
+        let plain = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/a" }
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { h2_sent_whole(plain)? }
+            assert serve_upload(listener, false)
+            std.tasks.Task.join(move client)
+        }
+        assert std.text.starts_with(outcome?, "200  GET /a HTTP/1.1")
+    }
+}

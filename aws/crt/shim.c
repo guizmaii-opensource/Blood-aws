@@ -99,6 +99,10 @@
 #define BA_PENDING 2      /* blood_aws_stream_read: nothing came since the last piece; wait, and ask again */
 #define BA_ANSWERED 3     /* blood_aws_exchange_write: the exchange is over before its body; ask for the answer */
 
+/* What `streamed` says of an exchange (blood_aws_http_start, blood_aws_exchange_begin): bits. */
+#define BA_HOW_STREAMED 1u /* a response that is a success is wanted as a stream */
+#define BA_HOW_HTTP2 2u    /* the exchange is one of HTTP/2, or fails: no other version is settled for */
+
 /*
  * Five limits. scripts/check-shim.sh builds the shim and its check program with smaller ones, so
  * that going past them takes kilobytes, a handful of servers and a fraction of a second.
@@ -840,6 +844,10 @@ static struct ba_pool *s_take_oldest_pool(struct ba_runtime *rt) {
  * the one that was asked for longest ago to make room. That pool's idle connections close; a call
  * that still uses it keeps it alive through its reference.
  *
+ * `h2` asks for the pool of the connections that speak HTTP/2, which is another one again. A
+ * connection of it carries one exchange at a time, as one of HTTP/1.1 does: what HTTP/2 is
+ * wanted for here is an exchange that is read and written at once, not many on one connection.
+ *
  * `streamed` asks for the pool of the calls that may take their response as a stream, which is
  * another one for the same endpoint: the CRT decides for a whole connection, when it opens it,
  * whether what it reads waits for its taker. On such a connection it reads a body only as far as
@@ -852,18 +860,20 @@ static struct aws_http_connection_manager *s_pool_for(
     const struct aws_uri *uri,
     bool tls,
     uint32_t port,
-    bool streamed) {
+    bool streamed,
+    bool h2) {
 
     char key_buf[336];
     int key_len = snprintf(
         key_buf,
         sizeof(key_buf),
-        "%s://%.*s:%u%s",
+        "%s://%.*s:%u%s%s",
         tls ? "https" : "http",
         (int)uri->host_name.len,
         (const char *)uri->host_name.ptr,
         port,
-        streamed ? " streamed" : "");
+        streamed ? " streamed" : "",
+        h2 ? " h2" : "");
     if (key_len <= 0 || (size_t)key_len >= sizeof(key_buf)) {
         aws_raise_error(AWS_ERROR_INVALID_ARGUMENT);
         return NULL;
@@ -898,6 +908,11 @@ static struct aws_http_connection_manager *s_pool_for(
             if (aws_tls_connection_options_set_server_name(&tls_connection, rt->alloc, &uri->host_name)) {
                 goto unlock;
             }
+            /* HTTP/2 is asked for in the handshake, and nothing else is offered: what the peer
+             * agreed to is read off the connection (s_on_connection). */
+            if (h2 && aws_tls_connection_options_set_alpn_list(&tls_connection, rt->alloc, "h2")) {
+                goto unlock;
+            }
         }
 
         /*
@@ -923,6 +938,8 @@ static struct aws_http_connection_manager *s_pool_for(
         options.proxy_ev_settings = &proxy_env;
         options.max_connection_idle_in_milliseconds = 60000;
         options.connection_acquisition_timeout_ms = BA_ACQUIRE_WAIT_MS;
+        /* Without TLS there is no handshake to ask in: the connection starts as HTTP/2. */
+        options.http2_prior_knowledge = h2 && !tls;
 
         struct aws_http_connection_manager *created = aws_http_connection_manager_new(rt->alloc, &options);
         if (created != NULL) {
@@ -1482,6 +1499,8 @@ struct ba_http_call {
     uint64_t runtime;  /* the number of the runtime it was started under */
     bool streamed;     /* a response that is a success is wanted as a stream */
     bool manual;       /* the body of the request is written piece by piece (blood_aws_exchange_write) */
+    bool want_h2;      /* the exchange is to be one of HTTP/2 (BA_HOW_HTTP2) */
+    bool h2;           /* and its connection speaks it: written once, before the request is made */
     uint64_t idle_ns;  /* of such a call: how long it waits for a piece to be written, and then for the answer */
 
     /* Written by the response callbacks only, which all run on one event loop thread. */
@@ -1522,6 +1541,13 @@ struct ba_http_call {
     size_t err_len;
     struct ba_result *result;
     struct ba_wake wake;
+    /*
+     * Of a call whose body is written piece by piece: the descriptor of whoever writes. An
+     * exchange that goes both ways has a reader and a writer at once, each waiting for news of
+     * its own, and each quieting the descriptor it waits on when it finds none: on one
+     * descriptor, the one would take the other's news away.
+     */
+    struct ba_wake wake_write;
     /* Of a call whose body is written piece by piece. */
     bool writable;    /* the CRT has the request, and takes pieces of its body */
     bool write_busy;  /* a piece is with the CRT, and not written yet */
@@ -1556,6 +1582,7 @@ static void s_http_call_release(struct ba_http_call *call) {
             aws_mem_release(call->alloc, call->held);
         }
         s_wake_close(&call->wake);
+        s_wake_close(&call->wake_write);
         aws_mutex_clean_up(&call->lock);
         aws_condition_variable_clean_up(&call->cv);
         aws_mem_release(call->alloc, call);
@@ -1591,6 +1618,7 @@ static void s_call_tell_locked(struct ba_http_call *call) {
     }
     aws_condition_variable_notify_all(&call->cv);
     s_wake_signal(&call->wake);
+    s_wake_signal(&call->wake_write); /* the end of an exchange, or its closing, is news to a writer too */
 }
 
 /* The outcome is final, and whoever waits is told: the end of a call that has no connection to
@@ -1995,6 +2023,12 @@ static void s_check_hold(void) {
 static void s_on_stream_complete(struct aws_http_stream *stream, int error_code, void *user_data) {
     struct ba_http_call *call = user_data;
     int status = 0;
+    if (error_code != 0 && call->h2 && call->answered) {
+        /* The response was whole before the body of the request, and the connection was closed
+         * for it (s_note_early_answer). Over HTTP/1.1 the CRT says by itself that such an
+         * exchange went well; over HTTP/2 it reports the closing. */
+        error_code = 0;
+    }
     if (error_code == 0) {
         aws_http_stream_get_incoming_response_status(stream, &status);
     }
@@ -2041,7 +2075,7 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
      * what it makes of bytes that it takes for an earlier body (s_second_response). Such a
      * connection is closed here.
      */
-    bool distrusted = error_code == 0 && (second || call->early || no_status);
+    bool distrusted = error_code == 0 && (second || (call->early && !call->h2) || no_status);
     /*
      * A response that gave neither a length nor chunks has no body, or a body that ends where
      * its connection does. The CRT ends one of the second kind from inside the closing of the
@@ -2049,7 +2083,7 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
      * the pool it is still open here, and a pool that got it back now would keep it and hand it
      * to the next caller as it goes down. Which of the two kinds this was is the CRT's to say.
      */
-    bool unframed = error_code == 0 && !call->length_known && !call->chunked;
+    bool unframed = error_code == 0 && !call->length_known && !call->chunked && !call->h2;
     /*
      * A connection of a pool for streamed calls reads no faster than its reader takes
      * (BA_STREAM_WINDOW). A peer that closes behind a response whose end still waits to be taken
@@ -2229,9 +2263,14 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
     options.use_manual_data_writes = call->manual;
 
     aws_atomic_fetch_add(&call->refs, 1); /* the completion callback's */
-    struct aws_http_stream *stream = aws_http_connection_make_request(connection, &options);
+    call->h2 = aws_http_connection_get_version(connection) == AWS_HTTP_VERSION_2;
+    /* A peer, or a proxy on the way, that did not agree to HTTP/2 is not sent the request. */
+    bool not_h2 = call->want_h2 && !call->h2;
+    struct aws_http_stream *stream = not_h2 ? NULL : aws_http_connection_make_request(connection, &options);
     int request_error = 0;
-    if (stream == NULL) {
+    if (not_h2) {
+        request_error = AWS_ERROR_HTTP_UNSUPPORTED_PROTOCOL;
+    } else if (stream == NULL) {
         request_error = aws_last_error();
     } else {
         /* Before the first callback can run: the completion callback takes it out again. */
@@ -2252,7 +2291,7 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
                 call->writable = true;
                 call->deadline = s_now_ns() + call->idle_ns;
                 aws_condition_variable_notify_all(&call->cv);
-                s_wake_signal(&call->wake);
+                s_wake_signal(&call->wake_write);
             }
             aws_mutex_unlock(&call->lock);
         }
@@ -2278,7 +2317,8 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
                 request_error == AWS_ERROR_MALFORMED_INPUT_STRING
                     ? " (the CRT could not write this URL for a proxy: a host that is an address of IP version 6 is "
                       "one it cannot)"
-                    : "");
+                    : not_h2 ? " (the operation needs HTTP/2, and the endpoint, or a proxy on the way, speaks HTTP/1.1 only)"
+                             : "");
             call->over = true;
         }
         aws_mutex_unlock(&call->lock);
@@ -2322,8 +2362,11 @@ static bool s_call_has_news(void *user_data) {
  * call's: blood_aws_http_drop closes it, or, for a call that became a stream, the end of that
  * stream does. A caller without one waits in blood_aws_http_wait.
  *
- * With `streamed`, a response whose status is a success is not gathered: its head is handed over
- * as its body begins, and that body is left on the wire for blood_aws_stream_read.
+ * With BA_HOW_STREAMED in `streamed`, a response whose status is a success is not gathered: its
+ * head is handed over as its body begins, and that body is left on the wire for
+ * blood_aws_stream_read. With BA_HOW_HTTP2, the exchange is one of HTTP/2: asked for in the TLS
+ * handshake, or spoken from the first byte where there is no TLS. A peer that speaks HTTP/1.1
+ * only fails the exchange.
  */
 static void *s_http_start(
     struct ba_runtime *rt,
@@ -2356,10 +2399,12 @@ static void *s_http_start(
     call->proxy_from_env = rt->proxy_from_env != 0;
     call->deadline = s_now_ns() + s_timeout_ns(timeout_ms, 60000);
     call->runtime = runtime;
-    call->streamed = streamed != 0;
+    call->streamed = (streamed & BA_HOW_STREAMED) != 0;
+    call->want_h2 = (streamed & BA_HOW_HTTP2) != 0;
     call->manual = manual;
     call->idle_ns = s_timeout_ns(timeout_ms, 60000);
     s_wake_none(&call->wake);
+    s_wake_none(&call->wake_write);
     aws_mutex_init(&call->lock);
     aws_condition_variable_init(&call->cv);
     aws_atomic_init_int(&call->refs, 1); /* the caller's */
@@ -2467,7 +2512,7 @@ static void *s_http_start(
         code = BA_ERR_INTERNAL;
         goto fail;
     }
-    call->manager = s_pool_for(rt, &call->req.uri, tls == 1, port, call->streamed);
+    call->manager = s_pool_for(rt, &call->req.uri, tls == 1, port, call->streamed, call->want_h2);
     if (call->manager == NULL) {
         s_set_crt_err(err_buf, err_cap, err_len, "connection pool", aws_last_error());
         code = BA_ERR_INTERNAL;
@@ -2475,6 +2520,9 @@ static void *s_http_start(
     }
     if (with_descriptor != 0 && out_fd != NULL && s_wake_open(&call->wake)) {
         *out_fd = (int32_t)call->wake.read_fd;
+        if (manual) {
+            (void)s_wake_open(&call->wake_write); /* without one, a writer waits inside the shim */
+        }
     }
 
     aws_atomic_fetch_add(&call->refs, 1); /* the acquisition callback's */
@@ -2664,6 +2712,7 @@ void blood_aws_http_drop(void *handle) {
         /* Under the lock: no callback writes to a descriptor that was closed, or to whatever the
          * process opened next under its number. */
         s_wake_close(&call->wake);
+        s_wake_close(&call->wake_write);
     }
     aws_mutex_unlock(&call->lock);
     s_http_call_release(call);
@@ -3057,7 +3106,7 @@ static void s_on_piece_written(struct aws_http_stream *stream, int error_code, v
         call->write_error = error_code;
     }
     aws_condition_variable_notify_all(&call->cv);
-    s_wake_signal(&call->wake);
+    s_wake_signal(&call->wake_write);
     aws_mutex_unlock(&call->lock);
     s_piece_destroy(piece);
     s_http_call_release(call);
@@ -3238,7 +3287,7 @@ int32_t blood_aws_exchange_write(
     } else if (call->write_error != 0) {
         /* A piece that was not written: the exchange is ending under the writer, and says how in
          * a moment. A peer that answered and closed is heard that way. */
-        s_wake_drain(&call->wake);
+        s_wake_drain(&call->wake_write);
         code = BA_PENDING;
     } else if (end != 0 && call->end_asked) {
         /* The piece that filled the content-length ended the body with it. */
@@ -3265,7 +3314,7 @@ int32_t blood_aws_exchange_write(
         code = BA_ERR_INVALID_ARG;
     } else if (!call->writable || call->write_busy || call->crt_stream == NULL) {
         if (!call->settled) {
-            s_wake_drain(&call->wake);
+            s_wake_drain(&call->wake_write);
         }
         code = BA_PENDING;
     } else {
@@ -3292,7 +3341,7 @@ int32_t blood_aws_exchange_write(
             if (error == AWS_ERROR_HTTP_STREAM_HAS_COMPLETED) {
                 /* The exchange is ending under this write: its outcome is a moment away. */
                 call->write_error = error;
-                s_wake_drain(&call->wake);
+                s_wake_drain(&call->wake_write);
                 code = BA_PENDING;
             } else {
                 s_set_err(err_buf, err_cap, err_len, "body: %s: %s", aws_error_name(error), aws_error_str(error));
@@ -3347,10 +3396,24 @@ uint32_t blood_aws_exchange_ready(void *entered, uint32_t for_answer) {
     aws_mutex_lock(&call->lock);
     bool ready = for_answer != 0 ? s_exchange_has_answer(call) : s_exchange_can_write(call);
     if (!ready && !call->settled) {
-        s_wake_drain(&call->wake);
+        s_wake_drain(for_answer != 0 ? &call->wake : &call->wake_write);
     }
     aws_mutex_unlock(&call->lock);
     return ready ? 1 : 0;
+}
+
+/* The descriptor that becomes readable when a writer has news: a piece can be handed over, or
+ * the exchange has something to say first. -1 where there is none: the writer then waits in
+ * blood_aws_exchange_wait. It is the exchange's, and closed with it. */
+int32_t blood_aws_exchange_write_fd(void *entered) {
+    struct ba_http_call *call = entered;
+    if (call == NULL) {
+        return -1;
+    }
+    aws_mutex_lock(&call->lock);
+    int32_t fd = (int32_t)call->wake_write.read_fd;
+    aws_mutex_unlock(&call->lock);
+    return fd;
 }
 
 /* Nanoseconds until the exchange has waited as long as it waits: for a connection, since the

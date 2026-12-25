@@ -258,7 +258,7 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
     let authorization = "AWS4-HMAC-SHA256 Credential=${creds.access_key_id}/${credential_scope}, SignedHeaders=${signed_headers}, Signature=${signature}"
 
     headers.push(aws.Header { name: "authorization", value: authorization.clone() })
-    let signed = aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone(), streamed: req.streamed, payload: req.payload.clone() }
+    let signed = aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone(), streamed: req.streamed, payload: req.payload.clone(), http2: req.http2 }
     (signed, Trace { canonical_request, string_to_sign, signature, authorization, amz_date })
 }
 
