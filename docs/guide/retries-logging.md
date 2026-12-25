@@ -1,6 +1,6 @@
 ---
 title: Retries, logging, your own layer
-description: Layers that wrap every AWS call at once - aws.Call.Retry, aws.Call.Logged, and how to write one.
+description: Layers that wrap every AWS call at once - aws.Call.Retry, the standard and adaptive retry strategies of the SDKs on the branch of 0.6.0, aws.Call.Logged, and how to write one.
 ---
 
 # Retries, logging, your own layer
@@ -19,9 +19,13 @@ that can succeed:
 
 <<< @/.vitepress/excerpts/call-retry.blood
 
+This is the layer as it is on the branch of 0.6.0, in no release. In 0.4.0 it reads the error of a
+failed call and nothing else, and its comment names no other layer.
+
 - **What is retried.** Errors whose `retryable` is `true`: throttling, a 5xx answer, a connection that
   failed or timed out. [Errors](/guide/errors#retryable-errors) has the list. A refusal such as a
-  validation error is not sent again.
+  validation error is not sent again. On the branch of 0.6.0, in no release, an error Amazon S3
+  sends [after it answered 200](#late-errors) is retried by the same rule. In 0.4.0 it is not.
 - **Each try is a new request.** The layers underneath sign it afresh, so its signature carries the
   time of the try.
 - **The idempotency token stays the same.** A client asks for the token once, before the first try, so
@@ -50,9 +54,13 @@ moves the clock's reading and returns at once:
 
 ### What it is not
 
-This is one simple policy. The retry strategies of the official SDKs, with retry quotas shared between
-calls and an adaptive mode, are not there. And an error that Amazon S3 sends after it answered 200
-fails the call but is not sent again: the layer has seen a 200.
+This is one simple policy, and every call stands alone. It has no retry quota, it does not read
+`Retry-After`, and it never slows the sending down.
+
+In 0.4.0 it is the only retry layer: the retry strategies of the official SDKs are not there. And in
+0.4.0 an error that Amazon S3 sends after it answered 200 fails the call but is not sent again: the
+layer has seen a 200. Both are on the branch of 0.6.0, in no release:
+[The retry strategies of the SDKs](#sdk-strategies) and [An error after a 200](#late-errors).
 
 Nor does it put an answer back together that is [read as it arrives](/guide/streams). Such a call is
 sent again until its response has begun. What fails after that fails a read, and the layer leaves
@@ -68,6 +76,165 @@ operation, `put_object` beside `put_object_upload`, has its body in memory and i
 Nor does it retry a call that [goes both ways](/guide/streams#duplex), which is sent events while
 it answers. It is sent once, and one that breaks is the caller's to start again from its first
 event.
+
+## The retry strategies of the SDKs {#sdk-strategies}
+
+*On the branch of 0.6.0, in no release.* Two more layers retry the way the AWS SDKs do:
+`aws.Call.Retry.Standard(strategy)` and `aws.Call.Retry.Adaptive(strategy)`.
+
+<<< @/.vitepress/excerpts/call-retry-sdk.blood
+
+Either one is written where `aws.Call.Retry(policy)` would be, in its place. Both need
+`std.sys.Random` beside the clock, for the jitter and for the id of a call. `aws.Call.Live` needs it
+already, so a stack that has `aws.Call.Live` has it. A test provides `std.sys.Random.Fixed`, or a
+layer of its own. This is a test of the runtime (<SourceLink path="aws/retry_tests.blood" />).
+`RtScripted` is a fake `aws.Call` of that file, which plays answers back, and `RtDice(0)` gives
+random bytes that are all zero, so every pause of the backoff is 0:
+
+<<< @/.vitepress/excerpts/test-retry-adaptive.blood
+
+What the two layers share with `aws.Call.Retry`:
+
+- They retry the same errors: those whose `retryable` is `true`, and
+  [an error after a 200](#late-errors).
+- Each try is signed afresh, with the idempotency token of the first.
+- A call that is [read as it arrives](/guide/streams) is sent again until its response has begun,
+  and no read is retried. An [upload](/guide/streams#uploads) and a call that
+  [goes both ways](/guide/streams#duplex) pass through untouched and are sent once.
+
+What they add:
+
+- **A pause with full jitter.** The pause before a retry is a random time below a bound. The bound
+  is `base_delay_ms` for the first retry and doubles with each one after, up to `max_delay_ms`.
+  With the defaults the second try waits less than 500 ms and the third less than 1000 ms. The
+  pause can be 0.
+- **The pause a service asks for.** A failed answer can say how long to wait: `x-amz-retry-after`
+  in milliseconds, or `Retry-After` in seconds. The layer waits the longer of that and its own
+  backoff, and never more than `max_delay_ms`. `x-amz-retry-after` is read first. A `Retry-After`
+  that is a date is not read.
+- **A retry quota**, described below.
+- **Two headers on every try.** `amz-sdk-invocation-id` is a version 4 UUID, the same for every try
+  of a call. `amz-sdk-request` is `attempt=N; max=M`, the number of the try and `max_attempts`.
+  They are added before the request is signed, so they are signed like any other header. An
+  upload and a call that goes both ways carry neither.
+
+### The strategy
+
+<<< @/.vitepress/excerpts/retry-strategy.blood
+
+<!--@include: @/.vitepress/excerpts/retry-strategy.md-->
+
+A strategy is a value, like a policy. `aws.RetryStrategy {}` has the defaults, and
+`aws.RetryStrategy { max_attempts: 4 }` changes one of them.
+
+### The retry quota {#quota}
+
+A client that retries every failed call multiplies its load on a service that is failing. The
+quota is a count of tokens that retries draw on:
+
+- It starts with `quota` tokens, 500 by default.
+- A retry takes 5 tokens. After a failure to connect or a timeout it takes 10. A timeout the
+  service reports, `RequestTimeout` or `RequestTimeoutException`, counts as a timeout.
+- When fewer tokens are left than a retry costs, the retry takes what is left and is made.
+- When no token is left, a failed call is not sent again. Its error is returned as it is.
+- A call that succeeds at its first try gives 1 token back. A call that succeeds after retries
+  gives back what its last retry took. A call that fails for good gives nothing back.
+- The quota never holds more than it started with.
+- `quota: 0` means no quota: every retry the other rules allow is made.
+
+Each `provide` of the layer has its own quota. Under one `provide`, the calls of all tasks share
+it, with one quota for each service, told apart by `Api.sdk_id`. So one service that fails does not
+take the retries of another.
+
+### The numbers
+
+| | `aws.Call.Retry` | `aws.Call.Retry.Standard` | `aws.Call.Retry.Adaptive` |
+|---|---|---|---|
+| Tries in all, by default | 3 | 3 | 3 |
+| `base_delay_ms`, by default | 100 | 500 | 500 |
+| `max_delay_ms`, by default | 20,000 | 20,000 | 20,000 |
+| Pause before the second try, by default | 50 to 100 ms | 0 to 499 ms | 0 to 499 ms |
+| Pause before the third try, by default | 100 to 200 ms | 0 to 999 ms | 0 to 999 ms |
+| `Retry-After`, `x-amz-retry-after` | Not read | Honoured, up to `max_delay_ms` | Honoured, up to `max_delay_ms` |
+| Retry quota for each service | None | 500 tokens | 500 tokens |
+| A retry takes | | 5 tokens, or 10 after a transport failure or a timeout | The same |
+| A success gives back | | 1 token, or what its last retry took | The same |
+| `amz-sdk-invocation-id`, `amz-sdk-request` | Not sent | On every try | On every try |
+| Limit on the rate of sending | None | None | From the first throttling error of a service |
+| Needs | `std.sys.Clock` | `std.sys.Clock`, `std.sys.Random` | `std.sys.Clock`, `std.sys.Random` |
+
+The numbers of the quota and of the backoff are those of `aws-c-io`, AWS's own C library: 500, 5,
+10 and 1 in `standard_retry_strategy.c`, 500 ms, 20 seconds and full jitter in
+`exponential_backoff_retry_strategy.c`. One number differs: `aws-c-io` allows 5 retries by default,
+and `RetryStrategy` allows 3 tries in all.
+
+### Adaptive {#adaptive}
+
+`aws.Call.Retry.Adaptive` is `aws.Call.Retry.Standard` with a limit on how fast calls are sent to a
+service that throttles.
+
+- The limit is off until the first throttling error of a service. A service that never throttles
+  is sent to at once.
+- From then on every try takes a token from a bucket and sleeps until it has one. That includes the
+  first try of a call, so a call can wait before it is sent at all, without having failed.
+- A throttling error cuts the rate the bucket fills at to 0.7 of the rate calls were sent at
+  lately, or of the bucket's own rate when that is lower. While no throttling error comes, the rate grows back along a cubic curve. It is never above
+  twice the measured rate of sending, and never under one token in two seconds.
+- The limit is shared like the quota: by the calls to one service under one `provide` of the
+  layer.
+
+In the test above the first try is throttled, so the second waits two seconds, the lowest rate.
+
+### An error after a 200 {#late-errors}
+
+*On the branch of 0.6.0, in no release.* Amazon S3 answers some calls with status 200 and an error
+document as the body, `CopyObject`, `UploadPartCopy` and `CompleteMultipartUpload` among them. The
+client fails such a call when it reads the output, in 0.4.0 too. On the
+branch all three retry layers count such an answer as a failed try:
+
+- The answer is whole, its status is a success, and its body is an XML document whose root is
+  `<Error>` with a `<Code>`.
+- The call is marked `late_errors` in its [`aws.Request`](#your-own-layer). A client of a
+  restXml service sets the mark for an operation whose output is read from an XML document. A call that is not marked is left
+  alone, whatever its answer holds: an object in S3 can be such a document.
+- The error is retried when its code is a retryable one, such as `InternalError` or `SlowDown`. The
+  status is 200, so only the code can say it. `AccessDenied` in such a document is returned at
+  once.
+- The quota of the two new layers counts it as a failure.
+- When the tries are used up the call fails with that error, as it did before: `status` is 200 and
+  `retryable` is `true`.
+
+This test is in the examples. `Late(n)` stands in for S3 and answers the first `n` calls with such a
+document:
+
+<<< @/.vitepress/excerpts/test-retry-late.blood
+
+### What is not verified {#not-verified}
+
+- **Nothing here has met AWS.** The three layers run against scripted answers in the tests of the
+  runtime and of the examples. No test has seen a service throttle, send `Retry-After`, or answer
+  200 with an error.
+- **The constants of the adaptive limiter were written from memory** of how the SDKs behave: 0.7,
+  the scale of the cubic curve 0.4, the smoothing of the measured rate 0.8, the lowest rate 0.5
+  tokens a second. They were not checked against the source of an SDK. The tests pin down what
+  this code does with them, not that an SDK does the same.
+- **The numbers of the quota and of the backoff were read in `aws-c-io`.** That an AWS SDK built on
+  other code uses the same ones was not checked.
+- **Which errors are retried comes from tables of statuses and codes** in the runtime. The
+  generator does not read the `@retryable` trait of the models, so an error a model marks
+  retryable is retried only if its status or its code is in those tables.
+
+### From 0.4.0 to the branch {#upgrading}
+
+- **`aws.Call.Retry` can send more requests than before.** A call that S3 answers with 200 and a
+  retryable error is now sent again, up to `max_attempts` times. Nothing else about that layer
+  changed: 3 tries, 100 ms, half of the pause jittered, no quota.
+- **A layer that builds an `aws.Request` field by field** should copy `late_errors` from the
+  request it was given. One that changes a clone of the request, as the layers of this page do,
+  keeps it.
+- **`Adaptive` can sleep before a first try**, once a service has throttled.
+- **The quota and the limit belong to one `provide` of the layer.** A program that provides the
+  layer in two places has two quotas. Under one `provide` they are kept for each service.
 
 ## Logging
 
@@ -113,6 +280,10 @@ underneath with `..`: `token`, the two that read and close a response that is st
 What it is handed is an `aws.Request`: the call before it has a URL or a signature.
 
 <!--@include: @/.vitepress/excerpts/request.md-->
+
+`late_errors` is on the branch of 0.6.0, in no release. In 0.4.0 the structure ends at `http2`.
+A layer that looks for [an error after a 200](#late-errors) in an answer reads it. A layer that
+makes a new request from the one it was given should carry it over.
 
 A layer can change the request too. This one adds a header to every call, before it is signed:
 

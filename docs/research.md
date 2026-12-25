@@ -320,8 +320,10 @@ Bedrock does with its API keys. A token is only sent over HTTPS.
 - Some operations are refused without a checksum of the body. The client sends `Content-MD5`
   for those.
 - S3 answers some calls, `CompleteMultipartUpload` among them, with 200 and then an error
-  document. That is the failure of the call, not its result. `Call.Retry` does not send such
-  a request again, though: it has seen a 200.
+  document. That is the failure of the call, not its result. In 0.4.0 `Call.Retry` does not
+  send such a request again: it has seen a 200. On the branch of 0.6.0, in no release, a retry
+  layer looks for such a document in the answer to a call whose output is read from XML, and
+  sends the call again when the code of the error is a retryable one.
 - An error may have no body at all (the answer to a `HEAD`), and then its status names it.
 
 ### Endpoints
@@ -829,10 +831,15 @@ arrive. What remains, in rough order of value:
    and resolving credentials still wait inside a C call, a request on Windows does too, and
    a task that waits is a parked thread: the CRT's callbacks should complete a Blood task
    instead.
-7. **The rest of the CRT**: standard and adaptive retry strategies with retry quotas,
-   presigned URLs, flexible checksums, and the SSO and login credential providers. The CRT
-   has both providers, but its default chain does not reach them yet: the profile provider in
-   aws-c-auth 1.2.1 marks SSO and login profiles "not yet supported".
+7. **The rest of the CRT**: presigned URLs, flexible checksums, and the SSO and login
+   credential providers. The CRT has both providers, but its default chain does not reach
+   them yet: the profile provider in aws-c-auth 1.2.1 marks SSO and login profiles "not yet
+   supported". The standard and adaptive retry strategies with retry quotas were on this
+   list. In 0.4.0 they are missing. On the branch of 0.6.0, in no release, they are layers
+   written in Blood, `Call.Retry.Standard` and `Call.Retry.Adaptive`, with the numbers of
+   `aws-c-io` for the quota and the backoff. The constants of the adaptive rate limiter were
+   written from memory, not checked against the source of an SDK, and nothing of it has met
+   AWS.
 8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Reading
    one from an IAM Identity Center session, and refreshing it, is not there.
 9. **Windows for a program of your own.** The workspace builds there. A package fetched

@@ -220,8 +220,10 @@ Lambda.
 With `aws.Config.endpoint_url` a bucket always goes in the path, the way emulators and most proxies
 want it, where the SDKs would put it in the host name unless told otherwise.
 
-An error S3 sends after answering 200 fails the call, but `aws.Call.Retry` does not send the request
-again: it has seen a 200.
+An error S3 sends after answering 200 fails the call. In 0.4.0 `aws.Call.Retry` does not send the
+request again: it has seen a 200. On the branch of 0.6.0, in no release, a retry layer counts such an
+answer as a failed try and sends the call again when the code of the error is a retryable one:
+[An error after a 200](/guide/retries-logging#late-errors). No test has seen S3 itself answer so.
 
 ## Endpoints follow the rule sets, with three gaps {#endpoints}
 
@@ -517,8 +519,29 @@ waits for the CRT's threads.
 
 ## Retries {#retries}
 
-One simple policy: exponential backoff with jitter, for errors marked retryable. The standard and
-adaptive retry strategies of the official SDKs, with their retry quotas, are not there.
+In 0.4.0, one simple policy: exponential backoff with jitter, for errors marked retryable. The
+standard and adaptive retry strategies of the official SDKs, with their retry quotas, are not there.
+
+On the branch of 0.6.0, in no release, they are: `aws.Call.Retry.Standard` and
+`aws.Call.Retry.Adaptive`, beside `aws.Call.Retry`, which is as it was but for
+[an error after a 200](/guide/retries-logging#late-errors).
+[The retry strategies of the SDKs](/guide/retries-logging#sdk-strategies) has the numbers. What is
+left:
+
+- Nothing of it has met AWS. The layers run against scripted answers.
+- The numbers of the retry quota and of the backoff are those of `aws-c-io`, read in its source. The
+  constants of the adaptive rate limiter were written from memory of how the SDKs behave and were
+  not checked against the source of an SDK.
+- Whether an error is retried comes from tables of statuses and codes in the runtime. The generator
+  does not read the `@retryable` trait of the models.
+- The quota and the rate limit are kept for each service under one `provide` of the layer. Nothing
+  shares them between two `provide`s, and nothing keeps them apart for two regions or two accounts
+  of one service.
+- A call that is read as it arrives is retried until its response has begun, an upload and a call
+  that goes both ways never, as before.
+
+Code written for 0.4.0 compiles unchanged. What behaves differently is under
+[From 0.4.0 to the branch](/guide/retries-logging#upgrading).
 
 ## Platform {#platform}
 

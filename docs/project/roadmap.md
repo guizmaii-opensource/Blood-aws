@@ -13,7 +13,7 @@ Each version has an issue in the repository that lists what it holds. None has a
 | 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, done |
 | 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, done but for what is said [below](#streaming) |
 | 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a>, four parts done on its branch, in no release: see [below](#typed-errors-unions-and-defaults) |
-| 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a> |
+| 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a>, two parts done on its branch, in no release: see [below](#retries-pagination-and-waiters) |
 | 0.7.0 | The rest of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
 | 0.8.0 | Credentials and endpoints, the remaining gaps | <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a> |
 | 0.9.0 | Every client one command away, and Windows | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a> |
@@ -97,7 +97,20 @@ decision: what an instant is. Today it is [a number of nanoseconds](/project/lim
 
 *0.6.0.* The standard and adaptive retry strategies of the SDKs, with their retry quotas. Helpers
 generated from the marks in the models: {{ $n($t.paginated_operations) }} paginated operations and
-{{ $n($t.waitable_operations) }} to wait for.
+{{ $n($t.waitable_operations) }} to wait for. In 0.4.0 there is one retry policy and none of the
+helpers. Limits says what a caller sees today, under [retries](/project/limits#retries).
+
+Two parts are done on the branch of 0.6.0, and are in no release. The helpers for pagination and
+the waiters are not.
+
+- **Done:** [the retry strategies of the SDKs](/guide/retries-logging#sdk-strategies).
+  `aws.Call.Retry.Standard` has a pause with full jitter, honours `Retry-After`, and draws on a
+  retry quota of 500 tokens for each service. `aws.Call.Retry.Adaptive` adds a limit on the rate of
+  sending to a service that throttles. Left: nothing of it has met AWS, and the constants of the
+  adaptive limiter were written from memory, not checked against the source of an SDK;
+- **Done:** [an error S3 sends after answering 200](/guide/retries-logging#late-errors) is sent
+  again by every retry layer, `aws.Call.Retry` included, when its code is a retryable one. Left:
+  no test has seen S3 itself answer so.
 
 ### The rest of Amazon S3 and of signing
 

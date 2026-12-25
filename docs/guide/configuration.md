@@ -129,7 +129,9 @@ The retry policy is a value too, given to `aws.Call.Retry`:
 
 <!--@include: @/.vitepress/excerpts/retry-policy.md-->
 
-See [Retries, logging, your own layer](/guide/retries-logging).
+See [Retries, logging, your own layer](/guide/retries-logging). On the branch of 0.6.0, in no
+release, two more retry layers take an `aws.RetryStrategy`:
+[The retry strategies of the SDKs](/guide/retries-logging#sdk-strategies).
 
 ## Every variable in one place
 

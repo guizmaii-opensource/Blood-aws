@@ -24,6 +24,10 @@ Written innermost first. Each layer may use what the layers before it provide.
 | `aws.Call.Bearer(signing_name, token)` | `aws.Call` | `aws.Call` | Gives the calls of one service their [bearer token](/guide/credentials#bearer) |
 | `aws.s3.S3.Live`, `aws.sqs.Sqs.Live`, ... | the client | `aws.Call` | Encodes each operation for the service's protocol and decodes the answer. Written by `@derive(aws.Client)` |
 
+On the branch of 0.6.0, in no release, `aws.Call.Retry.Standard(strategy)` and
+`aws.Call.Retry.Adaptive(strategy)` can stand where `aws.Call.Retry(policy)` does. They need
+`std.sys.Random` as well: [The retry strategies of the SDKs](/guide/retries-logging#sdk-strategies).
+
 `std.sys.Host`, which `main` needs, brings the clock, the poller, the random numbers, the environment
 and standard output that these layers use.
 

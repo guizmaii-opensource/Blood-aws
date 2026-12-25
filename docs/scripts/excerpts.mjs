@@ -188,6 +188,26 @@ export const SOURCES = {
   'call-retry.blood': [decl('aws/call.blood', 'layer', 'Call.Retry')],
   'call-logged.blood': [decl('aws/call.blood', 'layer', 'Call.Logged')],
   'retry-policy.blood': [decl('aws/call.blood', 'struct', 'RetryPolicy'), decl('aws/call.blood', 'fn', 'RetryPolicy.delay_ms')],
+  // The retry strategies of the SDKs, on the branch of 0.6.0: the two layers, the structure they
+  // take, and tests that pin them down. The page says in its own words what the layers' comments say.
+  'call-retry-sdk.blood': [
+    decl('aws/retry.blood', 'layer', 'Call.Retry.Standard', { doc: false }),
+    decl('aws/retry.blood', 'layer', 'Call.Retry.Adaptive', { doc: false }),
+  ],
+  'retry-strategy.blood': [
+    decl('aws/retry.blood', 'struct', 'RetryStrategy'),
+    decl('aws/retry.blood', 'const', 'RETRY_COST'),
+    decl('aws/retry.blood', 'const', 'RETRY_COST_TRANSPORT'),
+    decl('aws/retry.blood', 'const', 'RETRY_PAYBACK'),
+    decl('aws/retry.blood', 'fn', 'RetryStrategy.backoff_ms'),
+    decl('aws/retry.blood', 'fn', 'RetryStrategy.pause_ms'),
+  ],
+  'test-retry-late.blood': [
+    comment('examples/s3_tests.blood'),
+    decl('examples/s3_tests.blood', 'layer', 'Late'),
+    () => testSource(read('examples/s3_tests.blood'), 'an error S3 sends after answering 200 is sent again by a retry layer'),
+  ],
+  'test-retry-adaptive.blood': [test('aws/retry_tests.blood', 'Call.Retry.Adaptive makes tries wait once a service throttles')],
   'config.blood': [decl('aws/config.blood', 'struct', 'Config'), decl('aws/config.blood', 'fn', 'Config.from_env')],
   'credentials.blood': [
     decl('aws/credentials.blood', 'struct', 'Credentials'),
@@ -376,6 +396,7 @@ export const TABLES = {
       max_delay_ms: 'No pause is longer than this.',
     },
   },
+  'retry-strategy.md': { file: 'aws/retry.blood', struct: 'RetryStrategy' },
   'request.md': {
     file: 'aws/call.blood',
     struct: 'Request',

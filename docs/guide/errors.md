@@ -131,7 +131,9 @@ error document. Quote it when you ask AWS about a failed call.
   retryable. Neither is one that was made when its scope was cancelled already, and was not sent.
 
 Nothing is retried unless [`aws.Call.Retry`](/guide/retries-logging) is in the stack. It reads this
-field and nothing else.
+field and nothing else. On the branch of 0.6.0, in no release, there are
+[two more retry layers](/guide/retries-logging#sdk-strategies), which go by the same field, and
+all three also read it in [an error S3 sends after answering 200](/guide/retries-logging#late-errors).
 
 ## An error in the middle of an answer {#in-a-stream}
 
