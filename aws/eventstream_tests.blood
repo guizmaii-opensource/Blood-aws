@@ -208,6 +208,28 @@ priv fn decoded_in_steps(bytes: [u8], step: u64) -> str {
     out
 }
 
+test "the messages a fake answers with are the ones a service sends" {
+    let event = decode(encode(Message.event("PayloadChunk", "application/octet-stream", std.bytes.of_str("hello")))?)?
+    assert event.headers.len() == 3
+    assert (event.text(":message-type") ?? "") == "event" && (event.text(":event-type") ?? "") == "PayloadChunk"
+    assert (event.text(":content-type") ?? "") == "application/octet-stream"
+    assert std.text.from_utf8_lossy(event.payload) == "hello"
+
+    // An event without a payload has no type to say.
+    let bare = decode(encode(Message.event("End", "", []))?)?
+    assert bare.headers.len() == 2 && bare.text(":content-type") is .None && bare.payload.is_empty()
+
+    let exception = decode(encode(Message.exception("throttlingException", "application/json", std.bytes.of_str("{\"message\":\"slow down\"}")))?)?
+    assert (exception.text(":message-type") ?? "") == "exception" && (exception.text(":exception-type") ?? "") == "throttlingException"
+    assert (exception.text(":content-type") ?? "") == "application/json"
+    assert std.text.from_utf8_lossy(exception.payload) == "{\"message\":\"slow down\"}"
+    assert exception.text(":event-type") is .None
+
+    let error = decode(encode(Message.error("InternalError", "try again"))?)?
+    assert (error.text(":message-type") ?? "") == "error" && (error.text(":error-code") ?? "") == "InternalError"
+    assert (error.text(":error-message") ?? "") == "try again" && error.payload.is_empty()
+}
+
 test "a decoder hands over the same messages however the bytes are cut" {
     let stream = hex("${EMPTY_MESSAGE}${PAYLOAD_ONE_STR_HEADER}${ALL_HEADERS}${PAYLOAD_NO_HEADERS}")
     let whole = decoded_in_steps(stream, stream.len())

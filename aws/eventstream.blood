@@ -76,6 +76,38 @@ pub fn Message.text(m: Message, name: str) -> Option<str> {
     .None
 }
 
+priv fn text_header(name: str, value: str) -> Header {
+    Header { name: name.clone(), value: Value.Text { value: value.clone() } }
+}
+
+/// The message a service sends for the event its model calls `name`: what a fake `aws.Call`
+/// answers with, encoded, for an operation that answers with events. `content_type` says what
+/// the payload is (`application/json`, `application/octet-stream`, `text/xml`); an event
+/// without a payload has none, and an empty one is left out.
+///
+/// ```blood
+/// let body = aws.eventstream.encode(aws.eventstream.Message.event("PayloadChunk", "application/octet-stream", std.bytes.of_str("hello")))?
+/// ```
+pub fn Message.event(name: str, content_type: str, payload: [u8]) -> Message {
+    let headers: Vec<Header> = [text_header(":message-type", "event"), text_header(":event-type", name)]
+    if !content_type.is_empty() { headers.push(text_header(":content-type", content_type)) }
+    Message { headers, payload: payload.to_vec() }
+}
+
+/// The message a service ends a stream with for an error its model has there, called `name`
+/// in the union of the stream. The payload is the error, written as the protocol writes one.
+pub fn Message.exception(name: str, content_type: str, payload: [u8]) -> Message {
+    let headers: Vec<Header> = [text_header(":message-type", "exception"), text_header(":exception-type", name)]
+    if !content_type.is_empty() { headers.push(text_header(":content-type", content_type)) }
+    Message { headers, payload: payload.to_vec() }
+}
+
+/// The message a service ends a stream with for an error its model does not have: a code, and
+/// what the service says about it.
+pub fn Message.error(code: str, message: str) -> Message {
+    Message { headers: [text_header(":message-type", "error"), text_header(":error-code", code), text_header(":error-message", message)] }
+}
+
 priv fn bad(at: u64, reason: str) -> Bad {
     Bad { at, reason: reason.clone() }
 }

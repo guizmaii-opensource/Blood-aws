@@ -319,8 +319,14 @@ test "a response that is not a success comes whole, however it was asked for" {
 
 /// One connection, three requests: a short response, then one that announces a megabyte and
 /// sends ten bytes of it, and then whatever the client does. Says what the connection saw.
-priv fn short_then_long(conn: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+///
+/// The first answer waits a moment. A connection whose response was whole before the CRT had
+/// noted the request as written is not used again (`shim.c`, `early`), and on a busy machine
+/// an answer that is sent at once can be that early: the second request would then come on
+/// a connection of its own, which is not what this is here to see.
+priv fn short_then_long(conn: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     if !read_request(conn) { return "no first request" }
+    std.sys.Clock.sleep(std.time.millis(100))
     std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nfirst")?
     if !read_request(conn) { return "no second request on the connection of the first" }
     std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-length: 1000000\r\n\r\n0123456789")?
@@ -330,7 +336,7 @@ priv fn short_then_long(conn: std.os.Fd) -> str needs { std.sys.Net } fails { st
 
 /// What the server of "a response read to its end gives its connection back" saw: the first
 /// connection, and that a second one came with a request.
-priv fn serve_short_then_long(listener: std.os.Fd) -> str needs { std.sys.Net } {
+priv fn serve_short_then_long(listener: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
     let first = try std.sys.Net.accept(listener)
     let seen = match first {
         .Ok(conn) => {
@@ -391,8 +397,12 @@ test "a response read to its end gives its connection back, and one that is clos
             seen = serve_short_then_long(listener)
             std.tasks.Task.join(move client)
         }
-        assert outcome? == "first|0 0123456789|ResponseClosed third"
-        assert seen == "used twice, then closed; a new connection for the third"
+        // One line for both sides, so that a failure says what each of them saw.
+        let told = match outcome {
+            .Ok(text) => text,
+            .Err(e) => "failed: ${e.describe()}",
+        }
+        assert "${told} / ${seen}" == "first|0 0123456789|ResponseClosed third / used twice, then closed; a new connection for the third"
     }
 }
 
