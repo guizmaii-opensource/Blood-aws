@@ -124,6 +124,34 @@ priv fn upload_in_parts(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { 
     examples.say("it is ${head.content_length ?? -1} bytes")
 }
 
+/// The object of two parts again, read as it arrives: the answer is there with the head of the
+/// response, and the body is taken a piece at a time. What is in memory is the piece in hand,
+/// whatever the size of the object.
+priv fn read_as_it_arrives(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: BIG })?
+    defer object.close()
+    let announced = object.output.content_length ?? -1
+    let hash = std.crypto.Sha256.new()
+    let pieces: u64 = 0
+    let bytes: u64 = 0
+    loop {
+        let .Some(piece) = object.next()? else { break }
+        hash.update(piece)
+        pieces += 1
+        bytes += piece.len()
+    }
+    if announced != (PART_SIZE + 7).to_i64() || bytes != PART_SIZE + 7 {
+        fail examples.unexpected("`${BIG}` was announced as ${announced} bytes and came as ${bytes}")
+    }
+    examples.say("read it as it arrived: ${bytes} bytes in ${pieces} pieces, SHA-256 ${std.enc.hex_32(hash.finish())}")
+
+    // Closing before the end is how to stop: the rest is never sent for.
+    let again = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: BIG })?
+    defer again.close()
+    let start = again.read(16)? ?? []
+    examples.say("and its first ${start.len()} bytes alone: ${std.text.from_utf8_lossy(start)}")
+}
+
 /// Every key of the bucket: follows `NextContinuationToken` until the last page.
 priv fn keys(bucket: str) -> Vec<str> needs { aws.s3.S3 } fails { aws.Error } {
     let all: Vec<str> = []
@@ -156,10 +184,42 @@ priv fn empty(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error 
     }
 }
 
-priv fn run(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+/// PROBE, for one run of CI: what the emulator makes of SelectObjectContent. Never fails.
+priv fn probe_select(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } {
+    let outcome = try {
+        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: "probe/rows.csv", body: .Some(aws.Blob.from_text("name,qty\nbolt,3\nnut,5\nwasher,8\n")), content_type: .Some("text/csv") })?
+        let answer = aws.s3.S3.select_object_content(aws.s3.SelectObjectContentRequest {
+            bucket: bucket.clone(),
+            key: "probe/rows.csv",
+            expression: "SELECT s.name FROM S3Object s WHERE CAST(s.qty AS INT) > 3",
+            expression_type: aws.s3.ExpressionType.SQL,
+            input_serialization: aws.s3.InputSerialization { csv: .Some(aws.s3.CSVInput { file_header_info: .Some(aws.s3.FileHeaderInfo.USE) }) },
+            output_serialization: aws.s3.OutputSerialization { csv: .Some(aws.s3.CSVOutput {}) },
+        })?
+        defer answer.close()
+        let told = ""
+        loop {
+            let .Some(event) = answer.next()? else { break }
+            if event.records is .Some(records) { told.push("records[${std.text.from_utf8_lossy((records.payload ?? aws.Blob { bytes: [] }).bytes)}] ") }
+            if event.stats is .Some(stats) { told.push("stats[${(stats.details ?? aws.s3.Stats {}).bytes_scanned ?? -1}] ") }
+            if event.progress is .Some(_) { told.push("progress ") }
+            if event.cont is .Some(_) { told.push("cont ") }
+            if event.end is .Some(_) { told.push("end ") }
+        }
+        told
+    }
+    match outcome {
+        .Ok(told) => examples.say("PROBE select: ${told}"),
+        .Err(e) => examples.say("PROBE select failed: ${e.describe()}"),
+    }
+}
+
+priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
     put_and_read(bucket)?
     tag_and_copy(bucket)?
     upload_in_parts(bucket)?
+    read_as_it_arrives(bucket)?
+    probe_select(bucket)
     empty(bucket)?
 
     // A failure is a value: match it by the error codes the generator took from the model.
@@ -184,7 +244,7 @@ priv fn run(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } 
     }
 }
 
-priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
     // What follows deletes the bucket and everything in it, so the bucket has to be this
     // run's own. CreateBucket alone does not say: in us-east-1 it answers 200 for a bucket the
     // caller already has.
