@@ -78,7 +78,7 @@ priv const FEED_MODEL: str = r#"{
         },
         "com.example#Quiet": {"type": "structure", "members": {}},
         "com.example#SessionTimeout": {"type": "structure", "members": {"message": {"target": "smithy.api#String"}}, "traits": {"smithy.api#error": "client"}},
-        "com.example#Throttled": {"type": "structure", "members": {"message": {"target": "smithy.api#String"}}, "traits": {"smithy.api#error": "client"}},
+        "com.example#Throttled": {"type": "structure", "members": {"message": {"target": "smithy.api#String"}}, "traits": {"smithy.api#error": "client", "smithy.api#httpError": 429}},
         "com.example#NoSuchTopic": {"type": "structure", "members": {"message": {"target": "smithy.api#String"}}, "traits": {"smithy.api#error": "client"}},
         "com.example#Publish": {
             "type": "operation",
@@ -167,11 +167,11 @@ priv fn events_of(d: StructDef) -> Vec<str> {
 }
 
 /// One line for each error that ends the stream whose union is `d`: what a message calls it,
-/// and its code.
+/// its code, and the status the model gives it.
 priv fn exceptions_of(d: StructDef) -> Vec<str> {
     let out: Vec<str> = []
     for x in d.exceptions {
-        out.push("${x.name}=${x.value}")
+        out.push("${x.name}=${x.code} ${x.status}")
     }
     out
 }
@@ -247,7 +247,9 @@ test "the union of a stream holds its events, and names the errors that end it" 
         "thread=thread: ThreadEvent (thread: data aws.Boxed<Thread>)",
         "quiet=quiet: Quiet",
     ]
-    assert exceptions_of(posts) == ["sessionTimeout=SessionTimeout", "Throttled=Throttled"]
+    // The status of each is what the model says, and where it says none what Smithy gives the
+    // fault: 400 for the client's.
+    assert exceptions_of(posts) == ["sessionTimeout=SessionTimeout 400", "Throttled=Throttled 429"]
     // An error is no member of the union, and no type; an event is a structure like any other.
     assert posts.fields.len() == 4
     let names = struct_names(p)
@@ -315,6 +317,14 @@ impl aws.EventUnion for Posts {
             "sessionTimeout" => "SessionTimeout",
             "Throttled" => "Throttled",
             _ => name.clone(),
+        }
+    }
+
+    fn error_status(name: str) -> u16 {
+        match name {
+            "sessionTimeout" => 400,
+            "Throttled" => 429,
+            _ => 0,
         }
     }
 }
@@ -426,7 +436,8 @@ test "the events of a REST service are the payload of its answer" {
         "Detail=detail: Detail (thing: data Thing)",
         "Idle=idle: Unit (nothing)",
     ]
-    assert exceptions_of(events) == ["lost=Lost", "Gone=Gone"]
+    // `Lost` is the server's fault and the model gives it no status: 500, as Smithy does.
+    assert exceptions_of(events) == ["lost=Lost 500", "Gone=Gone 410"]
     // An event is in no HTTP message of its own: it is a structure of the body format.
     assert the_struct(p, "Tick").in_body && !the_struct(p, "Tick").is_output
     assert the_error(p, "LOST") == "Lost" && the_error(p, "GONE") == "Gone"
@@ -463,6 +474,14 @@ impl aws.EventUnion for Events {
             _ => name.clone(),
         }
     }
+
+    fn error_status(name: str) -> u16 {
+        match name {
+            "lost" => 500,
+            "Gone" => 410,
+            _ => 0,
+        }
+    }
 }
 "#
     let written = render_service_as(p, false)
@@ -491,7 +510,7 @@ test "the events of an rpcv2Cbor service are CBOR, and those of a restXml servic
     let changes = the_struct(cbor, "Changes")
     assert changes.event_format == "cbor" && !changes.cbor && !changes.in_body
     assert events_of(changes) == ["Changed=changed: Entry", "Dropped=dropped: EntryRef"]
-    assert exceptions_of(changes) == ["limit=LimitExceeded"]
+    assert exceptions_of(changes) == ["limit=LimitExceeded 400"]
     assert field_of(cbor, "WatchResult", "Cursor") == "?cursor: str"
     assert the_struct(cbor, "WatchResult").fields.len() == 1 && the_struct(cbor, "WatchResult").cbor
     assert render_struct(changes).contains("            \"Changed\" => .Some(Changes { changed: .Some(aws.internal.event_cbor<Entry>(payload)?) }),\n")
@@ -531,14 +550,22 @@ test "an answer whose payload is a stream of bytes is there a second time, as it
     assert field_of(p, "ThingData", "Data") == "data: aws.Blob"
 
     assert render_op(variant) == r#"    /// `get_thing_data` with its answer as it arrives, an `aws.Streamed`: the payload is read piece
-    /// by piece and is not kept in memory, and `data` stays unset in the output. The answer has to
-    /// be closed.
+    /// by piece and is not kept in memory, and `data` is empty in the output. The answer has to be
+    /// closed.
     ///
     /// Errors: `Gone`, `NoSuchThing`.
     @aws.op(name: "GetThingData", method: "GET", uri: "/shelves/{Shelf}/things/{Name+}/data")
     fn get_thing_data_stream(input: ThingRef) -> aws.Streamed<ThingData> fails { aws.Error }
 "#
-    assert render_op(whole).ends_with("    fn get_thing_data(input: ThingRef) -> ThingData fails { aws.Error }\n")
+    // The model requires the payload, so the member is there and holds nothing; and the
+    // operation says where its other form is.
+    assert render_op(whole) == r#"    /// The answer comes whole, its payload in memory. `get_thing_data_stream` hands the payload
+    /// over as it arrives.
+    ///
+    /// Errors: `Gone`, `NoSuchThing`.
+    @aws.op(name: "GetThingData", method: "GET", uri: "/shelves/{Shelf}/things/{Name+}/data")
+    fn get_thing_data(input: ThingRef) -> ThingData fails { aws.Error }
+"#
     let written = render_service_as(p, false)
     assert written.contains("    fn get_thing_data_stream(input: ThingRef) -> aws.Streamed<ThingData> fails { aws.Error } {\n        aws.internal.call_rest_stream<ThingRef, ThingData>(ShelfStore.api(), aws.RestOp { name: \"GetThingData\", method: \"GET\", uri: \"/shelves/{Shelf}/things/{Name+}/data\", host_prefix: \"\", bucket: \"\", checksum: false }, input)?\n    }\n")
     assert written.contains("        aws.internal.call_rest<ThingRef, ThingData>(ShelfStore.api(), aws.RestOp { name: \"GetThingData\"")
@@ -567,17 +594,21 @@ test "the variant of an operation takes no name an operation has" {
 test "only an answer has a variant, and only one with an input and a payload of bytes" {
     let p = xml_plan()
     // `PutCrate` sends a stream: it is held in memory, and the operation is one function.
-    assert the_op(p, "PutCrate").skipped == "" && op_named(p, "put_crate_stream").name == "missing put_crate_stream"
+    assert the_op(p, "PutCrate").name == "put_crate" && the_op(p, "PutCrate").skipped == "" && op_named(p, "put_crate_stream").name == "missing put_crate_stream"
+    // And the operation that has a variant says which.
+    assert the_op(p, "GetCrate").streamed == "get_crate_stream"
     // A payload that is a document comes whole.
     assert op_named(p, "get_rules_stream").name == "missing get_rules_stream"
     // A blob that is no stream comes whole too.
     let plain = plan_text(xml_with("\"com.example#Stream\": {\"type\": \"blob\", \"traits\": {\"smithy.api#streaming\": {}}}", "\"com.example#Stream\": {\"type\": \"blob\"}")).ok() ?? empty_plan()
-    assert the_op(plain, "GetCrate").skipped == "" && op_named(plain, "get_crate_stream").name == "missing get_crate_stream"
-    assert generated_fns(plain) == generated_ops(plain)
+    // The operation is there under its name, which a plan that failed would not have.
+    assert the_op(plain, "GetCrate").name == "get_crate" && the_op(plain, "GetCrate").skipped == "" && the_op(plain, "GetCrate").streamed == ""
+    assert op_named(plain, "get_crate_stream").name == "missing get_crate_stream"
+    assert generated_ops(plain) > 0 && generated_fns(plain) == generated_ops(plain)
     // An operation that sends nothing has none: what reads an answer as it arrives takes an
     // input.
     let bare = plan_text(xml_with("\"input\": {\"target\": \"com.example#DepotRef\"},\n            \"output\": {\"target\": \"smithy.api#Unit\"},\n            \"traits\": {\n                \"smithy.api#http\": {\"method\": \"POST\", \"uri\": \"/{Depot}?transform\", \"code\": 200},", "\"input\": {\"target\": \"smithy.api#Unit\"},\n            \"output\": {\"target\": \"com.example#GetCrateOutput\"},\n            \"traits\": {\n                \"smithy.api#http\": {\"method\": \"POST\", \"uri\": \"/transform\", \"code\": 200},")).ok() ?? empty_plan()
-    assert the_op(bare, "Transform").skipped == "" && the_op(bare, "Transform").input == "" && the_op(bare, "Transform").output == "GetCrateOutput"
+    assert the_op(bare, "Transform").name == "transform" && the_op(bare, "Transform").skipped == "" && the_op(bare, "Transform").input == "" && the_op(bare, "Transform").output == "GetCrateOutput"
     assert op_named(bare, "transform_stream").name == "missing transform_stream"
     assert op_named(bare, "get_crate_stream").answer == "bytes"
 }

@@ -620,6 +620,17 @@ impl aws.EventUnion for ConverseStreamOutput {
             _ => name.clone(),
         }
     }
+
+    fn error_status(name: str) -> u16 {
+        match name {
+            "internalServerException" => 500,
+            "modelStreamErrorException" => 424,
+            "validationException" => 400,
+            "throttlingException" => 429,
+            "serviceUnavailableException" => 503,
+            _ => 0,
+        }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -2245,6 +2256,18 @@ impl aws.EventUnion for ResponseStream {
             "modelTimeoutException" => "ModelTimeoutException",
             "serviceUnavailableException" => "ServiceUnavailableException",
             _ => name.clone(),
+        }
+    }
+
+    fn error_status(name: str) -> u16 {
+        match name {
+            "internalServerException" => 500,
+            "modelStreamErrorException" => 424,
+            "validationException" => 400,
+            "throttlingException" => 429,
+            "modelTimeoutException" => 408,
+            "serviceUnavailableException" => 503,
+            _ => 0,
         }
     }
 }

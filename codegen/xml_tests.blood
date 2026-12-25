@@ -401,6 +401,8 @@ pub shareable service Depot {
     @aws.op(name: "ChangeLabels", method: "POST", uri: "/{Depot}?labels")
     fn change_labels(input: ChangeLabelsRequest) -> ChangeLabelsResponse fails { aws.Error }
 
+    /// The answer comes whole, its payload in memory. `get_crate_stream` hands the payload over as
+    /// it arrives.
     @aws.op(name: "GetCrate", method: "GET", uri: "/{Depot}/{Key+}")
     fn get_crate(input: CrateRef) -> GetCrateOutput fails { aws.Error }
 
