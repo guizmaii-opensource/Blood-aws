@@ -1,0 +1,140 @@
+/// A model on Amazon Bedrock, read as it answers: the generated Bedrock Runtime client, whose
+/// `ConverseStream` and `InvokeModelWithResponseStream` answer with a stream of events.
+///
+///     AWS_REGION=us-east-1 blood run examples.bedrock.main
+///
+/// It creates nothing. Against the real service a run is two short calls to a model, which
+/// are paid for, and the account needs access to that model in the region: name it with
+/// `BLOOD_AWS_EXAMPLE_MODEL`. Against an emulator (`scripts/integration.sh bedrock`) the
+/// default will do: no model runs there, and nothing is paid.
+namespace examples.bedrock
+
+priv const DEFAULT_MODEL: str = "amazon.nova-lite-v1:0"
+priv const QUESTION: str = "In one sentence: what is a stream?"
+priv const MOST_TOKENS: i32 = 200
+
+priv fn question() -> Vec<aws.bedrockruntime.Message> {
+    [aws.bedrockruntime.Message {
+        role: aws.bedrockruntime.ConversationRole.USER,
+        content: [aws.bedrockruntime.ContentBlock { text: .Some(QUESTION) }],
+    }]
+}
+
+/// `ConverseStream`: the request is the same for every model, and the answer is one event for
+/// each thing that happens. The text comes in `contentBlockDelta` events, and what the answer
+/// cost comes last, in `metadata`.
+priv fn converse(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(aws.bedrockruntime.ConverseStreamRequest {
+        model_id: model.clone(),
+        messages: .Some(question()),
+        inference_config: .Some(aws.bedrockruntime.InferenceConfiguration { max_tokens: .Some(MOST_TOKENS) }),
+    })?
+    defer answer.close()
+
+    let events: u64 = 0
+    let text = ""
+    let stopped = ""
+    let tokens: i32 = 0
+    loop {
+        let .Some(event) = answer.next()? else { break }
+        events = events + 1
+        if event.message_start is .Some(start) { examples.say("${start.role.value}:") }
+        if event.content_block_delta is .Some(block) {
+            let piece = block.delta.text ?? ""
+            // Written as it comes: this is what a reader of the answer sees.
+            std.sys.Stdio.write_out(piece) ?? ()
+            text.push(piece)
+        }
+        if event.message_stop is .Some(stop) { stopped = stop.stop_reason.value.clone() }
+        if event.metadata is .Some(told) { tokens = told.usage.output_tokens }
+    }
+    examples.say("")
+    examples.say("ConverseStream: ${events} events, stopped for ${stopped}, ${tokens} tokens")
+
+    // An answer has text, says why it stopped and what it cost: each comes in an event of
+    // its own, so a stream that lost one shows here.
+    if text.is_empty() { fail examples.unexpected("ConverseStream answered with no text") }
+    if stopped.is_empty() { fail examples.unexpected("ConverseStream never said why the answer stopped") }
+    if tokens <= 0 { fail examples.unexpected("ConverseStream never said what the answer cost") }
+}
+
+/// `InvokeModelWithResponseStream`: the request and the answer are the model's own, as bytes.
+/// Each event is a chunk of them, and the header of the response says what they are. The
+/// request below is the one Amazon Nova takes.
+priv fn invoke(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let body = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"${QUESTION}\"}]}],\"inferenceConfig\":{\"maxTokens\":${MOST_TOKENS}}}"
+    let answer = aws.bedrockruntime.BedrockRuntime.invoke_model_with_response_stream(aws.bedrockruntime.InvokeModelWithResponseStreamRequest {
+        model_id: model.clone(),
+        body: .Some(aws.Blob.from_text(body)),
+        content_type: .Some("application/json"),
+        accept: .Some("application/json"),
+    })?
+    defer answer.close()
+
+    // What the headers said is there before the first event.
+    let kind = answer.output.content_type.clone()
+    let chunks: u64 = 0
+    let bytes: u64 = 0
+    loop {
+        let .Some(event) = answer.next()? else { break }
+        if event.chunk is .Some(part) {
+            chunks = chunks + 1
+            if part.bytes is .Some(blob) { bytes = bytes + blob.bytes.len() }
+        }
+    }
+    examples.say("InvokeModelWithResponseStream: ${chunks} chunks of ${kind}, ${bytes} bytes")
+    if chunks == 0 || bytes == 0 { fail examples.unexpected("InvokeModelWithResponseStream answered with no chunk") }
+}
+
+/// A call that is refused is refused before its stream begins: it fails with the service's
+/// error, as any other call does, and leaves nothing to close.
+priv fn refused() needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let asked = try aws.bedrockruntime.BedrockRuntime.converse_stream(aws.bedrockruntime.ConverseStreamRequest {
+        model_id: "blood-aws.no-such-model-v1:0",
+        messages: .Some(question()),
+    })
+    match asked {
+        .Ok(answer) => {
+            answer.close()
+            fail examples.unexpected("a model that does not exist answered")
+        },
+        .Err(e) => {
+            if e.kind != .Service || e.status < 400 || e.status > 499 { fail e }
+            examples.say("a model that does not exist is refused: ${e.code} (HTTP ${e.status})")
+        },
+    }
+}
+
+priv fn run(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    examples.say("asking ${model}: ${QUESTION}")
+    converse(model)?
+    if model.contains("nova") {
+        invoke(model)?
+    } else {
+        examples.say("InvokeModelWithResponseStream is skipped: its request here is Amazon Nova's, and ${model} is not one")
+    }
+    refused()?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let model = std.sys.Env.var_non_empty("BLOOD_AWS_EXAMPLE_MODEL") ?? DEFAULT_MODEL
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            // A call is sent again until its answer has begun, and not after.
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.bedrockruntime.BedrockRuntime.Live,
+        } {
+            run(model)?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

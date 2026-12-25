@@ -19,6 +19,7 @@ wiring. CI builds all of them and runs them against AWS Emulator on every push.
 | [`examples.iam.main`](#iam) | Two awsQuery services: STS and IAM | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
 | [`examples.sns.main`](#sns) | An awsQuery service next to an awsJson one | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | [`examples.ec2.main`](#ec2) | The ec2Query service | Creates and deletes a VPC, a subnet and a security group. Starts no instance |
+| [`examples.bedrock.main`](#bedrock) | Answers read as a stream of events: a model on Amazon Bedrock | No. Against AWS itself its two calls to a model are paid for |
 
 ## Running them
 
@@ -37,8 +38,9 @@ AWS_REGION=eu-west-1 blood run examples.list.main
 ```
 
 ::: warning They create and delete resources
-Only `list` and `handwritten` are read-only. Run the others against an emulator, or in an account
-where the names above are free and creating them is fine.
+Only `list`, `handwritten` and `bedrock` create nothing, and `bedrock` asks a model, which is paid
+for. Run the others against an emulator, or in an account where the names above are free and
+creating them is fine.
 :::
 
 Every program ends the same way: `main` provides the stack, runs, and prints `e.describe()` and
@@ -158,6 +160,24 @@ and XML whose lists are sets of `<item>`. Nothing in it costs money: it starts n
 
 ::: details Source
 <<< @/../examples/ec2.blood{blood}
+:::
+
+## bedrock
+
+Asks a model on Amazon Bedrock one question twice and reads both answers
+[as they arrive](/guide/streams#events). `ConverseStream` answers with an event for each thing that
+happens: the text in pieces, why the answer stopped, what it cost. `InvokeModelWithResponseStream`
+answers with chunks of the model's own answer, as bytes. Then it asks a model that does not exist,
+which has to be refused before a stream begins.
+
+It creates nothing. Against AWS itself the two calls are paid for, and the account needs access to
+the model: `amazon.nova-lite-v1:0`, or the one `BLOOD_AWS_EXAMPLE_MODEL` names. The request of the
+second call is the model's own, and the one here is Amazon Nova's: for any other model that call is
+left out. AWS Emulator runs no model, and answers with a text of its own in the same events.
+<SourceLink path="examples/bedrock.blood" />
+
+::: details Source
+<<< @/../examples/bedrock.blood{blood}
 :::
 
 ## The snippets of this guide

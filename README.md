@@ -126,7 +126,7 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket.
 - **Tested.** 595 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
-  tests of AWS's models, the C code under sanitizers, and nine example programs against
+  tests of AWS's models, the C code under sanitizers, and ten example programs against
   AWS Emulator on every push.
 
 ## Quick start
@@ -150,7 +150,7 @@ scripts/build-crt.sh
 # The tests of every package
 blood test
 
-# The nine examples against AWS Emulator, AWS's own local emulator.
+# The ten examples against AWS Emulator, AWS's own local emulator.
 # The installer is for Debian and Ubuntu, and checks the package's signature.
 scripts/install-aws-emulator.sh
 scripts/integration.sh
@@ -175,7 +175,7 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 ```
 
 <details>
-<summary><b>The nine examples, and what each one writes to an account</b></summary>
+<summary><b>The ten examples, and what each one writes to an account</b></summary>
 
 <br>
 
@@ -190,6 +190,7 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 | `examples.iam.main` | Asks STS who is calling; creates, reads, tags, lists and assumes a role, gives it an inline policy, has a second role of that name refused | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
 | `examples.sns.main` | Subscribes a queue to a topic, publishes with message attributes, receives the message from the queue, lists the subscription | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | `examples.ec2.main` | Lists regions and zones; creates a VPC, a subnet and a security group with two ingress rules, finds them by tag and filter | Creates and deletes them. Starts no instance |
+| `examples.bedrock.main` | Asks a model on Amazon Bedrock a question with `ConverseStream` and with `InvokeModelWithResponseStream`, and reads both answers event by event; has a model that does not exist refused | No. Against AWS itself the two calls are paid for: name a model the account may use with `BLOOD_AWS_EXAMPLE_MODEL` |
 
 </details>
 
@@ -303,7 +304,7 @@ pub shareable service Scheduler {
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The eleven checked-in clients. Generated: do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |
-| `examples/` | `examples` | Nine runnable programs, and the snippets the website shows |
+| `examples/` | `examples` | Ten runnable programs, and the snippets the website shows |
 | `scripts/` | | Building the CRT, generating, and the checks below |
 | `docs/` | | The [website][site], and the [research write-up](docs/research.md) that started this |
 
@@ -345,7 +346,7 @@ the region and `AWS_ENDPOINT_URL`.
 | The C shim | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths and through responses read as they arrive, under ASan + UBSan and under TSan. No reports |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 459 generated services type-check together with the runtime |
 | Endpoints | `blood run aws.conformance.main` | The 14,917 endpoint tests AWS's models carry pass on the models, and again on the rule sets the generated packages carry |
-| End to end | `scripts/integration.sh` | The nine examples against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. It verifies every signature itself, and has to refuse a request signed with another secret |
+| End to end | `scripts/integration.sh` | The ten examples against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. It verifies every signature itself, and has to refuse a request signed with another secret |
 | AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers over TLS, verified against the system's trust store, and refuses them |
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace fetches the packages with `blood pkg add`, is refused until it grants their capabilities, then builds and sends a signed request |
 | The website | `blood test examples` | Every snippet of the guide compiles and does what its page says |

@@ -74,6 +74,7 @@ library.
 | Variable | Read by | Meaning |
 |---|---|---|
 | `BLOOD_AWS_EXAMPLE_BUCKET` | `examples.s3.main` | The bucket to create and delete. Bucket names are shared by all of AWS, so against the real service, name one of your own |
+| `BLOOD_AWS_EXAMPLE_MODEL` | `examples.bedrock.main` | The model to ask, `amazon.nova-lite-v1:0` when it is not set. Against the real service, name one the account has access to in the region |
 
 ## Read by the scripts
 
