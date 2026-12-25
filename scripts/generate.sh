@@ -162,6 +162,7 @@ generate iam aws/iam
 generate sns aws/sns
 generate ec2 aws/ec2
 generate eventbridgev2 aws/eventbridgev2
+generate bedrock-runtime aws/bedrockruntime
 
 # The generated packages must type-check together with the runtime.
 (cd "$root" && blood check)

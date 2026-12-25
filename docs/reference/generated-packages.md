@@ -52,10 +52,28 @@ For a CBOR service, where `target_prefix` is the name the path of every operatio
 
 <<< @/.vitepress/excerpts/generated-service-cbor.blood
 
+### Operations that answer as they arrive {#streams}
+
+An operation whose output holds a stream of bytes is declared twice, with the same attributes: once
+with the body whole in its output, and once, as `<name>_stream`, with the body as it arrives. The
+second returns an [`aws.Streamed`](/reference/api/stream#aws-Streamed) of the same output:
+
+<<< @/.vitepress/excerpts/generated-service-stream.blood
+
+An operation whose output holds a stream of events is declared once, and returns an
+[`aws.Events`](/reference/api/events#aws-Events) of its output and of the union of its events:
+
+<<< @/.vitepress/excerpts/generated-service-events.blood
+
+Nothing else says that an answer is read as it arrives: the deriver reads it off the return type.
+[Streams](/guide/streams) is the guide to both.
+
+### Operations that are left out {#skipped}
+
 An operation the generator leaves out is a comment where it would be, with the reason:
 
 ```text
-// skipped: SelectObjectContent: its output member `Payload` is an event stream (`SelectObjectContentEventStream`)
+// skipped: InvokeModelWithBidirectionalStream: its input member `body` is an event stream (`InvokeModelWithBidirectionalStreamInput`)
 ```
 
 ## `types.blood`
@@ -95,6 +113,21 @@ In all of them:
 <<< @/.vitepress/excerpts/generated-union.blood
 
 <<< @/.vitepress/excerpts/boxed.blood
+
+### The events of a stream {#events}
+
+The union of the events an operation answers with is a structure like any other union, without the
+members that are errors, and with no trait of a protocol derived for it: an event does not travel
+in a document, each travels in a message of its own. What reads one is written out under the
+structure, an `impl` of [`aws.EventUnion`](/reference/api/events#aws-EventUnion):
+
+<<< @/.vitepress/excerpts/generated-event-union.blood
+
+`of_event` is given the name the message carries and its payload, and answers `.None` for a name it
+does not know, which `aws.Events` passes over. A member that is a blob or a text is the payload as
+it is; a structure is read from it in the protocol of the service. `error_code` turns the name an
+exception carries in the stream into the code of its error, where the two differ: Bedrock Runtime
+sends `throttlingException` for its `ThrottlingException`.
 
 ## `enums.blood`
 

@@ -64,7 +64,8 @@ It is young, and the language under it is early pre-alpha:
 
 - Blood makes no compatibility promise before 1.0. This was written against Blood
   {{ $facts.blood_version }}, and a later Blood may not compile it.
-- Nothing streams: a request or a response body is whole in memory.
+- What a program sends is whole in memory. An answer can be [read as it arrives](/guide/streams),
+  a request body cannot be sent that way yet.
 - No request accepted by AWS itself has been verified with real credentials. The signatures rest on
   AWS's published test vectors and on AWS Emulator, which verifies every request it is sent.
 - It runs on Linux and macOS. On Windows it builds and passes its tests inside a clone of this

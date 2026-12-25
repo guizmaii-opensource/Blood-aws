@@ -34,13 +34,20 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `http_wait` | Wait inside C until the exchange is over, its time is up, or the slice of time it was given has passed: for a caller that has no descriptor |
 | `http_take` | The outcome of a call: the whole response, or the reason there is none. Asked of a call that is still going, it ends it |
 | `http_drop` | The end of a call, whatever became of it: closes the descriptor and ends an exchange that is still going |
+| `http_open` | For a call that asked for its response as it arrives: the status and the headers, and a number for the body that is still coming. It says so where there is no such response, and `http_take` then has it whole |
+| `stream_enter`, `stream_leave` | Begin and end one read from an open response, by its number. The first gives the descriptor to wait on |
+| `stream_read` | The next bytes of the body, the end of it, that nothing has come since the last piece, or the failure that ended the exchange. It never waits |
+| `stream_wait` | Wait inside C until there is something to read, or the slice of time it was given has passed: for a reader that has no descriptor |
+| `stream_held` | How many bytes of the body wait to be taken, so that the reader makes room for them |
+| `stream_close` | Close an open response. Before the end of its body that closes its connection |
+| `clock_ns` | The clock the shim's deadlines are read from, with which the binding bounds each wait for more of a body |
 | `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given |
 | `credentials_get` | Resolve credentials from the default chain |
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
 | `error_text` | The text of an error code |
 
-Two more functions, `blood_aws_runtime_pool_count` and `blood_aws_requests_held`, are there for the
-shim's own checks. Blood does not bind them.
+Three more functions, `blood_aws_runtime_pool_count`, `blood_aws_requests_held` and
+`blood_aws_streams_open`, are there for the shim's own checks. Blood does not bind them.
 
 The package's manifest says which symbols may be bound, which C file is compiled, what is linked, and
 where the libraries are looked for:
@@ -78,6 +85,56 @@ A call that is ended while its exchange is under way costs the connection, which
 back in the pool. One that was still waiting for a connection costs none. Nothing waits for the CRT to
 notice: the call is reference counted, and what the CRT still writes goes into memory that stays until
 its last callback has run.
+
+## A response as it arrives {#streams}
+
+A call that is started as *streamed* may have its response handed over in pieces. Whether it does is
+decided when the head of the response is there:
+
+- **A status of success, 200 to 299**: the call becomes a stream. Its descriptor becomes readable,
+  `http_open` hands over the status and the headers, and gives the body a number.
+- **Any other status, and every failure before the head**: the call ends as one that was not
+  streamed. The response is gathered whole, an error document included, and `http_take` hands it
+  over.
+
+The CRT says that the headers of a response are over as it reads the first byte behind them, not as
+it reads the empty line that ends them. So a stream begins with the first byte of its body, or as a
+response without a body ends, and a response that stops right after its head is, to the caller, one
+that has not come.
+
+A read is three calls, and none of them waits:
+
+1. `stream_enter` looks the number up and gives what the next two take, and the descriptor of the
+   call. Both stay valid until `stream_leave`, whoever closes the response meanwhile.
+2. `stream_read` copies out what is there: bytes, or the end of the body. Where nothing has come
+   since the last piece it says so, and the descriptor is quiet from that moment until something
+   does. The task waits on it with `std.sys.Poll`, or in `stream_wait` where there is no descriptor,
+   and asks again.
+3. `stream_leave` ends the read.
+
+How long a reader waits between two pieces is the binding's to decide. It waits
+`request_timeout_ms` by the shim's own clock, and then fails the read as `Timeout`. The response
+stays open, and the next read waits again.
+
+**A slow reader holds the peer up.** The shim holds {{ $size($facts.shim.stream_window_bytes) }} of a
+body at most for its reader. The CRT reads from the connection only as far as that window is open,
+which each `stream_read` opens again by what it took. What the peer sends beyond that, and beyond
+what the CRT and the system hold for the connection, waits at the peer.
+
+**Streamed calls have pools of their own.** The CRT decides for a whole connection, when it opens
+it, whether what it reads waits for its taker. So for one endpoint a runtime keeps two pools: one
+for the calls that are answered whole, and one for those that may be answered as a stream, each up
+to `max_connections`. A streamed call whose response is handed over whole after all, as an error is,
+opens the window itself as the body comes.
+
+**An open response is a number**, as [a runtime is](#handles), and for the same reason: every
+function looks it up, and one that names no open response of that runtime is refused, which the
+binding turns into `ResponseClosed`. A response belongs to its runtime, and a runtime that is closed
+ends the responses that are still open on it.
+
+A response that is read to its end gave its connection back to the pool when its last byte came.
+One that is closed before that closes its connection, because the rest of the body is still on its
+way down it.
 
 ## Conventions
 
@@ -118,9 +175,9 @@ boundary, the runtime's included; the binding's are the rows made in `aws/crt/cr
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
 
 `Timeout` and `ConnectionError` are retryable, and nothing else is. A request the caller got wrong
-(`InvalidRequest`, `InvalidHeader`), a response past a limit (`ResponseTooLarge`) and a call on a
-runtime that is closed (`RuntimeClosed`) would fail the same way again, and nobody waits for a call
-that was `Cancelled`. Credentials that are not resolved in time fail as `NoCredentials`, not as
+(`InvalidRequest`, `InvalidHeader`), a response past a limit (`ResponseTooLarge`), a call on a
+runtime that is closed (`RuntimeClosed`) and a read from a response that is (`ResponseClosed`) would
+fail the same way again, and nobody waits for a call that was `Cancelled`. Credentials that are not resolved in time fail as `NoCredentials`, not as
 `Timeout`.
 
 ## What a request must look like {#requests}
@@ -157,7 +214,8 @@ with user information or a fragment fails the first call.
 
 | Limit | Value |
 |---|---|
-| A response body | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one fails as `ResponseTooLarge` instead of being buffered |
+| A response body that is handed over whole | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one fails as `ResponseTooLarge` instead of being buffered. One that is [read as it arrives](#streams) has no limit |
+| What is held of a body that is read as it arrives | at most {{ $size($facts.shim.stream_window_bytes) }}; the peer is not read from beyond that until the reader has taken some |
 | The headers of a response | at most {{ $size($facts.shim.max_headers_bytes) }} all together; more fails as `ResponseTooLarge`. Whole lines are counted: one that a server never ends is bounded by the timeout of the request alone |
 | The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}, one for each scheme, host and port; past that, the pool that was asked for longest ago is given up, and its idle connections close |
 | One wait for a connection | a pool ends it after {{ $n($facts.shim.acquire_wait_seconds) }} seconds. A caller that is still there asks again, at the back of the queue; see [below](#leaving) for one that is not |
@@ -165,7 +223,7 @@ with user information or a fragment fails the first call.
 | Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's event loops, and as long again for its other threads; then leaves them to finish alone |
 | TLS | version 1.2 or later with an endpoint; the connection to an `https://` proxy takes the CRT's defaults, which go down to 1.0 |
 
-The first four are constants at the top of the file. `scripts/check-shim.sh` builds the shim with
+The first five are constants at the top of the file. `scripts/check-shim.sh` builds the shim with
 much smaller ones, so that its checks go past each of them with kilobytes, a handful of servers and
 a second.
 
@@ -366,7 +424,7 @@ It covers:
   call asked for its outcome early, a response taken twice, a wait inside the shim that is given a
   slice of time, and calls dropped at every moment of an exchange;
 - three hundred requests one after the other on one processor, which take one connection;
-- that no descriptor is left open at the end;
+- that no descriptor and no open response is left at the end;
 - a pool whose only connection is busy: four thousand callers that leave, on CRT threads with a small
   stack, one that waits longer than the pool lets a wait last, and what all of them cost, which is one
   connection, and no request kept for a caller that left;
@@ -381,6 +439,13 @@ It covers:
   behind the response: the connection is let go of behind its closing. Taken out, that ends the program
   in a crash, in most of its runs;
 - a response in chunks that ends in a trailer, which is one response, however the chunks are announced;
+- responses read as they arrive: bodies of many lengths in pieces of many sizes, with a length, in
+  chunks and with neither, waited for on the descriptor and inside the shim; megabytes sent to a
+  reader that takes nothing, of which a window's worth is held and not a byte more; a response that
+  is not a success, which comes whole; one that is closed before its end, never read, closed under
+  its reader from another thread, or asked for by another runtime; a connection that ends inside a
+  body; a head that does not come in time; many at once from many threads; and two responses to one
+  request, of which the reader never gets a byte of the second;
 - a body and headers at exactly their limit, and one byte past it;
 - URLs: what is sent for each shape, and what is refused;
 - a `Content-Length` that is not the body's, and an interim response before the real one;

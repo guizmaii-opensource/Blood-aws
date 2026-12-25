@@ -200,10 +200,21 @@ function skipKind(shapes, opId) {
 }
 
 const SKIP_LABELS = {
-  'event-stream-output': 'an event stream in the output',
   'event-stream-input': 'an event stream in the input',
+  'event-stream-http2': 'an event stream the service sends over HTTP/2 only',
+  'event-stream-output': 'an event stream in the output that the generator has no form for',
   stream: 'a stream the client cannot hold in memory',
   other: 'another reason',
+}
+
+/**
+ * The kind of a skipped operation, from the generator's own reason where that says more than
+ * the model does: an event stream in an output is read as it arrives, but for one the service
+ * sends over HTTP/2 only, and the transport speaks HTTP/1.1.
+ */
+function skipKindOf(shapes, opId, reason) {
+  if (/ is an event stream the service sends over HTTP\/2 only /.test(reason ?? '')) return 'event-stream-http2'
+  return skipKind(shapes, opId)
 }
 
 /** Sorts a refusal into a kind, from the generator's own words. */
@@ -247,9 +258,10 @@ function measurePackage(root, name) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
   }
-  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0 }
+  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, events: [], streamed: [], reasons: new Map() }
   for (const file of readdirSync(dir).sort()) {
-    if (!file.endsWith('.blood')) continue
+    // The sources alone: `.blood` is also the name of the directory Blood keeps its cache in.
+    if (!file.endsWith('.blood') || statSync(join(dir, file)).isDirectory()) continue
     const text = readFileSync(join(dir, file))
     out.bytes += text.length
     // Lines as `wc -l` counts them.
@@ -260,12 +272,31 @@ function measurePackage(root, name) {
       Object.assign(out, authOf(service, join(dir, file)))
       // A client too large for one derive has `{Service}.api` and `{Service}.Live` written out.
       out.writtenOut = /^pub fn \w+\.api\(\) -> aws\.Api \{$/m.test(service)
+      Object.assign(out, streamsOf(service, join(dir, file)))
     }
     // A structure too wide for `@derive(std.Json)` has its `impl std.Json` written out, under
     // a comment that says so.
     out.wideJson += (text.toString('utf8').match(/^\/\/ \d+ members are more than `@derive\(std\.Json\)` expands\.$/gm) ?? []).length
   }
   return out
+}
+
+// What a generated client reads as it arrives, read from the declaration of its service: the
+// operations that answer with events (`-> aws.Events<Output, Events>`), the variants that hand a
+// payload over in pieces (`{operation}_stream`, `-> aws.Streamed<Output>`), and the generator's
+// reason next to each operation it left out (`// skipped: Name: reason`).
+function streamsOf(text, path) {
+  const block = /^pub shareable service \w+ \{$([\s\S]*?)^\}$/m.exec(text)
+  if (!block) fail(`${path}: found no \`pub shareable service\` declaration`)
+  const reasons = new Map()
+  for (const m of block[1].matchAll(/^ {4}\/\/ skipped: (\w+): (.*)$/gm)) reasons.set(m[1], m[2])
+  // The functions by name, in the order of the file, which is the alphabet's.
+  const named = (pattern) => [...block[1].matchAll(pattern)].map((m) => m[1])
+  return {
+    events: named(/^ {4}fn ([\w#]+)\(.*\) -> aws\.Events</gm),
+    streamed: named(/^ {4}fn ([\w#]+_stream)\(.*\) -> aws\.Streamed</gm),
+    reasons,
+  }
 }
 
 // How a generated client authenticates, read from its service.blood: what `auth` says for the
@@ -354,6 +385,8 @@ function main() {
       if (measured.unsigned > 0) entry.unsigned = measured.unsigned
       if (measured.writtenOut) entry.written_out = true
       if (measured.wideJson > 0) entry.wide_json = measured.wideJson
+      if (measured.events.length > 0) entry.event_functions = measured.events
+      if (measured.streamed.length > 0) entry.streamed_functions = measured.streamed
       entry.protocol = s.protocol
       entry.package = s.package
       entry.service = s.service
@@ -364,7 +397,8 @@ function main() {
       entry.skipped = s.skipped.map((name) => {
         const id = byName.get(name)
         if (!id) fail(`${dir}: the report skips ${name}, which the model does not have`)
-        return { operation: name, kind: skipKind(model.shapes, id) }
+        if (!measured.reasons.has(name)) fail(`${dir}: the report skips ${name}, and the service of ${s.package} gives no reason for it`)
+        return { operation: name, kind: skipKindOf(model.shapes, id, measured.reasons.get(name)) }
       })
     } else {
       const sorted = refusal(reported.text)
@@ -421,9 +455,17 @@ function main() {
     written_out_clients: 0,
     wide_json_structures: 0,
     services_with_wide_json: 0,
+    // What is read as it arrives: the operations that answer with events, and the variants
+    // that hand a payload over in pieces (`{operation}_stream`), which are counted beside
+    // the operations and not among them.
+    event_stream_operations: 0,
+    services_with_event_streams: 0,
+    streamed_variants: 0,
+    services_with_streamed_variants: 0,
   }
   const auth = { bearer: [], unsigned: [] }
   const writtenOut = { clients: [], json: [] }
+  const streams = { events: [], streamed: [] }
   const perProtocol = new Map()
   const perRefusal = new Map()
   const perSkip = new Map()
@@ -460,6 +502,16 @@ function main() {
         totals.wide_json_structures += s.wide_json
         totals.services_with_wide_json += 1
         writtenOut.json.push({ model: s.model, title: s.title, structures: s.wide_json })
+      }
+      if (s.event_functions) {
+        totals.event_stream_operations += s.event_functions.length
+        totals.services_with_event_streams += 1
+        streams.events.push({ model: s.model, title: s.title, package: s.package, functions: s.event_functions })
+      }
+      if (s.streamed_functions) {
+        totals.streamed_variants += s.streamed_functions.length
+        totals.services_with_streamed_variants += 1
+        streams.streamed.push({ model: s.model, title: s.title, package: s.package, functions: s.streamed_functions })
       }
       totals.structures += s.structures
       totals.enums += s.enums
@@ -513,6 +565,7 @@ function main() {
     skips,
     auth,
     written_out: writtenOut,
+    streams,
     services,
   }
   writeFileSync(outPath, `${JSON.stringify(out, null, 2)}\n`)

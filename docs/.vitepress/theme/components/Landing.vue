@@ -17,7 +17,8 @@ const missing = computed(() => facts.coverage.protocols.filter((p: any) => p.gen
 const speaking = computed(() => spoken.value.reduce((sum: number, p: any) => sum + p.services, 0))
 // Whether the services without a client are exactly those of the protocols not spoken.
 const onlyMissing = computed(() => missing.value.reduce((sum: number, p: any) => sum + p.services, 0) === totals.refused_services)
-// The operations left out for want of streaming: the ones with an event stream.
+// The operations left out for want of the other half of streaming: the ones that send a stream
+// of events, or receive one over HTTP/2.
 const streams = facts.coverage.skips.filter((s: any) => s.kind.startsWith('event-stream')).reduce((sum: number, s: any) => sum + s.operations, 0)
 const millions = (value: number) => `${(value / 1_000_000).toFixed(2)}M`
 
@@ -103,6 +104,13 @@ const features = computed(() => [
     text: 'restXml with its own XML reader and writer, buckets in the host name, multipart uploads, and the checksums S3 insists on.',
     href: withBase('/guide/s3'),
     more: 'Amazon S3',
+  },
+  {
+    icon: 'stream',
+    title: 'Answers as they arrive',
+    text: `An object of any size is read piece by piece, and a model's answer from Amazon Bedrock event by event. A slow reader slows the server down instead of filling memory.`,
+    href: withBase('/guide/streams'),
+    more: 'Streams',
   },
   {
     icon: 'flask',
@@ -225,6 +233,11 @@ const mapping = [
                   <ellipse cx="12" cy="6" rx="8" ry="2.800" />
                   <path d="M4 6l2 12.500c.3 1.500 3 2.500 6 2.500s5.700-1 6-2.500L20 6" />
                 </template>
+                <template v-else-if="feature.icon === 'stream'">
+                  <path d="M3 7.500c3-3 6 3 9 0s6-3 9 0" />
+                  <path d="M3 12.500c3-3 6 3 9 0s6-3 9 0" />
+                  <path d="M3 17.500c3-3 6 3 9 0s6-3 9 0" />
+                </template>
                 <template v-else-if="feature.icon === 'flask'">
                   <path d="M9.500 3h5" />
                   <path d="M10.500 3v6L5 19a1.500 1.500 0 0 0 1.300 2.200h11.400A1.500 1.500 0 0 0 19 19l-5.500-10V3" />
@@ -338,8 +351,8 @@ const mapping = [
               and a later Blood may not compile it.
             </li>
             <li>
-              <b>Nothing streams.</b> A request or response body is whole in memory, an S3 object included, and the
-              {{ n(streams) }} operations with an event stream are not generated.
+              <b>Streams go one way.</b> An answer can be read as it arrives. What a program sends is whole in memory, and
+              the {{ n(streams) }} operations that send a stream of events, or receive one over HTTP/2, are not generated.
             </li>
             <li v-if="missing.length > 0">
               <b>{{ n(totals.refused_services) }} services have no client yet</b>{{ onlyMissing ? ': the ones that speak' : ', among them the ones that speak' }}
@@ -812,6 +825,11 @@ h2 {
 @media (min-width: 1000px) {
   .features {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  /* A last card that would stand alone in its row takes the row. */
+  .feature:last-child:nth-child(3n + 1) {
+    grid-column: 1 / -1;
   }
 }
 

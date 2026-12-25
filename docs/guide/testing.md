@@ -1,6 +1,6 @@
 ---
 title: Testing your code
-description: Stub layers, a fake aws.Call under the real clients, a virtual clock, fixed randomness, and AWS Emulator.
+description: Stub layers, a fake aws.Call under the real clients, answers that arrive in pieces, a virtual clock, fixed randomness, and AWS Emulator.
 ---
 
 # Testing your code
@@ -75,6 +75,52 @@ under it: a transport that records what it is sent, and a signer that signs noth
 <<< @/../examples/guide_tests.blood#test-wire{blood}
 
 No C code runs in such a test: `aws.crt` is not in the stack at all.
+
+## Code that reads a stream {#streams}
+
+Code that reads [an answer as it arrives](/guide/streams) is tested with the same fakes.
+
+### Under the real client
+
+A fake `aws.Call` answers whole, as it does for any other call, and the client reads that answer from
+memory, piece by piece:
+
+<<< @/../examples/guide_tests.blood#test-stream-call{blood}
+
+For an operation that answers with events, the body is the events as the service frames them.
+`aws.eventstream.Message.event(name, content_type, payload)` makes one,
+`aws.eventstream.Message.exception` and `.error` the two kinds of error a service ends a stream with,
+and `aws.eventstream.encode` writes a message:
+
+<<< @/../examples/guide_tests.blood#test-events-call{blood}
+
+The names of the events are the model's. The `impl aws.EventUnion` in the `types.blood` of a client
+lists them for each stream.
+
+### In place of the client
+
+A layer that stands in for the client answers with `aws.Streamed.of(output, aws.Body.of_bytes(bytes))`
+or with `aws.Events.of_events(output, events)`: nothing is framed, and nothing was ever on a wire.
+
+Reading such an answer still `needs { aws.Call }`, so the test provides one. `aws.Call.Offline`
+reaches nothing: a call that gets as far as it fails as `Offline`, and an answer that is in memory
+asks it for nothing.
+
+<<< @/../examples/guide_tests.blood#test-stream-layer{blood}
+
+<<< @/../examples/guide_tests.blood#test-events-layer{blood}
+
+### A response that comes open
+
+To test what your code does with a stream that is slow, a fake `aws.Call` hands its response over
+the way a transport does. `send` answers with `stream` set and no body; the client then asks `read`
+for each piece, and calls `close` when it is done. A `read` that fails as `Timeout` is a wait that
+ran out:
+
+<<< @/../examples/guide_tests.blood#test-open-call{blood}
+
+`read` and `close` have bodies in the declaration of `aws.Call`, which is why the fakes above this one
+do without them.
 
 ## The environment
 

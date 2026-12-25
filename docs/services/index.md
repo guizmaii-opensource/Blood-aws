@@ -57,12 +57,25 @@ The generator refuses a model it cannot serve whole, and says why.
 
 ## Operations that are skipped
 
-An operation that needs a stream is left out, and the rest of its service is generated. The table
-above lists them service by service: choose *Generated, with skipped operations*.
+An operation that sends a stream of events, or receives one over HTTP/2, is left out, and the rest of
+its service is generated. The table above lists them service by service: choose *Generated, with
+skipped operations*.
 
 <CoverageNumbers show="skips" />
 
 [Roadmap](/project/roadmap#streaming) says what each gap would take to close.
+
+## Operations that answer as they arrive {#streams}
+
+An answer can be [read as it arrives](/guide/streams) where the model says it is a stream:
+
+- **Events**: {{ $n($t.event_stream_operations) }} operations in
+  {{ $t.services_with_event_streams }} services return an `aws.Events`.
+- **Bytes**: {{ $n($t.streamed_variants) }} operations in
+  {{ $t.services_with_streamed_variants }} services have a second function, `<name>_stream`, that
+  returns an `aws.Streamed`.
+
+<CoverageNumbers show="streams" />
 
 ## Where these numbers come from
 

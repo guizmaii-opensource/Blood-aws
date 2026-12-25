@@ -103,7 +103,8 @@ All four have `from_time`, `to_time`, `from_epoch_seconds` and `epoch_seconds`: 
 
 <<< @/../examples/guide.blood#call-blob{blood}
 
-A blob is whole in memory. That includes the body of an S3 object: see [Amazon S3](/guide/s3).
+A blob is whole in memory. Where a blob is the body of an answer, as the object is in S3's `GetObject`,
+the operation has a second function that hands it over piece by piece: see [Streams](/guide/streams).
 
 ### Structures that hold themselves
 
@@ -131,11 +132,15 @@ A call returns when AWS has answered or the call has failed. It does not return 
 that makes it waits. To make several calls at once, see
 [Pagination and parallel calls](/guide/pagination-concurrency).
 
+Two kinds of operations return before their answer is whole, and hand over the rest as it arrives: a
+body of any size, and a stream of events. [Streams](/guide/streams) has both.
+
 A call fails with an [`aws.Error`](/guide/errors) and, unless a [retry layer](/guide/retries-logging)
 is provided, is sent once.
 
 ## What the generator leaves out
 
-Operations that need a stream are not generated: {{ $n($t.skipped_operations) }} operations in
-{{ $t.services_with_skipped }} services. A client's page lists the ones it lacks, and
+An operation whose request holds a stream of events is not generated, nor is one whose service sends
+its events over HTTP/2 only: {{ $n($t.skipped_operations) }} operations in
+{{ $word($t.services_with_skipped) }} services. A client's page lists the ones it lacks, and
 [Limits](/project/limits#streaming) has the reasons.

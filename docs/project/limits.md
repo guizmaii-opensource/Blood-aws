@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - a protocol that has met no service, signing other than SigV4, streaming, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
+description: What blood-aws does not do - a protocol that has met no service, signing other than SigV4, sending a stream, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
 ---
 
 # Limits
@@ -15,6 +15,12 @@ any. The signer is checked against AWS's published test vectors and against AWS 
 verifies every signature with the signer of the AWS SDK for Rust. A read-only program,
 `examples.list.main`, run with real credentials would close that gap. See
 [What is tested](/project/testing#not-verified).
+
+A stream of events has met no service at all, not even the emulator, which does not serve the one
+such operation that was tried there, Amazon S3 `SelectObjectContent`. The codec reads the test
+vectors the AWS SDKs share, and the clients read events from a scripted server over a real
+connection. A body read as it arrives has met the emulator: see
+[What is tested](/project/testing#end-to-end).
 
 ## Blood is pre-alpha {#blood}
 
@@ -50,25 +56,44 @@ its service says which, and [Credentials](/guide/credentials#unsigned) shows eac
 - **Finding a bearer token.** `aws.Call.Bearer` sends the token the program gives it and never
   refreshes it. Nothing reads one from an IAM Identity Center session.
 
-## Nothing streams {#streaming}
+## Streams go one way {#streaming}
 
-A request or response body is whole in memory, an S3 object included (`aws.Blob`). An answer larger
-than {{ $size($facts.shim.max_body_bytes) }}, or one whose headers come to more than
-{{ $size($facts.shim.max_headers_bytes) }}, fails with a `Transport` error, code `ResponseTooLarge`,
-which is not sent again.
+An answer can be read as it arrives: a body of any size, and a stream of events.
+[Streams](/guide/streams) shows both. What a program sends cannot:
+
+- **A request body is whole in memory**, an S3 object included (`aws.Blob`). An upload too large for
+  that goes [in parts](/guide/s3#multipart-upload).
+- **No events in a request, and none over HTTP/2.** The generator skips the operations it cannot get
+  right, {{ $n($t.skipped_operations) }} in {{ $word($t.services_with_skipped) }} services:
+
+  <CoverageNumbers show="skips" />
+
+  Those with an event stream in the request are the four of Amazon Transcribe Streaming, Bedrock
+  Runtime `InvokeModelWithBidirectionalStream`, SageMaker Runtime
+  `InvokeEndpointWithBidirectionalStream`, Lex Runtime V2 `StartConversation`, Polly
+  `StartSpeechSynthesisStream`, Amazon Q Business `Chat` and Connect Health
+  `StartMedicalScribeListeningSession`. Kinesis `SubscribeToShard` only receives, but Kinesis sends
+  its events over HTTP/2 alone, and the transport speaks HTTP/1.1.
+
+What reading as it arrives does not do:
+
+- **The first byte of a body has to come within `request_timeout_ms`.** A streamed call returns with
+  the first bytes of its body, so a service that is silent for longer before its first event fails
+  the call as `Timeout`. After that, each wait for more has the same bound, and a read that ran out
+  of it [can be asked again](/guide/streams#waiting).
+- **Nothing puts a broken stream back together.** [`aws.Call.Retry`](/guide/retries-logging) sends a
+  call again until its response has begun, and never after: a download that breaks in the middle
+  fails the read, and starting again is the caller's.
+- **An event is whole in memory**, and so is the answer of a streamed call that did not succeed.
+
+An answer that is held whole has a limit. One larger than {{ $size($facts.shim.max_body_bytes) }}, or
+one whose headers come to more than {{ $size($facts.shim.max_headers_bytes) }}, fails with a
+`Transport` error, code `ResponseTooLarge`, which is not sent again. The body of an answer that is
+read as it arrives has no limit; its headers have the same one.
 
 The limit on headers counts whole lines. A line that a server never ends, be it the status line, a
 header or the size of a chunk, is held as it arrives, with no limit but `request_timeout_ms`: such a
 call fails as `Timeout`, after holding what the server sent until then.
-
-The generator skips the operations it cannot get right, {{ $n($t.skipped_operations) }} in
-{{ $t.services_with_skipped }} services:
-
-<CoverageNumbers show="skips" />
-
-Every one of them has an event stream: S3 `SelectObjectContent`, Lambda `InvokeWithResponseStream`,
-Kinesis `SubscribeToShard`, Bedrock Runtime `ConverseStream` and the operations of Transcribe
-Streaming among them.
 
 ## Amazon S3 is the plain path {#s3}
 

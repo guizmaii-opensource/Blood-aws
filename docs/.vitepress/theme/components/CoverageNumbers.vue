@@ -6,12 +6,13 @@
 //   <CoverageNumbers show="refusals" />    why services are refused, and which
 //   <CoverageNumbers show="skips" />       why operations are skipped
 //   <CoverageNumbers show="unsupported" /> the protocols nothing is generated for
+//   <CoverageNumbers show="streams" />     the operations whose answer is read as it arrives
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
 import { data as facts } from '../data/facts.data'
 import { share as shareOf } from '../share'
 
-const props = defineProps<{ show: 'protocols' | 'refusals' | 'skips' | 'unsupported' }>()
+const props = defineProps<{ show: 'protocols' | 'refusals' | 'skips' | 'unsupported' | 'streams' }>()
 const number = new Intl.NumberFormat('en-US')
 const n = (value: number) => number.format(value)
 const coverage = facts.coverage
@@ -28,6 +29,18 @@ function reasonText(refusal: any): string {
 }
 
 const unsupported = computed(() => coverage.protocols.filter((p: any) => p.generated_services === 0))
+
+// One row for each service that answers as it arrives: its events, its bytes, or both.
+const streaming = computed(() => {
+  const rows = new Map<string, { model: string; title: string; package: string; events: string[]; bytes: string[] }>()
+  const row = (s: any) => {
+    if (!rows.has(s.model)) rows.set(s.model, { model: s.model, title: s.title, package: s.package, events: [], bytes: [] })
+    return rows.get(s.model)!
+  }
+  for (const s of coverage.streams.events) row(s).events = s.functions
+  for (const s of coverage.streams.streamed) row(s).bytes = s.functions
+  return [...rows.values()].sort((a, b) => (a.package < b.package ? -1 : 1))
+})
 const filtered = (protocol: string) => withBase(`/services/?protocol=${encodeURIComponent(protocol)}`)
 </script>
 
@@ -143,6 +156,42 @@ const filtered = (protocol: string) => withBase(`/services/?protocol=${encodeURI
       </tr>
     </tbody>
   </table>
+
+  <table v-else-if="props.show === 'streams'" class="streams">
+    <colgroup>
+      <col style="width: 30%" />
+      <col style="width: 35%" />
+      <col style="width: 35%" />
+    </colgroup>
+    <thead>
+      <tr>
+        <th>Package</th>
+        <th>Events, as an <code>aws.Events</code></th>
+        <th>Bytes, as an <code>aws.Streamed</code></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr v-for="s in streaming" :key="s.model">
+        <td>
+          <code>{{ s.package }}</code><br />
+          <span class="title">{{ s.title }}</span>
+        </td>
+        <td class="wrap">
+          <template v-for="(name, at) in s.events" :key="name"><code>{{ name }}</code><template v-if="at + 1 < s.events.length">, </template></template>
+        </td>
+        <td class="wrap">
+          <template v-for="(name, at) in s.bytes" :key="name"><code>{{ name }}</code><template v-if="at + 1 < s.bytes.length">, </template></template>
+        </td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr>
+        <th>{{ n(streaming.length) }} services</th>
+        <th>{{ n(totals.event_stream_operations) }} operations in {{ n(totals.services_with_event_streams) }} services</th>
+        <th>{{ n(totals.streamed_variants) }} operations in {{ n(totals.services_with_streamed_variants) }} services</th>
+      </tr>
+    </tfoot>
+  </table>
 </template>
 
 <style scoped>
@@ -154,5 +203,24 @@ const filtered = (protocol: string) => withBase(`/services/?protocol=${encodeURI
 
 tfoot th {
   background: var(--vp-c-bg-soft);
+}
+
+.title {
+  color: var(--vp-c-text-2);
+  font-size: 0.9em;
+}
+
+/* Three columns of names that have no place to break: the table keeps to the page, and a name
+   breaks where it must. */
+.streams {
+  display: table;
+  width: 100%;
+  table-layout: fixed;
+}
+
+.streams th,
+.streams code {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 </style>

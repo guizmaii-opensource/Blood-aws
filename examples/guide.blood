@@ -646,6 +646,31 @@ priv fn follow(function: str, input: str) -> u64 needs { aws.lambda.Lambda, aws.
 }
 // #endregion events-read
 
+// #region events-converse
+/// Asks a model on Amazon Bedrock a question and writes the answer out as the model writes
+/// it. The answer is how many tokens the model's answer came to.
+priv fn ask(model: str, question: str) -> i32 needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(aws.bedrockruntime.ConverseStreamRequest {
+        model_id: model.clone(),
+        messages: .Some([aws.bedrockruntime.Message {
+            role: aws.bedrockruntime.ConversationRole.USER,
+            content: [aws.bedrockruntime.ContentBlock { text: .Some(question.clone()) }],
+        }]),
+    })?
+    defer answer.close()
+
+    let tokens: i32 = 0
+    loop {
+        let .Some(event) = answer.next()? else { break }
+        if event.content_block_delta is .Some(block) {
+            std.sys.Stdio.write_out(block.delta.text ?? "") ?? ()
+        }
+        if event.metadata is .Some(told) { tokens = told.usage.output_tokens }
+    }
+    tokens
+}
+// #endregion events-converse
+
 // #region events-quiet
 /// The next event of a stream that may stay silent for longer than the transport waits for
 /// more of a response. A timeout is not the end of the stream: asking again waits again.

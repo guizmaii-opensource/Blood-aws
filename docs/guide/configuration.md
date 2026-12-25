@@ -65,7 +65,9 @@ A `0` for one of the three timeouts or for `max_connections` means the default t
 `connect_timeout_ms` bounds opening a connection, and then the TLS handshake once more.
 `request_timeout_ms` bounds one whole exchange, from taking a connection out of the pool to the last
 byte of the body, so it also covers the wait for a free connection when all `max_connections` of an
-endpoint are busy. `credentials_timeout_ms` bounds the resolution of credentials.
+endpoint are busy. Of an answer that is [read as it arrives](/guide/streams#waiting) it bounds the
+time to the first byte of the body, and then each wait for more. `credentials_timeout_ms` bounds the
+resolution of credentials.
 
 Free connections go to the calls that wait for one in the order they asked. One wait lasts
 {{ $n($facts.shim.acquire_wait_seconds) }} seconds at most: a call with a longer `request_timeout_ms`

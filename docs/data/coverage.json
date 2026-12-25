@@ -4,14 +4,14 @@
     "services": 459,
     "operations": 20978,
     "generated_services": 459,
-    "generated_operations": 20945,
-    "skipped_operations": 33,
-    "services_with_skipped": 20,
+    "generated_operations": 20967,
+    "skipped_operations": 11,
+    "services_with_skipped": 8,
     "refused_services": 0,
     "refused_operations": 0,
-    "structures": 69386,
-    "enums": 12647,
-    "errors": 6039,
+    "structures": 69705,
+    "enums": 12692,
+    "errors": 6049,
     "shapes": 154086,
     "paginated_operations": 4088,
     "waitable_operations": 262,
@@ -23,8 +23,8 @@
     "required_members_with_default": 30,
     "services_with_such_defaults": 17,
     "model_bytes": 186716630,
-    "generated_lines": 1620860,
-    "generated_bytes": 86259998,
+    "generated_lines": 1627574,
+    "generated_bytes": 86600944,
     "endpoint_rule_sets": 459,
     "endpoint_tests": 14917,
     "generated_endpoint_tests": 14917,
@@ -34,7 +34,11 @@
     "services_with_unsigned": 6,
     "written_out_clients": 4,
     "wide_json_structures": 1,
-    "services_with_wide_json": 1
+    "services_with_wide_json": 1,
+    "event_stream_operations": 22,
+    "services_with_event_streams": 13,
+    "streamed_variants": 29,
+    "services_with_streamed_variants": 21
   },
   "protocols": [
     {
@@ -43,8 +47,8 @@
       "offered_by": 55,
       "operations": 1720,
       "generated_services": 55,
-      "generated_operations": 1719,
-      "skipped_operations": 1
+      "generated_operations": 1720,
+      "skipped_operations": 0
     },
     {
       "name": "awsJson1_1",
@@ -52,8 +56,8 @@
       "offered_by": 102,
       "operations": 5655,
       "generated_services": 102,
-      "generated_operations": 5652,
-      "skipped_operations": 3
+      "generated_operations": 5654,
+      "skipped_operations": 1
     },
     {
       "name": "restJson1",
@@ -61,8 +65,8 @@
       "offered_by": 274,
       "operations": 10755,
       "generated_services": 274,
-      "generated_operations": 10729,
-      "skipped_operations": 26
+      "generated_operations": 10745,
+      "skipped_operations": 10
     },
     {
       "name": "restXml",
@@ -70,8 +74,8 @@
       "offered_by": 4,
       "operations": 462,
       "generated_services": 4,
-      "generated_operations": 461,
-      "skipped_operations": 1
+      "generated_operations": 462,
+      "skipped_operations": 0
     },
     {
       "name": "awsQuery",
@@ -97,23 +101,23 @@
       "offered_by": 49,
       "operations": 320,
       "generated_services": 8,
-      "generated_operations": 318,
-      "skipped_operations": 2
+      "generated_operations": 320,
+      "skipped_operations": 0
     }
   ],
   "refusals": [],
   "skips": [
     {
-      "kind": "event-stream-output",
-      "label": "an event stream in the output",
-      "operations": 23,
-      "services": 14
-    },
-    {
       "kind": "event-stream-input",
       "label": "an event stream in the input",
       "operations": 10,
       "services": 7
+    },
+    {
+      "kind": "event-stream-http2",
+      "label": "an event stream the service sends over HTTP/2 only",
+      "operations": 1,
+      "services": 1
     }
   ],
   "auth": {
@@ -188,6 +192,301 @@
         "model": "quicksight",
         "title": "Amazon QuickSight",
         "structures": 1
+      }
+    ]
+  },
+  "streams": {
+    "events": [
+      {
+        "model": "assurance",
+        "title": "AWS Assurance",
+        "package": "aws.assurance",
+        "functions": [
+          "chat"
+        ]
+      },
+      {
+        "model": "bedrock-agent-runtime",
+        "title": "Agents for Amazon Bedrock Runtime",
+        "package": "aws.bedrockagentruntime",
+        "functions": [
+          "agentic_retrieve_stream",
+          "invoke_agent",
+          "invoke_flow",
+          "invoke_inline_agent",
+          "optimize_prompt",
+          "retrieve_and_generate_stream"
+        ]
+      },
+      {
+        "model": "bedrock-agentcore",
+        "title": "Amazon Bedrock AgentCore",
+        "package": "aws.bedrockagentcore",
+        "functions": [
+          "invoke_agent_runtime_command",
+          "invoke_code_interpreter",
+          "invoke_harness"
+        ]
+      },
+      {
+        "model": "bedrock-runtime",
+        "title": "Amazon Bedrock Runtime",
+        "package": "aws.bedrockruntime",
+        "functions": [
+          "converse_stream",
+          "invoke_model_with_response_stream"
+        ]
+      },
+      {
+        "model": "cloudwatch-logs",
+        "title": "Amazon CloudWatch Logs",
+        "package": "aws.cloudwatchlogs",
+        "functions": [
+          "get_log_object",
+          "start_live_tail"
+        ]
+      },
+      {
+        "model": "context",
+        "title": "AWS Context",
+        "package": "aws.context",
+        "functions": [
+          "agentic_retrieve_stream"
+        ]
+      },
+      {
+        "model": "devops-agent",
+        "title": "AWS DevOps Agent Service",
+        "package": "aws.devopsagent",
+        "functions": [
+          "send_message"
+        ]
+      },
+      {
+        "model": "healthlake",
+        "title": "Amazon HealthLake",
+        "package": "aws.healthlake",
+        "functions": [
+          "update_profile_with_agent"
+        ]
+      },
+      {
+        "model": "iotsitewise",
+        "title": "AWS IoT SiteWise",
+        "package": "aws.iotsitewise",
+        "functions": [
+          "invoke_assistant"
+        ]
+      },
+      {
+        "model": "lambda",
+        "title": "AWS Lambda",
+        "package": "aws.lambda",
+        "functions": [
+          "invoke_with_response_stream"
+        ]
+      },
+      {
+        "model": "s3",
+        "title": "Amazon Simple Storage Service",
+        "package": "aws.s3",
+        "functions": [
+          "select_object_content"
+        ]
+      },
+      {
+        "model": "sagemaker-gateway-runtime",
+        "title": "Amazon SageMaker Gateway Runtime",
+        "package": "aws.sagemakergatewayruntime",
+        "functions": [
+          "invoke_global_inference_gateway_with_response_stream"
+        ]
+      },
+      {
+        "model": "sagemaker-runtime",
+        "title": "Amazon SageMaker Runtime",
+        "package": "aws.sagemakerruntime",
+        "functions": [
+          "invoke_endpoint_with_response_stream"
+        ]
+      }
+    ],
+    "streamed": [
+      {
+        "model": "athena",
+        "title": "Amazon Athena",
+        "package": "aws.athena",
+        "functions": [
+          "get_query_result_stream_stream"
+        ]
+      },
+      {
+        "model": "bedrock-agentcore",
+        "title": "Amazon Bedrock AgentCore",
+        "package": "aws.bedrockagentcore",
+        "functions": [
+          "invoke_agent_runtime_stream"
+        ]
+      },
+      {
+        "model": "codeartifact",
+        "title": "CodeArtifact",
+        "package": "aws.codeartifact",
+        "functions": [
+          "get_package_version_asset_stream"
+        ]
+      },
+      {
+        "model": "ebs",
+        "title": "Amazon Elastic Block Store",
+        "package": "aws.ebs",
+        "functions": [
+          "get_snapshot_block_stream"
+        ]
+      },
+      {
+        "model": "glacier",
+        "title": "Amazon Glacier",
+        "package": "aws.glacier",
+        "functions": [
+          "get_job_output_stream"
+        ]
+      },
+      {
+        "model": "kinesis-video-archived-media",
+        "title": "Amazon Kinesis Video Streams Archived Media",
+        "package": "aws.kinesisvideoarchivedmedia",
+        "functions": [
+          "get_clip_stream",
+          "get_media_for_fragment_list_stream"
+        ]
+      },
+      {
+        "model": "kinesis-video-media",
+        "title": "Amazon Kinesis Video Streams Media",
+        "package": "aws.kinesisvideomedia",
+        "functions": [
+          "get_media_stream"
+        ]
+      },
+      {
+        "model": "lakeformation",
+        "title": "AWS Lake Formation",
+        "package": "aws.lakeformation",
+        "functions": [
+          "get_work_unit_results_stream"
+        ]
+      },
+      {
+        "model": "lex-runtime-service",
+        "title": "Amazon Lex Runtime Service",
+        "package": "aws.lexruntimeservice",
+        "functions": [
+          "post_content_stream",
+          "put_session_stream"
+        ]
+      },
+      {
+        "model": "lex-runtime-v2",
+        "title": "Amazon Lex Runtime V2",
+        "package": "aws.lexruntimev2",
+        "functions": [
+          "put_session_stream",
+          "recognize_utterance_stream"
+        ]
+      },
+      {
+        "model": "medialive",
+        "title": "AWS Elemental MediaLive",
+        "package": "aws.medialive",
+        "functions": [
+          "describe_input_device_thumbnail_stream"
+        ]
+      },
+      {
+        "model": "mediastore-data",
+        "title": "AWS Elemental MediaStore Data Plane",
+        "package": "aws.mediastoredata",
+        "functions": [
+          "get_object_stream"
+        ]
+      },
+      {
+        "model": "medical-imaging",
+        "title": "AWS Health Imaging",
+        "package": "aws.medicalimaging",
+        "functions": [
+          "get_image_frame_stream",
+          "get_image_set_metadata_stream"
+        ]
+      },
+      {
+        "model": "neptune-graph",
+        "title": "Amazon Neptune Graph",
+        "package": "aws.neptunegraph",
+        "functions": [
+          "execute_query_stream"
+        ]
+      },
+      {
+        "model": "omics",
+        "title": "Amazon Omics",
+        "package": "aws.omics",
+        "functions": [
+          "get_read_set_stream",
+          "get_reference_stream"
+        ]
+      },
+      {
+        "model": "polly",
+        "title": "Amazon Polly",
+        "package": "aws.polly",
+        "functions": [
+          "synthesize_speech_stream"
+        ]
+      },
+      {
+        "model": "s3",
+        "title": "Amazon Simple Storage Service",
+        "package": "aws.s3",
+        "functions": [
+          "get_object_stream",
+          "get_object_annotation_stream",
+          "get_object_torrent_stream",
+          "get_part_stream"
+        ]
+      },
+      {
+        "model": "sagemaker-geospatial",
+        "title": "Amazon SageMaker geospatial capabilities",
+        "package": "aws.sagemakergeospatial",
+        "functions": [
+          "get_tile_stream"
+        ]
+      },
+      {
+        "model": "sagemakerjobruntime",
+        "title": "Sagemaker Job Runtime Service",
+        "package": "aws.sagemakerjobruntime",
+        "functions": [
+          "sample_with_response_stream_stream"
+        ]
+      },
+      {
+        "model": "sagemakertrainingsessionruntime",
+        "title": "SageMaker Training Session Runtime",
+        "package": "aws.sagemakertrainingsessionruntime",
+        "functions": [
+          "sample_training_session_with_response_stream_stream"
+        ]
+      },
+      {
+        "model": "workmailmessageflow",
+        "title": "Amazon WorkMail Message Flow",
+        "package": "aws.workmailmessageflow",
+        "functions": [
+          "get_raw_message_content_stream"
+        ]
       }
     ]
   },
@@ -949,18 +1248,16 @@
       ],
       "operations": 91,
       "status": "generated",
+      "event_functions": [
+        "chat"
+      ],
       "package": "aws.assurance",
       "service": "Assurance",
-      "generated": 90,
-      "structures": 253,
+      "generated": 91,
+      "structures": 260,
       "enums": 44,
-      "errors": 7,
-      "skipped": [
-        {
-          "operation": "Chat",
-          "kind": "event-stream-output"
-        }
-      ]
+      "errors": 8,
+      "skipped": []
     },
     {
       "model": "athena",
@@ -973,6 +1270,9 @@
       ],
       "operations": 76,
       "status": "generated",
+      "streamed_functions": [
+        "get_query_result_stream_stream"
+      ],
       "package": "aws.athena",
       "service": "Athena",
       "generated": 76,
@@ -1278,38 +1578,21 @@
       ],
       "operations": 35,
       "status": "generated",
+      "event_functions": [
+        "agentic_retrieve_stream",
+        "invoke_agent",
+        "invoke_flow",
+        "invoke_inline_agent",
+        "optimize_prompt",
+        "retrieve_and_generate_stream"
+      ],
       "package": "aws.bedrockagentruntime",
       "service": "BedrockAgentRuntime",
-      "generated": 29,
-      "structures": 238,
-      "enums": 59,
-      "errors": 9,
-      "skipped": [
-        {
-          "operation": "AgenticRetrieveStream",
-          "kind": "event-stream-output"
-        },
-        {
-          "operation": "InvokeAgent",
-          "kind": "event-stream-output"
-        },
-        {
-          "operation": "InvokeFlow",
-          "kind": "event-stream-output"
-        },
-        {
-          "operation": "InvokeInlineAgent",
-          "kind": "event-stream-output"
-        },
-        {
-          "operation": "OptimizePrompt",
-          "kind": "event-stream-output"
-        },
-        {
-          "operation": "RetrieveAndGenerateStream",
-          "kind": "event-stream-output"
-        }
-      ]
+      "generated": 35,
+      "structures": 370,
+      "enums": 81,
+      "errors": 10,
+      "skipped": []
     },
     {
       "model": "bedrock-agentcore",
@@ -1322,26 +1605,21 @@
       ],
       "operations": 82,
       "status": "generated",
+      "event_functions": [
+        "invoke_agent_runtime_command",
+        "invoke_code_interpreter",
+        "invoke_harness"
+      ],
+      "streamed_functions": [
+        "invoke_agent_runtime_stream"
+      ],
       "package": "aws.bedrockagentcore",
       "service": "BedrockAgentCore",
-      "generated": 79,
-      "structures": 417,
-      "enums": 57,
+      "generated": 82,
+      "structures": 484,
+      "enums": 74,
       "errors": 16,
-      "skipped": [
-        {
-          "operation": "InvokeAgentRuntimeCommand",
-          "kind": "event-stream-output"
-        },
-        {
-          "operation": "InvokeCodeInterpreter",
-          "kind": "event-stream-output"
-        },
-        {
-          "operation": "InvokeHarness",
-          "kind": "event-stream-output"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "bedrock-agentcore-control",
@@ -1411,24 +1689,20 @@
       ],
       "operations": 11,
       "status": "generated",
+      "event_functions": [
+        "converse_stream",
+        "invoke_model_with_response_stream"
+      ],
       "package": "aws.bedrockruntime",
       "service": "BedrockRuntime",
-      "generated": 8,
-      "structures": 148,
-      "enums": 44,
-      "errors": 11,
+      "generated": 10,
+      "structures": 175,
+      "enums": 45,
+      "errors": 12,
       "skipped": [
-        {
-          "operation": "ConverseStream",
-          "kind": "event-stream-output"
-        },
         {
           "operation": "InvokeModelWithBidirectionalStream",
           "kind": "event-stream-input"
-        },
-        {
-          "operation": "InvokeModelWithResponseStream",
-          "kind": "event-stream-output"
         }
       ]
     },
@@ -1979,22 +2253,17 @@
       ],
       "operations": 118,
       "status": "generated",
+      "event_functions": [
+        "get_log_object",
+        "start_live_tail"
+      ],
       "package": "aws.cloudwatchlogs",
       "service": "CloudWatchLogs",
-      "generated": 116,
-      "structures": 314,
+      "generated": 118,
+      "structures": 325,
       "enums": 44,
-      "errors": 18,
-      "skipped": [
-        {
-          "operation": "GetLogObject",
-          "kind": "event-stream-output"
-        },
-        {
-          "operation": "StartLiveTail",
-          "kind": "event-stream-output"
-        }
-      ]
+      "errors": 21,
+      "skipped": []
     },
     {
       "model": "cloudwatchomni",
@@ -2064,6 +2333,9 @@
       ],
       "operations": 48,
       "status": "generated",
+      "streamed_functions": [
+        "get_package_version_asset_stream"
+      ],
       "package": "aws.codeartifact",
       "service": "Codeartifact",
       "generated": 48,
@@ -2613,18 +2885,16 @@
       ],
       "operations": 52,
       "status": "generated",
+      "event_functions": [
+        "agentic_retrieve_stream"
+      ],
       "package": "aws.context",
       "service": "Context",
-      "generated": 51,
-      "structures": 183,
-      "enums": 37,
+      "generated": 52,
+      "structures": 195,
+      "enums": 39,
       "errors": 7,
-      "skipped": [
-        {
-          "operation": "AgenticRetrieveStream",
-          "kind": "event-stream-output"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "continuum",
@@ -2999,18 +3269,16 @@
       ],
       "operations": 65,
       "status": "generated",
+      "event_functions": [
+        "send_message"
+      ],
       "package": "aws.devopsagent",
       "service": "DevOpsAgent",
-      "generated": 64,
-      "structures": 273,
+      "generated": 65,
+      "structures": 291,
       "enums": 45,
       "errors": 10,
-      "skipped": [
-        {
-          "operation": "SendMessage",
-          "kind": "event-stream-output"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "devops-guru",
@@ -3234,6 +3502,9 @@
       ],
       "operations": 6,
       "status": "generated",
+      "streamed_functions": [
+        "get_snapshot_block_stream"
+      ],
       "package": "aws.ebs",
       "service": "Ebs",
       "generated": 6,
@@ -3940,6 +4211,9 @@
       ],
       "operations": 33,
       "status": "generated",
+      "streamed_functions": [
+        "get_job_output_stream"
+      ],
       "package": "aws.glacier",
       "service": "Glacier",
       "generated": 33,
@@ -4112,18 +4386,16 @@
       ],
       "operations": 26,
       "status": "generated",
+      "event_functions": [
+        "update_profile_with_agent"
+      ],
       "package": "aws.healthlake",
       "service": "HealthLake",
-      "generated": 25,
-      "structures": 84,
-      "enums": 15,
+      "generated": 26,
+      "structures": 93,
+      "enums": 17,
       "errors": 8,
-      "skipped": [
-        {
-          "operation": "UpdateProfileWithAgent",
-          "kind": "event-stream-output"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "iam",
@@ -4479,18 +4751,16 @@
       ],
       "operations": 151,
       "status": "generated",
+      "event_functions": [
+        "invoke_assistant"
+      ],
       "package": "aws.iotsitewise",
       "service": "IoTSiteWise",
-      "generated": 150,
-      "structures": 502,
+      "generated": 151,
+      "structures": 513,
       "enums": 82,
       "errors": 14,
-      "skipped": [
-        {
-          "operation": "InvokeAssistant",
-          "kind": "event-stream-output"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "iotthingsgraph",
@@ -4723,7 +4993,7 @@
       "skipped": [
         {
           "operation": "SubscribeToShard",
-          "kind": "event-stream-output"
+          "kind": "event-stream-http2"
         }
       ]
     },
@@ -4795,6 +5065,10 @@
       ],
       "operations": 6,
       "status": "generated",
+      "streamed_functions": [
+        "get_clip_stream",
+        "get_media_for_fragment_list_stream"
+      ],
       "package": "aws.kinesisvideoarchivedmedia",
       "service": "KinesisVideoArchivedMedia",
       "generated": 6,
@@ -4814,6 +5088,9 @@
       ],
       "operations": 1,
       "status": "generated",
+      "streamed_functions": [
+        "get_media_stream"
+      ],
       "package": "aws.kinesisvideomedia",
       "service": "KinesisVideoMedia",
       "generated": 1,
@@ -4890,6 +5167,9 @@
       ],
       "operations": 72,
       "status": "generated",
+      "streamed_functions": [
+        "get_work_unit_results_stream"
+      ],
       "package": "aws.lakeformation",
       "service": "LakeFormation",
       "generated": 72,
@@ -4909,18 +5189,16 @@
       ],
       "operations": 99,
       "status": "generated",
+      "event_functions": [
+        "invoke_with_response_stream"
+      ],
       "package": "aws.lambda",
       "service": "Lambda",
-      "generated": 98,
-      "structures": 298,
-      "enums": 53,
+      "generated": 99,
+      "structures": 303,
+      "enums": 54,
       "errors": 58,
-      "skipped": [
-        {
-          "operation": "InvokeWithResponseStream",
-          "kind": "event-stream-output"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "lambda-core",
@@ -5047,6 +5325,10 @@
       ],
       "operations": 5,
       "status": "generated",
+      "streamed_functions": [
+        "post_content_stream",
+        "put_session_stream"
+      ],
       "package": "aws.lexruntimeservice",
       "service": "LexRuntimeService",
       "generated": 5,
@@ -5066,6 +5348,10 @@
       ],
       "operations": 6,
       "status": "generated",
+      "streamed_functions": [
+        "put_session_stream",
+        "recognize_utterance_stream"
+      ],
       "package": "aws.lexruntimev2",
       "service": "LexRuntimeV2",
       "generated": 5,
@@ -5511,6 +5797,9 @@
       ],
       "operations": 123,
       "status": "generated",
+      "streamed_functions": [
+        "describe_input_device_thumbnail_stream"
+      ],
       "package": "aws.medialive",
       "service": "MediaLive",
       "generated": 123,
@@ -5606,6 +5895,9 @@
       ],
       "operations": 5,
       "status": "generated",
+      "streamed_functions": [
+        "get_object_stream"
+      ],
       "package": "aws.mediastoredata",
       "service": "MediaStoreData",
       "generated": 5,
@@ -5644,6 +5936,10 @@
       ],
       "operations": 18,
       "status": "generated",
+      "streamed_functions": [
+        "get_image_frame_stream",
+        "get_image_set_metadata_stream"
+      ],
       "package": "aws.medicalimaging",
       "service": "MedicalImaging",
       "generated": 18,
@@ -5911,6 +6207,9 @@
       ],
       "operations": 34,
       "status": "generated",
+      "streamed_functions": [
+        "execute_query_stream"
+      ],
       "package": "aws.neptunegraph",
       "service": "NeptuneGraph",
       "generated": 34,
@@ -6159,6 +6458,10 @@
       ],
       "operations": 107,
       "status": "generated",
+      "streamed_functions": [
+        "get_read_set_stream",
+        "get_reference_stream"
+      ],
       "package": "aws.omics",
       "service": "Omics",
       "generated": 107,
@@ -6711,6 +7014,9 @@
       ],
       "operations": 16,
       "status": "generated",
+      "streamed_functions": [
+        "synthesize_speech_stream"
+      ],
       "package": "aws.polly",
       "service": "Polly",
       "generated": 15,
@@ -7352,18 +7658,22 @@
       ],
       "operations": 115,
       "status": "generated",
+      "event_functions": [
+        "select_object_content"
+      ],
+      "streamed_functions": [
+        "get_object_stream",
+        "get_object_annotation_stream",
+        "get_object_torrent_stream",
+        "get_part_stream"
+      ],
       "package": "aws.s3",
       "service": "S3",
-      "generated": 114,
-      "structures": 344,
+      "generated": 115,
+      "structures": 356,
       "enums": 79,
       "errors": 22,
-      "skipped": [
-        {
-          "operation": "SelectObjectContent",
-          "kind": "event-stream-output"
-        }
-      ]
+      "skipped": []
     },
     {
       "model": "s3-control",
@@ -7548,18 +7858,16 @@
       ],
       "operations": 2,
       "status": "generated",
+      "event_functions": [
+        "invoke_global_inference_gateway_with_response_stream"
+      ],
       "package": "aws.sagemakergatewayruntime",
       "service": "SageMakerGatewayRuntime",
-      "generated": 1,
-      "structures": 2,
+      "generated": 2,
+      "structures": 6,
       "enums": 0,
-      "errors": 8,
-      "skipped": [
-        {
-          "operation": "InvokeGlobalInferenceGatewayWithResponseStream",
-          "kind": "event-stream-output"
-        }
-      ]
+      "errors": 10,
+      "skipped": []
     },
     {
       "model": "sagemaker-geospatial",
@@ -7572,6 +7880,9 @@
       ],
       "operations": 19,
       "status": "generated",
+      "streamed_functions": [
+        "get_tile_stream"
+      ],
       "package": "aws.sagemakergeospatial",
       "service": "SageMakerGeospatial",
       "generated": 19,
@@ -7629,18 +7940,16 @@
       ],
       "operations": 3,
       "status": "generated",
+      "event_functions": [
+        "invoke_endpoint_with_response_stream"
+      ],
       "package": "aws.sagemakerruntime",
       "service": "SageMakerRuntime",
-      "generated": 2,
-      "structures": 4,
+      "generated": 3,
+      "structures": 8,
       "enums": 0,
-      "errors": 6,
-      "skipped": [
-        {
-          "operation": "InvokeEndpointWithResponseStream",
-          "kind": "event-stream-output"
-        }
-      ]
+      "errors": 8,
+      "skipped": []
     },
     {
       "model": "sagemaker-runtime-http2",
@@ -7677,6 +7986,9 @@
       ],
       "operations": 4,
       "status": "generated",
+      "streamed_functions": [
+        "sample_with_response_stream_stream"
+      ],
       "package": "aws.sagemakerjobruntime",
       "service": "SagemakerJobRuntime",
       "generated": 4,
@@ -7696,6 +8008,9 @@
       ],
       "operations": 6,
       "status": "generated",
+      "streamed_functions": [
+        "sample_training_session_with_response_stream_stream"
+      ],
       "package": "aws.sagemakertrainingsessionruntime",
       "service": "SageMakerTrainingSessionRuntime",
       "generated": 6,
@@ -9017,6 +9332,9 @@
       ],
       "operations": 2,
       "status": "generated",
+      "streamed_functions": [
+        "get_raw_message_content_stream"
+      ],
       "package": "aws.workmailmessageflow",
       "service": "WorkMailMessageFlow",
       "generated": 2,

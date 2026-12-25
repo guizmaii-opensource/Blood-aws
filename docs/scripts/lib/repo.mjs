@@ -77,6 +77,7 @@ const isManifest = (name) => name === 'package.blood'
 export function runtimeSources() {
   const order = [
     'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'http.blood',
+    'stream.blood', 'events.blood', 'eventstream.blood',
     'types.blood', 'boxed.blood', 'client.blood', 'json_protocol.blood', 'rest.blood', 'http_value.blood',
     'rest_derive.blood', 'xml.blood', 'xml_value.blood', 'xml_derive.blood', 'xml_protocol.blood', 'sigv4.blood',
   ]
@@ -214,6 +215,7 @@ export function repoFacts() {
     shim: {
       max_body_bytes: shimConstant(shim, 'BA_MAX_BODY'),
       max_headers_bytes: shimConstant(shim, 'BA_MAX_HEADERS'),
+      stream_window_bytes: shimConstant(shim, 'BA_STREAM_WINDOW'),
       max_pools: shimConstant(shim, 'BA_MAX_POOLS'),
       acquire_wait_seconds: shimConstant(shim, 'BA_ACQUIRE_WAIT_MS') / 1000,
       stop_wait_seconds: shimConstant(shim, 'BA_STOP_WAIT_NS') / 1e9,
