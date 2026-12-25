@@ -28,8 +28,7 @@ Both read what a service **sends**. The same holds the other way, for what a pro
   them. Other SDKs call this a bidirectional stream: see [a call that goes both ways](#duplex).
 
 ::: warning Not yet met by a service
-The calls that go both ways, and HTTP/2 under them, are on the branch 0.4.0 is being worked on and
-in no release. They have been run against peers the tests play, on the loopback address and without
+The calls that go both ways, and HTTP/2 under them, are new in 0.4.0. They have been run against peers the tests play, on the loopback address and without
 TLS, and against no AWS service and no emulator: see [what has run](#duplex-tested).
 :::
 

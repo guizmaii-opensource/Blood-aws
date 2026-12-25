@@ -4843,6 +4843,28 @@ static void s_check_http2(struct server *h2, struct server *h1) {
         CHECK(s_write_piece(rt, id, (const uint8_t *)"abc", 3) == -9, "HTTP/2: a piece behind the closing");
     }
 
+    /* The time of an exchange does not run while the next move is the caller's: one that sends
+     * its next piece later than the exchange waits for anything is not timed out for it. */
+    s_h2_url(url, sizeof(url), h2->port, "duplex");
+    id = blood_aws_exchange_begin(
+        rt, B("POST"), (const uint8_t *)url, strlen(url), NULL, 0, 300, HOW_STREAMED | HOW_HTTP2, &code, err, sizeof(err), &err_len);
+    if (id != 0) {
+        CHECK(s_write_piece(rt, id, (const uint8_t *)"abc", 3) == 0, "HTTP/2: a piece before a pause");
+        usleep(700 * 1000);
+        int32_t fd = -1;
+        void *in = blood_aws_stream_enter(rt, id, &fd);
+        CHECK(in != NULL, "HTTP/2: an exchange that paused is still there");
+        if (in != NULL) {
+            /* The piece may still be on its way out for a moment after the pause began; what
+             * counts is that the time is not up once it is out. */
+            CHECK(s_exchange_wait(in, fd, 0), "HTTP/2: an exchange whose caller paused ran out of time");
+            CHECK(blood_aws_exchange_left_ns(in) > 0, "HTTP/2: no time left for a caller that paused");
+            blood_aws_stream_leave(in);
+        }
+        CHECK(s_write_piece(rt, id, (const uint8_t *)"def", 3) == 0, "HTTP/2: a piece after a pause");
+        blood_aws_stream_close(rt, id);
+    }
+
     /* A peer that answers before the body and resets the stream: the answer is what the upload
      * ends with. */
     s_h2_url(url, sizeof(url), h2->port, "refuse");

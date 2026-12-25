@@ -11,7 +11,7 @@ Each version has an issue in the repository that lists what it holds. None has a
 | Version | What it is about | Issue |
 |---|---|---|
 | 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, done |
-| 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, on its branch |
+| 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, done but for what is said [below](#streaming) |
 | 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a> |
 | 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a> |
 | 0.7.0 | The rest of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
@@ -32,7 +32,7 @@ CI; the runs against AWS's own emulator, where an example speaks each protocol; 
 ### The other half of streaming {#streaming}
 
 *0.4.0.* What a service sends is read as it arrives. Of what a program sends, the three parts are
-done on the branch 0.4.0 is being worked on, and are in no release yet:
+done:
 
 - **Done:** a request body [written piece by piece](/guide/streams#uploads), for an upload to
   Amazon S3 first: request streaming, for the {{ $n($t.upload_variants) }} operations whose input
@@ -44,7 +44,7 @@ done on the branch 0.4.0 is being worked on, and are in no release yet:
   {{ $n($t.duplex_operations) }} operations whose input and output are both streams of events, and
   Kinesis `SubscribeToShard`, which only receives, over HTTP/2.
 
-What is left of it before a release can say that it works:
+What is left of it before it can be said to work:
 
 - one such call against a service or an emulator: none has been made, and over TLS, where HTTP/2
   is asked for in the handshake, the transport has not been run at all;

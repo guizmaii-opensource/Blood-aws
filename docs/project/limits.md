@@ -71,8 +71,7 @@ one, over HTTP/2: [a call that goes both ways](/guide/streams#duplex), for the
 {{ $n($t.duplex_operations) }} operations in {{ $t.services_with_duplex }} services whose model has
 both. [Streams](/guide/streams) shows each.
 
-The calls that go both ways and HTTP/2 are on the branch 0.4.0 is being worked on, and in no
-release yet. What they do not do, or have not done:
+The calls that go both ways and HTTP/2 are new in 0.4.0. What they do not do, or have not done:
 
 - **They have met no service.** No call that goes both ways, and no request over HTTP/2, has been
   sent to AWS or to AWS Emulator, and no example program makes one. What has run is the transport
@@ -90,6 +89,15 @@ release yet. What they do not do, or have not done:
 - **One exchange on a connection.** A connection of HTTP/2 carries one call at a time, as one of
   HTTP/1.1 does: nothing is multiplexed, and a call that goes both ways holds its connection for as
   long as it is open. HTTP/2 is asked for by the calls that need it, and by no other.
+- **Over HTTP/2, an early answer is seen by its length.** A service that refuses an upload before
+  its end is noticed when its answer says its length, or when it resets the stream. One that
+  does neither is noticed at the end of the body, or as a `Timeout` when it stops reading.
+- **`:scheme` is `https`**, also on a cleartext connection to an emulator or a peer of your own:
+  aws-c-http writes it so.
+- **The time of a call that goes both ways runs while the service is to move**, not while the
+  program is: a pause between two events is as long as the program likes, and a reader that waits
+  for the answer meanwhile waits with it. What bounds such a wait is the program's own
+  `with_timeout`.
 - **Events are signed in Blood, not by the CRT.** The request of such a call is signed by the CRT,
   as every request is. The signature of each event is computed by `aws.sigv4.sign_event`, in Blood,
   and checked against the test vector of the CRT's own signer; no service has verified one. For

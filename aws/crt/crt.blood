@@ -799,8 +799,9 @@ priv fn answer_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse need
     let code: i32 = 0
     let open: u32 = 0
     let .Some(result) = Native.exchange_answer(entered, mut open, mut code, mut err_buf.slice_mut(0, ERR_CAP), mut err_len) else {
-        // What ended without an answer holds nothing more: its number goes now.
-        Native.stream_close(h.id, upload)
+        // What ended without an answer holds nothing more: its number goes now. An answer that
+        // was taken before ended nothing, and whoever reads it keeps it.
+        if open != 2 { Native.stream_close(h.id, upload) }
         fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
     }
     defer Native.result_free(result)

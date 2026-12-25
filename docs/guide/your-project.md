@@ -187,11 +187,12 @@ project is not read any more and can be deleted.
 - **Only the checked-in clients can be named.** The other services are
   [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
   like these.
-- **A release is written against one Blood.** `v0.3.0` and `v0.2.0` were written against Blood
+- **A release is written against one Blood.** `v0.4.0` is written against Blood 0.0.23, and
+  pins it. `v0.3.0` and `v0.2.0` were written against Blood
   0.0.22. Blood 0.0.23 takes both as they are in a project of your own: with `v0.3.0` a program was
   checked, built and run there, and with `v0.2.0` it was checked. A clone of either tag pins 0.0.22,
   and Blood 0.0.23 refuses a pin older than itself until `BLOOD_TOOLCHAIN=0.0.22` names an installed
-  0.0.22. The branch `main` pins 0.0.23. `v0.1.0` was written against 0.0.19: neither 0.0.22 nor
+  0.0.22. `v0.1.0` was written against 0.0.19: neither 0.0.22 nor
   0.0.23 compiles it, and it links on Linux only.
 - **Not on Windows.** A package that is fetched has no place to find the CRT there, so this way of
   depending on the library is for Linux and macOS: see [Limits](/project/limits#platform).

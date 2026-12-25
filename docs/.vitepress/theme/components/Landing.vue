@@ -353,7 +353,7 @@ const mapping = [
             <li>
               <b>Calls that go both ways have met no service.</b> The {{ n(twoWay) }} operations that are sent events while
               they answer are generated, and go over HTTP/2. That has run against peers the tests play, without TLS, and
-              against no AWS service and no emulator. It is on the branch of 0.4.0, in no release.
+              against no AWS service and no emulator.
             </li>
             <li v-if="missing.length > 0">
               <b>{{ n(totals.refused_services) }} services have no client yet</b>{{ onlyMissing ? ': the ones that speak' : ', among them the ones that speak' }}

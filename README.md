@@ -141,8 +141,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **Calls that go both ways, over HTTP/2.** An operation that is sent events while it answers
   with events returns an `aws.Duplex`: `send`, `end`, `answer`, `close`. Each event is signed
   after the one before it. Generated for 9 operations in 6 services, Amazon Transcribe's
-  `StartStreamTranscription` among them. On the branch of 0.4.0, in no release, and not yet
-  tried against any service: see [Limits](#limits).
+  `StartStreamTranscription` among them. New in 0.4.0, and not yet tried against any
+  service: see [Limits](#limits).
 - **AWS's C runtime underneath.** HTTP, TLS, Signature Version 4 and the default credential
   chain are the AWS Common Runtime, the code under most official AWS SDKs. The whole boundary
   is one C file, with 31 functions for Blood to call.
@@ -234,11 +234,11 @@ package gets no capability it was not handed: every package here asks for `.Cloc
 
 ```sh
 # The CRT, where a fetched package finds it: /usr/local/{include,lib}/blood-aws-crt
-git clone --depth 1 --branch v0.3.0 https://github.com/guizmaii-opensource/blood-aws.git
+git clone --depth 1 --branch v0.4.0 https://github.com/guizmaii-opensource/blood-aws.git
 (cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
 
 # In your project: the runtime, the binding to the CRT, and one line for each service
-REPO=github:guizmaii-opensource/blood-aws@v0.3.0
+REPO=github:guizmaii-opensource/blood-aws@v0.4.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
@@ -410,8 +410,7 @@ only reads, with real credentials would close that gap.
   that has not been run. A connection of HTTP/2 carries one exchange at a time: nothing is
   multiplexed. The events are signed in Blood, not by the CRT, and checked against the CRT's
   test vector. An event with a member in the headers of its message cannot be sent, which
-  leaves one operation out. Such a call is never retried. All of it is on the branch of
-  0.4.0, and in no release.
+  leaves one operation out. Such a call is never retried.
 - **Events that are only read** have met AWS Emulator for one service, Amazon Bedrock
   Runtime; for the others they have met scripted servers.
 - **A body written piece by piece gets no checksum from the client**, in a trailer or

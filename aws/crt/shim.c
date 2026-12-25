@@ -896,6 +896,10 @@ static struct aws_http_connection_manager *s_pool_for(
         socket_options.type = AWS_SOCKET_STREAM;
         socket_options.domain = AWS_SOCKET_IPV4;
         socket_options.connect_timeout_ms = rt->connect_timeout_ms;
+        /* A body that is written piece by piece goes out in small writes, the head first: with
+         * Nagle's algorithm the second of them waits for the peer to acknowledge the first,
+         * which a peer puts off by tens of milliseconds. */
+        socket_options.tcp_nodelay = AWS_SOCKET_TCP_NODELAY_ON;
 
         struct aws_tls_connection_options tls_connection;
         AWS_ZERO_STRUCT(tls_connection);
@@ -1553,6 +1557,7 @@ struct ba_http_call {
     bool write_busy;  /* a piece is with the CRT, and not written yet */
     bool end_asked;   /* the end of the body was handed over */
     uint64_t end_asked_ns; /* ...at this time */
+    uint64_t end_written_ns; /* when the CRT said that the last piece was written; 0 before */
     bool end_written; /* ...and written: the request is whole */
     int write_error;  /* what the CRT said of a piece it could not write */
     bool fixed;       /* the request says the length of its body (written once, before the exchange starts) */
@@ -1738,11 +1743,13 @@ static void s_on_stream_metrics(
         /* The CRT notes a request as written when it is told so, which for a body that is
          * written piece by piece can be a moment after the response to it is whole: the last
          * piece is on the wire, the peer answers, and the note comes last. Such a request was
-         * over when its last piece was handed to the CRT, and a response after that came after
-         * the body, not instead of it. */
+         * over when the CRT said that its last piece was written, and a response after that
+         * came after the body, not instead of it. The time the piece was handed over would be
+         * too early a mark: under a peer that reads slowly it can lie seconds before the piece
+         * leaves, and an answer in between did come instead of the end of the body. */
         aws_mutex_lock(&call->lock);
-        if (call->end_asked && call->end_written && sent != -1 && (int64_t)call->end_asked_ns < sent) {
-            sent = (int64_t)call->end_asked_ns;
+        if (call->end_written && call->end_written_ns != 0 && sent != -1 && (int64_t)call->end_written_ns < sent) {
+            sent = (int64_t)call->end_written_ns;
         }
         aws_mutex_unlock(&call->lock);
     }
@@ -2323,7 +2330,8 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
         if (!call->given_up) {
             s_call_fail_locked(
                 call,
-                refused ? BA_ERR_INVALID_ARG : BA_ERR_IO,
+                /* Neither is worth another try: the same request meets the same answer. */
+                refused || not_h2 ? BA_ERR_INVALID_ARG : BA_ERR_IO,
                 "request: %s: %s%s",
                 aws_error_name(request_error),
                 aws_error_str(request_error),
@@ -3111,6 +3119,7 @@ static void s_on_piece_written(struct aws_http_stream *stream, int error_code, v
     if (error_code == 0) {
         if (piece->end) {
             call->end_written = true;
+            call->end_written_ns = s_now_ns();
         }
         /* Each piece that goes out gives the exchange its time anew: an upload may take as long
          * as it likes, as long as it keeps going. */
@@ -3431,15 +3440,25 @@ int32_t blood_aws_exchange_write_fd(void *entered) {
     return fd;
 }
 
+/* Whether the next move is the caller's: the body is open and nothing of it is in flight. The
+ * time of an exchange does not run then. A call that goes both ways may send its next event
+ * whenever it has one, and a reader that waits for the answer meanwhile is not kept waiting by
+ * the peer. */
+static bool s_exchange_callers_move_locked(const struct ba_http_call *call) {
+    return call->manual && call->writable && !call->write_busy && !call->end_asked && !call->over &&
+           call->write_error == 0;
+}
+
 /* Nanoseconds until the exchange has waited as long as it waits: for a connection, since the
- * last piece went out, or for the answer. 0 once that time has passed. */
+ * last piece went out, or for the answer. 0 once that time has passed. While the next move is
+ * the caller's, the whole of its time is left. */
 uint64_t blood_aws_exchange_left_ns(void *entered) {
     struct ba_http_call *call = entered;
     if (call == NULL) {
         return 0;
     }
     aws_mutex_lock(&call->lock);
-    int64_t left = s_left_ns(call->deadline);
+    int64_t left = s_exchange_callers_move_locked(call) ? (int64_t)call->idle_ns : s_left_ns(call->deadline);
     aws_mutex_unlock(&call->lock);
     return left <= 0 ? 0 : (uint64_t)left;
 }
@@ -3451,6 +3470,8 @@ uint64_t blood_aws_exchange_left_ns(void *entered) {
  *     and is closed as every number is.
  *   *out_open == 1: the response is a stream. What is returned is its head; its body is read
  *     under the number of the exchange (blood_aws_stream_read), which is closed when it is read.
+ *   *out_open == 2, with NULL and BA_ERR_INVALID_ARG: the answer was taken before. Nothing
+ *     ended here, and the exchange is as it was.
  * Asked before there is an answer, this ends the exchange: as BA_ERR_TIMEOUT when its time is up,
  * and as BA_ERR_CANCELLED when it is not, as blood_aws_http_take does.
  */
@@ -3482,6 +3503,7 @@ void *blood_aws_exchange_answer(
     } else if (call->opened || call->taken) {
         s_set_err(err_buf, err_cap, err_len, "the answer of this exchange was taken before");
         *out_code = BA_ERR_INVALID_ARG;
+        *out_open = 2; /* nothing ended here: the exchange is as it was */
     } else if (call->head_ready) {
         out = call->result;
         call->result = NULL;
@@ -3490,7 +3512,7 @@ void *blood_aws_exchange_answer(
         *out_code = BA_OK;
     } else if (!call->over) {
         bool connecting = call->connection == NULL;
-        bool late = s_left_ns(call->deadline) <= 0;
+        bool late = !s_exchange_callers_move_locked(call) && s_left_ns(call->deadline) <= 0;
         bool sent = call->end_written;
         s_call_give_up_locked(call);
         *out_code = BA_ERR_TIMEOUT;
