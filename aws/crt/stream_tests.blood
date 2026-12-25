@@ -655,3 +655,168 @@ test "an aws.Body reads an open response through aws.Call and the CRT" {
         }
     }
 }
+
+// A whole client over a real connection: a service declared the way the generator declares
+// one, whose operation answers with events, through `aws.Call.Live` and the CRT.
+
+@derive(aws.RestInput, Default)
+priv struct TailAsk {
+    @aws.Http(label: "Feed")
+    feed: str
+}
+
+@derive(aws.RestOutput, Default)
+priv struct TailStarted {
+    @aws.Http(header: "x-session")
+    session: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+priv struct TailLine {
+    @std.Json(rename: "text", omit_empty: true)
+    text: Option<str> = .None
+}
+
+/// The events of `Tail`. The union of the model has an error as well, `tooFast`.
+@derive(Default)
+priv struct TailEvents {
+    line: Option<TailLine> = .None
+}
+
+impl aws.EventUnion for TailEvents {
+    fn of_event(name: str, payload: [u8]) -> Option<TailEvents> fails { aws.Error } {
+        match name {
+            "line" => .Some(TailEvents { line: .Some(aws.internal.event_json<TailLine>(payload)?) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        match name {
+            "tooFast" => "ThrottlingException",
+            _ => name.clone(),
+        }
+    }
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "restJson1", version: "2020-01-01")
+priv shareable service TailDemo {
+    @aws.op(name: "Tail", method: "POST", uri: "/feeds/{Feed}/tail")
+    fn tail(input: TailAsk) -> aws.Events<TailStarted, TailEvents> fails { aws.Error }
+}
+
+/// A message of the kind `kind` (`event` or `exception`) called `name`, with a payload of JSON.
+priv fn tail_message(kind: str, name: str, payload: str) -> Vec<u8> {
+    let named = if kind == "exception" { ":exception-type" } else { ":event-type" }
+    let headers: Vec<aws.eventstream.Header> = [
+        aws.eventstream.Header { name: ":message-type", value: aws.eventstream.Value.Text { value: kind.clone() } },
+        aws.eventstream.Header { name: named, value: aws.eventstream.Value.Text { value: name.clone() } },
+        aws.eventstream.Header { name: ":content-type", value: aws.eventstream.Value.Text { value: "application/json" } },
+    ]
+    aws.eventstream.encode(aws.eventstream.Message { headers, payload: std.bytes.of_str(payload) }) ?? []
+}
+
+/// `bytes` as one chunk of a chunked body.
+priv fn tail_chunk(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_hex(bytes.len(), 4, std.enc.Case.Lower)
+    out.push_bytes(std.bytes.of_str("\r\n"))
+    out.push_bytes(bytes)
+    out.push_bytes(std.bytes.of_str("\r\n"))
+    out
+}
+
+/// Answers `Tail` as a service does: the head, and then messages in chunks that end where
+/// they please. The first event and half of the second go out at once; the rest only when
+/// `read` says the first event was handed over. The answer is whether it was, in time.
+priv fn tail_events(conn: std.os.Fd, read: std.sync.Atomic<u64>) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if !read_request(conn) { return false }
+    let first = tail_message("event", "line", "{\"text\":\"one\"}")
+    let second = tail_message("event", "line", "{\"text\":\"two\"}")
+    let unknown = tail_message("event", "heartbeat", "{}")
+    let last = tail_message("exception", "tooFast", "{\"message\":\"slow down\"}")
+    let half = second.len() / 2
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-type: application/vnd.amazon.eventstream\r\ntransfer-encoding: chunked\r\nx-session: s-7\r\nx-amzn-requestid: tail-1\r\n\r\n")?
+    let opening: Vec<u8> = []
+    opening.push_bytes(first)
+    opening.push_bytes(second[0..half])
+    std.sys.Net.send(conn, tail_chunk(opening))?
+    let in_time = wait_for(read, 1)
+    let rest: Vec<u8> = []
+    rest.push_bytes(second[half..second.len()])
+    rest.push_bytes(unknown)
+    std.sys.Net.send(conn, tail_chunk(rest))?
+    std.sys.Net.send(conn, tail_chunk(last))?
+    std.sys.Net.send(conn, "0\r\n\r\n")?
+    in_time
+}
+
+priv fn serve_tail(listener: std.os.Fd, read: std.sync.Atomic<u64>) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let served = tail_events(conn, read) ?? false
+            std.sys.Net.close(move conn) ?? ()
+            served
+        },
+        .Err(_) => false,
+    }
+}
+
+/// What `Tail` answers, as its caller sees it: the session, each line, and how it ends.
+priv fn tail_told(read: std.sync.Atomic<u64>) -> str needs { TailDemo, aws.Call } fails { aws.Error } {
+    let answer = TailDemo.tail(TailAsk { feed: "f 1" })?
+    defer answer.close()
+    let out = "${answer.output.session ?? "-"}>"
+    loop {
+        let next = try answer.next()
+        match next {
+            .Ok(.Some(event)) => {
+                out.push("${(event.line ?? TailLine {}).text ?? "?"}|")
+                read.store(1, std.sync.Ordering.SeqCst)
+            },
+            .Ok(.None) => {
+                out.push(".")
+                break
+            },
+            .Err(e) => {
+                out.push("!${e.code}: ${e.message} (${e.request_id})")
+                break
+            },
+        }
+    }
+    out
+}
+
+test "a client reads the events of an answer as the service sends them, over a real connection" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        std.sys.Random.Fixed,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let config = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:${port}" }
+        let read = std.sync.Atomic.new<u64>(0)
+        let early = std.sync.Atomic.new<u64>(0)
+        provide { aws.Call.Live(config), TailDemo.Live } {
+            let outcome = scope {
+                let client: std.tasks.Task<str, aws.Error> = fork { tail_told(read)? }
+                if serve_tail(listener, read) { early.store(1, std.sync.Ordering.SeqCst) }
+                std.tasks.Task.join(move client)
+            }
+            // The session came with the head; the first line was handed over while the
+            // second was half sent; the event nobody knows was passed over; and the error
+            // of the model ended the stream under its code.
+            assert outcome? == "s-7>one|two|!ThrottlingException: slow down (tail-1)"
+            assert early.load(std.sync.Ordering.SeqCst) == 1
+        }
+    }
+}
