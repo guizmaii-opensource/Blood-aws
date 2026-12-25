@@ -42,6 +42,32 @@ pub struct Config {
     /// Whether the services that have an endpoint for each account are called there:
     /// see `AccountIdEndpointMode`. Without effect with `endpoint_url`.
     pub account_id_endpoint_mode: AccountIdEndpointMode = .Preferred
+    /// Which requests are given a checksum of their body that the caller did not ask for.
+    /// `.WhenSupported`: every request of an operation that takes one and whose body is at
+    /// hand, a CRC32 in `x-amz-checksum-crc32`. `.WhenRequired`: none, for a store that speaks
+    /// the protocol of Amazon S3 and refuses such a header. A service that refuses a request
+    /// without a checksum is sent one either way, and so is a caller who names an algorithm.
+    pub request_checksums: Checksums = .WhenSupported
+    /// Which answers are asked to state a checksum of their body, which the body is then
+    /// checked against. `.WhenSupported`: those of every operation that can be asked.
+    /// `.WhenRequired`: only where the input asks (`checksum_mode`). An answer that states a
+    /// checksum is checked either way: this is about asking for one.
+    pub response_checksums: Checksums = .WhenSupported
+}
+
+/// When a checksum travels that nobody asked for: the two settings the AWS SDKs have had
+/// since 2025, of which the first is their default.
+@derive(Copy, Eq)
+pub enum Checksums {
+    WhenSupported
+    WhenRequired
+}
+
+/// What the environment variable `name` says of checksums: `when_required`, in upper or lower
+/// case, or anything else, which is the default.
+priv fn env_checksums(name: str) -> Checksums needs { std.sys.Env } {
+    if std.text.ascii_lower_str(std.sys.Env.var_non_empty(name) ?? "") == "when_required" { return .WhenRequired }
+    .WhenSupported
 }
 
 /// Whether the environment variable `name` says `true`, in upper or lower case.
@@ -61,8 +87,9 @@ priv fn env_account_mode() -> AccountIdEndpointMode needs { std.sys.Env } fails 
 }
 
 /// `AWS_REGION`, else `AWS_DEFAULT_REGION`, plus the optional `AWS_ENDPOINT_URL`,
-/// `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT` and `AWS_ACCOUNT_ID_ENDPOINT_MODE`:
-/// the variables of the AWS SDKs.
+/// `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
+/// `AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION`: the variables of
+/// the AWS SDKs.
 pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
     let name = std.sys.Env.var_non_empty("AWS_REGION") ?? (std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") ?? "")
     if name.is_empty() {
@@ -74,6 +101,8 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
         use_fips: env_flag("AWS_USE_FIPS_ENDPOINT"),
         use_dual_stack: env_flag("AWS_USE_DUALSTACK_ENDPOINT"),
         account_id_endpoint_mode: env_account_mode()?,
+        request_checksums: env_checksums("AWS_REQUEST_CHECKSUM_CALCULATION"),
+        response_checksums: env_checksums("AWS_RESPONSE_CHECKSUM_VALIDATION"),
     }
 }
 

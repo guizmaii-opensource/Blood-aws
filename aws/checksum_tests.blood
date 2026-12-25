@@ -1,0 +1,72 @@
+namespace aws.checksum
+
+priv fn hex_of(algorithm: str, text: str) -> str fails { std.Malformed } {
+    let value = of(algorithm, std.bytes.of_str(text)) ?? ""
+    let raw = std.Vec.zeroed_u8(96)
+    let n = std.enc.base64_decode_into(std.bytes.of_str(value), .Standard, mut raw.slice_mut(0, 96))?
+    std.enc.hex_str(raw[0..n])
+}
+
+test "each algorithm gives the published check value of its family" {
+    // The check values of the CRC catalogue (reveng) for `123456789`, and the SHAs of `abc`
+    // from FIPS 180.
+    assert hex_of("CRC32", "123456789")? == "cbf43926"
+    assert hex_of("CRC32C", "123456789")? == "e3069283"
+    assert hex_of("CRC64NVME", "123456789")? == "ae8b14860a799888"
+    assert hex_of("SHA1", "abc")? == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert hex_of("SHA256", "abc")? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert hex_of("SHA512", "abc")? == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    assert hex_of("crc32", "")? == "00000000"
+    assert hex_of("CRC64NVME", "")? == "0000000000000000"
+}
+
+test "a checksum of pieces is the checksum of the whole" {
+    let body: Vec<u8> = []
+    for i in 0..100_000u64 {
+        body.push(((i * 31 + i / 7) & 255).to_u8())
+    }
+    for algorithm in [CRC32, CRC32C, CRC64NVME, SHA1, SHA256, SHA512] {
+        let .Some(running) = Running.new(algorithm) else { fail std.NotFound {} }
+        let at: u64 = 0
+        // Pieces of every size from 1 byte up, the last one whatever is left.
+        let size: u64 = 1
+        while at < body.len() {
+            let end = if body.len() - at > size { at + size } else { body.len() }
+            running.update(body[at..end])
+            // What is asked in between does not end the sum.
+            let _ = running.value()
+            at = end
+            size += 97
+        }
+        assert running.value() == (of(algorithm, body) ?? "")
+    }
+}
+
+test "what a client computes and where a checksum travels" {
+    assert known("crc32") && known("CRC64NVME") && known("Sha256")
+    assert !known("MD5") && !known("XXHASH64") && !known("")
+    assert Running.new("XXHASH3") is .None
+    assert of("XXHASH3", []) is .None
+    assert header_name("CRC64NVME") == "x-amz-checksum-crc64nvme"
+}
+
+test "the checksum an answer states is the first of the model's list it has, when it is one of the body" {
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: "X-Amz-Checksum-SHA256", value: "s" },
+        aws.Header { name: "x-amz-checksum-crc32", value: "c" },
+        aws.Header { name: "x-amz-checksum-md5", value: "m" },
+    ]
+    let .Some(first) = stated("CRC64NVME CRC32 SHA256", headers) else { fail std.NotFound {} }
+    assert first.algorithm == "CRC32" && first.value == "c"
+    let .Some(other) = stated("MD5 SHA256 CRC32", headers) else { fail std.NotFound {} }
+    assert other.algorithm == "SHA256" && other.value == "s"
+    assert stated("", headers) is .None
+    assert stated("MD5 SHA1", headers) is .None
+    // Of the parts of an object, and not of its bytes: left out, and the next one is taken.
+    let parts: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-crc32", value: "c-12" }, aws.Header { name: "x-amz-checksum-sha1", value: "s" }]
+    assert stated("CRC32", parts) is .None
+    let .Some(next) = stated("CRC32 SHA1", parts) else { fail std.NotFound {} }
+    assert next.algorithm == "SHA1"
+    // An answer that is still on the wire is not checked here.
+    check("CRC32", aws.HttpResponse { status: 200, headers: [aws.Header { name: "x-amz-checksum-crc32", value: "c" }], stream: 7 })?
+}

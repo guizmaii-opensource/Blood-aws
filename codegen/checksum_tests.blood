@@ -1,0 +1,74 @@
+/// What the generator makes of `aws.protocols#httpChecksum`, and the functions it writes to
+/// presign the operations of Amazon S3.
+namespace aws.codegen
+
+/// The model of `xml_tests.blood` with the members its checksum traits name: `PutCrate` and
+/// `PutRules` take an algorithm in a header, and `GetCrate` can be asked for a checksum.
+priv fn checksum_model() -> str {
+    let algorithm = "\"Algorithm\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#httpHeader\": \"x-amz-sdk-checksum-algorithm\"}},\n                \"Depot\""
+    let text = xml_with("\"type\": \"structure\",\n            \"members\": {\n                \"Depot\"", "\"type\": \"structure\",\n            \"members\": {\n                ${algorithm}")
+    let get = "\"traits\": {\"smithy.api#http\": {\"method\": \"GET\", \"uri\": \"/{Depot}/{Key+}\", \"code\": 200}"
+    assert (try text.find("${get}}")).is_ok()
+    std.text.replace(text, "${get}}", "${get}, \"aws.protocols#httpChecksum\": {\"requestValidationModeMember\": \"Algorithm\", \"responseAlgorithms\": [\"CRC32\", \"SHA256\"]}}")
+}
+
+test "what a model says of the checksums of an operation is read and planned" {
+    let model = loaded(checksum_model())
+    let put = sample_shape(model, "com.example#PutCrate")
+    assert put.checksum_algorithm_member == "Algorithm" && put.checksum_mode_member == "" && put.checksum_answers.is_empty() && !put.checksum_required
+    let get = sample_shape(model, "com.example#GetCrate")
+    assert get.checksum_algorithm_member == "" && get.checksum_mode_member == "Algorithm" && get.checksum_answers == ["CRC32", "SHA256"]
+
+    let p = plan_text(checksum_model()).ok() ?? empty_plan()
+    assert the_op(p, "PutCrate").checksum_algorithm == "x-amz-sdk-checksum-algorithm" && !the_op(p, "PutCrate").checksum
+    assert the_op(p, "PutRules").checksum_algorithm == "x-amz-sdk-checksum-algorithm" && the_op(p, "PutRules").checksum
+    let got = the_op(p, "GetCrate")
+    assert got.checksum_algorithm == "" && got.checksum_mode == "x-amz-sdk-checksum-algorithm" && got.checksum_answers == "CRC32 SHA256"
+    // The variant that hands the payload over as it arrives is checked like the whole one.
+    assert op_named(p, "get_crate_stream").checksum_answers == "CRC32 SHA256"
+    // A trait that names a member the input does not have, as the model of `xml_tests.blood`
+    // does, says nothing.
+    assert the_op(xml_plan(), "PutCrate").checksum_algorithm == ""
+}
+
+test "an operation tells the client what the model says of its checksums" {
+    let p = plan_text(checksum_model()).ok() ?? empty_plan()
+    assert render_op(the_op(p, "PutCrate")).ends_with("    @aws.op(name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\", checksum_algorithm: \"x-amz-sdk-checksum-algorithm\")\n    fn put_crate(input: PutCrateRequest) fails { aws.Error }\n")
+    assert render_op(the_op(p, "PutRules")).ends_with("    @aws.op(name: \"PutRules\", method: \"PUT\", uri: \"/{Depot}?rules\", checksum: true, checksum_algorithm: \"x-amz-sdk-checksum-algorithm\")\n    fn put_rules(input: PutRulesRequest) fails { aws.Error }\n")
+    assert render_op(the_op(p, "GetCrate")).contains("    @aws.op(name: \"GetCrate\", method: \"GET\", uri: \"/{Depot}/{Key+}\", checksum_mode: \"x-amz-sdk-checksum-algorithm\", checksum_answers: \"CRC32 SHA256\")\n    fn get_crate(input: CrateRef) -> GetCrateOutput fails { aws.Error }\n")
+    assert render_op(op_named(p, "get_crate_stream")).contains("checksum_mode: \"x-amz-sdk-checksum-algorithm\", checksum_answers: \"CRC32 SHA256\")\n    fn get_crate_stream(")
+    // No checksum is computed of a body that is written piece by piece, so that form says none.
+    assert render_op(op_named(p, "put_crate_upload")).ends_with("    @aws.op(name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\")\n    fn put_crate_upload(input: PutCrateRequest, options: aws.UploadOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error }\n")
+
+    // A client that is written out says the same.
+    let written = render_service_as(p, false)
+    assert written.contains("aws.internal.call_rest_unit<PutCrateRequest>(Depot.api(), aws.RestOp { name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\", host_prefix: \"\", bucket: \"\", checksum: false, checksum_algorithm: \"x-amz-sdk-checksum-algorithm\" }, input)?")
+    assert written.contains("aws.internal.call_rest_stream<CrateRef, GetCrateOutput>(Depot.api(), aws.RestOp { name: \"GetCrate\", method: \"GET\", uri: \"/{Depot}/{Key+}\", host_prefix: \"\", bucket: \"\", checksum: false, checksum_mode: \"x-amz-sdk-checksum-algorithm\", checksum_answers: \"CRC32 SHA256\" }, input)?")
+    assert written.contains("aws.internal.call_rest_upload<PutCrateRequest, aws.NoOutput>(Depot.api(), aws.RestOp { name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\", host_prefix: \"\", bucket: \"\", checksum: false }, input, options)?")
+}
+
+priv fn presign_file(p: Plan) -> str {
+    for f in render(p) {
+        if f.name == "presign.blood" { return f.text.clone() }
+    }
+    ""
+}
+
+test "the operations of Amazon S3 are given functions that presign them, and no other service's are" {
+    assert presign_file(xml_plan()) == ""
+    // The same model as the one of Amazon S3.
+    let p = plan_text(std.text.replace(checksum_model(), "\"sdkId\": \"Depot\"", "\"sdkId\": \"S3\"")).ok() ?? empty_plan()
+    assert p.package == "aws.s3"
+    let written = presign_file(p)
+    assert written.starts_with("// Generated by aws.codegen from changed.json. Do not edit.\nnamespace aws.s3.presign\n\n")
+    assert written.contains(r#"
+/// `GetCrate` as a request that carries its signature in its URL, good for `expires_s` seconds:
+/// nothing is sent. See `aws.Call.presign`.
+pub fn get_crate(input: aws.s3.CrateRef, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
+    aws.internal.presign_rest<aws.s3.CrateRef>("#)
+    assert written.contains("pub fn put_rules(input: aws.s3.PutRulesRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {\n    aws.internal.presign_rest<aws.s3.PutRulesRequest>(aws.s3.S3.api(), aws.RestOp { name: \"PutRules\", method: \"PUT\", uri: \"/{Depot}?rules\", host_prefix: \"\", bucket: \"\", checksum: true, checksum_algorithm: \"x-amz-sdk-checksum-algorithm\" }, input, expires_s)?\n}\n")
+    // One function for an operation: none for the forms that read or write as the bytes come,
+    // and none for an operation that answers with events.
+    assert !written.contains("_stream(") && !written.contains("_upload(") && !written.contains("pub fn watch(")
+    assert written.contains("pub fn put_crate(input: aws.s3.PutCrateRequest, expires_s: u64)")
+}

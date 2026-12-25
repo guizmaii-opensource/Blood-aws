@@ -1,0 +1,84 @@
+namespace aws
+
+// `Call.presign` through `Call.Live`: the endpoint is resolved as for a call that is sent,
+// `Signer.SigV4` signs into the query string, and nothing goes to the transport.
+
+priv fn presign_api() -> Api {
+    Api { sdk_id: "Sums", endpoint_prefix: "sums", signing_name: "sums", protocol: "restJson1", version: "2020-01-01" }
+}
+
+priv fn presign_put() -> RestOp {
+    RestOp { name: "Put", method: "PUT", uri: "/things/{Key}", checksum_algorithm: "x-amz-sdk-checksum-algorithm" }
+}
+
+/// `url` without the signature at its end, and whether that is 64 hex digits.
+priv fn unsigned_part(url: str) -> str fails { std.NotFound } {
+    let at = url.find("&X-Amz-Signature=")?
+    let signature = url[at + 17..].clone()
+    assert signature.len() == 64
+    for i in 0..signature.len() {
+        let c = signature.byte(i)
+        assert (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+    }
+    url[0..at].clone()
+}
+
+priv const AT_ZERO: str = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F19700101%2Feu-west-1%2Fsums%2Faws4_request&X-Amz-Date=19700101T000000Z"
+
+test "a call is presigned for where it would be sent, and nothing is sent" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_config()) } {
+        let plain = aws.internal.presign_rest<SumPut>(presign_api(), presign_put(), SumPut { key: "a b" }, 900)?
+        assert plain.method == "PUT"
+        assert unsigned_part(plain.url)? == "https://sums.eu-west-1.amazonaws.com/things/a%20b?${AT_ZERO}&X-Amz-Expires=900&X-Amz-SignedHeaders=host"
+        assert plain.headers.is_empty()
+        // What `aws.sigv4.presign`, which the vectors check, makes of the same request.
+        let same = aws.sigv4.presign(HttpRequest { method: "PUT", url: "https://sums.eu-west-1.amazonaws.com/things/a%20b" }, sum_creds(), "eu-west-1", "sums", std.sys.Clock.wall(), 900)?
+        assert plain.url == same.url
+
+        // No checksum is added that nobody asked for: whoever sends the body is not known to
+        // send these bytes. What the input states is signed, and handed back to be sent.
+        let stated = aws.internal.presign_rest<SumPut>(presign_api(), presign_put(), SumPut { key: "a", crc32: .Some("NhCmhg==") }, 60)?
+        assert unsigned_part(stated.url)? == "https://sums.eu-west-1.amazonaws.com/things/a?${AT_ZERO}&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bx-amz-checksum-crc32"
+        assert stated.headers == [Header { name: "x-amz-checksum-crc32", value: "NhCmhg==" }]
+
+        // A request written by hand is presigned the same way.
+        let by_hand = Call.presign(Request { api: presign_api(), operation: "List", method: "GET", path: "/things?max=2", headers: [], body: [] }, 1)?
+        assert unsigned_part(by_hand.url)? == "https://sums.eu-west-1.amazonaws.com/things?max=2&${AT_ZERO}&X-Amz-Expires=1&X-Amz-SignedHeaders=host"
+        assert SumCtl.sent().is_empty()
+    }
+}
+
+test "a presigned call goes to the endpoint the settings name, with temporary credentials as a parameter" {
+    let temporary = Credentials { access_key_id: "ASIAEXAMPLE", secret_access_key: "secret", session_token: "a/b+c=" }
+    let local = Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9297" }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(temporary), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(local), Call.Retry(RetryPolicy {}), Call.Logged, std.Log.Null } {
+        // The layers between a client and `Call.Live` pass the request on.
+        let presigned = aws.internal.presign_rest<SumPut>(presign_api(), presign_put(), SumPut { key: "a" }, 900)?
+        assert unsigned_part(presigned.url)? == "http://localhost:9297/things/a?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIAEXAMPLE%2F19700101%2Feu-west-1%2Fsums%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=a%2Fb%2Bc%3D"
+    }
+}
+
+test "what presigns nothing says so" {
+    let req = Request { api: presign_api(), operation: "List", method: "GET", path: "/things", headers: [], body: [] }
+    // A `Call` that answers every call itself.
+    provide { Call.Offline } {
+        let .Some(e) = (try Call.presign(req, 60)).err() else { fail std.NotFound {} }
+        assert e.kind == .Config && e.code == "NoPresigning"
+    }
+    // A signer that only signs requests.
+    provide { std.sys.Random.Fixed, Taped([]), Call.Live(sum_config()) } {
+        let .Some(e) = (try Call.presign(req, 60)).err() else { fail std.NotFound {} }
+        assert e.kind == .Config && e.code == "NoPresigning"
+        assert std.text.contains(e.message, "this signer presigns nothing")
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_config()) } {
+        // A call that is not signed has no signature to put into a URL.
+        let open = req.clone()
+        open.api.auth = AUTH_NONE
+        let .Some(e) = (try Call.presign(open, 60)).err() else { fail std.NotFound {} }
+        assert e.code == "UnsupportedAuth"
+        // More than seven days.
+        let .Some(e) = (try Call.presign(req, 604801)).err() else { fail std.NotFound {} }
+        assert e.kind == .Signing && std.text.contains(e.message, "604800")
+    }
+}

@@ -104,6 +104,15 @@ pub struct Request {
     /// the address endpoint discovery found for it. `aws.Call.Discovery` sets it. Not used
     /// with `Config.endpoint_url`.
     pub address: str = ""
+    /// Not empty: the operation takes a checksum of the request body, the request has none,
+    /// and this is the header that names the algorithm of one (`x-amz-sdk-checksum-algorithm`).
+    /// `Call.Live` adds a CRC32 and names it there, unless `Config.request_checksums` says
+    /// that only a service that requires a checksum is sent one.
+    pub checksum_algorithm: str = ""
+    /// Not empty: the service states a checksum of the body of its answer when this header
+    /// says `ENABLED` (`x-amz-checksum-mode`), and the request does not say it. `Call.Live`
+    /// adds it, unless `Config.response_checksums` says not to ask.
+    pub checksum_mode: str = ""
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -207,6 +216,25 @@ pub shareable service Call {
     /// back is the one the next event is framed with.
     fn frame(chain: EventChain, message: Vec<u8>) -> EventFramed fails { Error } {
         fail Error { kind: .Config, code: "NoUploads", message: "this `aws.Call` frames no events (${message.len()} bytes for ${chain.signing_name}): it takes the body of a call whole" }
+    }
+
+    /// The call `req` as a request that carries its signature in its URL, good for `expires_s`
+    /// seconds, which is 604800 (seven days) at most: nothing is sent. Whoever is handed the
+    /// URL can send the request in that time without credentials of their own, so it is a
+    /// secret for as long as it is good. The `presign` functions of a generated client call
+    /// this (`aws.s3.presign.get_object(input, 900)`); a request written by hand can be given
+    /// to it as well.
+    ///
+    /// `Call.Live` resolves the endpoint as it does for `send` and asks `aws.Signer`. The
+    /// request is not given the checksum a sent one gets by default, and its body is not part
+    /// of what comes back: whoever sends the request sends the body. A layer that answers every
+    /// call itself, as a fake does, presigns nothing: the answer here is `NoPresigning`.
+    fn presign(req: Request, expires_s: u64) -> Presigned fails { Error } {
+        fail Error {
+            kind: .Config,
+            code: "NoPresigning",
+            message: "this `aws.Call` presigns nothing (${req.api.sdk_id} ${req.operation}, ${expires_s} seconds): `aws.Call.Live` does, and a layer that wraps `aws.Call` passes `presign` on, which ending in `..` does",
+        }
     }
 }
 
@@ -541,8 +569,24 @@ priv fn authenticated(config: Config, target: Target, req: Request, streamed: bo
     signed
 }
 
+/// Gives `req` what its operation takes and nobody asked for, where `config` says so: a CRC32
+/// of its body, and the header that asks the service for a checksum of its answer.
+priv fn add_checksums(config: Config, mut req: Request) {
+    if !req.checksum_algorithm.is_empty() && config.request_checksums == .WhenSupported {
+        req.headers.push(Header { name: req.checksum_algorithm.clone(), value: aws.checksum.CRC32 })
+        req.headers.push(Header { name: aws.checksum.header_name(aws.checksum.CRC32), value: aws.checksum.of(aws.checksum.CRC32, req.body) ?? "" })
+    }
+    if !req.checksum_mode.is_empty() && config.response_checksums == .WhenSupported {
+        req.headers.push(Header { name: req.checksum_mode.clone(), value: "ENABLED" })
+    }
+}
+
 /// Resolves the endpoint, signs and sends. Its idempotency tokens are version 4 UUIDs made
 /// from `std.sys.Random`.
+///
+/// A request of an operation that takes a checksum of its body goes out with a CRC32 when it
+/// has none, and one whose answer can state a checksum asks for it
+/// (`Config.request_checksums`, `Config.response_checksums`).
 ///
 /// What `Api.auth` says decides the signing: a `sigv4` request goes through `aws.Signer`, a
 /// `bearer` one is sent with the token `Call.Bearer` gave it, and a `none` one as it is.
@@ -555,6 +599,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let streamed = req.streamed && Transport.streams()
         let whole = req.clone()
         whole.payload = ""
+        add_checksums(config, mut whole)
         let signed = authenticated(config, target_cached(rule_sets, config, whole)?, whole, streamed)?
         let resp = Transport.send(signed)?
         if resp.status >= 200 && resp.status < 300 { return resp }
@@ -640,6 +685,21 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         }
         let signed = Signer.sign_event(chain.prior, message, chain.signing_region, chain.signing_name, chain.key_id)?
         EventFramed { bytes: signed.bytes.clone(), chain: EventChain { prior: signed.signature.clone(), signing_region: chain.signing_region.clone(), signing_name: chain.signing_name.clone(), key_id: chain.key_id.clone() } }
+    }
+
+    fn presign(req: Request, expires_s: u64) -> Presigned fails { Error } {
+        if req.api.auth != AUTH_SIGV4 {
+            fail Error { kind: .Config, code: "UnsupportedAuth", message: "${req.api.sdk_id} ${req.operation} is not signed (`${req.api.auth}`), and only a signature can be put into a URL" }
+        }
+        let target = config.target(req)?
+        let headers = req.headers.clone()
+        add_fixed_headers(req.api, mut headers)
+        for wanted in target.headers {
+            headers.push(Header { name: wanted.name.clone(), value: wanted.value.clone() })
+        }
+        headers.push(Header { name: "host", value: host_of(target.url)? })
+        let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone(), payload: req.payload.clone() }
+        Signer.presign(http, target.signing_region, target.signing_name, expires_s)?
     }
 }
 

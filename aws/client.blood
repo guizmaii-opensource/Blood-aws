@@ -38,6 +38,12 @@ pub trait api {}
 /// request body. `auth` says how the operation is authenticated when that is not the
 /// service's way: `auth: "none"` for one sent without a signature.
 ///
+/// What the model says of checksums beyond that (`aws.protocols#httpChecksum`):
+/// `checksum_algorithm` is the header of the member that names the algorithm of a checksum of
+/// the request body, `checksum_mode` the header of the member that asks the service for a
+/// checksum of its answer, and `checksum_answers` the algorithms such a checksum can be of,
+/// with a space between them (see `aws.RestOp`).
+///
 /// `endpoint_params` names a function from the operation's input to the parameters it gives
 /// the endpoint rules, `fn(Input) -> Vec<aws.rules.Param>`:
 /// `@aws.op(name: "GetAccessPoint", ..., endpoint_params: aws.s3control.endpoint.get_access_point)`.
@@ -172,7 +178,7 @@ priv fn is_api_key(key: str) -> bool {
 }
 
 /// The text keys of `@aws.op(...)`, which are the text fields of `aws.RestOp`.
-priv const OP_KEYS: [str; 5] = ["name", "method", "uri", "host_prefix", "bucket"]
+priv const OP_KEYS: [str; 8] = ["name", "method", "uri", "host_prefix", "bucket", "checksum_algorithm", "checksum_mode", "checksum_answers"]
 
 priv fn is_op_key(key: str) -> bool {
     for known in OP_KEYS {
@@ -417,6 +423,9 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 quote { $call_rest_empty::<$(out_ty)>($api_call, $how)? }
             }
         } else {
+            for key in ["checksum_algorithm", "checksum_mode", "checksum_answers"] {
+                if texts.contains(key) { fail refused(op_name, "`${key}` has no meaning in an ${protocol} service: it names a header, and the protocol has none of the operation's") }
+            }
             for key in ["method", "uri", "bucket"] {
                 if texts.contains(key) { fail refused(op_name, "`${key}` has no meaning in an ${protocol} service: the protocol fixes the method and the path of every operation") }
             }

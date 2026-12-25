@@ -1053,6 +1053,14 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
         aws.sigv4.sign_event(prior, message, creds, signing_region, signing_name, std.sys.Clock.wall())?
     }
 
+    // A request is presigned in Blood too, with the credentials the chain resolves:
+    // `aws.sigv4.presign` is checked against the vectors of the CRT's own signer. The secret
+    // key is in Blood memory for it, as it is for the events of a stream.
+    fn presign(req: aws.HttpRequest, signing_region: str, signing_name: str, expires_s: u64) -> aws.Presigned fails { aws.Error } {
+        let creds = credentials_on(handle, options.credentials_timeout_ms)?
+        aws.sigv4.presign(req, creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s)?
+    }
+
     fn credentials() -> aws.Credentials fails { aws.Error } {
         credentials_on(handle, options.credentials_timeout_ms)?
     }
@@ -1117,5 +1125,10 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
         let creds = aws.CredentialsProvider.credentials()?
         aws.sigv4.same_key(creds, key_id)?
         aws.sigv4.sign_event(prior, message, creds, signing_region, signing_name, std.sys.Clock.wall())?
+    }
+
+    fn presign(req: aws.HttpRequest, signing_region: str, signing_name: str, expires_s: u64) -> aws.Presigned fails { aws.Error } {
+        let creds = aws.CredentialsProvider.credentials()?
+        aws.sigv4.presign(req, creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s)?
     }
 }

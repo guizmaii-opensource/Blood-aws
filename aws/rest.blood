@@ -21,6 +21,22 @@ pub struct RestOp {
     pub bucket: str = ""
     /// The service refuses the request without a checksum of its body.
     pub checksum: bool = false
+    /// The header of the member of the input that names the algorithm of a checksum of the
+    /// request body (`x-amz-sdk-checksum-algorithm`), for an operation that takes such a
+    /// checksum: the `requestAlgorithmMember` of `aws.protocols#httpChecksum`. A request that
+    /// names an algorithm there is given the checksum, in `x-amz-checksum-{algorithm}`, and
+    /// one that names none is given the one `aws.Call.Live` adds by default
+    /// (`aws.Config.request_checksums`). A checksum the input states itself is left as it is.
+    pub checksum_algorithm: str = ""
+    /// The header of the member of the input that asks the service for the checksum of its
+    /// answer (`x-amz-checksum-mode`, which says `ENABLED`): the `requestValidationModeMember`
+    /// of the same trait. `aws.Call.Live` asks by default (`aws.Config.response_checksums`).
+    pub checksum_mode: str = ""
+    /// The algorithms of the checksums an answer can state of its body, as the model lists them
+    /// (`responseAlgorithms`), with a space between them: `CRC64NVME CRC32 CRC32C SHA256 SHA1`.
+    /// An answer that states one this client computes is checked against it: see
+    /// `aws.checksum.stated`.
+    pub checksum_answers: str = ""
     /// The service takes a body that the signature of the request does not cover
     /// (`aws.auth#unsignedPayload`): what lets an upload start without the hash of its body.
     pub unsigned_payload: bool = false
@@ -755,9 +771,24 @@ pub fn rest_request(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts) -> aws.R
     if !parts.content_type.is_empty() && !has_header(headers, "content-type") {
         headers.push(aws.Header { name: "content-type", value: parts.content_type.clone() })
     }
-    if op.checksum && !has_checksum(headers) {
-        headers.push(aws.Header { name: "content-md5", value: std.enc.base64_str(std.crypto.md5(parts.body), .Standard) })
+    // A checksum of the body: the one the input states is left alone, the one it names an
+    // algorithm for is computed, and a service that refuses the request without one is given
+    // an MD5, which every such operation takes. What is left is the choice of `aws.Call.Live`.
+    let wanted = ""
+    if !has_checksum(headers) {
+        let named: Option<str> = if op.checksum_algorithm.is_empty() { .None } else { aws.find_header(headers, op.checksum_algorithm) }
+        if named is .Some(algorithm) {
+            let .Some(value) = aws.checksum.of(algorithm, parts.body) else {
+                fail invalid(op, "this client computes no ${algorithm} checksum: give the checksum itself in its member of the input, or name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512")
+            }
+            headers.push(aws.Header { name: aws.checksum.header_name(algorithm), value })
+        } else if op.checksum {
+            headers.push(aws.Header { name: "content-md5", value: std.enc.base64_str(std.crypto.md5(parts.body), .Standard) })
+        } else {
+            wanted = op.checksum_algorithm.clone()
+        }
     }
+    let mode = if op.checksum_mode.is_empty() || has_header(headers, op.checksum_mode) { "" } else { op.checksum_mode.clone() }
 
     aws.Request {
         api: api.clone(),
@@ -768,6 +799,8 @@ pub fn rest_request(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts) -> aws.R
         body: parts.body.clone(),
         host_prefix: expand(op, op.host_prefix, parts.host_labels, true)?,
         bucket,
+        checksum_algorithm: wanted,
+        checksum_mode: mode,
     }
 }
 
@@ -799,7 +832,10 @@ priv fn bound<I: aws.RestInput>(api: aws.Api, input: I) -> aws.HttpParts needs {
 pub fn call_rest<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I) -> O needs { aws.Call } fails { aws.Error } {
     let req = rest_request(api, op, bound<I>(api, input)?)?
     req.late_errors = O.xml_document()
-    decoded<O>(aws.Call.send(req)?)?
+    let resp = aws.Call.send(req)?
+    // An answer that states a checksum of its body is read only if the body has it.
+    aws.checksum.check(op.checksum_answers, resp)?
+    decoded<O>(resp)?
 }
 
 /// An operation with no output.
@@ -817,6 +853,18 @@ pub fn call_rest_empty<O: aws.RestOutput>(api: aws.Api, op: aws.RestOp) -> O nee
 /// An operation with neither input nor output.
 pub fn call_rest_bare(api: aws.Api, op: aws.RestOp) needs { aws.Call } fails { aws.Error } {
     let _ = aws.Call.send(rest_request(api, op, new_parts(api, ""))?)?
+}
+
+/// The call of the operation `op` with `input` as a presigned request, good for `expires_s`
+/// seconds: `aws.Call.presign` of the request `call_rest` would send. The `presign` functions
+/// of a generated client call it.
+pub fn presign_rest<I: aws.RestInput>(api: aws.Api, op: aws.RestOp, input: I, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
+    aws.Call.presign(rest_request(api, op, bound<I>(api, input)?)?, expires_s)?
+}
+
+/// `presign_rest` for an operation with no input.
+pub fn presign_rest_empty(api: aws.Api, op: aws.RestOp, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
+    aws.Call.presign(rest_request(api, op, new_parts(api, ""))?, expires_s)?
 }
 
 /// The output the response of a REST call carries: `aws.Upload.finish` reads it with this.
@@ -845,10 +893,11 @@ priv const HEAD_ONLY: u64 = 0xFFFF_FFFF_FFFF_FFFF
 /// The answer of a call that asked for its response as it arrives: the output the status and
 /// the headers give, and the body. The member of the output that is the body stays unset. A
 /// response whose head cannot be read is closed before the call fails.
-priv fn streamed<O: aws.RestOutput>(move resp: aws.HttpResponse) -> aws.Streamed<O> needs { aws.Call } fails { aws.Error } {
+priv fn streamed<O: aws.RestOutput>(move resp: aws.HttpResponse, answers: str) -> aws.Streamed<O> needs { aws.Call } fails { aws.Error } {
     let head = aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), stream: HEAD_ONLY }
+    let stated = aws.checksum.stated(answers, resp.headers)
     match try decoded<O>(head) {
-        .Ok(output) => aws.Streamed.of<O>(move output, aws.Body.of(move resp)),
+        .Ok(output) => aws.Streamed.of<O>(move output, aws.Body.checked(move resp, stated)),
         .Err(e) => {
             aws.Body.of(move resp).close()
             fail e
@@ -861,5 +910,5 @@ priv fn streamed<O: aws.RestOutput>(move resp: aws.HttpResponse) -> aws.Streamed
 pub fn call_rest_stream<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I) -> aws.Streamed<O> needs { aws.Call } fails { aws.Error } {
     let req = rest_request(api, op, bound<I>(api, input)?)?
     req.streamed = aws.Call.streams()
-    streamed<O>(aws.Call.send(req)?)?
+    streamed<O>(aws.Call.send(req)?, op.checksum_answers)?
 }

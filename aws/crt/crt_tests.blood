@@ -725,6 +725,22 @@ test "Live.WithProvider signs with the provided credentials and sends over the C
     }
 }
 
+test "Live.WithProvider presigns with the provided credentials, as the Blood signer does" {
+    provide {
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false }),
+    } {
+        let req = aws.HttpRequest { method: "GET", url: "https://examplebucket.s3.amazonaws.com/test.txt" }
+        let presigned = aws.Signer.presign(req, "us-east-1", "s3", 86400)?
+        let same = aws.sigv4.presign(req, example_creds(), "us-east-1", "s3", std.sys.Clock.wall(), 86400)?
+        assert presigned.method == "GET" && presigned.url == same.url
+        assert std.text.starts_with(presigned.url, "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F19700101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=")
+    }
+}
+
 priv fn code_of<T>(r: Result<T, aws.Error>) -> str {
     match r {
         .Ok(_) => "ok",

@@ -204,6 +204,13 @@ priv struct Shape {
     /// The service refuses the operation's request without a checksum of its body:
     /// `smithy.api#httpChecksumRequired`, or `aws.protocols#httpChecksum` saying so.
     priv checksum_required: bool = false
+    /// `aws.protocols#httpChecksum`: the member of the input that names the algorithm of a
+    /// checksum of the request body (`requestAlgorithmMember`), the member that asks for a
+    /// checksum of the answer (`requestValidationModeMember`), and the algorithms such a
+    /// checksum can be of (`responseAlgorithms`).
+    priv checksum_algorithm_member: str = ""
+    priv checksum_mode_member: str = ""
+    priv checksum_answers: Vec<str> = []
     /// `aws.auth#unsignedPayload`: the service takes the body of the request without a
     /// signature over it.
     priv unsigned_payload: bool = false
@@ -661,6 +668,11 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.http_uri = trait_field(traits, "smithy.api#http", "uri")
         shape.host_prefix = trait_field(traits, "smithy.api#endpoint", "hostPrefix")
         shape.checksum_required = has_trait(traits, "smithy.api#httpChecksumRequired") || trait_flag(traits, "aws.protocols#httpChecksum", "requestChecksumRequired")
+        shape.checksum_algorithm_member = trait_field(traits, "aws.protocols#httpChecksum", "requestAlgorithmMember")
+        shape.checksum_mode_member = trait_field(traits, "aws.protocols#httpChecksum", "requestValidationModeMember")
+        if traits is .Some(given) && given.get("aws.protocols#httpChecksum") is .Some(checksum) {
+            texts_at(checksum, "responseAlgorithms", mut shape.checksum_answers)
+        }
         shape.unsigned_payload = has_trait(traits, "aws.auth#unsignedPayload")
         shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
         shape.static_params = static_params_text(traits)

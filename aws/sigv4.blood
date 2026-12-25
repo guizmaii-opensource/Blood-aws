@@ -31,6 +31,33 @@ pub shareable service Signer {
             message: "this signer signs requests and no events (${message.len()} bytes for ${signing_name} in ${signing_region}, after a signature of ${prior.len()} digits, key ${key_id}): `aws.Signer.SigV4` and the layers of `aws.crt` sign both",
         }
     }
+
+    /// Presigns `req`: returns the request with its signature in the query string of its URL,
+    /// good for `expires_s` seconds from now, which is 604800 (seven days) at most. Whoever has
+    /// the URL can send the request in that time, without credentials, with the rights of the
+    /// credentials that signed it. See `aws.Call.presign`.
+    ///
+    /// A signer that only signs requests fails here, as `NoPresigning`.
+    fn presign(req: HttpRequest, signing_region: str, signing_name: str, expires_s: u64) -> Presigned fails { Error } {
+        fail Error {
+            kind: .Config,
+            code: "NoPresigning",
+            message: "this signer presigns nothing (${req.method} for ${signing_name} in ${signing_region}, ${expires_s} seconds): `aws.Signer.SigV4` and the layers of `aws.crt` do",
+        }
+    }
+}
+
+/// A request that carries its signature in its URL: whoever sends it before it expires
+/// performs the call, with the rights of the credentials that presigned it and none of their
+/// own. What `aws.Call.presign` and the `presign` functions of a generated client return.
+pub struct Presigned {
+    /// `GET`, `PUT`: the URL is good for this method only.
+    pub method: str
+    pub url: str
+    /// The headers the signature covers besides `host`: the request is refused unless it is
+    /// sent with each of them, as it is here. Empty for most requests, and then the URL is all
+    /// a browser or `curl` needs.
+    pub headers: Vec<Header> = []
 }
 
 /// An event as it goes out, and what the next one is signed after.
@@ -59,6 +86,11 @@ pub layer Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock } {
         let creds = CredentialsProvider.credentials()?
         aws.sigv4.same_key(creds, key_id)?
         aws.sigv4.sign_event(prior, message, creds, signing_region, signing_name, std.sys.Clock.wall())?
+    }
+
+    fn presign(req: HttpRequest, signing_region: str, signing_name: str, expires_s: u64) -> Presigned fails { Error } {
+        let creds = CredentialsProvider.credentials()?
+        aws.sigv4.presign(req, creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s)?
     }
 }
 
@@ -224,6 +256,36 @@ priv fn hmac(key: [u8], data: str) -> [u8; 32] {
     std.crypto.hmac_sha256(key, data)
 }
 
+/// The headers of a canonical request, one to a line, and the list of their names: those of
+/// `headers` a signature covers, sorted, the values of one name joined by commas.
+priv fn canonical_headers_of(headers: Vec<aws.Header>) -> (str, str) {
+    let signable: Vec<Pair> = []
+    for h in headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if skipped(lower) { continue }
+        signable.push(Pair { k: lower, v: canonical_value(h.value) })
+    }
+    signable.sort_by { a, b => std.text.cmp(a.k, b.k) }
+    let canonical_headers = ""
+    let signed_headers = ""
+    let i: u64 = 0
+    while i < signable.len() {
+        let name = signable[i].k.clone()
+        let value = signable[i].v.clone()
+        let j = i + 1
+        while j < signable.len() && signable[j].k == name {
+            value.push(",")
+            value.push(signable[j].v)
+            j += 1
+        }
+        canonical_headers.push("${name}:${value}\n")
+        if !signed_headers.is_empty() { signed_headers.push(";") }
+        signed_headers.push(name)
+        i = j
+    }
+    (canonical_headers, signed_headers)
+}
+
 /// Signs `req` and also returns what the signature was computed from.
 ///
 /// A URL with user information (`user@host`) or a fragment is refused, as the CRT layer refuses
@@ -265,30 +327,7 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
         headers.push(aws.Header { name: "x-amz-security-token", value: creds.session_token.clone() })
     }
 
-    let signable: Vec<Pair> = []
-    for h in headers {
-        let lower = std.text.ascii_lower_str(h.name)
-        if skipped(lower) { continue }
-        signable.push(Pair { k: lower, v: canonical_value(h.value) })
-    }
-    signable.sort_by { a, b => std.text.cmp(a.k, b.k) }
-    let canonical_headers = ""
-    let signed_headers = ""
-    let i: u64 = 0
-    while i < signable.len() {
-        let name = signable[i].k.clone()
-        let value = signable[i].v.clone()
-        let j = i + 1
-        while j < signable.len() && signable[j].k == name {
-            value.push(",")
-            value.push(signable[j].v)
-            j += 1
-        }
-        canonical_headers.push("${name}:${value}\n")
-        if !signed_headers.is_empty() { signed_headers.push(";") }
-        signed_headers.push(name)
-        i = j
-    }
+    let (canonical_headers, signed_headers) = canonical_headers_of(headers)
 
     let query = url.query ?? ""
     let canonical_request = "${req.method}\n${canonical_path(req.url, s3)}\n${canonical_query(query)?}\n${canonical_headers}\n${signed_headers}\n${payload_hash}"
@@ -312,6 +351,106 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
 pub fn sign(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp) -> aws.HttpRequest fails { aws.Error } {
     let (signed, _) = sign_traced(req, creds, signing_region, signing_name, now)?
     signed
+}
+
+/// The longest a presigned request can be good for, in seconds: seven days.
+pub const MOST_EXPIRES_S: u64 = 604_800
+
+/// Presigns `req` as of `now`, for `expires_s` seconds, and also returns what the signature
+/// was computed from: what `Signer.presign` does.
+///
+/// The signature travels in the query string (`X-Amz-Algorithm`, `X-Amz-Credential`,
+/// `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Security-Token` for temporary
+/// credentials, and `X-Amz-Signature` last), and covers `host` and every header of `req` a
+/// signature covers. For Amazon S3 it does not cover the body (`UNSIGNED-PAYLOAD`), whatever
+/// `req` holds; for every other service it covers the body of `req`, as `sign` has it.
+pub fn presign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp, expires_s: u64) -> (aws.Presigned, Trace) fails { aws.Error } {
+    if expires_s == 0 || expires_s > MOST_EXPIRES_S {
+        fail bad("a presigned request is good for 1 to ${MOST_EXPIRES_S} seconds (seven days), not ${expires_s}")
+    }
+    if std.text.contains(written_authority(req.url), "@") {
+        fail bad("the URL holds user information (user@host): a name or a password does not go into the URL of a request")
+    }
+    if std.text.contains(req.url, "#") {
+        fail bad("the URL holds a fragment (#...), which is never sent: leave it out")
+    }
+    let url = try { std.url.parse(req.url)? } catch {
+        std.Malformed { .. } => fail bad("the URL of the request is not an absolute URL"),
+    }
+    let query = url.query ?? ""
+    if std.text.contains(query, "X-Amz-Signature=") || std.text.contains(query, "X-Amz-Algorithm=") {
+        fail bad("the URL is presigned already: a request is presigned once")
+    }
+    let amz_date = std.time.format_civil(std.time.utc(now), "%Y%m%dT%H%M%SZ")
+    let date = amz_date[0..8].clone()
+
+    let headers: Vec<aws.Header> = []
+    let has_host = false
+    for h in req.headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if written_by_signing(lower) { continue }
+        if lower == "host" { has_host = true }
+        headers.push(h.clone())
+    }
+    if !has_host {
+        let host = url.host.clone()
+        if url.port is .Some(p) { host.push(":${p}") }
+        headers.push(aws.Header { name: "host", value: host })
+    }
+    let s3 = signs_like_s3(signing_name)
+    let payload_hash = if s3 {
+        aws.UNSIGNED_PAYLOAD
+    } else if req.payload.is_empty() {
+        std.enc.hex_str(std.crypto.sha256(req.body))
+    } else {
+        said_of_body(req.payload)?
+    }
+    if !s3 && (payload_hash == aws.UNSIGNED_PAYLOAD || payload_hash == aws.STREAMING_EVENTS) {
+        headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() })
+    }
+    let (canonical_headers, signed_headers) = canonical_headers_of(headers)
+
+    let credential_scope = "${date}/${signing_region}/${signing_name}/aws4_request"
+    let signed_query = query.clone()
+    if !signed_query.is_empty() { signed_query.push("&") }
+    signed_query.push("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=")
+    std.url.encode_component(mut signed_query, "${creds.access_key_id}/${credential_scope}")
+    signed_query.push("&X-Amz-Date=${amz_date}&X-Amz-Expires=${expires_s}&X-Amz-SignedHeaders=")
+    std.url.encode_component(mut signed_query, signed_headers)
+    if !creds.session_token.is_empty() {
+        signed_query.push("&X-Amz-Security-Token=")
+        std.url.encode_component(mut signed_query, creds.session_token)
+    }
+
+    let canonical_request = "${req.method}\n${canonical_path(req.url, s3)}\n${canonical_query(signed_query)?}\n${canonical_headers}\n${signed_headers}\n${payload_hash}"
+    let string_to_sign = "AWS4-HMAC-SHA256\n${amz_date}\n${credential_scope}\n${std.enc.hex_str(std.crypto.sha256(canonical_request))}"
+
+    // The key that holds the secret is wiped once the key of the day is derived from it.
+    let secret: Vec<u8> = std.bytes.of_str("AWS4${creds.secret_access_key}")
+    let k_date = hmac(secret, date)
+    std.Vec.zeroize(mut secret)
+    let k_region = hmac(k_date, signing_region)
+    let k_service = hmac(k_region, signing_name)
+    let k_signing = hmac(k_service, "aws4_request")
+    let signature = std.enc.hex_str(hmac(k_signing, string_to_sign))
+
+    let base = req.url.clone()
+    if (try req.url.find("?")).ok() is .Some(mark) { base = req.url[0..mark].clone() }
+    // What whoever sends the request has to send with it: the headers the signature covers.
+    // `host` is the transport's to write.
+    let carried: Vec<aws.Header> = []
+    for h in headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if lower != "host" && !skipped(lower) { carried.push(h.clone()) }
+    }
+    let presigned = aws.Presigned { method: req.method.clone(), url: "${base}?${signed_query}&X-Amz-Signature=${signature}", headers: carried }
+    (presigned, Trace { canonical_request, string_to_sign, signature, authorization: "", amz_date })
+}
+
+/// `req` presigned: see `presign_traced`.
+pub fn presign(req: aws.HttpRequest, creds: aws.Credentials, signing_region: str, signing_name: str, now: std.time.Timestamp, expires_s: u64) -> aws.Presigned fails { aws.Error } {
+    let (presigned, _) = presign_traced(req, creds, signing_region, signing_name, now, expires_s)?
+    presigned
 }
 
 /// The signature in the `authorization` header of a signed request, in hex: what the first

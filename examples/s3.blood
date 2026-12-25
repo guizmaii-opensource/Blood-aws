@@ -54,6 +54,19 @@ priv fn put_and_read(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws
     examples.say("its first five bytes: ${text_of(part.body)} (${part.content_range ?? "?"})")
 }
 
+/// The object once more, as whoever is handed its URL reads it: the signature is in the query
+/// string, good for a minute here, and the request carries no key and no header of its own.
+/// The transport of this client plays that other party.
+priv fn read_by_url(bucket: str) needs { aws.Call, aws.Transport, std.sys.Stdio } fails { aws.Error } {
+    let presigned = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: HELLO }, 60)?
+    let answer = aws.Transport.send(aws.HttpRequest { method: presigned.method.clone(), url: presigned.url.clone(), headers: presigned.headers.clone() })?
+    let said = std.text.trim(std.text.from_utf8_lossy(answer.body))
+    if answer.status != 200 || !said.starts_with("Hello from Blood") {
+        fail examples.unexpected("the presigned URL of `${HELLO}` answered HTTP ${answer.status}: ${said}")
+    }
+    examples.say("and to whoever has its presigned URL it says the same: ${said}")
+}
+
 priv fn tag_and_copy(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
     // A document about an object is XML: `<Tagging><TagSet><Tag>...`. S3 wants a checksum
     // of it, which the client adds.
@@ -244,8 +257,9 @@ priv fn empty(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error 
     }
 }
 
-priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
+priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, aws.Transport, std.sys.Stdio } fails { aws.Error } {
     put_and_read(bucket)?
+    read_by_url(bucket)?
     tag_and_copy(bucket)?
     let sent = upload_in_parts(bucket)?
     read_as_it_arrives(bucket, sent)?
@@ -274,7 +288,7 @@ priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aw
     }
 }
 
-priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
+priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, aws.Call, aws.Transport, std.sys.Stdio } fails { aws.Error } {
     // What follows deletes the bucket and everything in it, so the bucket has to be this
     // run's own. CreateBucket alone does not say: in us-east-1 it answers 200 for a bucket the
     // caller already has.

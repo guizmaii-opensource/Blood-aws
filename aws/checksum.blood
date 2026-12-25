@@ -1,0 +1,168 @@
+/// The checksums a request or an answer carries of its body, next to the body, in a header
+/// `x-amz-checksum-{algorithm}`: what the models call `aws.protocols#httpChecksum`, and Amazon
+/// S3 its flexible checksums.
+///
+/// The CRCs are computed here, in Blood: CRC32 and CRC32C by `std.hash`, CRC64NVME by the
+/// table below. The CRT has them in a library of its own, aws-checksums, which this project
+/// does not build or link, and a request is given its checksum where it is put together,
+/// which is in this package and before any transport. The SHAs are those of `std.crypto`.
+namespace aws.checksum
+
+/// The algorithms this client computes, as the models write them.
+pub const CRC32: str = "CRC32"
+pub const CRC32C: str = "CRC32C"
+pub const CRC64NVME: str = "CRC64NVME"
+pub const SHA1: str = "SHA1"
+pub const SHA256: str = "SHA256"
+pub const SHA512: str = "SHA512"
+
+/// The polynomial of CRC-64/NVME, bit-reflected.
+priv const CRC64_POLY: u64 = 0x9A6C_9329_AC4B_C9B5
+
+priv fn crc64_table() -> Vec<u64> {
+    let table: Vec<u64> = Vec.with_capacity(256)
+    for n in 0..256u64 {
+        let c = n
+        for _ in 0..8u64 {
+            c = if c & 1 == 1 { (c >> 1) ^ CRC64_POLY } else { c >> 1 }
+        }
+        table.push(c)
+    }
+    table
+}
+
+/// A checksum of bytes that come piece by piece.
+pub struct Running {
+    /// One of the names above.
+    priv algorithm: str
+    /// CRC32 and CRC32C of the bytes so far, as `std.hash` continues them.
+    priv crc: u32
+    /// CRC64NVME before its last complement, and its table.
+    priv crc64: u64
+    priv table: Vec<u64>
+    priv sha1: std.crypto.Sha1
+    priv sha256: std.crypto.Sha256
+    priv sha512: std.crypto.Sha512
+}
+
+/// Whether this client computes `algorithm`, in upper or lower case.
+pub fn known(algorithm: str) -> bool {
+    let name = std.text.ascii_upper_str(algorithm)
+    name == CRC32 || name == CRC32C || name == CRC64NVME || name == SHA1 || name == SHA256 || name == SHA512
+}
+
+/// The checksum of no bytes yet, or `.None` for an algorithm this client does not compute.
+pub fn Running.new(algorithm: str) -> Option<Running> {
+    if !known(algorithm) { return .None }
+    let name = std.text.ascii_upper_str(algorithm)
+    let table: Vec<u64> = if name == CRC64NVME { crc64_table() } else { [] }
+    .Some(Running {
+        algorithm: name,
+        crc: 0,
+        crc64: 0xFFFF_FFFF_FFFF_FFFF,
+        table,
+        sha1: std.crypto.Sha1.new(),
+        sha256: std.crypto.Sha256.new(),
+        sha512: std.crypto.Sha512.new(),
+    })
+}
+
+pub fn Running.update(mut r: Running, bytes: [u8]) {
+    if r.algorithm == CRC32 {
+        r.crc = std.hash.crc32_from(r.crc, bytes)
+    } else if r.algorithm == CRC32C {
+        r.crc = std.hash.crc32c_from(r.crc, bytes)
+    } else if r.algorithm == CRC64NVME {
+        let c = r.crc64
+        for b in bytes {
+            c = r.table[(c ^ b.to_u64()) & 255] ^ (c >> 8)
+        }
+        r.crc64 = c
+    } else if r.algorithm == SHA1 {
+        r.sha1.update(bytes)
+    } else if r.algorithm == SHA256 {
+        r.sha256.update(bytes)
+    } else {
+        r.sha512.update(bytes)
+    }
+}
+
+/// The checksum of the bytes so far as a header carries it: the Base64 of its bytes, the
+/// first one the most significant. More bytes can follow.
+pub fn Running.value(r: Running) -> str {
+    let bytes: Vec<u8> = []
+    if r.algorithm == CRC32 || r.algorithm == CRC32C {
+        bytes.push_u32_be(r.crc)
+    } else if r.algorithm == CRC64NVME {
+        bytes.push_u64_be(r.crc64 ^ 0xFFFF_FFFF_FFFF_FFFF)
+    } else if r.algorithm == SHA1 {
+        bytes = std.Vec.zeroed_u8(20)
+        r.sha1.finish_into(mut bytes.slice_mut(0, 20))
+    } else if r.algorithm == SHA256 {
+        bytes = std.Vec.zeroed_u8(32)
+        r.sha256.finish_into(mut bytes.slice_mut(0, 32))
+    } else {
+        bytes = std.Vec.zeroed_u8(64)
+        r.sha512.finish_into(mut bytes.slice_mut(0, 64))
+    }
+    std.enc.base64_str(bytes, .Standard)
+}
+
+/// The checksum of `body` as a header carries it, or `.None` for an algorithm this client
+/// does not compute.
+pub fn of(algorithm: str, body: [u8]) -> Option<str> {
+    let .Some(running) = Running.new(algorithm) else { return .None }
+    running.update(body)
+    .Some(running.value())
+}
+
+/// The header that carries a checksum of `algorithm`: `x-amz-checksum-crc32`.
+pub fn header_name(algorithm: str) -> str {
+    "x-amz-checksum-${std.text.ascii_lower_str(algorithm)}"
+}
+
+/// The checksum an answer states of its body, and the algorithm it is of.
+pub struct Stated {
+    pub algorithm: str
+    pub value: str
+}
+
+/// What the answer with `headers` states of its body: the checksum of the first algorithm of
+/// `answers`, the names an operation's model lists with a space between them, that the answer
+/// has a header for and this client computes. A checksum of the checksums of the parts of an
+/// object, which ends in `-` and the number of the parts, is no checksum of the body, and is
+/// left out.
+pub fn stated(answers: str, headers: Vec<aws.Header>) -> Option<Stated> {
+    if answers.is_empty() { return .None }
+    for algorithm in answers.split(" ") {
+        if !known(algorithm) { continue }
+        let .Some(value) = aws.find_header(headers, header_name(algorithm)) else { continue }
+        if std.text.contains(value, "-") { continue }
+        return .Some(Stated { algorithm: algorithm.clone(), value })
+    }
+    .None
+}
+
+/// The failure of a call whose answer does not have the checksum it states.
+pub fn mismatch(stated: Stated, found: str, request_id: str) -> aws.Error {
+    aws.Error {
+        kind: .Transport,
+        code: "ChecksumMismatch",
+        message: "the body of the answer has the ${stated.algorithm} checksum ${found}, and the answer states ${stated.value}: the bytes that arrived are not the bytes the service sent",
+        request_id: request_id.clone(),
+        retryable: true,
+    }
+}
+
+/// Fails as `ChecksumMismatch` when the whole answer `resp` states a checksum of its body
+/// (`stated`) that the body does not have.
+pub fn check(answers: str, resp: aws.HttpResponse) fails { aws.Error } {
+    if resp.stream != 0 { return }
+    let .Some(said) = stated(answers, resp.headers) else { return }
+    let found = of(said.algorithm, resp.body) ?? ""
+    if found != said.value {
+        let failure = mismatch(said, found, aws.internal.request_id(resp))
+        failure.status = resp.status
+        fail failure
+    }
+}

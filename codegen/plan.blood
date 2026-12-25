@@ -257,6 +257,12 @@ priv struct OpDef {
     priv bucket: str = ""
     /// The service wants a checksum of the request body.
     priv checksum: bool = false
+    /// What `aws.protocols#httpChecksum` says, as `aws.RestOp` holds it: the header that names
+    /// the algorithm of a checksum of the request body, the header that asks for a checksum
+    /// of the answer, and the algorithms of such a checksum with a space between them.
+    priv checksum_algorithm: str = ""
+    priv checksum_mode: str = ""
+    priv checksum_answers: str = ""
     /// The key of the idempotency token in the input of an awsJson, awsQuery, ec2Query or
     /// rpcv2Cbor operation. A REST input marks the member instead.
     priv token: str = ""
@@ -1446,6 +1452,17 @@ priv fn bucket_label(model: Model, input: str, uri: str) -> str {
     ""
 }
 
+/// The header the member `member` of the shape `input` travels in; empty when there is no such
+/// member, or it is no header.
+priv fn header_of_member(model: Model, input: str, member: str) -> str {
+    if member.is_empty() { return "" }
+    let .Some(shape) = shape_at(model, input) else { return "" }
+    for m in shape.members {
+        if m.name == member && m.http_place == "header" { return m.http_name.clone() }
+    }
+    ""
+}
+
 priv fn enum_def(model: Model, names: Vec<str>, at: u64, query: bool, xml: bool) -> EnumDef {
     let shape = model.shapes[at]
     let members: Vec<ConstDef> = []
@@ -2287,6 +2304,9 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             rule_params,
             params_fn,
             checksum: rest && op.checksum_required,
+            checksum_algorithm: if rest { header_of_member(model, op.input, op.checksum_algorithm_member) } else { "" },
+            checksum_mode: if rest { header_of_member(model, op.input, op.checksum_mode_member) } else { "" },
+            checksum_answers: if rest && !op.checksum_mode_member.is_empty() { std.text.join(op.checksum_answers, " ") } else { "" },
             unsigned_payload: rest && op.unsigned_payload,
             token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
             auth: if op_auth == service_auth { "" } else { op_auth },

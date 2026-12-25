@@ -1,0 +1,344 @@
+namespace aws
+
+// The checksums of a body through a derived client and the real `Call.Live`: what a request
+// is given, what an answer is asked for, and what becomes of an answer whose bytes are not
+// the ones its checksum is of. The transport is played by this file; the signer is
+// `Signer.SigV4`.
+
+@derive(aws.RestInput, Default)
+priv struct SumPut {
+    @aws.Http(label: "Key")
+    key: str
+    @aws.Http(header: "x-amz-sdk-checksum-algorithm")
+    algorithm: Option<str> = .None
+    @aws.Http(header: "x-amz-checksum-crc32")
+    crc32: Option<str> = .None
+    @aws.Http(payload: "blob")
+    body: Option<Blob> = .None
+}
+
+@derive(aws.RestInput, Default)
+priv struct SumGet {
+    @aws.Http(label: "Key")
+    key: str
+    @aws.Http(header: "x-amz-checksum-mode")
+    mode: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+priv struct SumGot {
+    @aws.Http(header: "x-amz-checksum-crc32")
+    crc32: Option<str> = .None
+    @aws.Http(payload: "blob")
+    body: Option<Blob> = .None
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Sums", endpoint_prefix: "sums", signing_name: "sums", protocol: "restJson1", version: "2020-01-01")
+priv shareable service Sums {
+    @aws.op(name: "Put", method: "PUT", uri: "/things/{Key}", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
+    fn put(input: SumPut) fails { Error }
+
+    @aws.op(name: "PutRequired", method: "PUT", uri: "/things/{Key}?required", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
+    fn put_required(input: SumPut) fails { Error }
+
+    @aws.op(name: "Put", method: "PUT", uri: "/things/{Key}", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
+    fn put_upload(input: SumPut, options: UploadOptions) -> Upload<NoOutput> fails { Error }
+
+    @aws.op(name: "Get", method: "GET", uri: "/things/{Key}", checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 XXHASH64 SHA256")
+    fn get(input: SumGet) -> SumGot fails { Error }
+
+    @aws.op(name: "Get", method: "GET", uri: "/things/{Key}", checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 XXHASH64 SHA256")
+    fn get_stream(input: SumGet) -> Streamed<SumGot> fails { Error }
+}
+
+priv struct SumWire {
+    sent: Vec<HttpRequest>
+    /// How much of the answer was read so far, where it is handed over as it arrives.
+    at: u64
+    closed: u64
+}
+
+priv shareable service SumCtl {
+    fn sent() -> Vec<HttpRequest>
+    fn closed() -> u64
+}
+
+priv fn new_sum_wire() -> std.sync.Mutex<SumWire> {
+    std.sync.Mutex.new(SumWire { sent: [], at: 0, closed: 0 })
+}
+
+priv fn sum_piece(mut w: SumWire, body: Vec<u8>, most: u64) -> Vec<u8> {
+    let end = if body.len() - w.at > most { w.at + most } else { body.len() }
+    let piece = body[w.at..end].to_vec()
+    w.at = end
+    piece
+}
+
+/// A transport that answers every request with `answer`, and hands the body of a `streamed`
+/// one over in pieces of `piece` bytes when that is not 0.
+priv layer SumNet(answer: HttpResponse, piece: u64): Transport, SumCtl {
+    let wire: std.sync.Mutex<SumWire> = new_sum_wire()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        wire.with { mut w => w.sent.push(req.clone()) }
+        if req.streamed && piece != 0 { return HttpResponse { status: answer.status, headers: answer.headers.clone(), stream: 1 } }
+        answer.clone()
+    }
+
+    fn streams() -> bool {
+        piece != 0
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { Error } {
+        let size = if most < piece { most } else { piece }
+        wire.with { mut w => sum_piece(mut w, answer.body, size) }
+    }
+
+    fn close(stream: u64) {
+        wire.with { mut w => w.closed += 1 }
+    }
+
+    fn sent() -> Vec<HttpRequest> {
+        wire.with { mut w => w.sent.clone() }
+    }
+
+    fn closed() -> u64 {
+        wire.with { mut w => w.closed }
+    }
+}
+
+priv fn sum_creds() -> Credentials {
+    Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+}
+
+priv fn sum_config() -> Config {
+    Config { region_name: "eu-west-1" }
+}
+
+priv fn sum_required_only() -> Config {
+    Config { region_name: "eu-west-1", request_checksums: .WhenRequired, response_checksums: .WhenRequired }
+}
+
+/// The headers of `req` that say something of a checksum, in the order they were added.
+priv fn sum_said(req: HttpRequest) -> str {
+    let out = ""
+    for h in req.headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if lower != "content-md5" && !lower.starts_with("x-amz-checksum-") && lower != "x-amz-sdk-checksum-algorithm" { continue }
+        if !out.is_empty() { out.push(" | ") }
+        out.push("${lower}: ${h.value}")
+    }
+    out
+}
+
+priv fn hello() -> Option<Blob> {
+    .Some(Blob.from_text("hello"))
+}
+
+test "a request of an operation that takes a checksum is given a CRC32, unless the settings say when required" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_config()), Sums.Live } {
+        Sums.put(SumPut { key: "a", body: hello() })?
+        let sent = SumCtl.sent()
+        // The CRC-32 of `hello` is 3610a686.
+        assert sum_said(sent[0]) == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: NhCmhg=="
+        // The signature covers both.
+        assert std.text.contains(sent[0].header("authorization") ?? "", "x-amz-checksum-crc32;x-amz-date;x-amz-sdk-checksum-algorithm")
+        // A body of no bytes has a checksum too.
+        Sums.put(SumPut { key: "a" })?
+        assert sum_said(SumCtl.sent()[1]) == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: AAAAAA=="
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_required_only()), Sums.Live } {
+        Sums.put(SumPut { key: "a", body: hello() })?
+        assert sum_said(SumCtl.sent()[0]) == ""
+    }
+}
+
+test "a service that refuses a request without a checksum is sent an MD5 whatever the settings say" {
+    for config in [sum_config(), sum_required_only()] {
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(config), Sums.Live } {
+            Sums.put_required(SumPut { key: "a", body: hello() })?
+            assert sum_said(SumCtl.sent()[0]) == "content-md5: XUFAKrxLKna5cZ2REBfFkg=="
+        }
+    }
+}
+
+test "the algorithm a caller names is the one that is computed, and a checksum a caller gives is left alone" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_required_only()), Sums.Live } {
+        Sums.put(SumPut { key: "a", algorithm: .Some("SHA256"), body: hello() })?
+        Sums.put(SumPut { key: "a", algorithm: .Some("SHA1"), body: hello() })?
+        Sums.put(SumPut { key: "a", algorithm: .Some("CRC32"), body: hello() })?
+        // Where the service wants one, the named one takes the place of the MD5.
+        Sums.put_required(SumPut { key: "a", algorithm: .Some("CRC32C"), body: hello() })?
+        // The caller's own: nothing is computed, and nothing is named for it.
+        Sums.put(SumPut { key: "a", crc32: .Some("mine"), body: hello() })?
+        Sums.put_required(SumPut { key: "a", algorithm: .Some("CRC32"), crc32: .Some("mine"), body: hello() })?
+        let sent = SumCtl.sent()
+        assert sum_said(sent[0]) == "x-amz-sdk-checksum-algorithm: SHA256 | x-amz-checksum-sha256: LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="
+        assert sum_said(sent[1]) == "x-amz-sdk-checksum-algorithm: SHA1 | x-amz-checksum-sha1: qvTGHdzF6KLavt4PO0gs2a6pQ00="
+        assert sum_said(sent[2]) == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: NhCmhg=="
+        assert sum_said(sent[3]) == "x-amz-sdk-checksum-algorithm: CRC32C | x-amz-checksum-crc32c: ${aws.checksum.of("CRC32C", std.bytes.of_str("hello")) ?? ""}"
+        assert sum_said(sent[4]) == "x-amz-checksum-crc32: mine"
+        assert sum_said(sent[5]) == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: mine"
+
+        // An algorithm this client does not compute is refused before anything is sent.
+        let .Some(e) = (try Sums.put(SumPut { key: "a", algorithm: .Some("XXHASH64"), body: hello() })).err() else { fail std.NotFound {} }
+        assert e.kind == .Serialization && e.code == "InvalidInput"
+        assert std.text.contains(e.message, "computes no XXHASH64 checksum")
+        assert SumCtl.sent().len() == 6
+    }
+}
+
+test "a body that is written piece by piece is given no checksum" {
+    // This transport takes a body whole, so the upload sends it whole at the end: without a
+    // checksum all the same, as a transport that takes the pieces would have sent it.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_config()), Sums.Live } {
+        let upload = Sums.put_upload(SumPut { key: "a" }, UploadOptions {})?
+        defer upload.close()
+        upload.write(std.bytes.of_str("hello"))?
+        let _ = upload.finish_response()?
+        let sent = SumCtl.sent()
+        assert std.text.from_utf8_lossy(sent[0].body) == "hello"
+        assert sum_said(sent[0]) == ""
+    }
+}
+
+priv fn sum_answer(headers: Vec<Header>, body: str) -> HttpResponse {
+    let all = headers.clone()
+    all.push(Header { name: "x-amz-request-id", value: "sum-1" })
+    HttpResponse { status: 200, headers: all, body: std.bytes.of_str(body) }
+}
+
+priv fn crc32_of(body: str) -> Header {
+    Header { name: "x-amz-checksum-crc32", value: aws.checksum.of("CRC32", std.bytes.of_str(body)) ?? "" }
+}
+
+test "an answer is asked for its checksum, unless the settings say when required" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(sum_answer([], "hello"), 0), Call.Live(sum_config()), Sums.Live } {
+        let _ = Sums.get(SumGet { key: "a" })?
+        assert sum_said(SumCtl.sent()[0]) == "x-amz-checksum-mode: ENABLED"
+        // Asked by the caller: said once.
+        let _ = Sums.get(SumGet { key: "a", mode: .Some("ENABLED") })?
+        assert sum_said(SumCtl.sent()[1]) == "x-amz-checksum-mode: ENABLED"
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(sum_answer([], "hello"), 0), Call.Live(sum_required_only()), Sums.Live } {
+        let _ = Sums.get(SumGet { key: "a" })?
+        assert sum_said(SumCtl.sent()[0]) == ""
+        let _ = Sums.get(SumGet { key: "a", mode: .Some("ENABLED") })?
+        assert sum_said(SumCtl.sent()[1]) == "x-amz-checksum-mode: ENABLED"
+    }
+}
+
+/// What a whole `get` of an answer with `headers` and the body `hello` comes to: the body, or
+/// the code of the failure.
+priv fn sum_got(headers: Vec<Header>) -> str needs { Signer, std.sys.Random } {
+    provide { SumNet(sum_answer(headers, "hello"), 0), Call.Live(sum_config()), Sums.Live } {
+        match try Sums.get(SumGet { key: "a" }) {
+            .Ok(out) => std.text.from_utf8_lossy((out.body ?? Blob { bytes: [] }).bytes),
+            .Err(e) => e.code.clone(),
+        }
+    }
+}
+
+test "a whole answer is read only if its body has the checksum the answer states" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4 } {
+        assert sum_got([]) == "hello"
+        assert sum_got([crc32_of("hello")]) == "hello"
+        assert sum_got([crc32_of("hellp")]) == "ChecksumMismatch"
+        // The first algorithm of the model's list that the answer states decides: here the
+        // CRC64NVME, whatever a CRC32 next to it says.
+        let crc64 = aws.checksum.of("CRC64NVME", std.bytes.of_str("hello")) ?? ""
+        assert sum_got([crc32_of("hellp"), Header { name: "X-Amz-Checksum-Crc64nvme", value: crc64 }]) == "hello"
+        assert sum_got([crc32_of("hello"), Header { name: "x-amz-checksum-crc64nvme", value: "AAAAAAAAAAA=" }]) == "ChecksumMismatch"
+        // The checksum of the checksums of three parts is not one of the body.
+        assert sum_got([Header { name: "x-amz-checksum-crc32", value: "NhCmhQ==-3" }]) == "hello"
+        // An algorithm this client does not compute is passed over, and so is one the model
+        // does not list for the operation.
+        assert sum_got([Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }]) == "hello"
+        assert sum_got([Header { name: "x-amz-checksum-sha1", value: "AAAA" }]) == "hello"
+        assert sum_got([Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }, Header { name: "x-amz-checksum-sha256", value: "AAAA" }]) == "ChecksumMismatch"
+    }
+}
+
+test "the failure of a checksum says what was found, and which request it was" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(sum_answer([crc32_of("hellp")], "hello"), 0), Call.Live(sum_config()), Sums.Live } {
+        let .Some(e) = (try Sums.get(SumGet { key: "a" })).err() else { fail std.NotFound {} }
+        assert e.kind == .Transport && e.code == "ChecksumMismatch"
+        assert e.status == 200 && e.request_id == "sum-1" && e.retryable
+        assert e.message == "the body of the answer has the CRC32 checksum NhCmhg==, and the answer states ${crc32_of("hellp").value}: the bytes that arrived are not the bytes the service sent"
+    }
+}
+
+/// The pieces of a streamed `get` of an answer with `headers` and the body `hello world`,
+/// handed over `piece` bytes at a time, with a bar between them and what the end was.
+priv fn sum_streamed(headers: Vec<Header>, piece: u64) -> str needs { Signer, std.sys.Random } fails { Error } {
+    provide { SumNet(sum_answer(headers, "hello world"), piece), Call.Live(sum_config()), Sums.Live } {
+        let answer = Sums.get_stream(SumGet { key: "a" })?
+        defer answer.close()
+        let out = ""
+        loop {
+            match try answer.next() {
+                .Ok(more) => {
+                    let .Some(bytes) = more else { break }
+                    out.push("${std.text.from_utf8_lossy(bytes)}|")
+                }
+                .Err(e) => {
+                    // Asked again, the end says the same.
+                    let again = (try answer.next()).err()
+                    out.push("${e.code} ${e.request_id} ${again is .Some(_)}")
+                    break
+                }
+            }
+        }
+        out
+    }
+}
+
+test "an answer that is read as it arrives fails at its end, in place of the end, when its bytes are not the ones" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4 } {
+        assert sum_streamed([], 4)? == "hell|o wo|rld|"
+        assert sum_streamed([crc32_of("hello world")], 4)? == "hell|o wo|rld|"
+        // Every piece was handed over before the checksum could be known to be wrong.
+        assert sum_streamed([crc32_of("hello w0rld")], 4)? == "hell|o wo|rld|ChecksumMismatch sum-1 true"
+        let sha = aws.checksum.of("SHA256", std.bytes.of_str("hello world")) ?? ""
+        assert sum_streamed([Header { name: "x-amz-checksum-sha256", value: sha }], 3)? == "hel|lo |wor|ld|"
+        assert sum_streamed([Header { name: "x-amz-checksum-sha256", value: "AAAA" }], 3)? == "hel|lo |wor|ld|ChecksumMismatch sum-1 true"
+        assert sum_streamed([Header { name: "x-amz-checksum-crc32", value: "AAAAAA==-2" }], 4)? == "hell|o wo|rld|"
+        // A transport that answers whole: the same reader, the same end.
+        assert sum_streamed([crc32_of("hello world")], 0)? == "hello world|"
+        assert sum_streamed([crc32_of("hello w0rld")], 0)? == "hello world|ChecksumMismatch sum-1 true"
+    }
+}
+
+test "the rest of an answer is not handed over when its checksum is wrong, and a body closed early is not checked" {
+    for piece in [4u64, 0] {
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(sum_answer([crc32_of("hello w0rld")], "hello world"), piece), Call.Live(sum_config()), Sums.Live } {
+            let answer = Sums.get_stream(SumGet { key: "a" })?
+            let .Some(e) = (try answer.rest()).err() else { fail std.NotFound {} }
+            assert e.code == "ChecksumMismatch"
+            assert SumCtl.closed() == (if piece == 0 { 0u64 } else { 1 })
+
+            let early = Sums.get_stream(SumGet { key: "a" })?
+            assert early.output.crc32 == .Some(crc32_of("hello w0rld").value)
+            early.close()
+        }
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(sum_answer([crc32_of("hello world")], "hello world"), piece), Call.Live(sum_config()), Sums.Live } {
+            let answer = Sums.get_stream(SumGet { key: "a" })?
+            assert std.text.from_utf8_lossy(answer.rest()?) == "hello world"
+        }
+    }
+}
+
+test "the settings of checksums are read from the variables of the AWS SDKs" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+        let plain = Config.from_env()?
+        assert plain.request_checksums == .WhenSupported && plain.response_checksums == .WhenSupported
+        std.sys.Env.Test.set("AWS_REQUEST_CHECKSUM_CALCULATION", "WHEN_REQUIRED")
+        std.sys.Env.Test.set("AWS_RESPONSE_CHECKSUM_VALIDATION", "when_supported")
+        let one = Config.from_env()?
+        assert one.request_checksums == .WhenRequired && one.response_checksums == .WhenSupported
+        std.sys.Env.Test.set("AWS_RESPONSE_CHECKSUM_VALIDATION", "when_required")
+        assert Config.from_env()?.response_checksums == .WhenRequired
+    }
+}

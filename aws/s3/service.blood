@@ -37,12 +37,12 @@ pub shareable service S3 {
 
     /// Creates an S3 Metadata V2 metadata configuration for a general purpose bucket. For more
     /// information, see Accelerating data discovery with S3 Metadata in the Amazon S3 User Guide.
-    @aws.op(name: "CreateBucketMetadataConfiguration", method: "POST", uri: "/{Bucket}?metadataConfiguration", bucket: "Bucket", checksum: true)
+    @aws.op(name: "CreateBucketMetadataConfiguration", method: "POST", uri: "/{Bucket}?metadataConfiguration", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn create_bucket_metadata_configuration(input: CreateBucketMetadataConfigurationRequest) fails { aws.Error }
 
     /// Creates a V1 S3 Metadata configuration for a general purpose bucket. For more information,
     /// see Accelerating data discovery with S3 Metadata in the Amazon S3 User Guide.
-    @aws.op(name: "CreateBucketMetadataTableConfiguration", method: "POST", uri: "/{Bucket}?metadataTable", bucket: "Bucket", checksum: true)
+    @aws.op(name: "CreateBucketMetadataTableConfiguration", method: "POST", uri: "/{Bucket}?metadataTable", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn create_bucket_metadata_table_configuration(input: CreateBucketMetadataTableConfigurationRequest) fails { aws.Error }
 
     /// This action initiates a multipart upload and returns an upload ID. This upload ID is used to
@@ -161,7 +161,7 @@ pub shareable service S3 {
     /// This operation enables you to delete multiple objects from a bucket using a single HTTP
     /// request. If you know the object keys that you want to delete, then this operation provides a
     /// suitable alternative to sending individual delete requests, reducing per-request overhead.
-    @aws.op(name: "DeleteObjects", method: "POST", uri: "/{Bucket}?delete", bucket: "Bucket", checksum: true)
+    @aws.op(name: "DeleteObjects", method: "POST", uri: "/{Bucket}?delete", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn delete_objects(input: DeleteObjectsRequest) -> DeleteObjectsOutput fails { aws.Error }
 
     /// Removes the PublicAccessBlock configuration for an Amazon S3 bucket. This operation removes
@@ -308,7 +308,7 @@ pub shareable service S3 {
     /// it arrives.
     ///
     /// Errors: `InvalidObjectState`, `NoSuchKey`.
-    @aws.op(name: "GetObject", method: "GET", uri: "/{Bucket}/{Key+}?x-id=GetObject", bucket: "Bucket")
+    @aws.op(name: "GetObject", method: "GET", uri: "/{Bucket}/{Key+}?x-id=GetObject", bucket: "Bucket", checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128")
     fn get_object(input: GetObjectRequest) -> GetObjectOutput fails { aws.Error }
 
     /// Retrieves an object from Amazon S3.
@@ -318,7 +318,7 @@ pub shareable service S3 {
     /// closed.
     ///
     /// Errors: `InvalidObjectState`, `NoSuchKey`.
-    @aws.op(name: "GetObject", method: "GET", uri: "/{Bucket}/{Key+}?x-id=GetObject", bucket: "Bucket")
+    @aws.op(name: "GetObject", method: "GET", uri: "/{Bucket}/{Key+}?x-id=GetObject", bucket: "Bucket", checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128")
     fn get_object_stream(input: GetObjectRequest) -> aws.Streamed<GetObjectOutput> fails { aws.Error }
 
     /// Returns the access control list (ACL) of an object. To use this operation, you must have
@@ -336,7 +336,7 @@ pub shareable service S3 {
     /// payload over as it arrives.
     ///
     /// Errors: `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchKey`.
-    @aws.op(name: "GetObjectAnnotation", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=GetObjectAnnotation", bucket: "Bucket")
+    @aws.op(name: "GetObjectAnnotation", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=GetObjectAnnotation", bucket: "Bucket", checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128")
     fn get_object_annotation(input: GetObjectAnnotationRequest) -> GetObjectAnnotationOutput fails { aws.Error }
 
     /// Retrieves an annotation from an Amazon S3 object. To use this operation, you must have the
@@ -347,7 +347,7 @@ pub shareable service S3 {
     /// output. The answer has to be closed.
     ///
     /// Errors: `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchKey`.
-    @aws.op(name: "GetObjectAnnotation", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=GetObjectAnnotation", bucket: "Bucket")
+    @aws.op(name: "GetObjectAnnotation", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=GetObjectAnnotation", bucket: "Bucket", checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128")
     fn get_object_annotation_stream(input: GetObjectAnnotationRequest) -> aws.Streamed<GetObjectAnnotationOutput> fails { aws.Error }
 
     /// Retrieves all of the metadata from an object without returning the object itself. This
@@ -399,7 +399,7 @@ pub shareable service S3 {
     /// it arrives.
     ///
     /// Errors: `InvalidObjectState`, `NoSuchBucket`, `NoSuchPart`, `NoSuchUpload`.
-    @aws.op(name: "GetPart", method: "GET", uri: "/{Bucket}/{Key+}?part", bucket: "Bucket")
+    @aws.op(name: "GetPart", method: "GET", uri: "/{Bucket}/{Key+}?part", bucket: "Bucket", checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128")
     fn get_part(input: GetPartRequest) -> GetPartOutput fails { aws.Error }
 
     /// Retrieves a single part of an in-progress or completed multipart upload.
@@ -409,7 +409,7 @@ pub shareable service S3 {
     /// closed.
     ///
     /// Errors: `InvalidObjectState`, `NoSuchBucket`, `NoSuchPart`, `NoSuchUpload`.
-    @aws.op(name: "GetPart", method: "GET", uri: "/{Bucket}/{Key+}?part", bucket: "Bucket")
+    @aws.op(name: "GetPart", method: "GET", uri: "/{Bucket}/{Key+}?part", bucket: "Bucket", checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128")
     fn get_part_stream(input: GetPartRequest) -> aws.Streamed<GetPartOutput> fails { aws.Error }
 
     /// Retrieves the PublicAccessBlock configuration for an Amazon S3 bucket. This operation
@@ -520,18 +520,18 @@ pub shareable service S3 {
     /// use the TagResource and UntagResource actions to manage tags on your buckets. You can
     /// nolonger use the PutBucketTagging and DeleteBucketTagging actions to tag your bucket. For
     /// more information, see Enabling ABAC in general purpose buckets.
-    @aws.op(name: "PutBucketAbac", method: "PUT", uri: "/{Bucket}?abac", bucket: "Bucket")
+    @aws.op(name: "PutBucketAbac", method: "PUT", uri: "/{Bucket}?abac", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_abac(input: PutBucketAbacRequest) fails { aws.Error }
 
     /// Sets the accelerate configuration of an existing bucket. Amazon S3 Transfer Acceleration is
     /// a bucket-level feature that enables you to perform faster data transfers to Amazon S3.
-    @aws.op(name: "PutBucketAccelerateConfiguration", method: "PUT", uri: "/{Bucket}?accelerate", bucket: "Bucket")
+    @aws.op(name: "PutBucketAccelerateConfiguration", method: "PUT", uri: "/{Bucket}?accelerate", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_accelerate_configuration(input: PutBucketAccelerateConfigurationRequest) fails { aws.Error }
 
     /// Sets the permissions on an existing bucket using access control lists (ACL). For more
     /// information, see Using ACLs. To set the ACL of a bucket, you must have the WRITE_ACP
     /// permission.
-    @aws.op(name: "PutBucketAcl", method: "PUT", uri: "/{Bucket}?acl", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketAcl", method: "PUT", uri: "/{Bucket}?acl", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_acl(input: PutBucketAclRequest) fails { aws.Error }
 
     /// Sets an analytics configuration for the bucket (specified by the analytics configuration
@@ -541,7 +541,7 @@ pub shareable service S3 {
 
     /// Sets the cors configuration for your bucket. If the configuration exists, Amazon S3 replaces
     /// it.
-    @aws.op(name: "PutBucketCors", method: "PUT", uri: "/{Bucket}?cors", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketCors", method: "PUT", uri: "/{Bucket}?cors", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_cors(input: PutBucketCorsRequest) fails { aws.Error }
 
     /// Sets the default storage class of the general purpose bucket. Amazon S3 uses the default
@@ -549,12 +549,12 @@ pub shareable service S3 {
     /// request header. A storage class that you specify on the write request takes precedence over
     /// the bucket default. For more information, see Setting the default storage class for a bucket
     /// in the Amazon S3 User Guide.
-    @aws.op(name: "PutBucketDefaultStorageClass", method: "PUT", uri: "/{Bucket}?default-storage-class", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketDefaultStorageClass", method: "PUT", uri: "/{Bucket}?default-storage-class", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_default_storage_class(input: PutBucketDefaultStorageClassRequest) fails { aws.Error }
 
     /// This operation configures default encryption and Amazon S3 Bucket Keys for an existing
     /// bucket. You can also block encryption types using this operation.
-    @aws.op(name: "PutBucketEncryption", method: "PUT", uri: "/{Bucket}?encryption", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketEncryption", method: "PUT", uri: "/{Bucket}?encryption", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_encryption(input: PutBucketEncryptionRequest) fails { aws.Error }
 
     /// Puts a S3 Intelligent-Tiering configuration to the specified bucket. You can have up to
@@ -572,14 +572,14 @@ pub shareable service S3 {
     /// if you want to retain any configuration details, they must be included in the new lifecycle
     /// configuration. For information about lifecycle configuration, see Managing your storage
     /// lifecycle.
-    @aws.op(name: "PutBucketLifecycleConfiguration", method: "PUT", uri: "/{Bucket}?lifecycle", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketLifecycleConfiguration", method: "PUT", uri: "/{Bucket}?lifecycle", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_lifecycle_configuration(input: PutBucketLifecycleConfigurationRequest) -> PutBucketLifecycleConfigurationOutput fails { aws.Error }
 
     /// Set the logging parameters for a bucket and to specify permissions for who can view and
     /// modify the logging parameters. All logs are saved to buckets in the same Amazon Web Services
     /// Region as the source bucket. To set the logging status of a bucket, you must be the bucket
     /// owner.
-    @aws.op(name: "PutBucketLogging", method: "PUT", uri: "/{Bucket}?logging", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketLogging", method: "PUT", uri: "/{Bucket}?logging", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_logging(input: PutBucketLoggingRequest) fails { aws.Error }
 
     /// Sets a metrics configuration (specified by the metrics configuration ID) for the bucket. You
@@ -597,41 +597,41 @@ pub shareable service S3 {
     /// Creates or modifies OwnershipControls for an Amazon S3 bucket. To use this operation, you
     /// must have the s3:PutBucketOwnershipControls permission. For more information about Amazon S3
     /// permissions, see Specifying permissions in a policy.
-    @aws.op(name: "PutBucketOwnershipControls", method: "PUT", uri: "/{Bucket}?ownershipControls", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketOwnershipControls", method: "PUT", uri: "/{Bucket}?ownershipControls", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_ownership_controls(input: PutBucketOwnershipControlsRequest) fails { aws.Error }
 
     /// Applies an Amazon S3 bucket policy to an Amazon S3 bucket.
-    @aws.op(name: "PutBucketPolicy", method: "PUT", uri: "/{Bucket}?policy", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketPolicy", method: "PUT", uri: "/{Bucket}?policy", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_policy(input: PutBucketPolicyRequest) fails { aws.Error }
 
     /// Creates a replication configuration or replaces an existing one. For more information, see
     /// Replication in the Amazon S3 User Guide.
-    @aws.op(name: "PutBucketReplication", method: "PUT", uri: "/{Bucket}?replication", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketReplication", method: "PUT", uri: "/{Bucket}?replication", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_replication(input: PutBucketReplicationRequest) fails { aws.Error }
 
     /// Sets the request payment configuration for a bucket. By default, the bucket owner pays for
     /// downloads from the bucket. This configuration parameter enables the bucket owner (only) to
     /// specify that the person requesting the download will be charged for the download. For more
     /// information, see Requester Pays Buckets.
-    @aws.op(name: "PutBucketRequestPayment", method: "PUT", uri: "/{Bucket}?requestPayment", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketRequestPayment", method: "PUT", uri: "/{Bucket}?requestPayment", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_request_payment(input: PutBucketRequestPaymentRequest) fails { aws.Error }
 
     /// Sets the tags for a general purpose bucket if attribute based access control (ABAC) is not
     /// enabled for the bucket. When you enable ABAC for a general purpose bucket, you can no longer
     /// use this operation for that bucket and must use the TagResource or UntagResource operations
     /// instead.
-    @aws.op(name: "PutBucketTagging", method: "PUT", uri: "/{Bucket}?tagging", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketTagging", method: "PUT", uri: "/{Bucket}?tagging", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_tagging(input: PutBucketTaggingRequest) fails { aws.Error }
 
     /// Sets the versioning state of an existing bucket.
-    @aws.op(name: "PutBucketVersioning", method: "PUT", uri: "/{Bucket}?versioning", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketVersioning", method: "PUT", uri: "/{Bucket}?versioning", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_versioning(input: PutBucketVersioningRequest) fails { aws.Error }
 
     /// Sets the configuration of the website that is specified in the website subresource. To
     /// configure a bucket as a website, you can add this subresource on the bucket with website
     /// configuration information such as the file name of the index document and any redirect
     /// rules. For more information, see Hosting Websites on Amazon S3.
-    @aws.op(name: "PutBucketWebsite", method: "PUT", uri: "/{Bucket}?website", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutBucketWebsite", method: "PUT", uri: "/{Bucket}?website", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_bucket_website(input: PutBucketWebsiteRequest) fails { aws.Error }
 
     /// Adds an object to a bucket.
@@ -639,7 +639,7 @@ pub shareable service S3 {
     /// The body goes whole, from memory. `put_object_upload` takes it piece by piece.
     ///
     /// Errors: `EncryptionTypeMismatch`, `InvalidRequest`, `InvalidWriteOffset`, `TooManyParts`.
-    @aws.op(name: "PutObject", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=PutObject", bucket: "Bucket")
+    @aws.op(name: "PutObject", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=PutObject", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object(input: PutObjectRequest) -> PutObjectOutput fails { aws.Error }
 
     /// Adds an object to a bucket.
@@ -658,7 +658,7 @@ pub shareable service S3 {
     /// object. For more information, see What permissions can I grant? in the Amazon S3 User Guide.
     ///
     /// Errors: `NoSuchKey`.
-    @aws.op(name: "PutObjectAcl", method: "PUT", uri: "/{Bucket}/{Key+}?acl", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutObjectAcl", method: "PUT", uri: "/{Bucket}/{Key+}?acl", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object_acl(input: PutObjectAclRequest) -> PutObjectAclOutput fails { aws.Error }
 
     /// Attaches an annotation to an Amazon S3 object. An annotation is a named payload of 1 byte to
@@ -669,7 +669,7 @@ pub shareable service S3 {
     ///
     /// Errors: `AnnotationLimitExceeded`, `AnnotationNameTooLong`, `InvalidAnnotationName`,
     /// `InvalidRequest`, `NoSuchBucket`, `NoSuchKey`, `UnsupportedMediaType`.
-    @aws.op(name: "PutObjectAnnotation", method: "PUT", uri: "/{Bucket}/{Key+}?annotation", bucket: "Bucket")
+    @aws.op(name: "PutObjectAnnotation", method: "PUT", uri: "/{Bucket}/{Key+}?annotation", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object_annotation(input: PutObjectAnnotationRequest) -> PutObjectAnnotationOutput fails { aws.Error }
 
     /// Attaches an annotation to an Amazon S3 object. An annotation is a named payload of 1 byte to
@@ -688,31 +688,31 @@ pub shareable service S3 {
 
     /// Applies a legal hold configuration to the specified object. For more information, see
     /// Locking Objects.
-    @aws.op(name: "PutObjectLegalHold", method: "PUT", uri: "/{Bucket}/{Key+}?legal-hold", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutObjectLegalHold", method: "PUT", uri: "/{Bucket}/{Key+}?legal-hold", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object_legal_hold(input: PutObjectLegalHoldRequest) -> PutObjectLegalHoldOutput fails { aws.Error }
 
     /// Places an Object Lock configuration on the specified bucket. The rule specified in the
     /// Object Lock configuration will be applied by default to every new object placed in the
     /// specified bucket. For more information, see Locking Objects.
-    @aws.op(name: "PutObjectLockConfiguration", method: "PUT", uri: "/{Bucket}?object-lock", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutObjectLockConfiguration", method: "PUT", uri: "/{Bucket}?object-lock", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object_lock_configuration(input: PutObjectLockConfigurationRequest) -> PutObjectLockConfigurationOutput fails { aws.Error }
 
     /// Places an Object Retention configuration on an object. For more information, see Locking
     /// Objects. Users or accounts require the s3:PutObjectRetention permission in order to place an
     /// Object Retention configuration on objects. Bypassing a Governance Retention configuration
     /// requires the s3:BypassGovernanceRetention permission.
-    @aws.op(name: "PutObjectRetention", method: "PUT", uri: "/{Bucket}/{Key+}?retention", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutObjectRetention", method: "PUT", uri: "/{Bucket}/{Key+}?retention", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object_retention(input: PutObjectRetentionRequest) -> PutObjectRetentionOutput fails { aws.Error }
 
     /// Sets the supplied tag-set to an object that already exists in a bucket. A tag is a key-value
     /// pair. For more information, see Object Tagging.
-    @aws.op(name: "PutObjectTagging", method: "PUT", uri: "/{Bucket}/{Key+}?tagging", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutObjectTagging", method: "PUT", uri: "/{Bucket}/{Key+}?tagging", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object_tagging(input: PutObjectTaggingRequest) -> PutObjectTaggingOutput fails { aws.Error }
 
     /// Creates or modifies the PublicAccessBlock configuration for an Amazon S3 bucket. To use this
     /// operation, you must have the s3:PutBucketPublicAccessBlock permission. For more information
     /// about Amazon S3 permissions, see Specifying Permissions in a Policy.
-    @aws.op(name: "PutPublicAccessBlock", method: "PUT", uri: "/{Bucket}?publicAccessBlock", bucket: "Bucket", checksum: true)
+    @aws.op(name: "PutPublicAccessBlock", method: "PUT", uri: "/{Bucket}?publicAccessBlock", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_public_access_block(input: PutPublicAccessBlockRequest) fails { aws.Error }
 
     /// Renames an existing object in a directory bucket that uses the S3 Express One Zone storage
@@ -726,7 +726,7 @@ pub shareable service S3 {
     /// Restores an archived copy of an object back into Amazon S3
     ///
     /// Errors: `ObjectAlreadyInActiveTierError`.
-    @aws.op(name: "RestoreObject", method: "POST", uri: "/{Bucket}/{Key+}?restore", bucket: "Bucket")
+    @aws.op(name: "RestoreObject", method: "POST", uri: "/{Bucket}/{Key+}?restore", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn restore_object(input: RestoreObjectRequest) -> RestoreObjectOutput fails { aws.Error }
 
     /// This action filters the contents of an Amazon S3 object based on a simple structured query
@@ -744,19 +744,19 @@ pub shareable service S3 {
     /// Updates the annotation table configuration for an Amazon S3 bucket's metadata configuration.
     /// Use this operation to enable or disable the annotation table, or to update its associated
     /// IAM role.
-    @aws.op(name: "UpdateBucketMetadataAnnotationTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataAnnotationTable", bucket: "Bucket", checksum: true)
+    @aws.op(name: "UpdateBucketMetadataAnnotationTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataAnnotationTable", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn update_bucket_metadata_annotation_table_configuration(input: UpdateBucketMetadataAnnotationTableConfigurationRequest) fails { aws.Error }
 
     /// Enables or disables a live inventory table for an S3 Metadata configuration on a general
     /// purpose bucket. For more information, see Accelerating data discovery with S3 Metadata in
     /// the Amazon S3 User Guide.
-    @aws.op(name: "UpdateBucketMetadataInventoryTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataInventoryTable", bucket: "Bucket", checksum: true)
+    @aws.op(name: "UpdateBucketMetadataInventoryTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataInventoryTable", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn update_bucket_metadata_inventory_table_configuration(input: UpdateBucketMetadataInventoryTableConfigurationRequest) fails { aws.Error }
 
     /// Enables or disables journal table record expiration for an S3 Metadata configuration on a
     /// general purpose bucket. For more information, see Accelerating data discovery with S3
     /// Metadata in the Amazon S3 User Guide.
-    @aws.op(name: "UpdateBucketMetadataJournalTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataJournalTable", bucket: "Bucket", checksum: true)
+    @aws.op(name: "UpdateBucketMetadataJournalTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataJournalTable", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn update_bucket_metadata_journal_table_configuration(input: UpdateBucketMetadataJournalTableConfigurationRequest) fails { aws.Error }
 
     /// Updates the server-side encryption type of an existing encrypted object in a general purpose
@@ -767,13 +767,13 @@ pub shareable service S3 {
     /// your data so that you can comply with custom key-rotation standards.
     ///
     /// Errors: `AccessDenied`, `InvalidRequest`, `NoSuchKey`.
-    @aws.op(name: "UpdateObjectEncryption", method: "PUT", uri: "/{Bucket}/{Key+}?encryption", bucket: "Bucket", checksum: true)
+    @aws.op(name: "UpdateObjectEncryption", method: "PUT", uri: "/{Bucket}/{Key+}?encryption", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn update_object_encryption(input: UpdateObjectEncryptionRequest) -> UpdateObjectEncryptionResponse fails { aws.Error }
 
     /// Uploads a part in a multipart upload.
     ///
     /// The body goes whole, from memory. `upload_part_upload` takes it piece by piece.
-    @aws.op(name: "UploadPart", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPart", bucket: "Bucket")
+    @aws.op(name: "UploadPart", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPart", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn upload_part(input: UploadPartRequest) -> UploadPartOutput fails { aws.Error }
 
     /// Uploads a part in a multipart upload.

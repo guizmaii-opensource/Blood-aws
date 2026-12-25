@@ -1,0 +1,235 @@
+/// The checksums and the presigned URLs of the generated Amazon S3 client: every call goes
+/// through the derived `Live` layer, the real `aws.Call.Live` and `aws.Signer.SigV4` into a
+/// transport this file plays.
+namespace aws.codegen
+
+priv struct SumSeen {
+    sent: Vec<aws.HttpRequest>
+    at: u64
+}
+
+priv shareable service SumSeenCtl {
+    fn sent() -> Vec<aws.HttpRequest>
+}
+
+priv fn new_sum_seen() -> std.sync.Mutex<SumSeen> {
+    std.sync.Mutex.new(SumSeen { sent: [], at: 0 })
+}
+
+priv fn sum_seen_piece(mut w: SumSeen, body: Vec<u8>, most: u64) -> Vec<u8> {
+    let end = if body.len() - w.at > most { w.at + most } else { body.len() }
+    let piece = body[w.at..end].to_vec()
+    w.at = end
+    piece
+}
+
+/// A transport that answers every request with `answer`, and hands the body of an answer
+/// that is asked for as it arrives over three bytes at a time.
+priv layer SumFake(answer: aws.HttpResponse): aws.Transport, SumSeenCtl {
+    let wire: std.sync.Mutex<SumSeen> = new_sum_seen()
+
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        wire.with { mut w => w.sent.push(req.clone()) }
+        if req.streamed { return aws.HttpResponse { status: answer.status, headers: answer.headers.clone(), stream: 1 } }
+        answer.clone()
+    }
+
+    fn streams() -> bool {
+        true
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { aws.Error } {
+        wire.with { mut w => sum_seen_piece(mut w, answer.body, if most < 3 { most } else { 3 }) }
+    }
+
+    fn close(stream: u64) {}
+
+    fn sent() -> Vec<aws.HttpRequest> {
+        wire.with { mut w => w.sent.clone() }
+    }
+}
+
+priv fn sum_keys() -> aws.Credentials {
+    aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+}
+
+/// The headers of the last request that say something of a checksum.
+priv fn sum_headers() -> str needs { SumSeenCtl } {
+    let sent = SumSeenCtl.sent()
+    let out = ""
+    for h in sent[sent.len() - 1].headers {
+        let lower = std.text.ascii_lower_str(h.name)
+        if lower != "content-md5" && !lower.starts_with("x-amz-checksum-") && lower != "x-amz-sdk-checksum-algorithm" { continue }
+        if !out.is_empty() { out.push(" | ") }
+        out.push("${lower}: ${h.value}")
+    }
+    out
+}
+
+priv fn s3_answer(headers: Vec<aws.Header>, body: str) -> aws.HttpResponse {
+    aws.HttpResponse { status: 200, headers: headers.clone(), body: std.bytes.of_str(body) }
+}
+
+test "S3 put_object and upload_part carry a CRC32 of the body, and the algorithm the caller names instead" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(in_region("eu-west-1")), aws.s3.S3.Live } {
+        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k", body: .Some(aws.Blob.from_text("hello")) })?
+        assert sum_headers() == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: NhCmhg=="
+        let sent = SumSeenCtl.sent()
+        assert sent[0].url == "https://my-bucket.s3.eu-west-1.amazonaws.com/k?x-id=PutObject"
+        assert std.text.contains(sent[0].header("authorization") ?? "", ";x-amz-checksum-crc32;x-amz-content-sha256;x-amz-date;x-amz-sdk-checksum-algorithm,")
+
+        let _ = aws.s3.S3.upload_part(aws.s3.UploadPartRequest { bucket: "my-bucket", key: "k", part_number: 1, upload_id: "u", body: .Some(aws.Blob.from_text("hello")) })?
+        assert sum_headers() == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: NhCmhg=="
+
+        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k", body: .Some(aws.Blob.from_text("hello")), checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.SHA256) })?
+        assert sum_headers() == "x-amz-sdk-checksum-algorithm: SHA256 | x-amz-checksum-sha256: LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="
+        // 9a71bb4c is the CRC-32C of `hello`, and the caller's own is not computed again.
+        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k", body: .Some(aws.Blob.from_text("hello")), checksum_crc32_c: .Some("mnG7TA==") })?
+        assert sum_headers() == "x-amz-checksum-crc32c: mnG7TA=="
+        // An operation that takes no checksum is sent none.
+        let _ = try aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: "my-bucket", key: "k" })
+        assert sum_headers() == ""
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(aws.Config { region_name: "eu-west-1", request_checksums: .WhenRequired }), aws.s3.S3.Live } {
+        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k", body: .Some(aws.Blob.from_text("hello")) })?
+        assert sum_headers() == ""
+    }
+}
+
+test "S3 operations that have to carry a checksum keep their MD5, unless the caller names an algorithm" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(in_region("eu-west-1")), aws.s3.S3.Live } {
+        let tags = aws.s3.Tagging { tag_set: [aws.s3.Tag { key: "a", value: "b" }] }
+        aws.s3.S3.put_bucket_tagging(aws.s3.PutBucketTaggingRequest { bucket: "my-bucket", tagging: tags.clone() })?
+        let sent = SumSeenCtl.sent()
+        let md5 = std.enc.base64_str(std.crypto.md5(sent[0].body), .Standard)
+        assert sum_headers() == "content-md5: ${md5}"
+
+        aws.s3.S3.put_bucket_tagging(aws.s3.PutBucketTaggingRequest { bucket: "my-bucket", tagging: tags, checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.CRC64_NVME) })?
+        let crc64 = aws.checksum.of("CRC64NVME", sent[0].body) ?? ""
+        assert crc64.len() == 12
+        assert sum_headers() == "x-amz-sdk-checksum-algorithm: CRC64NVME | x-amz-checksum-crc64nvme: ${crc64}"
+    }
+}
+
+priv fn s3_got(headers: Vec<aws.Header>) -> str needs { aws.Signer, std.sys.Random } {
+    provide { SumFake(s3_answer(headers, "hello world")), aws.Call.Live(in_region("eu-west-1")), aws.s3.S3.Live } {
+        match try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }) {
+            .Ok(out) => "${std.text.from_utf8_lossy((out.body ?? aws.Blob { bytes: [] }).bytes)} ${sum_headers()}",
+            .Err(e) => e.code.clone(),
+        }
+    }
+}
+
+priv fn s3_got_streamed(headers: Vec<aws.Header>) -> str needs { aws.Signer, std.sys.Random } fails { aws.Error } {
+    provide { SumFake(s3_answer(headers, "hello world")), aws.Call.Live(in_region("eu-west-1")), aws.s3.S3.Live } {
+        let answer = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" })?
+        defer answer.close()
+        let out = ""
+        loop {
+            match try answer.next() {
+                .Ok(more) => {
+                    let .Some(bytes) = more else { break }
+                    out.push("${std.text.from_utf8_lossy(bytes)}|")
+                }
+                .Err(e) => {
+                    out.push(e.code)
+                    break
+                }
+            }
+        }
+        out
+    }
+}
+
+priv fn stated_as(algorithm: str, body: str) -> aws.Header {
+    aws.Header { name: aws.checksum.header_name(algorithm), value: aws.checksum.of(algorithm, std.bytes.of_str(body)) ?? "" }
+}
+
+test "S3 get_object asks for the checksum of the object and checks the body against it, whole or as it arrives" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4 } {
+        assert s3_got([]) == "hello world x-amz-checksum-mode: ENABLED"
+        for algorithm in ["CRC64NVME", "CRC32", "CRC32C", "SHA256", "SHA1", "SHA512"] {
+            assert s3_got([stated_as(algorithm, "hello world")]) == "hello world x-amz-checksum-mode: ENABLED"
+            assert s3_got([stated_as(algorithm, "hello w0rld")]) == "ChecksumMismatch"
+            assert s3_got_streamed([stated_as(algorithm, "hello world")])? == "hel|lo |wor|ld|"
+            assert s3_got_streamed([stated_as(algorithm, "hello w0rld")])? == "hel|lo |wor|ld|ChecksumMismatch"
+        }
+        // An object that was uploaded in parts states a checksum of its parts' checksums.
+        assert s3_got([aws.Header { name: "x-amz-checksum-crc32", value: "NhCmhg==-2" }]) == "hello world x-amz-checksum-mode: ENABLED"
+        assert s3_got_streamed([aws.Header { name: "x-amz-checksum-crc32", value: "NhCmhg==-2" }])? == "hel|lo |wor|ld|"
+        // MD5 and the XXHASH family are not computed here: such an answer is not checked.
+        assert s3_got([aws.Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }]) == "hello world x-amz-checksum-mode: ENABLED"
+    }
+}
+
+/// The start of every URL here that is signed at the start of 1970 for `seconds`.
+priv fn signed_at_zero(key_id: str, seconds: u64) -> str {
+    "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${key_id}%2F19700101%2Feu-west-1%2Fs3%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=${seconds}"
+}
+
+priv fn sent_with(p: aws.Presigned) -> str {
+    let out = ""
+    for h in p.headers {
+        if !out.is_empty() { out.push(" | ") }
+        out.push("${h.name}: ${h.value}")
+    }
+    out
+}
+
+// The signatures below are the ones botocore 1.45.8 (`S3SigV4QueryAuth`) gives the same URLs,
+// keys and time.
+test "the generated S3 client presigns get, put, upload part, head and delete, and sends nothing" {
+    let bucket = "https://my-bucket.s3.eu-west-1.amazonaws.com"
+    let signed = signed_at_zero("AKIDEXAMPLE", 900)
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(in_region("eu-west-1")) } {
+        let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "photos/a b.jpg" }, 900)?
+        assert get.method == "GET"
+        // No checksum is asked for: whoever fetches the URL is not this client.
+        assert get.url == "${bucket}/photos/a%20b.jpg?x-id=GetObject&${signed}&X-Amz-SignedHeaders=host&X-Amz-Signature=dc0d2752dc5b62d0cc4098a5872dc27c812d091ca3a8fa66a2b981ad46142537"
+        assert get.headers.is_empty()
+
+        // The body is not known, so it is not signed, and no checksum of it is stated.
+        let put = aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k" }, 900)?
+        assert put.method == "PUT"
+        assert put.url == "${bucket}/k?x-id=PutObject&${signed}&X-Amz-SignedHeaders=host&X-Amz-Signature=cef84119d5f36c2f402a07e0510355233c2f07e565517a4b03190579d09ea6e2"
+        assert put.headers.is_empty()
+
+        // What the input says in headers is signed, and has to be sent as it is here.
+        let typed = aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k", content_type: .Some("text/plain") }, 900)?
+        assert typed.url == "${bucket}/k?x-id=PutObject&${signed}&X-Amz-SignedHeaders=content-type%3Bhost&X-Amz-Signature=de0fe57a25a2fcd59467dcccc3c8f7d2c83e80fc7e92424600b6263b7e8aa5dc"
+        assert sent_with(typed) == "Content-Type: text/plain"
+        let meta: Map<str, str> = []
+        meta.insert("owner", "me")
+        let stated = aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k", content_type: .Some("text/plain"), checksum_crc32: .Some("NhCmhg=="), metadata: .Some(meta) }, 900)?
+        assert stated.url == "${bucket}/k?x-id=PutObject&${signed}&X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-checksum-crc32%3Bx-amz-meta-owner&X-Amz-Signature=306dea84c13d41186f53f7702602695e2142d9da9eb38ac8809c0addc7dedd28"
+        assert sent_with(stated) == "Content-Type: text/plain | x-amz-checksum-crc32: NhCmhg== | x-amz-meta-owner: me"
+
+        let part = aws.s3.presign.upload_part(aws.s3.UploadPartRequest { bucket: "my-bucket", key: "k", part_number: 2, upload_id: "u/1" }, 900)?
+        assert part.method == "PUT"
+        assert part.url == "${bucket}/k?x-id=UploadPart&partNumber=2&uploadId=u%2F1&${signed}&X-Amz-SignedHeaders=host&X-Amz-Signature=61cffeb4859801a306dfc46ded1e263256aaa9bd51fc011f7860e4ff00afb9f0"
+
+        let head = aws.s3.presign.head_object(aws.s3.HeadObjectRequest { bucket: "my-bucket", key: "k" }, 900)?
+        assert head.method == "HEAD"
+        assert head.url == "${bucket}/k?${signed}&X-Amz-SignedHeaders=host&X-Amz-Signature=32d547777325ea0534fabee1507399ba1c61335a6d1340dfacaf545020255770"
+
+        let delete = aws.s3.presign.delete_object(aws.s3.DeleteObjectRequest { bucket: "my-bucket", key: "k", version_id: .Some("v1") }, 900)?
+        assert delete.method == "DELETE"
+        assert delete.url == "${bucket}/k?x-id=DeleteObject&versionId=v1&${signed}&X-Amz-SignedHeaders=host&X-Amz-Signature=4cb554de737d36bed3db25583db195decda746194efb88ad790c1766907736c7"
+
+        // An input that cannot be a request is refused as a call would refuse it.
+        let .Some(e) = (try aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "" }, 900)).err() else { fail std.NotFound {} }
+        assert e.code == "InvalidInput"
+        let .Some(e) = (try aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }, 0)).err() else { fail std.NotFound {} }
+        assert e.kind == .Signing
+        assert SumSeenCtl.sent().is_empty()
+    }
+}
+
+test "S3 behind a custom endpoint is presigned with the bucket in the path, and temporary keys with their token" {
+    let keys = aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", session_token: "a/b+c=" }
+    let local = aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9297" }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(local) } {
+        let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }, 60)?
+        assert get.url == "http://localhost:9297/my-bucket/k?x-id=GetObject&${signed_at_zero("AKIDEXAMPLE", 60)}&X-Amz-SignedHeaders=host&X-Amz-Security-Token=a%2Fb%2Bc%3D&X-Amz-Signature=8a1ae11b0e3928669e2ff406d4d48970f28bc4e557329c35f68fb4ed721f0304"
+    }
+}

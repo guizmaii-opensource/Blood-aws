@@ -37,6 +37,9 @@ pub linear struct Body {
     priv at: u64
     /// What the response called its request: a read that fails says so.
     priv request_id: str
+    /// The checksum the response states of its body, and that of the bytes handed over so far.
+    priv stated: Option<aws.checksum.Stated>
+    priv running: Option<aws.checksum.Running>
 }
 
 /// The body of `resp`: what is still on the wire when the response is open, and the bytes it
@@ -44,16 +47,51 @@ pub linear struct Body {
 pub fn Body.of(move resp: HttpResponse) -> Body {
     let request_id = aws.internal.request_id(resp)
     let HttpResponse { body, stream, .. } = resp
-    Body { stream, held: body, at: 0, request_id }
+    Body { stream, held: body, at: 0, request_id, stated: .None, running: .None }
+}
+
+/// `Body.of` for a response that states a checksum of its body (`aws.checksum.stated`): the
+/// bytes are summed as they are handed over, and the read that would say that the body is
+/// over fails instead, as `ChecksumMismatch`, when the sum is not the one that was stated.
+///
+/// So a reader learns of damaged bytes at the end and no sooner: what `next` handed over
+/// before is not known to be right until `next` has answered `.None`. A reader that acts on
+/// the bytes as they come, and cannot take that back, reads the body whole first (`rest`).
+/// A body that is closed before its end is not checked at all.
+pub fn Body.checked(move resp: HttpResponse, stated: Option<aws.checksum.Stated>) -> Body {
+    let body = Body.of(move resp)
+    if stated is .Some(said) {
+        body.running = aws.checksum.Running.new(said.algorithm)
+        body.stated = .Some(said.clone())
+    }
+    body
+}
+
+/// At the end of a body: fails when the response stated a checksum that the bytes do not have.
+/// It fails again each time it is asked.
+priv fn Body.verify(b: Body) fails { Error } {
+    let .Some(said) = b.stated else { return }
+    let .Some(running) = b.running else { return }
+    let found = running.value()
+    if found != said.value { fail aws.checksum.mismatch(said, found, b.request_id) }
+}
+
+priv fn Body.sum(mut b: Body, piece: [u8]) {
+    let .Some(running) = std.mem.replace(mut b.running, .None) else { return }
+    running.update(piece)
+    b.running = .Some(running)
 }
 
 /// A body that is `bytes` and nothing else: what a fake of a generated client answers with.
 pub fn Body.of_bytes(bytes: [u8]) -> Body {
-    Body { stream: 0, held: bytes.to_vec(), at: 0, request_id: "" }
+    Body { stream: 0, held: bytes.to_vec(), at: 0, request_id: "", stated: .None, running: .None }
 }
 
 /// The next bytes of the body: at most `most` of them, which is at least 1, and at least one.
 /// `.None` when the body is over.
+///
+/// The body of a response that stated a checksum of it (`Body.checked`) fails at its end, as
+/// `ChecksumMismatch`, in place of the `.None`, when the bytes do not have that checksum.
 ///
 /// It waits for as long as the transport waits for more (`aws.crt.Options.request_timeout_ms`)
 /// and then fails as `Timeout`; the body is still open then, and reading again waits again. It
@@ -69,13 +107,21 @@ pub fn Body.read(mut b: Body, most: u64) -> Option<Vec<u8>> needs { Call } fails
             .Ok(bytes) => bytes,
             .Err(e) => fail aws.internal.in_request(e, b.request_id),
         }
-        if piece.is_empty() { return .None }
+        if piece.is_empty() {
+            b.verify()?
+            return .None
+        }
+        b.sum(piece)
         return .Some(piece)
     }
-    if b.at >= b.held.len() { return .None }
+    if b.at >= b.held.len() {
+        b.verify()?
+        return .None
+    }
     let end = if b.held.len() - b.at > most { b.at + most } else { b.held.len() }
     let piece = b.held[b.at..end].to_vec()
     b.at = end
+    b.sum(piece)
     .Some(piece)
 }
 
@@ -97,7 +143,7 @@ pub fn Body.rest(move b: Body) -> Vec<u8> needs { Call } fails { Error } {
 /// `rest` with a bound of the caller's: everything that is left of the body if that is `most`
 /// bytes at most, and `ResponseTooLarge` if it is more. The body is closed either way.
 pub fn Body.rest_within(move b: Body, most: u64) -> Vec<u8> needs { Call } fails { Error } {
-    if b.stream == 0 {
+    if b.stream == 0 && b.stated is .None {
         // A body that came whole is its bytes already: nothing to ask for, and nothing to close.
         let Body { held, at, request_id, .. } = b
         if held.len() - at > most { fail too_large(most, request_id) }

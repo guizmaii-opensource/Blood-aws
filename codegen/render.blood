@@ -150,6 +150,19 @@ priv fn op_signature(op: OpDef) -> str {
     "fn ${op.name}(${input})${output} fails { aws.Error }"
 }
 
+/// What the model says of the checksums of the operation (`aws.protocols#httpChecksum`), as
+/// keys of `@aws.op(...)`, which are fields of `aws.RestOp`. The variant of an operation that
+/// takes its body as it comes says none of it: no checksum is computed of a body that is not
+/// at hand.
+priv fn checksum_keys(op: OpDef) -> str {
+    let out = ""
+    if !op.sends_whole.is_empty() { return out }
+    if !op.checksum_algorithm.is_empty() { out.push(", checksum_algorithm: ${string_literal(op.checksum_algorithm)}") }
+    if !op.checksum_mode.is_empty() { out.push(", checksum_mode: ${string_literal(op.checksum_mode)}") }
+    if !op.checksum_answers.is_empty() { out.push(", checksum_answers: ${string_literal(op.checksum_answers)}") }
+    out
+}
+
 /// The operation as the service declares it. `derived` says `@derive(aws.Client)` writes the
 /// client: the operation then tells it how it travels, with `@aws.op(...)`.
 priv fn render_op(op: OpDef, derived: bool = true) -> str {
@@ -163,6 +176,7 @@ priv fn render_op(op: OpDef, derived: bool = true) -> str {
         if !op.host_prefix.is_empty() { how.push(", host_prefix: ${string_literal(op.host_prefix)}") }
         if !op.bucket.is_empty() { how.push(", bucket: ${string_literal(op.bucket)}") }
         if op.checksum { how.push(", checksum: true") }
+        how.push(checksum_keys(op))
         if op.unsigned_payload { how.push(", unsigned_payload: true") }
         if !op.token.is_empty() { how.push(", token: ${string_literal(op.token)}") }
         if !op.params_fn.is_empty() { how.push(", endpoint_params: ${op.params_fn}") }
@@ -209,7 +223,7 @@ priv fn op_call(p: Plan, op: OpDef) -> str {
     let events = "<${op.input}, ${op.output}, ${op.events}>"
     if is_rest(p.protocol) {
         let unsigned = if op.unsigned_payload { ", unsigned_payload: true" } else { "" }
-        let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum}${unsigned} }"
+        let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum}${checksum_keys(op)}${unsigned} }"
         if !op.sends_whole.is_empty() {
             let stored = if op.output.is_empty() { "aws.NoOutput" } else { op.output.clone() }
             return "aws.internal.call_rest_upload<${op.input}, ${stored}>(${api}, ${how}, input, options)?"
@@ -1143,6 +1157,33 @@ priv fn render_waiters(p: Plan) -> str {
     out
 }
 
+/// The functions that presign the operations of Amazon S3, one each, in a namespace of their
+/// own: the service whose requests are handed out as URLs. Empty for every other service.
+/// An operation is presigned in its whole form only, and one that is sent events is not.
+priv fn render_presign(p: Plan) -> str {
+    if p.sdk_id != "S3" || !is_rest(p.protocol) { return "" }
+    let out = header(p)
+    out.push("namespace ${p.package}.presign\n")
+    for op in p.ops {
+        if !op.skipped.is_empty() || !op.answer.is_empty() || !op.sends_whole.is_empty() { continue }
+        let api = if op.params_fn.is_empty() { "${p.package}.${p.service}.api()" } else { "aws.internal.addressed(${p.package}.${p.service}.api(), ${op.params_fn}(input))" }
+        if !op.auth.is_empty() { api = "aws.internal.with_auth(${api}, ${string_literal(op.auth)})" }
+        let unsigned = if op.unsigned_payload { ", unsigned_payload: true" } else { "" }
+        let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum}${checksum_keys(op)}${unsigned} }"
+        out.push("\n")
+        out.push(doc_lines("`${op.wire}` as a request that carries its signature in its URL, good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.", ""))
+        if op.input.is_empty() {
+            out.push("pub fn ${op.name}(expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {\n")
+            out.push("    aws.internal.presign_rest_empty(${api}, ${how}, expires_s)?\n")
+        } else {
+            out.push("pub fn ${op.name}(input: ${p.package}.${op.input}, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {\n")
+            out.push("    aws.internal.presign_rest<${p.package}.${op.input}>(${api}, ${how}, input, expires_s)?\n")
+        }
+        out.push("}\n")
+    }
+    out
+}
+
 /// The generated package, file by file.
 priv fn render(p: Plan) -> Vec<OutFile> {
     let files: Vec<OutFile> = [
@@ -1157,6 +1198,8 @@ priv fn render(p: Plan) -> Vec<OutFile> {
     if !pages.is_empty() { files.push(OutFile { name: "pages.blood", text: pages }) }
     let waiters = render_waiters(p)
     if !waiters.is_empty() { files.push(OutFile { name: "waiters.blood", text: waiters }) }
+    let presign = render_presign(p)
+    if !presign.is_empty() { files.push(OutFile { name: "presign.blood", text: presign }) }
     files
 }
 
