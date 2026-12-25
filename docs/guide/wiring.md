@@ -77,6 +77,12 @@ call goes and what it is signed for: [Where a call goes](/guide/endpoints).
 `aws.Call.Retry` and `aws.Call.Logged` provide `aws.Call` and need `aws.Call`: each wraps whatever was
 provided before it. They are optional, and [you can write your own](/guide/retries-logging).
 
+On the branch of 0.7.0, in no release, `aws.Call` has one more operation, `presign`, which gives
+a request as a [presigned URL](/guide/s3#presigned) and sends nothing. `aws.Call.Live` gives it:
+it resolves the endpoint and asks `aws.Signer.presign`. The two wrapping layers pass it on
+untouched, so a presigned request is neither retried nor logged. In the declaration of `aws.Call`
+it has a body that fails as `NoPresigning`, which is what a layer without it answers.
+
 ### The clients
 
 A client layer needs `aws.Call` and nothing else, so it goes after it. Provide one for each service the
@@ -132,6 +138,11 @@ transport of your own it makes a stack with no `aws.crt` in it, which is how the
 run. [Testing your code](/guide/testing) shows the layers to swap.
 
 <<< @/.vitepress/excerpts/transport.blood
+
+`presign` of `aws.Signer` is on the branch of 0.7.0, in no release. It has a body, which fails as
+`NoPresigning`, so a signer of your own that only signs requests compiles unchanged and presigns
+nothing. `aws.Signer.SigV4`, `aws.crt.Live` and `aws.crt.Live.WithProvider` give it, and all three
+sign a [presigned URL](/guide/s3#presigned) in Blood, with `aws.sigv4.presign`.
 
 ## What happens in one call
 

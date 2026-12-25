@@ -68,6 +68,36 @@ apply to one that is not.
 An operation that fails still fails as a whole: a response that is not a success comes with its body,
 and is the `aws.Error` of the call, as ever.
 
+### A body with a checksum {#checked}
+
+On the branch of 0.7.0, in no release, the body of an answer that states a checksum of it is checked
+as it is read. Of the generated clients that is Amazon S3 `get_object_stream`,
+`get_object_annotation_stream` and `get_part_stream`, which [ask for the checksum](/guide/s3#checksums).
+0.4.0 checks nothing.
+
+The bytes are summed as they are handed over. At the end of the body the sum is compared with what
+the answer stated, and the read that would say that the body is over fails instead, as
+`ChecksumMismatch`:
+
+| | With a checksum that does not match |
+|---|---|
+| `next()`, `read(most)` | Hand every piece over as before. The call that would answer `.None` fails, and fails again each time it is asked |
+| `rest()`, `rest_within(most)` | Fail, and hand nothing over. The answer is closed |
+| `close()` before the end | Checks nothing |
+
+So damaged bytes are learned of at the end and no sooner. What `next()` handed over is not known to
+be right until `next()` has answered `.None`. A reader that acts on the bytes as they come, and
+cannot take that back, reads the body whole first, with `rest()`. One that writes a file keeps the
+file apart until the end. A body that is closed early is not checked at all.
+
+This test of the generated S3 client reads an answer both ways, for each algorithm the client
+computes:
+
+<<< @/.vitepress/excerpts/test-checksum-get.blood
+
+`aws.Body.checked(response, stated)` builds such a body, and `aws.Body.of` one that is not checked.
+A fake of a generated client answers with `aws.Body.of_bytes`, which checks nothing.
+
 ### Stopping early
 
 Closing before the end is how to stop. Nothing more is read, and the connection is closed with the
@@ -202,7 +232,8 @@ takes a [bearer token](/guide/credentials#bearer) signs nothing, and needs none.
 
 The `body` of the input stays unset: an input that holds one is refused, as `InvalidRequest`. And
 the client sends no `Content-MD5` with an upload, since that takes the whole body: a service that
-wants a checksum is given one in a header of the input.
+wants a checksum is given one in a header of the input. On the branch of 0.7.0, in no release, a
+body that is at hand whole is given [a checksum](/guide/s3#checksums); an upload still is not.
 
 ### When the service answers early {#refused-upload}
 
@@ -488,7 +519,8 @@ A call that goes both ways is the exception: a fake of the client answers it wit
 - **Many calls on one HTTP/2 connection.** A connection carries [one exchange at a time](#http2).
 - **A checksum of a body that is written piece by piece.** The client computes none: no trailer
   behind the body (`aws-chunked`), and no `x-amz-checksum-*` or `Content-MD5` of its own making.
-  One that the caller knows goes in a header of the input.
+  One that the caller knows goes in a header of the input. The branch of 0.7.0, in no release,
+  leaves this as it is.
 - **A body that is no payload.** Only an operation of a REST service whose input holds a stream of
   bytes has an `_upload` variant. A document that the client encodes is whole in memory.
 - **An operation without input** has no `_stream` variant.

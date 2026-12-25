@@ -88,7 +88,7 @@ The kind says which stage failed, and so who has to act:
 | Kind | Meaning |
 |---|---|
 | `Service` | AWS answered, with a status that is not 2xx. `code`, `message`, `status` and `request_id` are the service's |
-| `Transport` | No answer: the connection could not be opened, broke, or ran out of time |
+| `Transport` | No answer: the connection could not be opened, broke, or ran out of time. On the branch of 0.7.0, in no release, also an answer whose body does not have [the checksum it states](/guide/s3#checksums): `ChecksumMismatch` |
 | `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
@@ -102,7 +102,13 @@ read from the sources when this site is built:
 
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
 
-The three codes made in `aws/waiter.blood` are on the branch of 0.6.0, in no release.
+The three codes made in `aws/waiter.blood` are on the branch of 0.6.0, in no release. Two are on
+the branch of 0.7.0, in no release:
+
+- `ChecksumMismatch`: the body of an answer does not have the checksum the answer states. The
+  message names the algorithm, the checksum that was found and the one that was stated. `status` is
+  that of the answer, 200 for one, when the answer came whole, and `request_id` is the answer's.
+- `NoPresigning`: the `aws.Call` or the `aws.Signer` in scope [presigns nothing](/guide/s3#presigned).
 
 ## How a service's answer becomes an error
 
@@ -138,6 +144,10 @@ On the branch of 0.6.0, in no release, it is also `true` for an error the model 
 marks as one another try can get past (`smithy.api#retryable`), whatever its status: see
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
+On the branch of 0.7.0, in no release, `ChecksumMismatch` is marked retryable too, and no retry
+layer sends the call again for it: the body is checked after the layers have passed the answer on.
+A caller that wants another try makes the call again.
+
 Nothing is retried unless [`aws.Call.Retry`](/guide/retries-logging) is in the stack. It reads this
 field and nothing else. On the branch of 0.6.0, in no release, there are
 [two more retry layers](/guide/retries-logging#sdk-strategies), which go by the same field, and
@@ -157,6 +167,10 @@ failure is then that of the read, `next()` or `read()`, and it is an `aws.Error`
   that runs out as `Timeout`, after which [the read can be asked again](/guide/streams#waiting).
   Both carry the `request_id` of the response, and no status.
 - An event that cannot be read fails as `MalformedEvent`, a `Serialization` error.
+- On the branch of 0.7.0, in no release, a body whose answer stated a checksum fails at its end as
+  `ChecksumMismatch`, a `Transport` error, when the bytes that were handed over do not have it.
+  The `next()` that would have answered `.None` fails, and fails again each time it is asked.
+  [Streams](/guide/streams#checked) says what that means for a reader.
 
 `retryable` says whether making the call again can succeed, as for any error. An error the service
 sends in a stream comes without a status, so the client goes by the one the model gives that error:

@@ -137,7 +137,8 @@ there with the AWS CLI. <SourceLink path="examples/scheduler.blood" />
 
 ## s3
 
-Puts, heads and reads an object and a range of it, tags it, copies it, uploads another in two parts,
+Puts, heads and reads an object and a range of it, reads it once more through a
+[presigned URL](/guide/s3#presigned), tags it, copies it, uploads another in two parts,
 reads that one back [as it arrives](/guide/streams) and compares its SHA-256 with what was sent,
 writes a third of 3 MiB [as it comes](/guide/streams#uploads), a piece of 64 KiB at a time, and
 reads it back the same way, lists with pagination and deletes in a batch.

@@ -133,6 +133,8 @@ What writing a body piece by piece does not do:
 - **No checksum is computed for it.** The client sends no trailer behind such a body (`aws-chunked`),
   and no `x-amz-checksum-*` or `Content-MD5` of its own making: all of them take the whole body, or
   a framing the transport does not write. A checksum the caller knows goes in a header of the input.
+  That is so on the branch of 0.7.0 too, where a body that is at hand whole
+  [is given a checksum](/guide/s3#checksums).
 - **A service that signs the body wants its hash first.** Amazon S3, and an operation whose model
   says `aws.auth#unsignedPayload`, are signed without the body. For any other service the caller
   gives the SHA-256 of the whole body in `aws.UploadOptions.sha256` before the first byte, which
@@ -195,7 +197,7 @@ Requests to a bucket or an access point, addressed the way S3's endpoint rules s
 path-style, FIPS, dual stack), signed the way S3 wants, with `Content-MD5` where S3 requires a
 checksum. [Where a call goes](/guide/endpoints#s3) shows the addresses.
 
-Not there:
+Not there in 0.4.0:
 
 - presigned URLs;
 - the flexible checksums (CRC32, SHA-256);
@@ -206,6 +208,50 @@ Not there:
 - a transfer manager;
 - a checksum of a body that is [written piece by piece](#streaming), and such a body without its
   length.
+
+The first two are done on the branch of 0.7.0, in no release. The others are missing there as well.
+
+### Checksums, on the branch of 0.7.0 {#checksums}
+
+[Checksums](/guide/s3#checksums) says what a request carries and what is checked of an answer. What
+is left of it:
+
+- **A body written piece by piece carries none.** The client does not write the `aws-chunked`
+  framing and its trailer. An `_upload` function sends what 0.4.0 sends.
+- **Six algorithms.** CRC32, CRC32C, CRC64NVME, SHA-1, SHA-256 and SHA-512 are computed, in Blood.
+  The model of S3 also names MD5, XXHASH64, XXHASH3 and XXHASH128. A request that names one of those
+  fails before it is sent, as `InvalidInput`, and an answer that states only one of those is not
+  checked.
+- **The checksum of a multipart object is not checked.** An answer whose checksum ends in `-` and
+  the number of its parts states a checksum of the checksums of the parts, not of the body.
+- **A streamed answer fails at its end.** The bytes of `get_object_stream` are handed over before
+  their checksum is known, and a body that is closed early is not checked.
+- **A mismatch is not retried.** The error is marked retryable, and the retry layers do not see it:
+  the body is checked after they have passed the answer on.
+- **New headers by default.** `x-amz-sdk-checksum-algorithm` and `x-amz-checksum-crc32` on
+  `PutObject`, `UploadPart` and four more operations of S3, and `x-amz-checksum-mode` on `GetObject`,
+  `GetObjectAnnotation` and `GetPart`. A store that speaks S3's protocol and refuses them needs
+  [`.WhenRequired`](/guide/s3#checksum-settings).
+- **It has met AWS Emulator through the S3 example, and not AWS.** The example makes no check of the
+  checksums itself: it passes with the default headers on its requests.
+- **Only the S3 client has been tested with it.** AWS's models mark 36 operations this way, 35 of
+  them in S3. No checked-in client has the other one.
+
+### Presigned URLs, on the branch of 0.7.0 {#presigned}
+
+[Presigned URLs](/guide/s3#presigned) shows them. What is left:
+
+- **Generated functions for S3 alone.** `aws.Call.presign` takes a request written by hand for any
+  service signed with Signature Version 4.
+- **Nothing fills in a `PresignedUrl`.** EC2 `CopySnapshot` and the copies of RDS across regions
+  take a presigned URL of the copy itself in their input. The caller still makes it: see
+  [below](#by-hand).
+- **No SigV4A.** A Multi-Region Access Point is refused as it is for a call that is sent.
+- **No `select_object_content`**, and no `_stream` or `_upload` form: an operation is presigned in
+  its whole form only.
+- **One URL has met a service.** The S3 example fetches a presigned `GET` from AWS Emulator in CI.
+  None has met AWS. The signatures rest on the example of the Amazon S3 API reference, eleven
+  `query-*` vectors of aws-c-auth, and eight URLs whose signatures are botocore's.
 
 Access points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the way the
 SDKs do.
@@ -321,7 +367,9 @@ Neither has been sent to AWS. The rest of what the SDK for Python adds by hand i
   caller as well, in `aws.UploadOptions.sha256`, for the signature.
 - **EC2 `RunInstances`.** `user_data` is the Base64 of the script, which the caller encodes.
 - **EC2 `CopySnapshot`, and the copies of RDS across regions.** They take a presigned URL of the
-  copy itself, and this client [presigns nothing](#s3).
+  copy itself, and 0.4.0 [presigns nothing](#s3). On the branch of 0.7.0, in no release,
+  `aws.Call.presign` presigns a request written by hand, and nothing fills the member in: the
+  caller makes the URL and sets it.
 - **Amazon S3 with a key of your own (SSE-C).** The key travels as Base64 next to the Base64 of its
   MD5, both of which the caller computes. The source of `CopyObject` is `bucket/key` with the key
   percent-encoded by the caller.

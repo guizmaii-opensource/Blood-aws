@@ -17,6 +17,9 @@ On the branch of 0.6.0, in no release, a package has up to two more files:
 {{ $t.services_with_pages }} of {{ $n($t.generated_services) }} packages have the first and
 {{ $t.services_with_waiters }} the second.
 
+On the branch of 0.7.0, in no release, the package of Amazon S3 has one file more,
+[`presign.blood`](#presign-blood), and no other package has it.
+
 Every generated file starts with the same line, naming the model it came from:
 
 ```text
@@ -405,6 +408,21 @@ today's models it writes all {{ $n($t.generated_waiters) }}.
 
 [Waiting for a resource](/guide/pagination-concurrency#waiters) shows how a waiter is called, and
 what it does with each answer.
+
+## `presign.blood` {#presign-blood}
+
+*On the branch of 0.7.0, in no release.* Written for Amazon S3 alone: one function for each
+operation, in the namespace `presign` of the package. An operation that answers with events has
+none, which leaves `SelectObjectContent` out, and the `_stream` and `_upload` forms have none of
+their own. That makes {{ $n($facts.clients.find((c) => c.dir === 's3').presign) }} functions. This
+is one:
+
+<<< @/.vitepress/excerpts/generated-presign.blood
+
+A function takes the input of its operation and the number of seconds the URL is good for. It hands
+the runtime the `aws.RestOp` that the `@aws.op` of the operation says, written out, and
+`aws.internal.presign_rest` builds the request a call would send and gives it to `aws.Call.presign`.
+Nothing is sent. [Presigned URLs](/guide/s3#presigned) shows how the functions are called.
 
 ## Clients that are written out {#written-out}
 

@@ -67,7 +67,7 @@ those it could not write with the reason.
 ## What it writes
 
 <span class="capitalize">{{ $word($facts.package_files.length) }}</span> files, and on the branch of
-0.6.0, in no release, up to two more. This is the whole `package.blood` of `aws.sqs`:
+0.6.0, in no release, up to two more, and for Amazon S3 on the branch of 0.7.0 a third. This is the whole `package.blood` of `aws.sqs`:
 
 <<< @/.vitepress/excerpts/generated-package.blood
 
@@ -81,10 +81,12 @@ those it could not write with the reason.
 | `endpoint_rules.blood` | The endpoint rule set of the model, which says [where a call goes](/guide/endpoints), and the functions with which operations hand it members of their input |
 | `pages.blood` | On the branch of 0.6.0, in no release, and only where the model has paginated operations: a function for each, which [gives the next page](/guide/pagination-concurrency#pages) |
 | `waiters.blood` | On the branch of 0.6.0, in no release, and only where the model has waiters: a function for each, which [calls its operation until the answer is the one waited for](/guide/pagination-concurrency#waiters) |
+| `presign.blood` | On the branch of 0.7.0, in no release, and for Amazon S3 alone: a function for each operation but the one that answers with events, which gives the request as a [presigned URL](/guide/s3#presigned) |
 
 There is no implementation in the first six: nothing that encodes, sends or decodes. That is written
 by derivers when the package is compiled. The functions of `pages.blood` and `waiters.blood` are
-written out, a few lines each, and call the service. The service of `aws.sqs` starts like this:
+written out, a few lines each, and call the service. Those of `presign.blood` are one line each,
+and call `aws.Call.presign` through the runtime. The service of `aws.sqs` starts like this:
 
 <<< @/.vitepress/excerpts/generated-service-json.blood
 

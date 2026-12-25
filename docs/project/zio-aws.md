@@ -27,6 +27,7 @@ The shape carried over almost one to one, because Blood's services and layers ar
 | `ZStream` for the bytes and the events of an answer | `aws.Streamed<O>` and `aws.Events<O, E>`, read with `next()` in a loop: see [Streams](/guide/streams) |
 | `ZStream` for the bytes of a request | `aws.Upload<O>`, written with `write(piece)`: see [Streams](/guide/streams#uploads) |
 | `ZStream` for the events of a request | `aws.Duplex<V, O, E>`, sent with `send(event)` while `answer()` gives the events of the service: see [Streams](/guide/streams#duplex) |
+| The SDK's `S3Presigner` | Nothing in 0.4.0. On the branch of 0.7.0, in no release, `aws.s3.presign.get_object(request, seconds)` and its like, which need `aws.Call`: see [Presigned URLs](/guide/s3#presigned) |
 | `ZStream` for pagination | A loop by hand in 0.4.0. On the branch of 0.6.0, in no release, `aws.Pages<I>` and a function for each paginated operation that gives the next page: see below |
 
 ## The same idea, in Blood's words

@@ -318,7 +318,9 @@ A wrapping layer implements `send` and leaves the other operations of `aws.Call`
 underneath with `..`: `token`, the two that read and close a response that is still open,
 `streams`, which says whether one may be asked for, the four of an upload, `uploads`, `begin`,
 `write` and `finish`, and the four more of a call that goes both ways, `begin_events`, `frame`,
-`end` and `answer`. A layer without the `..` compiles all the same, since all but `send` and
+`end` and `answer`. On the branch of 0.7.0, in no release, there is `presign` as well, and
+a layer without the `..` [presigns nothing](/guide/s3#presigned): it fails as `NoPresigning`.
+A layer without the `..` compiles all the same, since all but `send` and
 `token` have bodies in `aws.Call`; every call through it is then
 [answered whole](/guide/streams#whole-through-a-layer), every upload
 [sent whole](/guide/streams#upload-layers), and a call that goes both ways

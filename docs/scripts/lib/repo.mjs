@@ -76,10 +76,11 @@ const isManifest = (name) => name === 'package.blood'
 /** The source files of the runtime that hold its public surface, in reading order. */
 export function runtimeSources() {
   const order = [
-    'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'retry.blood', 'http.blood',
+    'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'retry.blood', 'discovery.blood', 'http.blood',
     'pages.blood', 'waiter.blood', 'jmespath.blood', 'stream.blood', 'upload.blood', 'duplex.blood', 'events.blood', 'eventstream.blood',
     'types.blood', 'boxed.blood', 'client.blood', 'json_protocol.blood', 'rest.blood', 'http_value.blood',
-    'rest_derive.blood', 'xml.blood', 'xml_value.blood', 'xml_derive.blood', 'xml_protocol.blood', 'sigv4.blood',
+    'rest_derive.blood', 'xml.blood', 'xml_value.blood', 'xml_derive.blood', 'xml_protocol.blood', 'sigv4.blood', 'checksum.blood',
+    'rules.blood', 'partitions.blood',
   ]
   const rank = (path) => {
     const at = order.indexOf(path.slice('aws/'.length))
@@ -128,6 +129,8 @@ export function clients() {
       // only when the model has some.
       pages: count(`aws/${dir}/pages.blood`, /^pub fn /gm),
       waiters: count(`aws/${dir}/waiters.blood`, /^pub fn /gm),
+      // A function for each operation that can be presigned: the file is there for Amazon S3 alone.
+      presign: count(`aws/${dir}/presign.blood`, /^pub fn /gm),
       lines: linesOf(sources),
       rules: rulesOf(`aws/${dir}/endpoint_rules.blood`),
     })
@@ -237,11 +240,11 @@ export function repoFacts() {
     // The machines CI spreads the type-check of every generated client over.
     ci: { shards: ciShards() },
     // The files every generated package has, as the smallest checked-in one has them.
-    // pages.blood and waiters.blood are left out: a package has them only when its model has
-    // paginated operations or waiters.
+    // pages.blood, waiters.blood and presign.blood are left out: a package has them only when its
+    // model has paginated operations or waiters, or is that of Amazon S3.
     package_files: files('aws/sqs', isBlood)
       .map((path) => path.slice('aws/sqs/'.length))
-      .filter((name) => name !== 'pages.blood' && name !== 'waiters.blood'),
+      .filter((name) => name !== 'pages.blood' && name !== 'waiters.blood' && name !== 'presign.blood'),
     clients: generated.map((c) => ({
       dir: c.dir,
       package: c.package,
@@ -265,6 +268,13 @@ export function repoFacts() {
       errors: c.errors,
       pages: c.pages,
       waiters: c.waiters,
+      presign: c.presign,
+      // What the operations say of checksums (`aws.protocols#httpChecksum`): how many take a
+      // checksum of the request or can be asked for one of the answer, the functions whose
+      // request is given a CRC32 by default, and those that ask for the checksum of the answer.
+      checksum_operations: modelOperations(c.service.operations.filter((op) => op.checksum_algorithm !== '' || op.checksum_mode !== '')),
+      checksum_crc32: c.service.operations.filter((op) => op.checksum_algorithm !== '' && !op.checksum).map((op) => op.fn),
+      checksum_asked: c.service.operations.filter((op) => op.checksum_mode !== '').map((op) => op.fn),
       lines: c.lines,
     })),
     examples: examples().map((e) => ({ name: e.name, entry: e.entry, lines: e.lines })),

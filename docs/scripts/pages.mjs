@@ -345,6 +345,13 @@ function clientPage(client) {
       '',
     )
   }
+  if (client.presign > 0) {
+    out.push(
+      `On the branch of 0.7.0, in no release, \`${pkg}.presign\` has ${plural(client.presign, 'function')}, one for each operation but those that answer with events: ` +
+        'each gives the request with its signature in its URL, and sends nothing. In 0.4.0 the package has none. See [Presigned URLs](../guide/s3#presigned).',
+      '',
+    )
+  }
   const own = users.find((e) => e.name === client.dir)
   const others = users.filter((e) => e !== own)
   if (own) {
@@ -492,7 +499,20 @@ function clientPage(client) {
         `<dt>Waiters</dt><dd>${waited.map((w) => `<code>${escapeHtml(`${pkg}.waiters.${w.fn}`)}</code>, pausing between ${w.min} and ${w.max} seconds`).join('; ')}</dd>`,
       )
     }
-    if (op.checksum) out.push('<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body</dd>')
+    // What the branch of 0.7.0 does about checksums is said next to what 0.4.0 does.
+    const named = 'On the branch of 0.7.0, in no release: a request that names an algorithm in <code>' + escapeHtml(op.checksum_algorithm) + '</code> is sent the checksum of that algorithm'
+    if (op.checksum && op.checksum_algorithm !== '') {
+      out.push(`<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body. ${named} instead</dd>`)
+    } else if (op.checksum) {
+      out.push('<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body</dd>')
+    } else if (op.checksum_algorithm !== '') {
+      out.push(`<dt>Checksum</dt><dd>${named}, and one that names none a CRC32 of the body, unless <code>aws.Config.request_checksums</code> says <code>.WhenRequired</code>. 0.4.0 sends none</dd>`)
+    }
+    if (op.checksum_mode !== '') {
+      out.push(
+        `<dt>Checksum of the answer</dt><dd>On the branch of 0.7.0, in no release: the client asks for it with <code>${escapeHtml(op.checksum_mode)}: ENABLED</code>, unless <code>aws.Config.response_checksums</code> says <code>.WhenRequired</code>, and checks the body against the checksum the answer states</dd>`,
+      )
+    }
     if (errorList !== '') out.push(`<dt>Error codes</dt><dd class="op-errors">${errorList}</dd>`)
     out.push('</dl>', '</div>', '', '</section>', '')
   }

@@ -221,7 +221,7 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 | `examples.sqs.main` | Sends, sends three more in parallel, receives, deletes, matches an error by its code | Creates and deletes the queue `blood-aws-example` |
 | `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused and reads the item that was there from the error | Creates and deletes the table `blood-aws-example` |
 | `examples.scheduler.main` | Creates, reads, updates, lists, tags and deletes a schedule | Creates and deletes the schedule group `blood-aws-example`. Needs an IAM role of that name that EventBridge Scheduler may assume |
-| `examples.s3.main` | Puts, heads and reads an object, a range of it, tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
+| `examples.s3.main` | Puts, heads and reads an object, a range of it, the object once more through a presigned URL (on the branch of 0.7.0), tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
 | `examples.iam.main` | Asks STS who is calling; creates, reads, tags, lists and assumes a role, gives it an inline policy, has a second role of that name refused | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
 | `examples.sns.main` | Subscribes a queue to a topic, publishes with message attributes, receives the message from the queue, lists the subscription | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | `examples.ec2.main` | Lists regions and zones; creates a VPC, a subnet and a security group with two ingress rules, finds them by tag and filter | Creates and deletes them. Starts no instance |
@@ -370,14 +370,15 @@ The regional pattern `https://{service}.{region}.amazonaws.com` is wrong for 102
 services in some partition, and for 95 of them in the commercial one, so this is what makes
 IAM, Route 53, CloudFront, WAF and the newer `api.aws` services reachable without an override.
 `aws.Config.from_env` reads `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` next to
-the region and `AWS_ENDPOINT_URL`.
+the region and `AWS_ENDPOINT_URL`. On the branch of 0.7.0, in no release, it also reads
+`AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION`.
 
 ## What is tested
 
 | What | How | What it shows |
 |---|---|---|
 | The runtime | `blood test aws` | The protocols, against Smithy's own protocol tests for awsQuery, ec2Query and rpcv2Cbor; the CBOR reader on the examples of RFC 8949; the event-stream codec on the test vectors the AWS SDKs share; the rules engine on Smithy's tests of its functions; retries, tokens, errors, configuration, answers read as they arrive, bodies written piece by piece, calls that send events while they are answered. All against a scripted transport, with no network |
-| SigV4 | `blood test aws`, `blood test aws/crt` | The signer in Blood and the CRT's both reproduce AWS's published signatures, the Amazon S3 examples included, and agree with each other. The signatures of the events of a stream, computed in Blood, are those of the test vector of the CRT's signer |
+| SigV4 | `blood test aws`, `blood test aws/crt` | The signer in Blood and the CRT's both reproduce AWS's published signatures, the Amazon S3 examples included, and agree with each other. The signatures of the events of a stream, computed in Blood, are those of the test vector of the CRT's signer. On the branch of 0.7.0, in no release, a presigned URL has the signature of the example in the Amazon S3 API reference and of eleven `query-*` vectors of aws-c-auth |
 | The binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input, responses read while the server is still sending, and HTTP/2 without TLS against a peer the test plays |
 | The generator | `blood test codegen` | Reading models, naming, rendering, and the eleven generated clients called against a fake `aws.Call`, most of them with the requests and responses of their API references |
 | The C shim | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, through responses read as they arrive and through HTTP/2 without TLS, under ASan + UBSan and under TSan. No reports |
@@ -421,9 +422,20 @@ only reads, with real credentials would close that gap.
 - **A body written piece by piece gets no checksum from the client**, in a trailer or
   otherwise, and is never retried. Amazon S3 wants its length first; a service that signs the
   body, as Glacier and Lambda do, wants its SHA-256 first.
-- **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points,
-  and no presigned URLs.
-- **S3 is the plain path**: no flexible checksums, no directory buckets, no transfer manager.
+- **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points.
+- **No presigned URLs in 0.4.0.** On the branch of 0.7.0, in no release, `aws.s3.presign` has a
+  function for each of 114 operations of Amazon S3, and `aws.Call.presign` takes a request
+  written by hand. The signatures are those of the example in the Amazon S3 API reference, of
+  eleven vectors of aws-c-auth and of eight URLs signed by botocore. One presigned `GET` has
+  met AWS Emulator; none has met AWS. The operations of other services that take a presigned
+  URL of themselves, EC2 `CopySnapshot` among them, are not given one.
+- **S3 is the plain path**: no directory buckets, no transfer manager. 0.4.0 has no flexible
+  checksums: it sends `Content-MD5` where S3 requires a checksum, and checks no answer. On
+  the branch of 0.7.0, in no release, a request whose body is at hand carries a CRC32, or the
+  checksum of the algorithm it names, and an answer that states a checksum is checked against
+  its body. That puts new headers on `PutObject`, `UploadPart` and `GetObject` by default: a
+  store that speaks S3's protocol and refuses them needs `request_checksums: .WhenRequired`
+  and `response_checksums: .WhenRequired` in `aws.Config`.
 - **No pagination helpers or waiters in 0.4.0.** On the branch of 0.6.0, in no release, each
   generated package has a function that gives the next page for each paginated operation of
   its model, and a function for each waiter: 4,088 and 443 on today's models. Ten waiters and

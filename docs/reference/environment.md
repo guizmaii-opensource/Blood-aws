@@ -15,6 +15,8 @@ description: Every environment variable the library, the AWS Common Runtime, the
 | `AWS_USE_FIPS_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the FIPS 140 endpoints |
 | `AWS_USE_DUALSTACK_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the endpoints that answer over IPv6 as well as IPv4 |
 | `AWS_ACCOUNT_ID_ENDPOINT_MODE` | `aws.Config.from_env()` | On the branch of 0.8.0, in no release: `preferred`, `disabled` or `required`, in upper or lower case. Whether a service with [an endpoint for each account](/guide/endpoints#account) is called there |
+| `AWS_REQUEST_CHECKSUM_CALCULATION` | `aws.Config.from_env()` | On the branch of 0.7.0, in no release: `when_required`, in upper or lower case, to send no [checksum that nobody asked for](/guide/s3#checksum-settings). Anything else, `when_supported` included, is the default |
+| `AWS_RESPONSE_CHECKSUM_VALIDATION` | `aws.Config.from_env()` | On the branch of 0.7.0, in no release: `when_required`, in upper or lower case, to ask for no checksum of an answer. Anything else is the default |
 | `AWS_CA_BUNDLE` | `aws.crt.Options.from_env()` | A PEM bundle that replaces the system's trust store |
 | `AWS_ACCESS_KEY_ID` | `aws.Credentials.from_env()` | The access key |
 | `AWS_SECRET_ACCESS_KEY` | `aws.Credentials.from_env()` | The secret key |

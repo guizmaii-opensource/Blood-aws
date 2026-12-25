@@ -372,6 +372,24 @@ export const SOURCES = {
   ],
   'config-target.blood': [decl('aws/call.blood', 'struct', 'Target')],
 
+  // Checksums and presigned URLs, on the branch of 0.7.0.
+  'checksums.blood': [decl('aws/config.blood', 'enum', 'Checksums')],
+  'test-checksum-put.blood': [test('codegen/generated_checksum_tests.blood', 'S3 put_object and upload_part carry a CRC32 of the body, and the algorithm the caller names instead')],
+  'test-checksum-md5.blood': [test('codegen/generated_checksum_tests.blood', 'S3 operations that have to carry a checksum keep their MD5, unless the caller names an algorithm')],
+  'test-checksum-get.blood': [
+    comment('codegen/generated_checksum_tests.blood'),
+    decl('codegen/generated_checksum_tests.blood', 'fn', 's3_got'),
+    decl('codegen/generated_checksum_tests.blood', 'fn', 's3_got_streamed'),
+    decl('codegen/generated_checksum_tests.blood', 'fn', 'stated_as'),
+    () => testSource(read('codegen/generated_checksum_tests.blood'), 'S3 get_object asks for the checksum of the object and checks the body against it, whole or as it arrives'),
+  ],
+  'test-checksum-mismatch.blood': [test('aws/checksum_call_tests.blood', 'the failure of a checksum says what was found, and which request it was')],
+  'presigned.blood': [decl('aws/sigv4.blood', 'struct', 'Presigned')],
+  'presign-example.blood': [comment('examples/s3.blood'), decl('examples/s3.blood', 'fn', 'read_by_url')],
+  'test-presign-s3.blood': [test('codegen/generated_checksum_tests.blood', 'the generated S3 client presigns get, put, upload part, head and delete, and sends nothing')],
+  'test-presign-by-hand.blood': [test('aws/presign_tests.blood', 'a call is presigned for where it would be sent, and nothing is sent')],
+  'generated-presign.blood': [comment('aws/s3/presign.blood'), decl('aws/s3/presign.blood', 'fn', 'get_object')],
+
   // Authentication other than a signature.
   'unsigned-operation.blood': [comment('aws/sts/service.blood'), service('aws/sts/service.blood', ['assume_role_with_web_identity'])],
 }

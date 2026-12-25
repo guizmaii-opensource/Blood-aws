@@ -14,6 +14,8 @@ sets up the transport. Both are plain values given to a layer in `main`.
 
 <!--@include: @/.vitepress/excerpts/config.md-->
 
+`request_checksums` and `response_checksums` are on the branch of 0.7.0, in no release.
+
 ### From the environment
 
 `aws.Config.from_env()` reads the region from `AWS_REGION`, else from `AWS_DEFAULT_REGION`; an
@@ -24,6 +26,10 @@ On the branch of 0.8.0, in no release, it also reads `AWS_ACCOUNT_ID_ENDPOINT_MO
 `preferred` when the variable is not set. Any other word fails with a `Config` error, code
 `InvalidAccountIdEndpointMode`. [The endpoint of an account](/guide/endpoints#account) says what the
 mode does.
+On the branch of 0.7.0, in no release, it reads `AWS_REQUEST_CHECKSUM_CALCULATION` into
+`request_checksums` and `AWS_RESPONSE_CHECKSUM_VALIDATION` into `response_checksums`:
+`when_required`, in upper or lower case, is `.WhenRequired`, and anything else, a word it does not
+know included, is `.WhenSupported`. Neither fails.
 These are the variables of the AWS SDKs. With no region it fails with a `Config` error, code
 `NoRegion`. It sets no `app_id`; to add one, build the value from what it read:
 
@@ -46,6 +52,11 @@ These are the variables of the AWS SDKs. With no region it fails with a `Config`
 - **`endpoint_url`** replaces AWS's address for every service of the stack. It is how a program is
   pointed at an emulator. An S3 bucket then goes in the path, and the request is signed for
   `region_name`.
+- **`request_checksums`** and **`response_checksums`** are on the branch of 0.7.0, in no release.
+  They say whether a request is given a checksum of its body that nobody asked for, and whether an
+  answer is asked to state one: `.WhenSupported`, the default, or `.WhenRequired`. A store that
+  speaks the protocol of Amazon S3 and refuses the headers needs `.WhenRequired` in both.
+  [Checksums](/guide/s3#checksum-settings) has the table.
 - **`app_id`** is added to the `user-agent` header, which is otherwise
   `blood-aws/{{ $facts.library_version }}`. With `app_id: "tests"` the header is
   `blood-aws/{{ $facts.library_version }} app/tests`.

@@ -76,6 +76,12 @@ under it: a transport that records what it is sent, and a signer that signs noth
 
 No C code runs in such a test: `aws.crt` is not in the stack at all.
 
+On the branch of 0.7.0, in no release, such a test of an S3 `put_object` or `get_object` sees the
+[checksum headers](/guide/s3#checksums) the real `aws.Call.Live` adds: `x-amz-sdk-checksum-algorithm`
+and `x-amz-checksum-crc32`, or `x-amz-checksum-mode`. A fake `aws.Call` sees none of them, since it
+stands where `aws.Call.Live` would add them. And an answer a fake transport gives with an
+`x-amz-checksum-` header is checked against its body.
+
 ## Code that reads a stream {#streams}
 
 Code that reads [an answer as it arrives](/guide/streams) is tested with the same fakes.
@@ -199,6 +205,24 @@ A fake `aws.Call` that gives `send` alone cannot carry such a call. There is no 
 fall back on, so the real client over that fake fails as `NoUploads`. To see what goes out, the
 events and their signatures, play a transport that takes a body piece by piece and gives `end` and
 `answer`, as <SourceLink path="aws/duplex_tests.blood" /> does with its `Talker`.
+
+## Code that presigns {#presign}
+
+On the branch of 0.7.0, in no release, code that makes a [presigned URL](/guide/s3#presigned) calls
+`aws.Call.presign`, through a function of `aws.s3.presign` or itself. A fake `aws.Call` that gives
+`send` alone, and `aws.Call.Offline`, answer it with the body of the declaration: an `aws.Error` of
+the kind `Config` and the code `NoPresigning`. So does the real `aws.Call.Live` over a fake
+`aws.Signer` that only signs requests. Neither has to change to compile.
+
+To see a URL in a test, provide the real `aws.Call.Live` with `aws.Signer.SigV4`, static credentials
+and `std.sys.Clock.Test`, which makes the date in the URL the start of 1970 and the signature the
+same in every run. Nothing reaches the transport, so any fake of it will do. The generator's own
+test of the S3 client does that:
+
+<<< @/.vitepress/excerpts/test-presign-s3.blood
+
+A fake `aws.Call` of your own that should answer `presign` gives the operation:
+`fn presign(req: aws.Request, expires_s: u64) -> aws.Presigned fails { aws.Error }`.
 
 ## The environment
 

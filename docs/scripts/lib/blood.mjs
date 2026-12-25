@@ -174,7 +174,8 @@ export function firstSentence(paragraph) {
 /**
  * A generated `service.blood`: the service, its `@aws.api` values, and every operation.
  *
- * An operation is `{ fn, name, method, uri, host_prefix, bucket, checksum, token, input,
+ * An operation is `{ fn, name, method, uri, host_prefix, bucket, checksum, checksum_algorithm,
+ * checksum_mode, checksum_answers, token, input,
  * output, doc, summary, errors }`. `skipped` lists the operations of the model the generator
  * left out, with its reason.
  */
@@ -299,6 +300,9 @@ export function parseService(text) {
         host_prefix: o.host_prefix || '',
         bucket: o.bucket || '',
         checksum: o.checksum === true,
+        checksum_algorithm: o.checksum_algorithm || '',
+        checksum_mode: o.checksum_mode || '',
+        checksum_answers: o.checksum_answers || '',
         unsigned_payload: o.unsigned_payload === true,
         http2: o.http2 === true,
         endpoint_params: o.endpoint_params || '',

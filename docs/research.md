@@ -318,7 +318,9 @@ Bedrock does with its API keys. A token is only sent over HTTPS.
   path and encodes each segment once more, and it wants the SHA-256 of the body in a signed
   header. Both signers do that for S3's signing names.
 - Some operations are refused without a checksum of the body. The client sends `Content-MD5`
-  for those.
+  for those. On the branch of 0.7.0, in no release, it also sends a CRC32 with a request of an
+  operation that takes a checksum and does not require one, sends the checksum of the algorithm
+  a request names, and checks the body of an answer against the checksum the answer states.
 - S3 answers some calls, `CompleteMultipartUpload` among them, with 200 and then an error
   document. That is the failure of the call, not its result. In 0.4.0 `Call.Retry` does not
   send such a request again: it has seen a 200. On the branch of 0.6.0, in no release, a retry
@@ -849,7 +851,12 @@ arrive. What remains, in rough order of value:
    a task that waits is a parked thread: the CRT's callbacks should complete a Blood task
    instead.
 7. **The rest of the CRT**: presigned URLs, flexible checksums, and the SSO and login
-   credential providers. The CRT has both providers, but its default chain does not reach
+   credential providers. 0.4.0 has neither of the first two. On the branch of 0.7.0, in no
+   release, both are written in Blood and not taken from the CRT: the checksums are computed
+   in `aws.checksum`, without the CRT's aws-checksums, which this project does not build, and
+   a URL is presigned by `aws.sigv4.presign`, whose signatures are those of eleven `query-*`
+   vectors of aws-c-auth. A body written piece by piece carries no checksum, and only Amazon
+   S3 has generated functions that presign. Neither has met AWS. The CRT has both providers, but its default chain does not reach
    them yet: the profile provider in aws-c-auth 1.2.1 marks SSO and login profiles "not yet
    supported". The standard and adaptive retry strategies with retry quotas were on this
    list. In 0.4.0 they are missing. On the branch of 0.6.0, in no release, they are layers

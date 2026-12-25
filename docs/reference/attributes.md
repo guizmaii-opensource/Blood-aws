@@ -78,6 +78,25 @@ hash of the body it has, with the key or without. A service whose signing name i
 
 `checksum: true` does nothing for an upload either way: a `Content-MD5` takes the whole body.
 
+`checksum_algorithm`, `checksum_mode` and `checksum_answers` are on the branch of 0.7.0, in no
+release. They are what the model says in `aws.protocols#httpChecksum`, and each names headers:
+
+- `checksum_algorithm` is the header of the member of the input that names an algorithm,
+  `x-amz-sdk-checksum-algorithm` for S3. A request that names one there is sent the checksum of its
+  body in `x-amz-checksum-` and the name of the algorithm. One that names none is sent
+  `Content-MD5` where the operation says `checksum: true`, and otherwise the CRC32 that
+  `aws.Call.Live` adds unless `aws.Config.request_checksums` says `.WhenRequired`. A checksum the
+  input states itself is left alone.
+- `checksum_mode` is the header of the member that asks the service for a checksum of its answer,
+  `x-amz-checksum-mode`. `aws.Call.Live` sets it to `ENABLED` unless the request says it or
+  `aws.Config.response_checksums` says `.WhenRequired`.
+- `checksum_answers` lists the algorithms an answer can state, with a space between them. The body
+  of an answer is checked against the first of them that the answer has a header for and the client
+  computes.
+
+The generator writes none of the three on an `_upload` function: no checksum is computed of a body
+that is not at hand. [Checksums](/guide/s3#checksums) shows what travels.
+
 `http2: true` is the one key that says how a call travels. It is for an operation of an awsJson
 service that answers with events and whose model says that the service sends its event streams over
 HTTP/2 and nothing else: the deriver then writes the call of `aws.internal.call_json_events_h2` in
@@ -99,7 +118,9 @@ client. Among its messages:
 - an operation needs `@aws.op(name: "...")`, and takes one input structure or nothing;
 - an operation of a REST service needs a `method` and a `uri`;
 - a key has no meaning for the service's protocol: `token` on a REST operation, `method`, `checksum`
-  or `unsigned_payload` on one that is always a `POST /`;
+  or `unsigned_payload` on one that is always a `POST /`. On the branch of 0.7.0, in no release,
+  `checksum_algorithm`, `checksum_mode` and `checksum_answers` are refused there too: each names a
+  header, and such a protocol has none of the operation's;
 - an operation that returns an `aws.Upload` does not take exactly its input structure and an
   `aws.UploadOptions`, or is not in a REST service;
 - an operation whose answer is read as it arrives takes no input, returns an `aws.Streamed` outside
