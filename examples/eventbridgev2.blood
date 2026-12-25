@@ -1,0 +1,133 @@
+/// An event bus's life with the generated EventBridgeV2 client: an rpcv2Cbor service, where
+/// the path names the operation and a request and its answer are one CBOR map each.
+///
+///     AWS_REGION=us-east-1 blood run examples.eventbridgev2.main
+///
+/// It creates and deletes an event bus named `blood-aws-example`, so point it at an emulator
+/// (`scripts/integration.sh eventbridgev2`) or at an account where that is fine.
+namespace examples.eventbridgev2
+
+priv const NAME: str = "blood-aws-example"
+priv const DESCRIPTION: str = "made by examples.eventbridgev2"
+
+priv fn describe(bus_arn: str) -> aws.eventbridgev2.DescribeEventBusResponse needs { aws.eventbridgev2.EventBridgeV2 } fails { aws.Error } {
+    aws.eventbridgev2.EventBridgeV2.describe_event_bus(aws.eventbridgev2.DescribeEventBusRequest { event_bus_arn: bus_arn.clone() })?
+}
+
+/// Polls until the bus takes events, as the `EventBusActive` waiter of the model does: a bus
+/// is made in the state CREATING. Waiters are not generated, so this is one by hand: it looks
+/// twice a second, for a minute.
+priv fn wait_until_active(bus_arn: str) needs { aws.eventbridgev2.EventBridgeV2, std.sys.Clock } fails { aws.Error } {
+    loop (tries: u32 = 0) {
+        // An enum of the model is an open string: `BusState.ACTIVE` is one of its constants,
+        // and a value the service adds later still arrives, in `value`.
+        let state = describe(bus_arn)?.state ?? aws.eventbridgev2.BusState.CREATING
+        if state == aws.eventbridgev2.BusState.ACTIVE { break }
+        if state != aws.eventbridgev2.BusState.CREATING || tries >= 120 {
+            fail aws.Error { kind: .Service, code: "EventBusNotActive", message: "${NAME} is ${state.value}" }
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+        continue(tries + 1)
+    }
+}
+
+priv fn run(bus_arn: str) needs { aws.eventbridgev2.EventBridgeV2, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    wait_until_active(bus_arn)?
+
+    // The request is `POST /service/AWSEventsV2/operation/DescribeEventBus`, and its body the
+    // input as a CBOR map. The answer is a map too: a text is a text there, and an instant is
+    // the seconds since 1970 under tag 1.
+    let found = describe(bus_arn)?
+    examples.say("it is ${(found.state ?? aws.eventbridgev2.BusState { value: "?" }).value}: ${found.description ?? ""}")
+    if found.creation_time is .Some(at) {
+        examples.say("created at ${std.time.format_rfc3339(at.to_time())}")
+    }
+    if (found.description ?? "") != DESCRIPTION { fail examples.unexpected("the bus came back with another description") }
+
+    let page = aws.eventbridgev2.EventBridgeV2.list_event_buses(aws.eventbridgev2.ListEventBusesRequest { name_prefix: .Some(NAME), max_results: .Some(10) })?
+    let listed = false
+    for bus in page.event_buses ?? [] {
+        examples.say("listed ${bus.name ?? "?"}")
+        if (bus.event_bus_arn ?? "") == bus_arn { listed = true }
+    }
+    if !listed { fail examples.unexpected("the bus is not among those listed") }
+
+    // A map of the model is a map of CBOR, on the way there and on the way back.
+    let tags: Map<str, str> = []
+    let _ = tags.insert("made-by", "blood-aws")
+    let _ = aws.eventbridgev2.EventBridgeV2.tag_resource(aws.eventbridgev2.TagResourceRequest { resource_arn: bus_arn.clone(), tags })?
+    let tagged = aws.eventbridgev2.EventBridgeV2.list_tags_for_resource(aws.eventbridgev2.ListTagsForResourceRequest { resource_arn: bus_arn.clone() })?
+    let made_by = (tagged.tags ?? []).lookup("made-by") ?? ""
+    examples.say("tag made-by=${made_by}")
+    if made_by != "blood-aws" { fail examples.unexpected("the tag did not come back") }
+
+    // A list of structures is an array of maps. `detail` is JSON, as a text.
+    let put = aws.eventbridgev2.EventBridgeV2.put_events(aws.eventbridgev2.PutEventsRequest {
+        event_bus_arn: bus_arn.clone(),
+        entries: [aws.eventbridgev2.PutEventsRequestEntry {
+            source: "blood-aws.example",
+            detail_type: "Greeting",
+            detail: .Some("{\"from\":\"Blood\"}"),
+        }],
+    })?
+    let failed = put.failed_entry_count ?? 0
+    for entry in put.entries ?? [] {
+        if entry.error_code is .Some(code) {
+            examples.say("an event was refused: ${code}: ${entry.error_message ?? ""}")
+        } else {
+            examples.say("put event ${entry.event_id ?? "?"}: ${(entry.success_code ?? aws.eventbridgev2.SuccessCode { value: "?" }).value}")
+        }
+    }
+    if failed != 0 || (put.entries ?? []).len() != 1 { fail examples.unexpected("${failed} of one event failed") }
+
+    // A failure is a value: match it by the error codes the generator took from the model.
+    // The name is taken, and this call has a token of its own, so it is no retry of the first.
+    let again = try aws.eventbridgev2.EventBridgeV2.create_event_bus(aws.eventbridgev2.CreateEventBusRequest { name: NAME })
+    match again {
+        .Ok(_) => fail examples.unexpected("a second bus of the same name was made"),
+        .Err(e) => {
+            if e.is(aws.eventbridgev2.error.RESOURCE_ALREADY_EXISTS_EXCEPTION) {
+                examples.say("a second bus of that name is refused, as expected: ${e.code} (HTTP ${e.status})")
+            } else {
+                fail e
+            }
+        },
+    }
+}
+
+priv fn with_bus() needs { aws.eventbridgev2.EventBridgeV2, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // `client_token`, the idempotency token of the call, is left unset: the client makes one,
+    // a random UUID that every retry of the call carries.
+    let created = aws.eventbridgev2.EventBridgeV2.create_event_bus(aws.eventbridgev2.CreateEventBusRequest {
+        name: NAME,
+        description: .Some(DESCRIPTION),
+    })?
+    let bus_arn = created.event_bus_arn ?? ""
+    examples.say("created ${bus_arn}, ${(created.state ?? aws.eventbridgev2.BusState { value: "?" }).value}")
+
+    // The bus goes away whether or not the middle part worked.
+    let outcome = try run(bus_arn)
+    let deleted = try aws.eventbridgev2.EventBridgeV2.delete_event_bus(aws.eventbridgev2.DeleteEventBusRequest { event_bus_arn: bus_arn.clone() })
+    examples.finish(outcome, deleted, "the bus")?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.eventbridgev2.EventBridgeV2.Live,
+        } {
+            with_bus()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

@@ -45,7 +45,7 @@ jobs:
           grep -q '^ok: 0 lint findings' "$RUNNER_TEMP/lint.out"
       - name: Build the examples
         run: |
-          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock; do
+          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock eventbridgev2; do
             blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
           done
       # The one check that leaves the machine and reads its trust store: AWS itself answers,
@@ -94,7 +94,7 @@ jobs:
         run: blood test
       - name: Build the examples
         run: |
-          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock; do
+          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock eventbridgev2; do
             blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example${{ matrix.exe }}"
           done
       # The examples meet AWS Emulator in a job of their own, on Linux x86-64. Here this is the
