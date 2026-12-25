@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, calls that go both ways and HTTP/2 that have met no service, S3 features, the gaps in endpoint resolution, pagination and waiters, which are generated on the branch of 0.6.0 only, an error type for each operation, platforms.
+description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, calls that go both ways and HTTP/2 that have met no service, S3 features, the gaps in endpoint resolution, what is left of pagination, waiters, checksums and presigned URLs, an error type for each operation, platforms.
 ---
 
 # Limits
@@ -71,7 +71,7 @@ one, over HTTP/2: [a call that goes both ways](/guide/streams#duplex), for the
 {{ $n($t.duplex_operations) }} operations in {{ $t.services_with_duplex }} services whose model has
 both. [Streams](/guide/streams) shows each.
 
-The calls that go both ways and HTTP/2 are new in 0.4.0. What they do not do, or have not done:
+The calls that go both ways and HTTP/2 came with 0.4.0. What they do not do, or have not done:
 
 - **They have met no service.** No call that goes both ways, and no request over HTTP/2, has been
   sent to AWS or to AWS Emulator, and no example program makes one. What has run is the transport
@@ -133,8 +133,7 @@ What writing a body piece by piece does not do:
 - **No checksum is computed for it.** The client sends no trailer behind such a body (`aws-chunked`),
   and no `x-amz-checksum-*` or `Content-MD5` of its own making: all of them take the whole body, or
   a framing the transport does not write. A checksum the caller knows goes in a header of the input.
-  That is so on the branch of 0.7.0 too, where a body that is at hand whole
-  [is given a checksum](/guide/s3#checksums).
+  A body that is at hand whole [is given a checksum](/guide/s3#checksums).
 - **A service that signs the body wants its hash first.** Amazon S3, and an operation whose model
   says `aws.auth#unsignedPayload`, are signed without the body. For any other service the caller
   gives the SHA-256 of the whole body in `aws.UploadOptions.sha256` before the first byte, which
@@ -194,13 +193,13 @@ of AWS frame their answers; a gateway or a proxy of your own may not.
 ## Amazon S3 is the plain path {#s3}
 
 Requests to a bucket or an access point, addressed the way S3's endpoint rules say (virtual-hosted,
-path-style, FIPS, dual stack), signed the way S3 wants, with `Content-MD5` where S3 requires a
-checksum. [Where a call goes](/guide/endpoints#s3) shows the addresses.
+path-style, FIPS, dual stack), signed the way S3 wants. [Where a call goes](/guide/endpoints#s3)
+shows the addresses. Since 0.5.0 a request whose body is at hand carries a
+[flexible checksum](/guide/s3#checksums), an answer that states one is checked, and
+[presigned URLs](/guide/s3#presigned) are made: what is left of both is said below.
 
-Not there in 0.4.0:
+Not there:
 
-- presigned URLs;
-- the flexible checksums (CRC32, SHA-256);
 - directory buckets and Multi-Region Access Points, which are [refused](#sigv4) before anything is
   sent;
 - transfer acceleration;
@@ -209,35 +208,42 @@ Not there in 0.4.0:
 - a checksum of a body that is [written piece by piece](#streaming), and such a body without its
   length.
 
-The first two are done on the branch of 0.7.0, in no release. The others are missing there as well.
-
-### Checksums, on the branch of 0.7.0 {#checksums}
+### Checksums {#checksums}
 
 [Checksums](/guide/s3#checksums) says what a request carries and what is checked of an answer. What
 is left of it:
 
 - **A body written piece by piece carries none.** The client does not write the `aws-chunked`
-  framing and its trailer. An `_upload` function sends what 0.4.0 sends.
+  framing and its trailer. An `_upload` function sends what it sent in 0.4.0.
 - **Six algorithms.** CRC32, CRC32C, CRC64NVME, SHA-1, SHA-256 and SHA-512 are computed, in Blood.
   The model of S3 also names MD5, XXHASH64, XXHASH3 and XXHASH128. A request that names one of those
   fails before it is sent, as `InvalidInput`, and an answer that states only one of those is not
-  checked.
+  checked. The client computes no `Content-MD5` any more: an operation that requires a checksum is
+  sent a CRC32, as the AWS SDKs send it, and an MD5 you compute yourself goes in `content_md5`.
 - **The checksum of a multipart object is not checked.** An answer whose checksum ends in `-` and
   the number of its parts states a checksum of the checksums of the parts, not of the body.
+- **A range is not checked.** An answer with status 206 or a `Content-Range` is not held against a
+  checksum it states, which may be that of the whole object, and a `GET` with a `Range` does not
+  ask for one. The one exception is a request that names a part number, whose answer does not say
+  that its checksum is of the whole object.
 - **A streamed answer fails at its end.** The bytes of `get_object_stream` are handed over before
-  their checksum is known, and a body that is closed early is not checked.
-- **A mismatch is not retried.** The error is marked retryable, and the retry layers do not see it:
-  the body is checked after they have passed the answer on.
+  their checksum is known, and a body that is closed early is not checked. Such a mismatch is not
+  retryable, and no retry layer sees it.
+- **A mismatch of a whole answer is retried only behind a retry layer**, and only through
+  `aws.Call.Live`, which makes the check. An `aws.Call` of your own that answers in its place
+  checks nothing.
 - **New headers by default.** `x-amz-sdk-checksum-algorithm` and `x-amz-checksum-crc32` on
   `PutObject`, `UploadPart` and four more operations of S3, and `x-amz-checksum-mode` on `GetObject`,
   `GetObjectAnnotation` and `GetPart`. A store that speaks S3's protocol and refuses them needs
-  [`.WhenRequired`](/guide/s3#checksum-settings).
+  [`.WhenRequired`](/guide/s3#checksum-settings). An operation that requires a checksum carries
+  the CRC32 headers under `.WhenRequired` too, where 0.4.0 sent `Content-MD5`: a store that takes
+  only an MD5 there is given one in `content_md5`, by the caller.
 - **It has met AWS Emulator through the S3 example, and not AWS.** The example makes no check of the
   checksums itself: it passes with the default headers on its requests.
 - **Only the S3 client has been tested with it.** AWS's models mark 36 operations this way, 35 of
   them in S3. No checked-in client has the other one.
 
-### Presigned URLs, on the branch of 0.7.0 {#presigned}
+### Presigned URLs {#presigned}
 
 [Presigned URLs](/guide/s3#presigned) shows them. What is left:
 
@@ -248,10 +254,13 @@ is left of it:
   [below](#by-hand).
 - **No SigV4A.** A Multi-Region Access Point is refused as it is for a call that is sent.
 - **No `select_object_content`**, and no `_stream` or `_upload` form: an operation is presigned in
-  its whole form only.
+  its whole form only. `aws.Call.presign` refuses a request marked as one whose body comes
+  afterwards, or as one of HTTP/2.
+- **Nothing is computed from a body.** A presigned upload carries no checksum unless the input
+  states one, and whoever sends the request then has to send a body that has it.
 - **One URL has met a service.** The S3 example fetches a presigned `GET` from AWS Emulator in CI.
   None has met AWS. The signatures rest on the example of the Amazon S3 API reference, eleven
-  `query-*` vectors of aws-c-auth, and eight URLs whose signatures are botocore's.
+  `query-*` vectors of aws-c-auth, and URLs whose signatures are botocore's.
 
 Access points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the way the
 SDKs do.
@@ -266,28 +275,17 @@ Lambda.
 With `aws.Config.endpoint_url` a bucket always goes in the path, the way emulators and most proxies
 want it, where the SDKs would put it in the host name unless told otherwise.
 
-An error S3 sends after answering 200 fails the call. In 0.4.0 `aws.Call.Retry` does not send the
-request again: it has seen a 200. On the branch of 0.6.0, in no release, a retry layer counts such an
-answer as a failed try and sends the call again when the code of the error is a retryable one:
-[An error after a 200](/guide/retries-logging#late-errors). No test has seen S3 itself answer so.
+An error S3 sends after answering 200 fails the call. A retry layer counts such an answer as a
+failed try and sends the call again when the code of the error is a retryable one:
+[An error after a 200](/guide/retries-logging#late-errors). That is new in 0.5.0, and no test has
+seen S3 itself answer so.
 
-## Endpoints follow the rule sets, with three gaps in 0.4.0 {#endpoints}
+## Endpoints follow the rule sets {#endpoints}
 
 Where a call goes is decided by the endpoint rule set of its service:
-[Where a call goes](/guide/endpoints). Three things are missing there in 0.4.0:
-
-- **No endpoints per account.** The rules never learn the account of the credentials, so DynamoDB
-  stays on its regional endpoints and never uses the ones per account.
-- **No `operationContextParams`.** DynamoDB's batch and transaction operations do not hand the rules
-  their table ARNs (`smithy.rules#operationContextParams`).
-- **No cache.** The rule set is parsed again for every call, which costs
-  {{ $facts.measured.endpoints.cost[0].microseconds }} microseconds for
-  {{ $facts.measured.endpoints.cost[0].service }} and
-  {{ $facts.measured.endpoints.cost.at(-1).microseconds }} for
-  {{ $facts.measured.endpoints.cost.at(-1).service }}, whose rules are
-  {{ $facts.measured.endpoints.cost.at(-1).kilobytes }} KB.
-
-On the branch of 0.8.0, in no release, the three are closed, and each leaves something:
+[Where a call goes](/guide/endpoints). 0.5.0 closed three gaps of 0.4.0, in which the rules never
+learned the account of the credentials, DynamoDB's batch and transaction operations handed the
+rules no table, and the rule set was parsed again for every call. Each leaves something:
 
 - **Endpoints per account.** The rules get the account of the credentials and
   `aws.Config.account_id_endpoint_mode`, for the four services whose rule sets ask for them: DynamoDB,
@@ -295,7 +293,9 @@ On the branch of 0.8.0, in no release, the three are closed, and each leaves som
   says where a call goes then. Left: no call has been sent to such an endpoint, at AWS or at the
   emulator. With `aws.crt.Live` each call to one of the four resolves the credentials twice, once for
   the account and once to sign. And the account has been seen to come out of the CRT's chain from
-  `AWS_ACCOUNT_ID` only: no test has a profile, a role or a metadata service name one.
+  `AWS_ACCOUNT_ID` only: no test has a profile, a role or a metadata service name one. An account
+  longer than the binding has room for reads as none. `aws.Config.target` and `aws.Config.url` do
+  not know the account: they answer the regional endpoint for these four services.
 - **`operationContextParams`.** The five operations that have them, all of DynamoDB, hand the rules
   the tables they name: `BatchGetItem`, `BatchWriteItem`, `ImportTable`, `TransactGetItems` and
   `TransactWriteItems`. Left: their paths are read by `aws.jmespath`, which knows the forms the
@@ -303,46 +303,47 @@ On the branch of 0.8.0, in no release, the three are closed, and each leaves som
   is left out, and its operation hands the rules nothing for it.
 - **A cache.** `aws.Call.Live` parses a rule set once and keeps it:
   [What it costs](/guide/endpoints#cost). Left: no resolved endpoint is kept, so the rules are still
-  evaluated for every call. The cache holds 64 rule sets and is emptied by one more.
+  evaluated for every call. The cache holds 64 rule sets, and one more takes the place of one of
+  them, so a program that calls more than 64 services parses one now and then.
   `aws.Config.target` and `aws.rules.resolve` do not use it, and parse for every call more slowly
-  than 0.4.0 does.
+  than 0.4.0 did.
 
 A service [declared by hand](/guide/endpoints#by-hand) without rules gets the regional pattern, which
 knows no global service, no FIPS and no dual stack: a call that asks for a FIPS or a dual-stack
 endpoint there is refused with `NoEndpoint` before anything is sent.
 
-## Endpoint discovery: none in 0.4.0, a layer on the branch of 0.8.0 {#discovery}
+## Endpoint discovery is a layer you add {#discovery}
 
 {{ $n($t.discovered_operations) }} operations of {{ $list($t.services_with_discovered) }} are not
 handled at the regional endpoint: their model says they must go to an address that the service's
 `DescribeEndpoints` returns (`aws.api#clientDiscoveredEndpoint`, required). The SDKs look that address
-up and keep it for as long as the answer allows. 0.4.0 does not: it sends such an operation to
-the regional endpoint like any other, and the doc comment of the operation says so.
+up and keep it for as long as the answer allows. Since 0.5.0 the layer `aws.Call.Discovery(config)`
+does it: it asks `DescribeEndpoints`, keeps the address for as long as the answer says, a week at
+most, and sends the call there. [Endpoint discovery](/guide/endpoints#discovery) has the layer and
+its test. What is left of it:
 
-In 0.4.0, ask for the address and build the client with it:
+- **It is a layer you add.** Without it `aws.Call.Live` refuses such an operation before anything is
+  sent, as `NoEndpointDiscovery`, where 0.4.0 sent it to the regional endpoint. The snippet below
+  works without the layer: with `endpoint_url` nothing is refused and nothing is discovered.
+- **It has never met Timestream.** The tests play `DescribeEndpoints` from a script. What the real
+  one answers, and that the service takes the call at the address it names, is not verified.
+- **A discovery that fails fails the call.** The layer keeps no older address to fall back on.
+- **An address is a host name, reached over HTTPS.** An answer that names a scheme, a port or a
+  path is refused, as `EndpointDiscoveryFailed`.
+- **One address for each service and caller.** The layer takes the first endpoint of the answer and
+  keeps it under the name of the service and the access key id of the signer, or else the account
+  of its credentials. A signer of your own that tells neither shares one address among its callers.
+  The layer is written for the awsJson protocols, which is what the two Timestream services speak.
+- **Optional discovery is not done.** DynamoDB marks 46 operations as ones that may use a discovered
+  endpoint and need not. They go to the endpoint the rules give.
+
+Without the layer, ask for the address and build the client with it, as a program for 0.4.0 did:
 
 ```blood
 let found = aws.timestreamwrite.TimestreamWrite.describe_endpoints(aws.timestreamwrite.DescribeEndpointsRequest {})?
 let cell = aws.Config { region_name: "eu-west-1", endpoint_url: "https://${found.endpoints[0].address}" }
 // `aws.Call.Live(cell)` sends every call of the client to that address.
 ```
-
-On the branch of 0.8.0, in no release, the layer `aws.Call.Discovery(config)` does it: it asks
-`DescribeEndpoints`, keeps the address for as long as the answer says, a week at most, and sends the
-call there. [Endpoint discovery](/guide/endpoints#discovery) has the layer and its test. What is
-left of it:
-
-- **It is a layer you add.** Without it `aws.Call.Live` refuses such an operation before anything is
-  sent, as `NoEndpointDiscovery`, where 0.4.0 sends it to the regional endpoint. The snippet above
-  goes on working: with `endpoint_url` nothing is refused and nothing is discovered.
-- **It has never met Timestream.** The tests play `DescribeEndpoints` from a script. What the real
-  one answers, and that the service takes the call at the address it names, is not verified.
-- **A discovery that fails fails the call.** The layer keeps no older address to fall back on.
-- **One address for each service.** The layer takes the first endpoint of the answer and keeps it
-  under the name of the service. It is written for the awsJson protocols, which is what the two
-  Timestream services speak.
-- **Optional discovery is not done.** DynamoDB marks 46 operations as ones that may use a discovered
-  endpoint and need not. They go to the endpoint the rules give.
 
 ## What the SDKs add by hand {#by-hand}
 
@@ -367,9 +368,8 @@ Neither has been sent to AWS. The rest of what the SDK for Python adds by hand i
   caller as well, in `aws.UploadOptions.sha256`, for the signature.
 - **EC2 `RunInstances`.** `user_data` is the Base64 of the script, which the caller encodes.
 - **EC2 `CopySnapshot`, and the copies of RDS across regions.** They take a presigned URL of the
-  copy itself, and 0.4.0 [presigns nothing](#s3). On the branch of 0.7.0, in no release,
-  `aws.Call.presign` presigns a request written by hand, and nothing fills the member in: the
-  caller makes the URL and sets it.
+  copy itself. `aws.Call.presign` [presigns a request written by hand](/guide/s3#presigned), and
+  nothing fills the member in: the caller makes the URL and sets it.
 - **Amazon S3 with a key of your own (SSE-C).** The key travels as Base64 next to the Base64 of its
   MD5, both of which the caller computes. The source of `CopyObject` is `bucket/key` with the key
   percent-encoded by the caller.
@@ -378,22 +378,19 @@ Neither has been sent to AWS. The rest of what the SDK for Python adds by hand i
 
 ## Pagination and waiters {#pagination}
 
-In 0.4.0 there are no pagination helpers and no waiters. An operation that answers in pages is
-called in a loop, and waiting for a resource is a loop too:
-[Pagination and parallel calls](/guide/pagination-concurrency). The models mark
-{{ $n($t.paginated_operations) }} operations as paginated and {{ $n($t.waitable_operations) }} as
-something to wait for, with {{ $n($t.waiters) }} waiters.
-
-On the branch of 0.6.0, in no release, both are generated from those marks:
+The models mark {{ $n($t.paginated_operations) }} operations as paginated and
+{{ $n($t.waitable_operations) }} as something to wait for, with {{ $n($t.waiters) }} waiters. Since
+0.5.0 both are generated from those marks:
 [a function that gives the next page](/guide/pagination-concurrency#pages) for each of the
 {{ $n($t.generated_pages) }} paginated operations, in {{ $t.services_with_pages }} packages, and
 [a function for each waiter](/guide/pagination-concurrency#waiters),
-{{ $n($t.generated_waiters) }} in {{ $t.services_with_waiters }} packages. They take the
-generated lines from 1,833,222 to {{ $n($t.generated_lines) }}. What is left:
+{{ $n($t.generated_waiters) }} in {{ $t.services_with_waiters }} packages. In 0.4.0 both were
+loops written by hand. What is left:
 
-- **Nothing of it has met AWS or the emulator.** The tests call the pages of seven operations and
-  ten waiters, of DynamoDB, S3, IAM and EC2, against a fake `aws.Call`. Every other function
-  is type-checked and nothing more.
+- **Nothing of it has met AWS, and almost nothing the emulator.** The list example calls the pages
+  of SQS `ListQueues` and DynamoDB `ListTables` against AWS Emulator in CI. No waiter has been
+  called against it. The tests call the pages of seven operations and ten waiters, of DynamoDB, S3,
+  IAM and EC2, against a fake `aws.Call`. Every other function is type-checked and nothing more.
 - **A page is a whole answer.** No function gives the items of all pages one at a time.
 - **The token ends the pages, and a false `IsTruncated` beside it.** 53 operations have that
   flag: 39 of IAM, 9 of CloudFront, 3 of Route 53 and 2 of S3. No other member is read: KMS's
@@ -429,8 +426,7 @@ kept.
 
 ## Floats that are not numbers {#floats}
 
-On the branch of 0.5.0, in no release, a float that is NaN or infinite travels in a JSON body as
-Smithy has it: as the string `"NaN"`, `"Infinity"` or `"-Infinity"`, written and read, in the awsJson
+A float that is NaN or infinite travels in a JSON body as Smithy has it: as the string `"NaN"`, `"Infinity"` or `"-Infinity"`, written and read, in the awsJson
 protocols and in restJson1. Blood's `std.json` writes such a float as `null` and reads no string as a
 float, and its `impl std.Json` for the floats cannot be replaced from a package. So the generator
 does not hand a float to it. A structure of a JSON body with a float among its members, or a list or
@@ -441,16 +437,16 @@ that is a member of the JSON body of a REST input or output is marked
 {{ $n($t.float_body_members) }} members in {{ $t.services_with_float_body_members }} services. A
 string in the place of a float that names none of the three fails with `MalformedResponse`.
 
-In 0.4.0 and the releases before it such a float does not travel in a JSON body: a restJson1 input
-leaves the member out, an awsJson input sends it as `null`, and an answer that holds one fails with
-`MalformedResponse`.
+That is new in 0.5.0. In 0.4.0 and the releases before it such a float did not travel in a JSON
+body: a restJson1 input left the member out, an awsJson input sent it as `null`, and an answer that
+held one failed with `MalformedResponse`.
 
-In a header, a query parameter, a form, an XML body and a CBOR body they travel as Smithy says, in
-the releases too.
+In a header, a query parameter, a form, an XML body and a CBOR body they travel as Smithy says, and
+did before 0.5.0.
 
 ## Unions {#unions}
 
-On the branch of 0.5.0, in no release, a union is an `enum`: one variant for each member, which
+Since 0.5.0 a union is an `enum`: one variant for each member, which
 carries the member's value, and `Unknown(str)`. That holds in the seven protocols and in the streams
 of events, read and sent: {{ $n($t.unions) }} unions in {{ $t.services_with_unions }} services. A
 value is one member and no more, and the compiler checks it.
@@ -480,15 +476,16 @@ What is left:
   without the union. That is the protocol's own limit. No awsQuery or ec2Query model has such a
   variant today.
 
-In 0.4.0 and the releases before it a union is a structure of optional members. Nothing checks that
-exactly one is set, and a member this client does not know is skipped: the value is then read with
-no member set.
+In 0.4.0 and the releases before it a union was a structure of optional members. Nothing checked
+that exactly one was set, and a member the client did not know was skipped: the value was then read
+with no member set.
 
-### From 0.4.0 to the branch {#unions-upgrading}
+### Upgrading from 0.4.0 {#unions-upgrading}
 
-Code that builds or reads a union changes with the branch:
+This is the breaking change of 0.5.0: code that builds or reads a union no longer compiles until it
+is rewritten.
 
-| | 0.4.0 | The branch of 0.5.0 |
+| | 0.4.0 | 0.5.0 |
 |---|---|---|
 | Build | `AttributeValue { s: .Some(v) }` | `AttributeValue.S(v)`, or `.S(v)` where the type is known |
 | Read one member | `if value.s is .Some(s) { ... }` | `if value is .S(s) { ... }` |
@@ -508,7 +505,7 @@ the generator does nothing with it and nothing is lost: the member is an `Option
 is not sent, so the service applies its default.
 
 A required member starts at Blood's zero value, `0`, `false` or `""`, unless the model's default is
-something else. On the branch of 0.5.0, in no release, the generator reads that default and writes
+something else. Since 0.5.0 the generator reads that default and writes
 it as the initializer of the field, `pub port: i32 = 3128` for Device Farm's `DeviceProxy`:
 {{ $n($t.required_members_with_default) }} members in {{ $t.services_with_such_defaults }} services,
 of which 23 are string enums, 2 floats, 2 integers, 2 booleans and 1 a long. Such a member has the
@@ -525,7 +522,7 @@ model says, and so does a number written with an exponent or one its type cannot
 models give none of them such a default on a required member, and the generator names in its
 summary line each one it did not write, should a model bring one.
 
-### From 0.4.0 to the branch {#defaults-upgrading}
+### Upgrading from 0.4.0 {#defaults-upgrading}
 
 A required member with a model default is sent with that default where 0.4.0 sent the zero value.
 Code that built a structure without naming such a member sends something else than it did:
@@ -538,24 +535,20 @@ member to send the zero value.
 Every operation fails with one `aws.Error`. A function's `fails` says `aws.Error` whatever it calls,
 and no signature says which errors one operation has. [Errors](/guide/errors) is the guide.
 
-In 0.4.0 and the releases before it an error of a model is a code to match, with `e.is(code)`, and
-nothing more. The structure the model gives the error is not generated, and what the service sends
-beside the code and the message is not kept: the item behind DynamoDB's
-`ConditionalCheckFailedException`, the storage class behind S3's `InvalidObjectState`.
-
-On the branch of 0.5.0, in no release, the errors of a model have their members. The `error`
-namespace of each generated package gains an enum, `Modeled`, with one variant for each error the
+Since 0.5.0 the errors of a model have their members: the item behind DynamoDB's
+`ConditionalCheckFailedException`, the storage class behind S3's `InvalidObjectState`. In 0.4.0 and
+the releases before it an error of a model was a code to match, with `e.is(code)`, and nothing
+more. The `error`
+namespace of each generated package has an enum, `Modeled`, with one variant for each error the
 model names and `Unknown`, and a function, `of(e: aws.Error) -> Modeled`. A variant holds the
 structure of its error, which is generated as a type of the package:
 {{ $n($t.modeled_errors) }} errors in {{ $t.services_with_modeled_errors }} of
 {{ $n($t.services) }} services. The models of the three others name no error: Amazon EC2, Amazon
-SageMaker Metrics and Amazon SageMaker Runtime HTTP2. `aws.Error` gains two fields, `headers` and
+SageMaker Metrics and Amazon SageMaker Runtime HTTP2. `aws.Error` has two fields, `headers` and
 `body`, which hold the error response, and `of` reads the members from them. It never fails: a body
 that cannot be read gives the variant of the code with no member set.
 [The members of an error](/guide/errors#members) shows it, and
-[Generated packages](/reference/generated-packages#errors-blood) shows what is written. The
-structures of the errors and what only they reach take the generated lines from 1,728,574 to
-1,833,222.
+[Generated packages](/reference/generated-packages#errors-blood) shows what is written.
 
 ### Why not a row of errors for each operation {#errors-rows}
 
@@ -597,10 +590,14 @@ So the errors are told after the fact, from the one `aws.Error`, and no calling 
   So has the second of two errors that a service calls by the same code. Today's models have
   neither: each of the {{ $n($t.errors) }} constants has its variant.
 
-### From 0.4.0 to the branch {#errors-upgrading}
+### Upgrading from 0.4.0 {#errors-upgrading}
 
 Nothing has to change: every operation fails with `aws.Error` as before, and `e.is(code)` matches
-as before. Two things are worth knowing:
+as before. Three things are worth knowing:
+
+- `aws.ErrorKind` has one variant more, `Wait`, for a [waiter](/guide/pagination-concurrency#waiters)
+  that ends without what was waited for. A `match` on the kind that names every variant and has no
+  arm for `_` needs one.
 
 - A layer of your own that builds an `aws.Error` again field by field, to add a request id or to
   change a message, drops `headers` and `body`, and `error.of` then finds no member. Start from
@@ -636,12 +633,9 @@ waits for the CRT's threads.
 
 ## Retries {#retries}
 
-In 0.4.0, one simple policy: exponential backoff with jitter, for errors marked retryable. The
-standard and adaptive retry strategies of the official SDKs, with their retry quotas, are not there.
-
-On the branch of 0.6.0, in no release, they are: `aws.Call.Retry.Standard` and
-`aws.Call.Retry.Adaptive`, beside `aws.Call.Retry`, which is as it was but for
-[an error after a 200](/guide/retries-logging#late-errors).
+Three retry layers. `aws.Call.Retry` is one simple policy: exponential backoff with jitter, for
+errors marked retryable. `aws.Call.Retry.Standard` and `aws.Call.Retry.Adaptive`, new in 0.5.0, are
+the standard and adaptive retry strategies of the official SDKs, with their retry quotas.
 [The retry strategies of the SDKs](/guide/retries-logging#sdk-strategies) has the numbers. What is
 left:
 
@@ -663,7 +657,7 @@ left:
   that goes both ways never, as before.
 
 Code written for 0.4.0 compiles unchanged. What behaves differently is under
-[From 0.4.0 to the branch](/guide/retries-logging#upgrading).
+[Upgrading from 0.4.0](/guide/retries-logging#upgrading).
 
 ## Platform {#platform}
 

@@ -60,14 +60,14 @@ The generator is an ordinary Blood program:
 blood run aws.codegen.main -- <model.json> <out-dir>
 ```
 
-It prints one line that sums up the package, or the reason it refuses the model. On the branch of
-0.6.0, in no release, the line also counts the paginated operations and the waiters, and names
-those it could not write with the reason.
+It prints one line that sums up the package, or the reason it refuses the model. The line also
+counts the paginated operations and the waiters, and names those it could not write with the reason.
 
 ## What it writes
 
-<span class="capitalize">{{ $word($facts.package_files.length) }}</span> files, and on the branch of
-0.6.0, in no release, up to two more, and for Amazon S3 on the branch of 0.7.0 a third. This is the whole `package.blood` of `aws.sqs`:
+<span class="capitalize">{{ $word($facts.package_files.length) }}</span> files, up to two more
+where the model has paginated operations or waiters, and for Amazon S3 a third. This is the whole
+`package.blood` of `aws.sqs`:
 
 <<< @/.vitepress/excerpts/generated-package.blood
 
@@ -75,13 +75,13 @@ those it could not write with the reason.
 |---|---|
 | `package.blood` | The package's name, its one dependency, `aws`, and the capabilities it hands on to it |
 | `service.blood` | The `service`, one function for each operation, with the model's documentation |
-| `types.blood` | Every structure and union the operations reach. On the branch of 0.5.0, in no release, the structures of the errors too |
+| `types.blood` | Every structure and union the operations reach, and the structures of the errors |
 | `enums.blood` | Every enum, as a structure with one `value`, a constant for each value, and the traits it travels by |
-| `errors.blood` | A constant for each error code the model names. On the branch of 0.5.0, in no release, also the enum `Modeled` of those errors and `of`, which [reads the members of an error](/guide/errors#members) |
+| `errors.blood` | A constant for each error code the model names, the enum `Modeled` of those errors and `of`, which [reads the members of an error](/guide/errors#members) |
 | `endpoint_rules.blood` | The endpoint rule set of the model, which says [where a call goes](/guide/endpoints), and the functions with which operations hand it members of their input |
-| `pages.blood` | On the branch of 0.6.0, in no release, and only where the model has paginated operations: a function for each, which [gives the next page](/guide/pagination-concurrency#pages) |
-| `waiters.blood` | On the branch of 0.6.0, in no release, and only where the model has waiters: a function for each, which [calls its operation until the answer is the one waited for](/guide/pagination-concurrency#waiters) |
-| `presign.blood` | On the branch of 0.7.0, in no release, and for Amazon S3 alone: a function for each operation but the one that answers with events, which gives the request as a [presigned URL](/guide/s3#presigned) |
+| `pages.blood` | Only where the model has paginated operations: a function for each, which [gives the next page](/guide/pagination-concurrency#pages) |
+| `waiters.blood` | Only where the model has waiters: a function for each, which [calls its operation until the answer is the one waited for](/guide/pagination-concurrency#waiters) |
+| `presign.blood` | For Amazon S3 alone: a function for each operation but the one that answers with events, which gives the request as a [presigned URL](/guide/s3#presigned) |
 
 There is no implementation in the first six: nothing that encodes, sends or decodes. That is written
 by derivers when the package is compiled. The functions of `pages.blood` and `waiters.blood` are
@@ -147,7 +147,7 @@ A client is a `service` declaration that `@derive(aws.Client)` implements. Blood
 derive, and that deriver looks at every type its operations reach. For the largest services
 ({{ $list($facts.coverage.written_out.clients.map((c) => c.title)) }}) the generator writes the
 implementation out instead: the same code the deriver would have written. It does the same for the
-JSON of a structure too wide for `@derive(std.Json)` and, on the branch of 0.5.0 and in no release,
+JSON of a structure too wide for `@derive(std.Json)` and
 for the JSON of a structure with a float among its members. Nothing changes for the caller. See
 [Generated packages](/reference/generated-packages#written-out).
 

@@ -95,7 +95,7 @@ by the runtime's own XML writer and reader.
 | Request line, query, headers | as for restJson1 |
 | `content-type` | `application/xml`, when the body is a document |
 | Body | an XML document whose root element the model names, or the member that is the whole body: for S3, the object |
-| `content-md5` | on operations whose model requires a checksum of the body |
+| `x-amz-checksum-crc32` | on operations whose model requires a checksum of the body, and by default on those that take one: see [Checksums](/guide/s3#checksums). 0.4.0 sent `content-md5` where one is required |
 | Error | the `Code` and `Message` of an `<Error>` document; the status names the error when there is no body |
 
 A structure that travels in a body derives `aws.Xml`:

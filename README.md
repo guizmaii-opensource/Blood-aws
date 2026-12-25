@@ -93,17 +93,32 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
     defer answer.close()
     loop {
         let .Some(event) = answer.next()? else { break }
-        if event.content_block_delta is .Some(block) {
-            std.sys.Stdio.write_out(block.delta.text ?? "") ?? ()
+        if event is .ContentBlockDelta(block) {
+            if block.delta is .Text(piece) {
+                std.sys.Stdio.write_out(piece) ?? ()
+            }
         }
     }
 }
 ```
 
-This is the form of 0.4.0, where a union of a model, such as the events here, is a
-structure of optional members. On the branch of 0.5.0, in no release, a union is an `enum`:
-the event is read with `if event is .ContentBlockDelta(block)`, and its text, a union too,
-with `if block.delta is .Text(piece)`.
+A union of a model, such as the events here and the text inside one, is an `enum` since 0.5.0.
+In 0.4.0 it was a structure of optional members: see [Limits](#limits).
+
+A listing comes a page at a time, from a function generated for each paginated operation:
+
+```blood
+fn queue_urls() -> Vec<str> needs { aws.sqs.Sqs } fails { aws.Error } {
+    let all: Vec<str> = []
+    let pages = aws.Pages.of(aws.sqs.ListQueuesRequest { max_results: .Some(100) })
+    while aws.sqs.pages.list_queues(mut pages)? is .Some(page) {
+        for url in page.queue_urls ?? [] {
+            all.push(url.clone())
+        }
+    }
+    all
+}
+```
 
 A request body does not have to be whole before it is sent either. This copies an object of
 any size from one bucket to another, with a piece of it in memory at a time:
@@ -146,21 +161,33 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **Calls that go both ways, over HTTP/2.** An operation that is sent events while it answers
   with events returns an `aws.Duplex`: `send`, `end`, `answer`, `close`. Each event is signed
   after the one before it. Generated for 9 operations in 6 services, Amazon Transcribe's
-  `StartStreamTranscription` among them. New in 0.4.0, and not yet tried against any
+  `StartStreamTranscription` among them. Not yet tried against any
   service: see [Limits](#limits).
+- **Pagination and waiters, generated.** A function that gives the next page for each of the
+  4,088 paginated operations of AWS's models, and one for each of their 443 waiters.
+- **Typed errors.** Every operation fails with one `aws.Error`, and `error.of(e)` of each
+  generated package tells which error of the model it is, with its members: 6,051 errors in
+  456 services. A union of a model is an `enum`.
+- **Retries like the SDKs'.** `aws.Call.Retry.Standard` and `aws.Call.Retry.Adaptive`: full
+  jitter, `Retry-After`, a retry quota, and a rate limit for a service that throttles. An
+  error a model marks retryable is retried, and so is one Amazon S3 sends after a 200.
+- **Flexible checksums and presigned URLs for Amazon S3.** A request whose body is at hand
+  carries a CRC32, or the checksum of the algorithm it names, and an answer that states a
+  checksum is checked. `aws.s3.presign` has a function for each of 114 operations.
 - **AWS's C runtime underneath.** HTTP, TLS, Signature Version 4 and the default credential
   chain are the AWS Common Runtime, the code under most official AWS SDKs. The whole boundary
-  is one C file, with 31 functions for Blood to call.
+  is one C file, with 32 functions for Blood to call.
 - **Clients made of declarations.** A generated package holds types and a `service`. The
   `aws.Client` deriver writes the client from them at compile time, and does the same for a
   service you declare by hand.
-- **Layers all the way.** Retries and logging are layers that wrap every call of every service
+- **Layers all the way.** Retries, logging and endpoint discovery are layers that wrap every call of every service
   at once. To test, swap one: a fake `aws.Call`, a virtual clock, fixed randomness. No mocking
   library, no network.
 - **Endpoints from the models.** Each client carries the endpoint rule set of its service, and
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
-  stack, the ways S3 addresses a bucket.
-- **Tested.** 654 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+  stack, the ways S3 addresses a bucket, the endpoints of an account for DynamoDB and three
+  other services.
+- **Tested.** 856 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and eleven example programs against
   AWS Emulator on every push.
 
@@ -216,12 +243,12 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 
 | Example | What it does | Writes to the account |
 |---|---|---|
-| `examples.list.main` | Lists SQS queues and DynamoDB tables, a page at a time: by hand in 0.4.0, with the generated `pages` functions on the branch of 0.6.0 | No |
+| `examples.list.main` | Lists SQS queues and DynamoDB tables, a page at a time, with the generated `pages` functions | No |
 | `examples.handwritten.main` | KMS `GenerateRandom` and `ListKeys`, from a service declared by hand | No |
 | `examples.sqs.main` | Sends, sends three more in parallel, receives, deletes, matches an error by its code | Creates and deletes the queue `blood-aws-example` |
-| `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused and reads the item that was there from the error | Creates and deletes the table `blood-aws-example` |
+| `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused and reads the item that was there from the error, with `error.of` | Creates and deletes the table `blood-aws-example` |
 | `examples.scheduler.main` | Creates, reads, updates, lists, tags and deletes a schedule | Creates and deletes the schedule group `blood-aws-example`. Needs an IAM role of that name that EventBridge Scheduler may assume |
-| `examples.s3.main` | Puts, heads and reads an object, a range of it, the object once more through a presigned URL (on the branch of 0.7.0), tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
+| `examples.s3.main` | Puts, heads and reads an object, a range of it, the object once more through a presigned URL, tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
 | `examples.iam.main` | Asks STS who is calling; creates, reads, tags, lists and assumes a role, gives it an inline policy, has a second role of that name refused | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
 | `examples.sns.main` | Subscribes a queue to a topic, publishes with message attributes, receives the message from the queue, lists the subscription | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | `examples.ec2.main` | Lists regions and zones; creates a VPC, a subnet and a security group with two ingress rules, finds them by tag and filter | Creates and deletes them. Starts no instance |
@@ -239,11 +266,11 @@ package gets no capability it was not handed: every package here asks for `.Cloc
 
 ```sh
 # The CRT, where a fetched package finds it: /usr/local/{include,lib}/blood-aws-crt
-git clone --depth 1 --branch v0.4.0 https://github.com/guizmaii-opensource/blood-aws.git
+git clone --depth 1 --branch v0.5.0 https://github.com/guizmaii-opensource/blood-aws.git
 (cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
 
 # In your project: the runtime, the binding to the CRT, and one line for each service
-REPO=github:guizmaii-opensource/blood-aws@v0.4.0
+REPO=github:guizmaii-opensource/blood-aws@v0.5.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
@@ -268,7 +295,7 @@ the models of 2026-12-22:
 | ec2Query | 1 | 869 | EC2 |
 | restXml | 4 | 462 | S3, S3 Control, CloudFront, Route 53 |
 | rpcv2Cbor | 8 | 320 | EventBridgeV2, CloudWatch Omni, AWS Context, AWS Assurance |
-| **Generated** | **459 of 459** | **20,977 of 20,978** | 1.63 million lines of Blood |
+| **Generated** | **459 of 459** | **20,977 of 20,978** | 1.88 million lines of Blood |
 
 One operation is left out: SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`,
 whose events carry a member in the headers of their message. The 23 operations that only
@@ -302,7 +329,7 @@ shows what changed in the API. Or declare the operations you need by hand, as
             |
      aws.s3.S3.Live          derived at compile time from the service declaration
             |
-        aws.Call             Call.Live(config), wrapped by Call.Retry(policy), Call.Logged
+        aws.Call             Call.Live(config), wrapped by a retry layer, Call.Logged
             |
  aws.Signer + aws.Transport  interfaces, in pure Blood
             |
@@ -336,7 +363,7 @@ pub shareable service Scheduler {
 
 | Path | Package | What it is |
 |---|---|---|
-| `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, idempotency tokens, a SigV4 signer, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
+| `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, pagination and waiters, checksums, idempotency tokens, a SigV4 signer that also presigns, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The eleven checked-in clients. Generated: do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
@@ -370,15 +397,21 @@ The regional pattern `https://{service}.{region}.amazonaws.com` is wrong for 102
 services in some partition, and for 95 of them in the commercial one, so this is what makes
 IAM, Route 53, CloudFront, WAF and the newer `api.aws` services reachable without an override.
 `aws.Config.from_env` reads `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` next to
-the region and `AWS_ENDPOINT_URL`. On the branch of 0.7.0, in no release, it also reads
+the region and `AWS_ENDPOINT_URL`, and since 0.5.0 `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
 `AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION`.
+
+A call to DynamoDB, DynamoDB Streams, EventBridgeV2 or Kinesis goes to the endpoint of the
+account of the credentials, `{account}.ddb.{region}.amazonaws.com` for DynamoDB, when the
+credentials name one: `account_id_endpoint_mode: .Disabled` keeps it on the regional
+endpoint. The 32 operations of Amazon Timestream that go to a discovered endpoint need the
+layer `aws.Call.Discovery`.
 
 ## What is tested
 
 | What | How | What it shows |
 |---|---|---|
 | The runtime | `blood test aws` | The protocols, against Smithy's own protocol tests for awsQuery, ec2Query and rpcv2Cbor; the CBOR reader on the examples of RFC 8949; the event-stream codec on the test vectors the AWS SDKs share; the rules engine on Smithy's tests of its functions; retries, tokens, errors, configuration, answers read as they arrive, bodies written piece by piece, calls that send events while they are answered. All against a scripted transport, with no network |
-| SigV4 | `blood test aws`, `blood test aws/crt` | The signer in Blood and the CRT's both reproduce AWS's published signatures, the Amazon S3 examples included, and agree with each other. The signatures of the events of a stream, computed in Blood, are those of the test vector of the CRT's signer. On the branch of 0.7.0, in no release, a presigned URL has the signature of the example in the Amazon S3 API reference and of eleven `query-*` vectors of aws-c-auth |
+| SigV4 | `blood test aws`, `blood test aws/crt` | The signer in Blood and the CRT's both reproduce AWS's published signatures, the Amazon S3 examples included, and agree with each other. The signatures of the events of a stream, computed in Blood, are those of the test vector of the CRT's signer. A presigned URL has the signature of the example in the Amazon S3 API reference and of eleven `query-*` vectors of aws-c-auth |
 | The binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input, responses read while the server is still sending, and HTTP/2 without TLS against a peer the test plays |
 | The generator | `blood test codegen` | Reading models, naming, rendering, and the eleven generated clients called against a fake `aws.Call`, most of them with the requests and responses of their API references |
 | The C shim | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, through responses read as they arrive and through HTTP/2 without TLS, under ASan + UBSan and under TSan. No reports |
@@ -423,29 +456,33 @@ only reads, with real credentials would close that gap.
   otherwise, and is never retried. Amazon S3 wants its length first; a service that signs the
   body, as Glacier and Lambda do, wants its SHA-256 first.
 - **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points.
-- **No presigned URLs in 0.4.0.** On the branch of 0.7.0, in no release, `aws.s3.presign` has a
-  function for each of 114 operations of Amazon S3, and `aws.Call.presign` takes a request
-  written by hand. The signatures are those of the example in the Amazon S3 API reference, of
-  eleven vectors of aws-c-auth and of eight URLs signed by botocore. One presigned `GET` has
-  met AWS Emulator; none has met AWS. The operations of other services that take a presigned
-  URL of themselves, EC2 `CopySnapshot` among them, are not given one.
-- **S3 is the plain path**: no directory buckets, no transfer manager. 0.4.0 has no flexible
-  checksums: it sends `Content-MD5` where S3 requires a checksum, and checks no answer. On
-  the branch of 0.7.0, in no release, a request whose body is at hand carries a CRC32, or the
-  checksum of the algorithm it names, and an answer that states a checksum is checked against
-  its body. That puts new headers on `PutObject`, `UploadPart` and `GetObject` by default: a
-  store that speaks S3's protocol and refuses them needs `request_checksums: .WhenRequired`
-  and `response_checksums: .WhenRequired` in `aws.Config`.
-- **No pagination helpers or waiters in 0.4.0.** On the branch of 0.6.0, in no release, each
-  generated package has a function that gives the next page for each paginated operation of
-  its model, and a function for each waiter: 4,088 and 443 on today's models. Ten waiters and
-  the pages of seven operations are called by tests, against a fake; none has met AWS or the
-  emulator.
-- **Unions.** A union is a structure of optional members in 0.4.0; on the branch of 0.5.0, in
-  no release, it is an `enum` with a variant for each member.
+- **Presigned URLs for Amazon S3 only**, new in 0.5.0. `aws.s3.presign` has a function for
+  each of 114 operations, and `aws.Call.presign` takes a request written by hand. The
+  signatures are those of the example in the Amazon S3 API reference, of eleven vectors of
+  aws-c-auth and of URLs signed by botocore. One presigned `GET` has met AWS Emulator; none
+  has met AWS. The operations of other services that take a presigned URL of themselves, EC2
+  `CopySnapshot` among them, are not given one.
+- **S3 is the plain path**: no directory buckets, no transfer manager. Since 0.5.0 a request
+  whose body is at hand carries a CRC32, or the checksum of the algorithm it names, and an
+  answer that states a checksum is checked against its body. That puts new headers on
+  `PutObject`, `UploadPart` and `GetObject` by default: a store that speaks S3's protocol and
+  refuses them needs `request_checksums: .WhenRequired` and
+  `response_checksums: .WhenRequired` in `aws.Config`. An operation that requires a checksum
+  is sent a CRC32 either way, where 0.4.0 sent `Content-MD5`.
+- **Pagination and waiters are generated, and mostly only type-checked.** 4,088 page
+  functions and 443 waiters on today's models. Ten waiters and the pages of seven operations
+  are called by tests, against a fake, and two page functions by an example against AWS
+  Emulator. None has met AWS.
+- **The SDK retry strategies have met no service.** They run against scripted answers, and
+  the constants of the adaptive rate limiter were written from memory of how the SDKs behave.
+- **The endpoints of an account and endpoint discovery have met no service**, AWS or
+  emulator. Timestream needs the layer `aws.Call.Discovery`, and without it its 32 discovered
+  operations are refused.
+- **Unions are `enum`s since 0.5.0**, which breaks code written for 0.4.0, where a union was
+  a structure of optional members. A member this client does not know is read as `Unknown`,
+  without its content.
 - **One error type.** Every operation fails with one `aws.Error`, and no signature says which
-  errors an operation has. In 0.4.0 an error of a model is a code to match. On the branch of
-  0.5.0, in no release, `error.of(e)` of each generated package also gives the structure of
+  errors an operation has. `error.of(e)` of each generated package gives the structure of
   the error, with its members.
 - **No futures.** A call returns when AWS has answered. The wait keeps no worker of Blood's
   pool, but signing and resolving credentials do.

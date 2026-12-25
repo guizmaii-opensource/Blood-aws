@@ -1,6 +1,6 @@
 ---
 title: Pagination and parallel calls
-description: Following pages by hand, the pages and the waiters generated from the models on the branch of 0.6.0, making calls at once with std.tasks, and what blocks.
+description: Following pages by hand or with the functions generated from the models, the generated waiters, making calls at once with std.tasks, and what blocks.
 ---
 
 # Pagination and parallel calls
@@ -8,7 +8,8 @@ description: Following pages by hand, the pages and the waiters generated from t
 ## Pagination
 
 An operation that answers in pages is called once for each page, and the token of one answer goes
-into the next request. In 0.4.0 there are no pagination helpers: the loop is written by hand.
+into the next request. The loop can be written by hand, as below, or left to the
+[functions generated from the model](#pages), which are new in 0.5.0.
 
 <<< @/../examples/guide.blood#paginate{blood}
 
@@ -28,7 +29,7 @@ with a flag as well as a token:
 
 ### Pages from the model {#pages}
 
-*On the branch of 0.6.0, in no release.* AWS's models mark
+*New in 0.5.0.* AWS's models mark
 {{ $n($t.paginated_operations) }} operations as paginated, and say which members hold the token.
 The generator writes one function for each of them, in the namespace `pages` of the service's
 package: {{ $n($t.generated_pages) }} functions in {{ $t.services_with_pages }} packages. A
@@ -38,7 +39,7 @@ the last:
 <<< @/.vitepress/excerpts/pages-example.blood
 
 <SourceLink path="examples/list.blood" /> is the program around these two functions. It runs
-against a real account or the emulator.
+against a real account or the emulator, and CI runs it against AWS Emulator.
 
 <<< @/.vitepress/excerpts/pages.blood
 
@@ -75,19 +76,21 @@ is never asked for.
 <<< @/.vitepress/excerpts/test-pages-s3.blood
 :::
 
-No function was called against AWS or the emulator. The tests call the functions of DynamoDB
-`ListTables`, `Scan` and `Query`, S3 `ListObjectsV2` and `ListParts`, IAM `ListUsers` and EC2
-`DescribeInstances` against a fake `aws.Call`. The others are type-checked and nothing more.
+No function was called against AWS. The list example calls the functions of SQS `ListQueues` and
+DynamoDB `ListTables` against AWS Emulator in CI; whether the emulator answers there in more than
+one page was not looked at. The tests call the functions of DynamoDB `ListTables`, `Scan` and
+`Query`, S3 `ListObjectsV2` and `ListParts`, IAM `ListUsers` and EC2 `DescribeInstances` against a
+fake `aws.Call`. The others are type-checked and nothing more.
 
 ## Waiting for a resource
 
-In 0.4.0 there are no waiters. Waiting for a table to become active or a bucket to exist is a loop
-that asks, looks at the answer, and sleeps on `std.sys.Clock` before it asks again. Give the loop an
-end: a number of tries or a deadline.
+Waiting for a table to become active or a bucket to exist is a loop that asks, looks at the answer,
+and sleeps on `std.sys.Clock` before it asks again. Written by hand, give the loop an end: a number
+of tries or a deadline. Since 0.5.0 the models' waiters are generated.
 
 ### Waiters from the model {#waiters}
 
-*On the branch of 0.6.0, in no release.* The models name {{ $n($t.waiters) }} waiters on
+*New in 0.5.0.* The models name {{ $n($t.waiters) }} waiters on
 {{ $n($t.waitable_operations) }} operations: which operation to call, and what in its answer says
 that the wait is over. The generator writes one function for each, in the namespace `waiters` of
 the service's package: {{ $n($t.generated_waiters) }} functions in

@@ -1,6 +1,6 @@
 ---
 title: Retries, logging, your own layer
-description: Layers that wrap every AWS call at once - aws.Call.Retry, the standard and adaptive retry strategies of the SDKs on the branch of 0.6.0, aws.Call.Logged, and how to write one.
+description: Layers that wrap every AWS call at once - aws.Call.Retry, the standard and adaptive retry strategies of the SDKs, aws.Call.Logged, and how to write one.
 ---
 
 # Retries, logging, your own layer
@@ -19,15 +19,14 @@ that can succeed:
 
 <<< @/.vitepress/excerpts/call-retry.blood
 
-This is the layer as it is on the branch of 0.6.0, in no release. In 0.4.0 it reads the error of a
-failed call and nothing else, and its comment names no other layer.
-
 - **What is retried.** Errors whose `retryable` is `true`: throttling, a 5xx answer, a connection that
   failed or timed out. [Errors](/guide/errors#retryable-errors) has the list. A refusal such as a
-  validation error is not sent again. On the branch of 0.6.0, in no release, an error
+  validation error is not sent again. Since 0.5.0 an error
   [the model of the service marks as retryable](#model-marks) is `retryable` too, whatever its
-  status, and an error Amazon S3 sends [after it answered 200](#late-errors) is retried when its
-  code is in the list. In 0.4.0 neither is.
+  status, an error Amazon S3 sends [after it answered 200](#late-errors) is retried when its
+  code is in the list, and so is a whole answer whose body does not have
+  [the checksum it states](/guide/s3#checksums): `aws.Call.Live` fails that try as
+  `ChecksumMismatch`.
 - **Each try is a new request.** The layers underneath sign it afresh, so its signature carries the
   time of the try.
 - **The idempotency token stays the same.** A client asks for the token once, before the first try, so
@@ -59,10 +58,8 @@ moves the clock's reading and returns at once:
 This is one simple policy, and every call stands alone. It has no retry quota, it does not read
 `Retry-After`, and it never slows the sending down.
 
-In 0.4.0 it is the only retry layer: the retry strategies of the official SDKs are not there. And in
-0.4.0 an error that Amazon S3 sends after it answered 200 fails the call but is not sent again: the
-layer has seen a 200. Both are on the branch of 0.6.0, in no release:
-[The retry strategies of the SDKs](#sdk-strategies) and [An error after a 200](#late-errors).
+The retry strategies of the official SDKs are two layers of their own:
+[The retry strategies of the SDKs](#sdk-strategies).
 
 Nor does it put an answer back together that is [read as it arrives](/guide/streams). Such a call is
 sent again until its response has begun. What fails after that fails a read, and the layer leaves
@@ -81,7 +78,7 @@ event.
 
 ## The retry strategies of the SDKs {#sdk-strategies}
 
-*On the branch of 0.6.0, in no release.* Two more layers retry the way the AWS SDKs do:
+*New in 0.5.0.* Two more layers retry the way the AWS SDKs do:
 `aws.Call.Retry.Standard(strategy)` and `aws.Call.Retry.Adaptive(strategy)`.
 
 <<< @/.vitepress/excerpts/call-retry-sdk.blood
@@ -207,7 +204,7 @@ sleeps, none longer than 300 ms.
 
 ### What a model marks retryable {#model-marks}
 
-*On the branch of 0.6.0, in no release.* A model can mark an error as one another try can get
+*New in 0.5.0.* A model can mark an error as one another try can get
 past, with the trait `smithy.api#retryable`, and say of it that it is throttling. The generator
 reads the trait. On today's models 276 errors in 125 services carry it, 81 of them as throttling.
 
@@ -228,10 +225,10 @@ reads the trait. On today's models 276 errors in 125 services carry it, 81 of th
 
 ### An error after a 200 {#late-errors}
 
-*On the branch of 0.6.0, in no release.* Amazon S3 answers some calls with status 200 and an error
+*New in 0.5.0.* Amazon S3 answers some calls with status 200 and an error
 document as the body, `CopyObject`, `UploadPartCopy` and `CompleteMultipartUpload` among them. The
-client fails such a call when it reads the output, in 0.4.0 too. On the
-branch all three retry layers count such an answer as a failed try:
+client fails such a call when it reads the output, as 0.4.0 did. All three retry layers now count
+such an answer as a failed try:
 
 - The answer is whole, its status is a success, and its body is an XML document whose root is
   `<Error>` with a `<Code>`. A byte-order mark, an XML declaration and comments may stand before
@@ -268,10 +265,12 @@ document:
   a fake.
 - **How long the adaptive limiter makes a try wait in all is not bounded**, as
   [Adaptive](#adaptive) says. `max_delay_ms` bounds one sleep.
-- **An independent review of the branch was made**, and what it found was fixed.
-  [The roadmap](/project/roadmap#retries-pagination-and-waiters) names the findings.
+- **An independent review of this code was made** before 0.5.0, and what it found was fixed.
+  [The roadmap](/project/roadmap#what-the-reviews-found) names the findings.
 
-### From 0.4.0 to the branch {#upgrading}
+### Upgrading from 0.4.0 {#upgrading}
+
+Code written for 0.4.0 compiles unchanged. What behaves differently:
 
 - **`aws.Call.Retry` can send more requests than before.** A call that S3 answers with 200 and a
   retryable error is now sent again, up to `max_attempts` times. Nothing else about that layer
@@ -281,6 +280,11 @@ document:
   keeps it.
 - **An error a model marks as retryable is now `retryable`**, so `aws.Call.Retry` sends its call
   again where 0.4.0 returned the error at once: see [What a model marks retryable](#model-marks).
+- **A whole answer whose body does not have the checksum it states** fails its try inside
+  `aws.Call.Live`, as `ChecksumMismatch`, and a retry layer sends the call again: see
+  [Checksums](/guide/s3#checksums).
+- **The headers `amz-sdk-invocation-id` and `amz-sdk-request` are sent only through the two new
+  layers.** A stack with `aws.Call.Retry` sends neither, as before.
 - **`Adaptive` can sleep before a first try**, once a service has throttled.
 - **The quota and the limit belong to one `provide` of the layer.** A program that provides the
   layer in two places has two quotas. Under one `provide` they are kept for each service.
@@ -318,7 +322,7 @@ A wrapping layer implements `send` and leaves the other operations of `aws.Call`
 underneath with `..`: `token`, the two that read and close a response that is still open,
 `streams`, which says whether one may be asked for, the four of an upload, `uploads`, `begin`,
 `write` and `finish`, and the four more of a call that goes both ways, `begin_events`, `frame`,
-`end` and `answer`. On the branch of 0.7.0, in no release, there is `presign` as well, and
+`end` and `answer`. Since 0.5.0 there is `presign` as well, and
 a layer without the `..` [presigns nothing](/guide/s3#presigned): it fails as `NoPresigning`.
 A layer without the `..` compiles all the same, since all but `send` and
 `token` have bodies in `aws.Call`; every call through it is then
@@ -332,9 +336,11 @@ What it is handed is an `aws.Request`: the call before it has a URL or a signatu
 
 <!--@include: @/.vitepress/excerpts/request.md-->
 
-`late_errors` is on the branch of 0.6.0, in no release. In 0.4.0 the structure ends at `http2`.
-A layer that looks for [an error after a 200](#late-errors) in an answer reads it. A layer that
-makes a new request from the one it was given should carry it over.
+In 0.4.0 the structure ended at `http2`: the fields after it are new in 0.5.0, each with a
+default. A layer that looks for [an error after a 200](#late-errors) in an answer reads
+`late_errors`. A layer that makes a new request from the one it was given should carry the new
+fields over: without `checksum_answers`, for one, `aws.Call.Live` does not check a whole answer
+against the checksum it states.
 
 A layer can change the request too. This one adds a header to every call, before it is signed:
 

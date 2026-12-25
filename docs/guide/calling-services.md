@@ -36,9 +36,9 @@ way: what the service did not send is `.None`.
 <<< @/../examples/guide.blood#call-optional{blood}
 
 ::: warning A required member that is missing from an answer
-It decodes as its zero value: an empty text, `0`, `false`. It is not an error. On the branch of
-0.5.0, in no release, a few required members start at the default their model gives and decode as
-it: see [Limits](/project/limits#defaults).
+It decodes as its zero value: an empty text, `0`, `false`. It is not an error. A few required
+members start at the default their model gives and decode as it: see
+[Limits](/project/limits#defaults).
 :::
 
 ## Types
@@ -56,7 +56,7 @@ it: see [Limits](/project/limits#defaults).
 | list | `Vec<T>` |
 | map | `Map<str, V>` |
 | structure | a structure of the same name |
-| union | an `enum` with one variant for each member, and `Unknown`, on the branch of 0.5.0; a structure of optional members in 0.4.0: see [Unions](#unions) |
+| union | an `enum` with one variant for each member, and `Unknown`: see [Unions](#unions) |
 | enum, or a string with the older `enum` trait | a structure with one `value`, and a constant for each value |
 | intEnum | `i32` |
 
@@ -74,10 +74,11 @@ The `impl` under the constants says that the enum travels as its `value`.
 
 ### Unions
 
-::: warning The branch of 0.5.0, in no release
-What follows is the form of the branch of 0.5.0. In 0.4.0 and the releases before it a union is a
+::: warning Changed in 0.5.0
+In 0.4.0 and the releases before it a union was a
 structure in which every member is optional: `aws.dynamodb.AttributeValue { s: .Some(text) }` to
-build one, `if value.s is .Some(s)` to read one, and nothing checks that exactly one member is set.
+build one, `if value.s is .Some(s)` to read one, and nothing checked that exactly one member is set.
+[Upgrading from 0.4.0](/project/limits#unions-upgrading) has the two forms side by side.
 :::
 
 A union is an `enum` with one variant for each member, which carries the member's value. A variant is

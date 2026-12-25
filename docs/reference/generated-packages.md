@@ -11,13 +11,13 @@ The generator turns the Smithy model of one service into one Blood package of
 service; the code that encodes, sends and decodes is written by [derivers](/reference/attributes) when
 the package is compiled.
 
-On the branch of 0.6.0, in no release, a package has up to two more files:
+Since 0.5.0 a package has up to two more files:
 [`pages.blood`](#pages-blood) where its model has paginated operations, and
 [`waiters.blood`](#waiters-blood) where it has waiters. On today's models
 {{ $t.services_with_pages }} of {{ $n($t.generated_services) }} packages have the first and
 {{ $t.services_with_waiters }} the second.
 
-On the branch of 0.7.0, in no release, the package of Amazon S3 has one file more,
+The package of Amazon S3 has one file more,
 [`presign.blood`](#presign-blood), and no other package has it.
 
 Every generated file starts with the same line, naming the model it came from:
@@ -61,7 +61,7 @@ For a CBOR service, where `target_prefix` is the name the path of every operatio
 
 <<< @/.vitepress/excerpts/generated-service-cbor.blood
 
-On the branch of 0.6.0, in no release, `retryable` lists the codes of the errors the model marks
+`retryable` lists the codes of the errors the model marks
 with `smithy.api#retryable`, and `throttling` those of them it marks as throttling. A service
 whose model marks none has neither key.
 [What a model marks retryable](/guide/retries-logging#model-marks) says what the runtime does
@@ -162,9 +162,9 @@ stream in the output of a REST or rpcv2Cbor service that sends it over HTTP/2 on
 ## `types.blood`
 
 Every structure and union the operations reach, with the model's documentation. What a structure
-derives follows from the protocol. On the branch of 0.5.0, in no release, the structure of each
+derives follows from the protocol. The structure of each
 error of the operations is written too, with what only it reaches: see
-[`errors.blood`](#errors-blood). In 0.4.0 an error is no type.
+[`errors.blood`](#errors-blood). In 0.4.0 an error was no type.
 
 JSON (awsJson, and the bodies of restJson1):
 
@@ -191,12 +191,11 @@ In all of them:
 
 - a member the model requires is a plain field, and any other member an `Option` that defaults to
   `.None`;
-- on the branch of 0.5.0, in no release: a required member whose model gives it a default other than
+- a required member whose model gives it a default other than
   the zero value has that default as its initializer, `pub port: i32 = 3128`. A literal may leave it
-  out. See [Limits](/project/limits#defaults);
+  out. New in 0.5.0: see [Limits](/project/limits#defaults);
 - a list is a `Vec`, a map a `Map<str, V>`;
-- a union is an `enum` on the branch of 0.5.0, and a structure whose members are all optional in
-  0.4.0: see [Unions](#unions);
+- a union is an `enum`: see [Unions](#unions);
 - a member that would make a structure hold itself is behind `aws.Boxed<T>`, and so is the value of
   a variant that would make a union hold itself.
 
@@ -204,7 +203,7 @@ In all of them:
 
 ### Unions {#unions}
 
-On the branch of 0.5.0, in no release, a union is an `enum`: one variant for each member, which
+A union is an `enum`: one variant for each member, which
 carries the member's value, and `Unknown`.
 
 <<< @/.vitepress/excerpts/generated-union.blood
@@ -230,9 +229,9 @@ On today's models that is {{ $n($t.unions) }} unions in {{ $t.services_with_unio
 generator's summary line, and `structures` in the coverage data, count the unions among the
 structures.
 
-In 0.4.0 and the releases before it a union is a structure whose members are all optional, with the
-derives and attributes of any other structure, and nothing checks that exactly one member is set.
-[Limits](/project/limits#unions) says what changes for a caller.
+In 0.4.0 and the releases before it a union was a structure whose members are all optional, with the
+derives and attributes of any other structure, and nothing checked that exactly one member is set.
+[Limits](/project/limits#unions-upgrading) says what changes for a caller.
 
 ### The events of a stream {#events}
 
@@ -240,8 +239,7 @@ The union of the events an operation answers with is an `enum` like any other [u
 without the members that are errors, and with no `impl` of a protocol's format: an event does not
 travel in a document, each travels in a message of its own.
 What reads one is written out under the `enum`, an `impl` of
-[`aws.EventUnion`](/reference/api/events#aws-EventUnion). This is the form of the branch of 0.5.0; in
-0.4.0 the union is a structure of optional members, and `of_event` sets one of them.
+[`aws.EventUnion`](/reference/api/events#aws-EventUnion).
 
 <<< @/.vitepress/excerpts/generated-event-union.blood
 
@@ -260,7 +258,7 @@ same way, and what writes one into a message is an `impl` of
 
 `to_message` gives the message of the variant: its name, what its payload is, and the payload, a
 structure in JSON, or a blob or a text as it is. An `Unknown` is no event, and fails as
-`InvalidRequest`. In 0.4.0 a value with no member set fails the same way. A union that is both sent
+`InvalidRequest`. A union that is both sent
 and read gets both `impl`s.
 
 A stream that the model lets end with errors says two more things about them, as the one of Bedrock
@@ -275,7 +273,7 @@ of the service and 400 for one of the caller where the model names none. An erro
 travels without a status, and `aws.Events` goes by this one to say whether it is
 [retryable](/guide/errors#in-a-stream).
 
-On the branch of 0.6.0, in no release, a union says a third thing where the model marks one of
+A union says a third thing where the model marks one of
 those errors as retryable (`smithy.api#retryable`): `error_retryable`, which is true for the
 names of the marked errors. Such an error is retryable whatever its status. A union with no
 marked error does not write the function, and the default of `aws.EventUnion` answers false.
@@ -310,8 +308,8 @@ seconds on four processors. Written out, they take half a second, and that check
 ## `errors.blood` {#errors-blood}
 
 A constant for each error code of the model, in the namespace `error` of the package. In 0.4.0 that
-is the whole file. On the branch of 0.5.0, in no release, the enum `Modeled` and the function `of`
-come under the constants. This is the file of EventBridge Scheduler on the branch, without four of
+was the whole file. Since 0.5.0 the enum `Modeled` and the function `of`
+come under the constants. This is the file of EventBridge Scheduler, without four of
 its six errors:
 
 <<< @/.vitepress/excerpts/generated-errors.blood
@@ -359,7 +357,7 @@ at its operation:
 
 ## `pages.blood` {#pages-blood}
 
-*On the branch of 0.6.0, in no release.* One function for each operation the model marks as
+*New in 0.5.0.* One function for each operation the model marks as
 paginated (`smithy.api#paginated`), in the namespace `pages` of the package. The file is written
 only where the model has such an operation. These are two of the seven functions of DynamoDB:
 
@@ -381,7 +379,7 @@ summary line. On today's models it writes all {{ $n($t.generated_pages) }}.
 
 ## `waiters.blood` {#waiters-blood}
 
-*On the branch of 0.6.0, in no release.* One function for each waiter of the model
+*New in 0.5.0.* One function for each waiter of the model
 (`smithy.waiters#waitable`), in the namespace `waiters` of the package. The file is written only
 where the model has a waiter. This is one of the seven waiters of DynamoDB, with the function that
 serves it:
@@ -411,7 +409,7 @@ what it does with each answer.
 
 ## `presign.blood` {#presign-blood}
 
-*On the branch of 0.7.0, in no release.* Written for Amazon S3 alone: one function for each
+*New in 0.5.0.* Written for Amazon S3 alone: one function for each
 operation, in the namespace `presign` of the package. An operation that answers with events has
 none, which leaves `SelectObjectContent` out, and the `_stream` and `_upload` forms have none of
 their own. That makes {{ $n($facts.clients.find((c) => c.dir === 's3').presign) }} functions. This
@@ -421,8 +419,8 @@ is one:
 
 A function takes the input of its operation and the number of seconds the URL is good for. It hands
 the runtime the `aws.RestOp` that the `@aws.op` of the operation says, written out, and
-`aws.internal.presign_rest` builds the request a call would send and gives it to `aws.Call.presign`.
-Nothing is sent. [Presigned URLs](/guide/s3#presigned) shows how the functions are called.
+`aws.internal.presign_rest` builds the request a call would send, without anything computed from
+a body the input holds, and gives it to `aws.Call.presign`. Nothing is sent. [Presigned URLs](/guide/s3#presigned) shows how the functions are called.
 
 ## Clients that are written out {#written-out}
 
@@ -457,7 +455,7 @@ wider structure it writes `impl std.Json` out, one line for a member each way, w
 Structures written out for their width on today's models: {{ $n($t.wide_json_structures) }}, in
 {{ $list($facts.coverage.written_out.json.map((s) => s.title)) }}.
 
-On the branch of 0.5.0, in no release, width is not the only reason. `std.Json` writes a float that
+Since 0.5.0 width is not the only reason. `std.Json` writes a float that
 is NaN or infinite as `null`, and its impl for `f32` and `f64` cannot be replaced from a package. So
 a structure of a JSON body with a float among its members, or a list or a map of floats, has its
 `impl std.Json` written out the same way, under the comment

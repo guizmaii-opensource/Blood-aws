@@ -28,7 +28,7 @@ Both read what a service **sends**. The same holds the other way, for what a pro
   them. Other SDKs call this a bidirectional stream: see [a call that goes both ways](#duplex).
 
 ::: warning Not yet met by a service
-The calls that go both ways, and HTTP/2 under them, are new in 0.4.0. They have been run against peers the tests play, on the loopback address and without
+The calls that go both ways, and HTTP/2 under them, came with 0.4.0. They have been run against peers the tests play, on the loopback address and without
 TLS, and against no AWS service and no emulator: see [what has run](#duplex-tested).
 :::
 
@@ -70,14 +70,15 @@ and is the `aws.Error` of the call, as ever.
 
 ### A body with a checksum {#checked}
 
-On the branch of 0.7.0, in no release, the body of an answer that states a checksum of it is checked
-as it is read. Of the generated clients that is Amazon S3 `get_object_stream`,
-`get_object_annotation_stream` and `get_part_stream`, which [ask for the checksum](/guide/s3#checksums).
-0.4.0 checks nothing.
+The body of an answer that states a checksum of it is checked as it is read. Of the generated
+clients that is Amazon S3 `get_object_stream`, `get_object_annotation_stream` and `get_part_stream`,
+which [ask for the checksum](/guide/s3#checksums) unless the request has a `range`. An answer that
+is a range of an object is [not checked](/guide/s3#checksums). New in 0.5.0: 0.4.0 checked nothing.
 
 The bytes are summed as they are handed over. At the end of the body the sum is compared with what
 the answer stated, and the read that would say that the body is over fails instead, as
-`ChecksumMismatch`:
+`ChecksumMismatch`. That failure has `retryable: false`, and no retry layer sees it: the bytes were
+handed over already. A caller that asks again reads again from the first byte.
 
 | | With a checksum that does not match |
 |---|---|
@@ -128,11 +129,12 @@ over a stream is a `match`, or `if event is .PayloadChunk(chunk)` for one event 
 the variant `Unknown` as every union has, and a `match` needs an arm for it, or `_`. A stream does
 not hand it over: an event this client does not know is [passed over](#what-can-come-down-a-stream).
 
-::: warning The branch of 0.5.0, in no release
-The code on this page is in the form of the branch of 0.5.0. In 0.4.0 and the releases before it an
-event is a structure of optional members, of which the service sets one, and a loop over a stream is
-a chain of `if event.payload_chunk is .Some(chunk)`. An event that is sent is built the same way:
-`AudioStream { audio_event: .Some(event) }` where the branch has `AudioStream.AudioEvent(event)`.
+::: warning Changed in 0.5.0
+In 0.4.0 and the releases before it an event was a structure of optional members, of which the
+service set one, and a loop over a stream was a chain of `if event.payload_chunk is .Some(chunk)`.
+An event that is sent was built the same way: `AudioStream { audio_event: .Some(event) }`, where
+0.5.0 has `AudioStream.AudioEvent(event)`. See
+[Upgrading from 0.4.0](/project/limits#unions-upgrading).
 :::
 
 The same with a model on Amazon Bedrock, which answers `ConverseStream` a few words at a time:
@@ -232,8 +234,8 @@ takes a [bearer token](/guide/credentials#bearer) signs nothing, and needs none.
 
 The `body` of the input stays unset: an input that holds one is refused, as `InvalidRequest`. And
 the client sends no `Content-MD5` with an upload, since that takes the whole body: a service that
-wants a checksum is given one in a header of the input. On the branch of 0.7.0, in no release, a
-body that is at hand whole is given [a checksum](/guide/s3#checksums); an upload still is not.
+wants a checksum is given one in a header of the input. A body that is at hand whole is given
+[a checksum](/guide/s3#checksums); an upload is not.
 
 ### When the service answers early {#refused-upload}
 
@@ -308,8 +310,7 @@ program writes `aws.Duplex`, `aws.Call` and `aws.Error`.
 **What is sent** is the union of the model for the events of the input, as the generator writes
 [every union](/guide/calling-services#unions): an `enum` with one variant for each event, of which the
 program writes one. An `Unknown` is no event: `send` fails as `InvalidRequest`, and nothing goes
-out. In 0.4.0 the union is a structure of optional members, and a value with no member set fails the
-same way.
+out.
 
 **Two things have to be closed**: the call, and the `aws.Events` that `answer` returns. Both are
 linear, and a `defer` right after each covers every way out. Closing either ends the exchange, for
@@ -519,8 +520,7 @@ A call that goes both ways is the exception: a fake of the client answers it wit
 - **Many calls on one HTTP/2 connection.** A connection carries [one exchange at a time](#http2).
 - **A checksum of a body that is written piece by piece.** The client computes none: no trailer
   behind the body (`aws-chunked`), and no `x-amz-checksum-*` or `Content-MD5` of its own making.
-  One that the caller knows goes in a header of the input. The branch of 0.7.0, in no release,
-  leaves this as it is.
+  One that the caller knows goes in a header of the input.
 - **A body that is no payload.** Only an operation of a REST service whose input holds a stream of
   bytes has an `_upload` variant. A document that the client encodes is whole in memory.
 - **An operation without input** has no `_stream` variant.

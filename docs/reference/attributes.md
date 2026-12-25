@@ -61,7 +61,7 @@ This is the client the runtime's tests declare for it:
 
 <!--@include: @/.vitepress/excerpts/keys-api.md-->
 
-`retryable` and `throttling` are on the branch of 0.6.0, in no release. Both may be left out:
+`retryable` and `throttling` are new in 0.5.0, as are `discovery` and `discovered`. All may be left out:
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
 <<< @/.vitepress/excerpts/api.blood
@@ -76,16 +76,20 @@ its body, so the caller need not know that hash before the first byte. The plain
 hash of the body it has, with the key or without. A service whose signing name is `s3`, `s3express`,
 `s3-outposts` or `s3-object-lambda` is treated so for every upload, and needs no key.
 
-`checksum: true` does nothing for an upload either way: a `Content-MD5` takes the whole body.
+`checksum: true` says that the service refuses the request without a checksum of its body. A
+request that has none is sent a CRC32 in `x-amz-checksum-crc32`, whatever
+`aws.Config.request_checksums` says. 0.4.0 sent `Content-MD5` there. It does nothing for an upload:
+a checksum takes the whole body.
 
-`checksum_algorithm`, `checksum_mode` and `checksum_answers` are on the branch of 0.7.0, in no
-release. They are what the model says in `aws.protocols#httpChecksum`, and each names headers:
+`checksum_algorithm`, `checksum_mode` and `checksum_answers` are new in 0.5.0. They are what the
+model says in `aws.protocols#httpChecksum`, and each names headers:
 
 - `checksum_algorithm` is the header of the member of the input that names an algorithm,
   `x-amz-sdk-checksum-algorithm` for S3. A request that names one there is sent the checksum of its
-  body in `x-amz-checksum-` and the name of the algorithm. One that names none is sent
-  `Content-MD5` where the operation says `checksum: true`, and otherwise the CRC32 that
-  `aws.Call.Live` adds unless `aws.Config.request_checksums` says `.WhenRequired`. A checksum the
+  body in `x-amz-checksum-` and the name of the algorithm. One that names none is sent a CRC32,
+  named in this header: always where the operation says `checksum: true`, and otherwise by
+  `aws.Call.Live`, unless `aws.Config.request_checksums` says `.WhenRequired`. A request that
+  names `MD5` is refused. A checksum the
   input states itself is left alone.
 - `checksum_mode` is the header of the member that asks the service for a checksum of its answer,
   `x-amz-checksum-mode`. `aws.Call.Live` sets it to `ENABLED` unless the request says it or
@@ -118,7 +122,7 @@ client. Among its messages:
 - an operation needs `@aws.op(name: "...")`, and takes one input structure or nothing;
 - an operation of a REST service needs a `method` and a `uri`;
 - a key has no meaning for the service's protocol: `token` on a REST operation, `method`, `checksum`
-  or `unsigned_payload` on one that is always a `POST /`. On the branch of 0.7.0, in no release,
+  or `unsigned_payload` on one that is always a `POST /`.
   `checksum_algorithm`, `checksum_mode` and `checksum_answers` are refused there too: each names a
   header, and such a protocol has none of the operation's;
 - an operation that returns an `aws.Upload` does not take exactly its input structure and an
@@ -137,7 +141,7 @@ Both read one attribute, `@aws.Http(...)`, on each member and, for a few keys, o
 
 <!--@include: @/.vitepress/excerpts/keys-http.md-->
 
-`float` is on the branch of 0.5.0 and in no release. The generator writes it on a member of the JSON
+`float` is new in 0.5.0. The generator writes it on a member of the JSON
 body the members share (`body`), when the member is an `f32` or an `f64`, or a list or a map of them:
 `@aws.Http(body: "costScaleFactor", float: true)`. The derivers then write and read the member with
 `aws.internal.put_json_float` and `aws.internal.get_json_float`, so that NaN and the infinities
@@ -156,14 +160,14 @@ A generated input, and the service operation that uses it:
 
 <<< @/.vitepress/excerpts/generated-xml.blood
 
-On the branch of 0.5.0, in no release, a union is an `enum` and takes no attribute. The derivers
+A union is an `enum` and takes no attribute. The derivers
 take no enum whose variants carry values, so the generator writes the `impl aws.Xml` of a union out
 under it, with the names of the members in it: see
 [Generated packages](/reference/generated-packages#unions).
 
 <<< @/.vitepress/excerpts/generated-union.blood
 
-In 0.4.0 and the releases before it a union is a structure whose members are all optional, with the
+In 0.4.0 and the releases before it a union was a structure whose members are all optional, with the
 same attributes as the structure above.
 
 ## `aws.Query` {#query}
@@ -212,7 +216,6 @@ A deriver is pure: it sees the declaration and nothing else. It cannot read a fi
 Smithy model; that is the generator's job. And Blood bounds the work of one derive, which is why
 {{ $word($t.written_out_clients) }} services have their client written out, and why a structure too
 wide for `@derive(std.Json)` has its JSON written out as well: see
-[Generated packages](/reference/generated-packages#written-out). On the branch of 0.5.0, in no
-release, the JSON of a structure with a float among its members is written out too, for another
+[Generated packages](/reference/generated-packages#written-out). The JSON of a structure with a float among its members is written out too, for another
 reason: `std.Json` cannot write a float that is no number.
 [Research](/research#what-blood-made-easy-and-what-it-made-hard) has the longer account.

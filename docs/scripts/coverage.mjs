@@ -127,8 +127,7 @@ function readModel(path) {
       return sum + (trait ? Object.keys(trait).length : 0)
     }, 0),
     // The operations the regional endpoint does not handle: they go to an address the
-    // service's discovery operation gives. 0.4.0 does not look it up; on the branch of 0.8.0
-    // the layer `aws.Call.Discovery` does.
+    // service's discovery operation gives. The layer `aws.Call.Discovery` looks it up.
     discovered: operations.filter((id) => {
       const trait = shapes[id] && shapes[id].traits && shapes[id].traits['aws.api#clientDiscoveredEndpoint']
       return Boolean(trait && trait.required)

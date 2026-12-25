@@ -317,13 +317,14 @@ Bedrock does with its API keys. A token is only sent over HTTPS.
 - S3 computes a signature from the path as it was sent, where every other service tidies the
   path and encodes each segment once more, and it wants the SHA-256 of the body in a signed
   header. Both signers do that for S3's signing names.
-- Some operations are refused without a checksum of the body. The client sends `Content-MD5`
-  for those. On the branch of 0.7.0, in no release, it also sends a CRC32 with a request of an
-  operation that takes a checksum and does not require one, sends the checksum of the algorithm
-  a request names, and checks the body of an answer against the checksum the answer states.
+- Some operations are refused without a checksum of the body. Up to 0.4.0 the client sent
+  `Content-MD5` for those. Since 0.5.0 it sends a CRC32, as the AWS SDKs do, also with a request
+  of an operation that takes a checksum and does not require one; it sends the checksum of the
+  algorithm a request names, and checks the body of an answer against the checksum the answer
+  states.
 - S3 answers some calls, `CompleteMultipartUpload` among them, with 200 and then an error
-  document. That is the failure of the call, not its result. In 0.4.0 `Call.Retry` does not
-  send such a request again: it has seen a 200. On the branch of 0.6.0, in no release, a retry
+  document. That is the failure of the call, not its result. Up to 0.4.0 `Call.Retry` did not
+  send such a request again: it had seen a 200. Since 0.5.0 a retry
   layer looks for such a document in the answer to a call whose output is read from XML, and
   sends the call again when the code of the error is a retryable one.
 - An error may have no body at all (the answer to a `HEAD`), and then its status names it.
@@ -354,9 +355,8 @@ evaluates them:
   names it. The 459 rule sets come to 2 MB; a program carries those of the services it uses.
 - **`aws.Call.Live` asks the rules for every call.** `aws.Config` supplies what the SDKs call
   built-ins: the region, `use_fips`, `use_dual_stack` and `endpoint_url`. The answer is the
-  URL, the region and the name to sign for when the endpoint names them, and headers. On the
-  branch of 0.8.0, in no release, the account of the credentials and
-  `account_id_endpoint_mode` are built-ins too.
+  URL, the region and the name to sign for when the endpoint names them, and headers. Since
+  0.5.0 the account of the credentials and `account_id_endpoint_mode` are built-ins too.
 - **Parameters that belong to one operation** come from the model in two ways. What it fixes
   (`smithy.rules#staticContextParams`: 413 values on 396 operations of 11 services, such as
   the control or the data plane of a Kinesis operation) the generator adds to the document,
@@ -376,22 +376,24 @@ evaluates them:
 
 Two choices differ from the SDKs. With `endpoint_url` an S3 bucket always goes in the path,
 because an emulator or a proxy seldom answers under `bucket.its-host`; the SDKs would need
-`forcePathStyle` for that. And in 0.4.0 the rules never get the account of the credentials or
-an account endpoint mode, so DynamoDB and EventBridgeV2 stay on their regional endpoints. On
-the branch of 0.8.0, in no release, they get both, and a call to DynamoDB, DynamoDB Streams,
+`forcePathStyle` for that. And up to 0.4.0 the rules never got the account of the credentials
+or an account endpoint mode, so DynamoDB and EventBridgeV2 stayed on their regional endpoints.
+Since 0.5.0 they get both, and a call to DynamoDB, DynamoDB Streams,
 EventBridgeV2 or Kinesis goes to the endpoint of the account when the credentials name one:
 [The endpoint of an account](/guide/endpoints#account).
 
-In 0.4.0 the cost is the JSON parser's: the document is parsed again for every call. Measured
-on a release build, resolving takes 7 microseconds for SQS (4 KB of rules), 21 for IAM (17 KB),
-82 for Kinesis (62 KB) and 150 for S3 (119 KB), of which the evaluation itself is 3 to 8. Next
-to a request over TLS it has not mattered yet.
+Up to 0.4.0 the cost was the JSON parser's: the document was parsed again for every call.
+Measured on a release build, resolving took 7 microseconds for SQS (4 KB of rules), 21 for IAM
+(17 KB), 82 for Kinesis (62 KB) and 150 for S3 (119 KB), of which the evaluation itself was 3 to
+8. Next to a request over TLS it had not mattered.
 
-On the branch of 0.8.0 `Call.Live` parses a rule set once and keeps it. The engineer who wrote
+Since 0.5.0 `Call.Live` parses a rule set once and keeps it. The engineer who wrote
 that measured, in a release build on a sandbox with 4 CPUs, one call before and after: 11.4
 microseconds and then 1.4 to 2.4 for SQS, 38.1 and 1.8 for IAM, 29.0 and 2.8 for DynamoDB,
 172.7 and 11.7 to 13.3 for S3. `aws.rules.resolve`, which still parses for every call, got
-slower: 531 to 559 microseconds for S3. [What it costs](/guide/endpoints#cost) has the rest.
+slower: 531 to 559 microseconds for S3. A reviewer measured 16 to 24 microseconds for S3 from the
+cache and 524 without it, on another machine: the numbers are an order of magnitude and no more.
+[What it costs](/guide/endpoints#cost) has the rest.
 
 ### Idempotency tokens
 
@@ -425,11 +427,10 @@ whatever the model says, since the client makes the one a caller leaves out.
 **The generator is a Blood program** (`codegen/`), because a deriver cannot read files. It
 reads a Smithy model and writes the package above. Its choices, briefly:
 
-- A structure member is `Option<T>` unless the model marks it required, and a union is a
-  structure of optional members in 0.4.0. AWS adds members and union variants to live
-  services, so a client must tolerate ones it does not know. On the branch of 0.5.0, in no
-  release, a union is an `enum` with one variant for each member and `Unknown(str)`, which
-  is what a member the client does not know is read as.
+- A structure member is `Option<T>` unless the model marks it required. AWS adds members and
+  union variants to live services, so a client must tolerate ones it does not know. A union was
+  a structure of optional members up to 0.4.0. Since 0.5.0 it is an `enum` with one variant for
+  each member and `Unknown(str)`, which is what a member the client does not know is read as.
 - A string enum is an open newtype with named constants, not a closed `enum`, for the same
   reason.
 - A generated structure never derives `Copy`, even when every member copies today: a model
@@ -519,7 +520,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 654 unit tests: the runtime against a scripted transport, the binding against an in-test
+- 856 unit tests: the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the eleven generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -593,8 +594,8 @@ Eleven clients are checked in. `scripts/generate.sh --all` generates every servi
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
-- **All 459 services generate**: 20,977 operations, 69,832 structures and unions, 12,719
-  enums and 6,051 error codes, in 1.63 million lines of Blood. Going through all 459 models,
+- **All 459 services generate**: 20,977 operations, 76,026 structures and unions, 12,952
+  enums and 6,051 error codes, in 1.88 million lines of Blood. Going through all 459 models,
   187 MB of JSON, takes a few seconds.
 - **All 459 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
@@ -648,8 +649,8 @@ and `AutonomousDatabase` and its summary (104 each) of Oracle Database@AWS, whos
 titled `odb`. The derivers of this project run with a budget of their own, so a structure of
 two thousand members derives `aws.Cbor`.
 
-Width is no longer the only reason to write a structure's JSON out. On the branch of 0.5.0,
-in no release, a JSON structure with a float among its members is written out too, 1,166
+Width is no longer the only reason to write a structure's JSON out. Since 0.5.0
+a JSON structure with a float among its members is written out too, 1,166
 structures in 169 services, the unions aside: `std.json` writes a float that is NaN or infinite as `null`
 where Smithy wants the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and its
 `impl std.Json` for `f32` and `f64` cannot be replaced from a package. The float members go
@@ -657,8 +658,8 @@ through a trait of the runtime, `aws.JsonFloat` (`aws/json_float.blood`).
 
 Known gaps in what is generated, beyond the protocols:
 
-- In 0.4.0 a union is a structure of optional members, and nothing checks that exactly one is
-  set. On the branch of 0.5.0, in no release, it is an `enum`: 1,369 unions in 179 services,
+- Up to 0.4.0 a union was a structure of optional members, and nothing checked that exactly one
+  was set. Since 0.5.0 it is an `enum`: 1,369 unions in 179 services,
   of which 32 are the events of a stream that is read and 7 of one that is sent. Blood's
   derivers take no enum whose variants carry values, so the generator writes the `impl` of
   each format out, and the generated lines went from 1,675,193 to 1,728,574. The count was
@@ -666,8 +667,8 @@ Known gaps in what is generated, beyond the protocols:
   are reached by an error alone. A member the
   client does not know is read as `Unknown` with its name and without its content, and
   cannot be sent back.
-- A required member missing from a response decodes as its zero value, not as an error. On
-  the branch of 0.5.0, in no release, it decodes as the model's default where the model
+- A required member missing from a response decodes as its zero value, not as an error.
+  Since 0.5.0 it decodes as the model's default where the model
   gives one that is not the zero value, except as a member of a REST output itself or of a
   REST error.
 
@@ -826,14 +827,14 @@ arrive. What remains, in rough order of value:
    carries no checksum in a trailer yet. The CRT also has `aws-c-s3` for parallel transfers.
 3. **The rest of endpoint resolution.** SigV4A, which the CRT signs, for Multi-Region
    Access Points, CloudFront KeyValueStore and the global endpoints of EventBridge and SES;
-   S3 Express session authentication; and the Outposts ARNs of S3 Control. Three more are
-   done on the branch of 0.8.0, in no release: the account of the credentials as a parameter
+   S3 Express session authentication; and the Outposts ARNs of S3 Control. Three more were
+   done in 0.5.0: the account of the credentials as a parameter
    of the rules, for the endpoints per account of DynamoDB and three other services;
-   `smithy.rules#operationContextParams`; and a cache, so that a rule set is parsed once. On
-   the same branch a layer, `aws.Call.Discovery`, asks `DescribeEndpoints` for the 32
+   `smithy.rules#operationContextParams`; and a cache, so that a rule set is parsed once.
+   And a layer, `aws.Call.Discovery`, asks `DescribeEndpoints` for the 32
    operations of Amazon Timestream that go to a discovered endpoint. None of it has met AWS.
-4. **Typed errors.** Each operation lists its errors in the model. In 0.4.0 an operation fails
-   with one `aws.Error`, matched by code. On the branch of 0.5.0, in no release, each
+4. **Typed errors.** Each operation lists its errors in the model. Up to 0.4.0 an operation
+   failed with one `aws.Error`, matched by code, and that was all. Since 0.5.0 each
    generated package has an enum of the errors of its model, each variant with the structure
    of its error, and `error.of(e)` reads the members from the response `aws.Error` keeps:
    6,051 errors in 456 services, and 1,833,222 generated lines where there were 1,728,574.
@@ -841,25 +842,25 @@ arrive. What remains, in rough order of value:
    not what Blood 0.0.23 takes: `try` wraps one failure, a function cannot fail with a type
    it is given as a parameter, and `?` converts nothing between error types.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
-   and 262 operations. 0.4.0 has neither. On the branch of 0.6.0, in no release, each
+   and 262 operations. Done in 0.5.0: each
    generated package has a function that gives the next page for each paginated operation, and
    one for each of the 443 waiters those 262 operations have, whose JMESPath is read by an
-   evaluator in Blood: 1,882,007 generated lines where there were 1,833,222. None has met AWS
-   or the emulator.
+   evaluator in Blood: 1,882,007 generated lines where there were 1,833,222. None has met AWS.
+   Two page functions have met the emulator, in the list example, and no waiter has.
 6. **The rest of the waiting.** A request waits for its response on a descriptor. Signing
    and resolving credentials still wait inside a C call, a request on Windows does too, and
    a task that waits is a parked thread: the CRT's callbacks should complete a Blood task
    instead.
 7. **The rest of the CRT**: presigned URLs, flexible checksums, and the SSO and login
-   credential providers. 0.4.0 has neither of the first two. On the branch of 0.7.0, in no
-   release, both are written in Blood and not taken from the CRT: the checksums are computed
+   credential providers. The first two came with 0.5.0, and both are written in Blood and not
+   taken from the CRT: the checksums are computed
    in `aws.checksum`, without the CRT's aws-checksums, which this project does not build, and
    a URL is presigned by `aws.sigv4.presign`, whose signatures are those of eleven `query-*`
    vectors of aws-c-auth. A body written piece by piece carries no checksum, and only Amazon
    S3 has generated functions that presign. Neither has met AWS. The CRT has both providers, but its default chain does not reach
    them yet: the profile provider in aws-c-auth 1.2.1 marks SSO and login profiles "not yet
    supported". The standard and adaptive retry strategies with retry quotas were on this
-   list. In 0.4.0 they are missing. On the branch of 0.6.0, in no release, they are layers
+   list. Since 0.5.0 they are layers
    written in Blood, `Call.Retry.Standard` and `Call.Retry.Adaptive`, with the numbers of
    `aws-c-io` for the quota and the backoff. The constants of the adaptive rate limiter were
    written from memory, not checked against the source of an SDK, and nothing of it has met
@@ -873,13 +874,13 @@ arrive. What remains, in rough order of value:
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
     rest of the clients. Only eleven of the 459 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
-    for 1.63 million lines in Git. The CRT stays a build from source on the user's machine
+    for 1.88 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.
 
 Smaller things known to be missing are on the [Limits](project/limits.md) page.
 
 The main risk is Blood itself: pre-alpha, with an FFI and capability model that may change.
-The split used here limits the exposure. The FFI surface is 31 C functions, the generated
+The split used here limits the exposure. The FFI surface is 32 C functions, the generated
 packages contain no logic, and the generator's output format is the only contract between
 them.
 

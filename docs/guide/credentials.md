@@ -18,7 +18,7 @@ services that take [a bearer token](#bearer).
 Runtime. It looks at:
 
 - the environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials,
-  `AWS_SESSION_TOKEN`. On the branch of 0.8.0, in no release, the account that `AWS_ACCOUNT_ID`
+  `AWS_SESSION_TOKEN`. The account that `AWS_ACCOUNT_ID`
   names is taken with them: [The account of the credentials](#account);
 - a profile in `~/.aws`: static keys, `role_arn`, `credential_process`;
 - a web identity token;
@@ -64,14 +64,14 @@ the layer before it:
 <!--@include: @/.vitepress/excerpts/credentials.md-->
 
 `aws.Credentials.from_env()` reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-`AWS_SESSION_TOKEN` itself, and fails with `NoCredentials` when the first two are not both set. On
-the branch of 0.8.0 it reads `AWS_ACCOUNT_ID` as well, into `account_id`:
+`AWS_SESSION_TOKEN` itself, and fails with `NoCredentials` when the first two are not both set. It
+reads `AWS_ACCOUNT_ID` as well, into `account_id`:
 
 <<< @/../examples/guide.blood#creds-env{blood}
 
 ### The account of the credentials {#account}
 
-*On the branch of 0.8.0, in no release. In 0.4.0 `aws.Credentials` has three fields and no account.*
+*New in 0.5.0. In 0.4.0 `aws.Credentials` had three fields and no account.*
 
 `account_id` is the account the credentials belong to, twelve digits, or empty when their source
 does not say. It is not sent and not signed. It is there for the four services that have
@@ -80,13 +80,21 @@ with `aws.Signer.account_id()`, and the rules of the service put it in the host 
 
 | Layer | Where `account_id()` gets the account |
 |---|---|
-| `aws.crt.Live` | From the credentials of the default chain, through the CRT's `aws_credentials_get_account_id`. It resolves the credentials to ask, so a call to one of the four services resolves them twice |
+| `aws.crt.Live` | From the credentials of the default chain, through the CRT's `aws_credentials_get_account_id`. It resolves the credentials to ask, so a call to one of the four services resolves them twice. Only the access key id and the account are read for it: the secret key stays in the CRT. An account longer than the binding has room for reads as empty |
 | `aws.crt.Live.WithProvider`, `aws.Signer.SigV4` | From `aws.CredentialsProvider.credentials()`: the `account_id` of the credentials your provider returns |
 | A signer of your own | Nothing, unless it implements `account_id()`: the operation has a default that answers the empty string |
 
 A provider that knows the account sets the field, and one that leaves it empty keeps the calls on the
 regional endpoints. So does `account_id_endpoint_mode: .Disabled` of `aws.Config`, which also keeps
-`aws.Call.Live` from asking.
+`aws.Call.Live` from asking. With `endpoint_url` set nobody is asked either.
+
+Credentials that cannot be had fail a call to one of the four services where the account is asked
+for, with their own error, in every mode but `.Disabled`: the call could not be signed without
+them either.
+
+The same layers answer `aws.Signer.key_id()`, the access key id the signer signs with, which is no
+secret. [`aws.Call.Discovery`](/guide/endpoints#discovery) keeps a discovered address for the
+caller it names.
 
 Of the default chain, one source has been seen to name an account: the environment, with
 `AWS_ACCOUNT_ID`, in the checks of the shim. Whether a profile, an assumed role or a metadata service

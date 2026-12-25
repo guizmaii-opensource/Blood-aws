@@ -105,10 +105,10 @@ protocol logic is hand-written Blood in the `aws` package, in one place, tested 
 changes what the generator writes by a few attributes, and by the lines under an enum's constants that
 hand its text to the runtime.
 
-That is 0.4.0. On the branches that are in no release a package also holds functions the generator
-writes out, each a few lines that call the runtime: `error.of` on the branch of 0.5.0, and on the
-branch of 0.6.0 the [pages](/reference/generated-packages#pages-blood) and the
-[waiters](/reference/generated-packages#waiters-blood) of the model. The protocol logic is still in
+Since 0.5.0 a package also holds functions the generator writes out, each a few lines that call
+the runtime: `error.of`, the [pages](/reference/generated-packages#pages-blood) and the
+[waiters](/reference/generated-packages#waiters-blood) of the model, and for Amazon S3 the
+[presign functions](/reference/generated-packages#presign-blood). The protocol logic is still in
 the runtime alone.
 
 <<< @/.vitepress/excerpts/generated-service-json.blood
@@ -158,8 +158,7 @@ A deriver is pure: it cannot read a file, so it cannot read a model. The generat
 that reads one model and writes one package, and its output is checked in. A program that uses a
 client needs neither the models nor the generator to build.
 
-In 0.4.0 the generator depends on no other package of the workspace. On the branch of 0.6.0, in no
-release, it depends on the runtime: it reads the paths of a model's waiters with the runtime's own
+The generator depends on the runtime, since 0.5.0: it reads the paths of a model's waiters with the runtime's own
 `aws.jmespath`, so that it writes no waiter the runtime cannot follow.
 
 ## What each part is tested by

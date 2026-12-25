@@ -24,20 +24,20 @@ Written innermost first. Each layer may use what the layers before it provide.
 | `aws.Call.Bearer(signing_name, token)` | `aws.Call` | `aws.Call` | Gives the calls of one service their [bearer token](/guide/credentials#bearer) |
 | `aws.s3.S3.Live`, `aws.sqs.Sqs.Live`, ... | the client | `aws.Call` | Encodes each operation for the service's protocol and decodes the answer. Written by `@derive(aws.Client)` |
 
-On the branch of 0.6.0, in no release, `aws.Call.Retry.Standard(strategy)` and
-`aws.Call.Retry.Adaptive(strategy)` can stand where `aws.Call.Retry(policy)` does. They need
+`aws.Call.Retry.Standard(strategy)` and
+`aws.Call.Retry.Adaptive(strategy)`, new in 0.5.0, can stand where `aws.Call.Retry(policy)` does. They need
 `std.sys.Random` as well: [The retry strategies of the SDKs](/guide/retries-logging#sdk-strategies).
 
-On the branch of 0.8.0, in no release, there is one more layer, for the two Amazon Timestream
+There is one more layer, new in 0.5.0, for the two Amazon Timestream
 services and no other:
 
 | Layer | Provides | Needs | What it does |
 |---|---|---|---|
-| `aws.Call.Discovery(config)` | `aws.Call` | `aws.Call`, `std.sys.Clock` | Asks the service's `DescribeEndpoints` where an operation with a discovered endpoint goes, keeps the address, and sends the call there. Every other call passes untouched |
+| `aws.Call.Discovery(config)` | `aws.Call` | `aws.Call`, `aws.Signer`, `std.sys.Clock` | Asks the service's `DescribeEndpoints` where an operation with a discovered endpoint goes, keeps the address, and sends the call there. Every other call passes untouched |
 
 It stands directly after `aws.Call.Live(config)`, with the same `config`, and before a retry layer.
 Without it `aws.Call.Live` refuses such an operation before anything is sent:
-[Endpoint discovery](/guide/endpoints#discovery). On the same branch `aws.Call.Live` keeps the
+[Endpoint discovery](/guide/endpoints#discovery). `aws.Call.Live` keeps the
 endpoint rule sets it has parsed for as long as it is provided:
 [What it costs](/guide/endpoints#cost).
 
@@ -77,7 +77,7 @@ call goes and what it is signed for: [Where a call goes](/guide/endpoints).
 `aws.Call.Retry` and `aws.Call.Logged` provide `aws.Call` and need `aws.Call`: each wraps whatever was
 provided before it. They are optional, and [you can write your own](/guide/retries-logging).
 
-On the branch of 0.7.0, in no release, `aws.Call` has one more operation, `presign`, which gives
+`aws.Call` has one more operation, `presign`, new in 0.5.0, which gives
 a request as a [presigned URL](/guide/s3#presigned) and sends nothing. `aws.Call.Live` gives it:
 it resolves the endpoint and asks `aws.Signer.presign`. The two wrapping layers pass it on
 untouched, so a presigned request is neither retried nor logged. In the declaration of `aws.Call`
@@ -139,9 +139,9 @@ run. [Testing your code](/guide/testing) shows the layers to swap.
 
 <<< @/.vitepress/excerpts/transport.blood
 
-`presign` of `aws.Signer` is on the branch of 0.7.0, in no release. It has a body, which fails as
-`NoPresigning`, so a signer of your own that only signs requests compiles unchanged and presigns
-nothing. `aws.Signer.SigV4`, `aws.crt.Live` and `aws.crt.Live.WithProvider` give it, and all three
+`presign`, `account_id` and `key_id` of `aws.Signer` are new in 0.5.0. Each has a body, so a signer
+of your own that only signs requests compiles unchanged: `presign` fails as `NoPresigning`, and
+`account_id` and `key_id` answer the empty text, which keeps its calls on the regional endpoints. `aws.Signer.SigV4`, `aws.crt.Live` and `aws.crt.Live.WithProvider` give it, and all three
 sign a [presigned URL](/guide/s3#presigned) in Blood, with `aws.sigv4.presign`.
 
 ## What happens in one call

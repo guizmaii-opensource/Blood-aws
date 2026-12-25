@@ -1,6 +1,6 @@
 ---
 title: Errors
-description: aws.Error - its kinds, codes, the constants generated from the model, the members of an error read with error.of on the branch of 0.5.0, the kind of a wait that fails on the branch of 0.6.0, and what makes an error retryable.
+description: aws.Error - its kinds, codes, the constants generated from the model, the members of an error read with error.of, the kind of a wait that fails, and what makes an error retryable.
 ---
 
 # Errors
@@ -11,9 +11,10 @@ Every operation of every service fails with one type, `aws.Error`. It is an ordi
 
 <!--@include: @/.vitepress/excerpts/error.md-->
 
-`headers` and `body` are on the branch of 0.5.0, in no release. In 0.4.0 the structure ends at
-`retryable`, and nothing of the error response is kept beside what the other fields say. The kind
-`Wait` is on the branch of 0.6.0, in no release: in 0.4.0 the kinds end at `Config`.
+`headers` and `body` are new in 0.5.0. In 0.4.0 the structure ended at `retryable`, and nothing of
+the error response was kept beside what the other fields say. The kind `Wait` is new in 0.5.0 too:
+in 0.4.0 the kinds ended at `Config`, so a `match` on the kind that names every one of them needs
+an arm more.
 
 ## Matching an error of the service
 
@@ -31,8 +32,8 @@ This is the file the generator writes for EventBridge Scheduler, without four of
 
 <<< @/.vitepress/excerpts/generated-errors.blood
 
-In 0.4.0 the file holds the constants and nothing else. The enum `Modeled` and the function `of`
-are on the branch of 0.5.0, in no release: see [the members of an error](#members).
+In 0.4.0 the file held the constants and nothing else. The enum `Modeled` and the function `of`
+are new in 0.5.0: see [the members of an error](#members).
 
 The doc comment of each operation lists the errors its model names, and the page of each
 [checked-in client](/services/) shows them. A code that is not in the model, such as `AccessDenied`,
@@ -40,7 +41,7 @@ is matched by its text: `e.code == "AccessDenied"`.
 
 ## The members of an error {#members}
 
-*On the branch of 0.5.0, in no release.* The model gives an error a structure: what the service
+*New in 0.5.0.* The model gives an error a structure: what the service
 sends with it beside its code. `error.of(e)`, in the `error` namespace of each generated package,
 tells which error of the model an `aws.Error` is, and gives that structure:
 
@@ -88,12 +89,12 @@ The kind says which stage failed, and so who has to act:
 | Kind | Meaning |
 |---|---|
 | `Service` | AWS answered, with a status that is not 2xx. `code`, `message`, `status` and `request_id` are the service's |
-| `Transport` | No answer: the connection could not be opened, broke, or ran out of time. On the branch of 0.7.0, in no release, also an answer whose body does not have [the checksum it states](/guide/s3#checksums): `ChecksumMismatch` |
+| `Transport` | No answer: the connection could not be opened, broke, or ran out of time. Also an answer whose body does not have [the checksum it states](/guide/s3#checksums): `ChecksumMismatch` |
 | `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
 | `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors), a task that calls after [its layer has ended](/guide/pagination-concurrency#tasks-and-layers) |
-| `Wait` | On the branch of 0.6.0, in no release: a [waiter](/guide/pagination-concurrency#waiters) ended without what was waited for. An answer said it will not come (`WaiterFailed`), or the time ran out (`WaiterTimeout`). 0.4.0 has no such kind |
+| `Wait` | A [waiter](/guide/pagination-concurrency#waiters) ended without what was waited for. An answer said it will not come (`WaiterFailed`), or the time ran out (`WaiterTimeout`). New in 0.5.0 |
 
 ### Codes made on this side
 
@@ -102,13 +103,21 @@ read from the sources when this site is built:
 
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
 
-The three codes made in `aws/waiter.blood` are on the branch of 0.6.0, in no release. Two are on
-the branch of 0.7.0, in no release:
+Some of them, in more words:
 
 - `ChecksumMismatch`: the body of an answer does not have the checksum the answer states. The
   message names the algorithm, the checksum that was found and the one that was stated. `status` is
   that of the answer, 200 for one, when the answer came whole, and `request_id` is the answer's.
 - `NoPresigning`: the `aws.Call` or the `aws.Signer` in scope [presigns nothing](/guide/s3#presigned).
+- `InvalidRequest`, from `aws.Call.presign`: the request is marked as one whose body comes
+  afterwards or as one of HTTP/2, and such a request is not presigned.
+- `InvalidChecksumSetting`: `AWS_REQUEST_CHECKSUM_CALCULATION` or `AWS_RESPONSE_CHECKSUM_VALIDATION`
+  holds a word that is neither `when_supported` nor `when_required`. `aws.Config.from_env()` fails
+  with it, and the message names the variable.
+- `InvalidEndpoint`: the `address` of an `aws.Request` is not `https://` and a host name. See
+  [Endpoint discovery](/guide/endpoints#discovery).
+- `NoEndpointDiscovery` and `EndpointDiscoveryFailed`: see
+  [Where a call goes](/guide/endpoints#errors).
 
 ## How a service's answer becomes an error
 
@@ -140,18 +149,19 @@ error document. Quote it when you ask AWS about a failed call.
   a `with_timeout` around it or by the cancellation of its task, fails as `Cancelled`, which is not
   retryable. Neither is one that was made when its scope was cancelled already, and was not sent.
 
-On the branch of 0.6.0, in no release, it is also `true` for an error the model of the service
-marks as one another try can get past (`smithy.api#retryable`), whatever its status: see
+Since 0.5.0 it is also `true` for an error the model of the service marks as one another try can
+get past (`smithy.api#retryable`), whatever its status: see
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
-On the branch of 0.7.0, in no release, `ChecksumMismatch` is marked retryable too, and no retry
-layer sends the call again for it: the body is checked after the layers have passed the answer on.
-A caller that wants another try makes the call again.
+`ChecksumMismatch` is retryable when the answer came whole. `aws.Call.Live` checks such an answer
+before it hands it over, beneath the retry layers, so they send the call again. For an answer that
+is [read as it arrives](#in-a-stream) the same code is not retryable: the bytes were handed over
+before the end could be checked.
 
-Nothing is retried unless [`aws.Call.Retry`](/guide/retries-logging) is in the stack. It reads this
-field and nothing else. On the branch of 0.6.0, in no release, there are
-[two more retry layers](/guide/retries-logging#sdk-strategies), which go by the same field, and
-all three also read it in [an error S3 sends after answering 200](/guide/retries-logging#late-errors).
+Nothing is retried unless a retry layer is in the stack: [`aws.Call.Retry`](/guide/retries-logging),
+or one of the [two SDK retry layers](/guide/retries-logging#sdk-strategies). All three go by this
+field, and also read it in
+[an error S3 sends after answering 200](/guide/retries-logging#late-errors).
 
 ## An error in the middle of an answer {#in-a-stream}
 
@@ -160,22 +170,22 @@ failure is then that of the read, `next()` or `read()`, and it is an `aws.Error`
 
 - A service that ends a stream of events with an error fails the `next()` that meets it, with
   `kind: .Service` and the code of the error. `status` is `0`, because the response began as a
-  success, and `request_id` is that of the response. On the branch of 0.5.0, in no release, its
+  success, and `request_id` is that of the response. Its
   `body` is the payload of the message that carried the error, and
   [`error.of`](#members) reads the members of the error from it.
 - A connection that breaks inside a body fails the read as `ConnectionError`, and a wait for more
   that runs out as `Timeout`, after which [the read can be asked again](/guide/streams#waiting).
   Both carry the `request_id` of the response, and no status.
 - An event that cannot be read fails as `MalformedEvent`, a `Serialization` error.
-- On the branch of 0.7.0, in no release, a body whose answer stated a checksum fails at its end as
-  `ChecksumMismatch`, a `Transport` error, when the bytes that were handed over do not have it.
+- A body whose answer stated a checksum fails at its end as `ChecksumMismatch`, a `Transport`
+  error with `retryable: false`, when the bytes that were handed over do not have it.
   The `next()` that would have answered `.None` fails, and fails again each time it is asked.
   [Streams](/guide/streams#checked) says what that means for a reader.
 
 `retryable` says whether making the call again can succeed, as for any error. An error the service
 sends in a stream comes without a status, so the client goes by the one the model gives that error:
 Bedrock's `internalServerException`, a 500 in the model, is as retryable in a stream as it is in the
-answer of a call. On the branch of 0.6.0, in no release, an error the model marks as retryable is
+answer of a call. An error the model marks as retryable is
 retryable in a stream whatever that status is: the union of the events says so in
 `error_retryable`. `aws.Call.Retry` does not make the call again: it sends one again only until its
 response has begun.
@@ -206,7 +216,7 @@ to test:
 
 [Testing your code](/guide/testing) shows the `Scripted` layer this uses.
 
-On the branch of 0.5.0, in no release, a fake gives an error its members by giving it the body of
+A fake gives an error its members by giving it the body of
 the answer. An error made from a code alone is its variant all the same, with no member set but
 the message:
 
@@ -218,7 +228,5 @@ Each operation's model lists the errors it can answer with. A function's `fails`
 `aws.Error` whatever the function calls, and nothing in a signature says which errors one operation
 has. The doc comment of the operation lists them.
 
-In 0.4.0 the errors of a model are codes to match and nothing more: there is no `error.of`, and what
-a service sends beside the code and the message is not kept. On the branch of 0.5.0, in no release,
-`error.of` gives [the members of an error](#members), for the errors of the whole service and not
+`error.of` gives [the members of an error](#members) for the errors of the whole service, and not
 for those of one operation. [Limits](/project/limits#errors) says why, and what is left.

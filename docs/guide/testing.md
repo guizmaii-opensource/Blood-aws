@@ -76,11 +76,12 @@ under it: a transport that records what it is sent, and a signer that signs noth
 
 No C code runs in such a test: `aws.crt` is not in the stack at all.
 
-On the branch of 0.7.0, in no release, such a test of an S3 `put_object` or `get_object` sees the
+Such a test of an S3 `put_object` or `get_object` sees the
 [checksum headers](/guide/s3#checksums) the real `aws.Call.Live` adds: `x-amz-sdk-checksum-algorithm`
 and `x-amz-checksum-crc32`, or `x-amz-checksum-mode`. A fake `aws.Call` sees none of them, since it
 stands where `aws.Call.Live` would add them. And an answer a fake transport gives with an
-`x-amz-checksum-` header is checked against its body.
+`x-amz-checksum-` header is checked against its body, by `aws.Call.Live`: an answer a fake
+`aws.Call` gives whole is not checked.
 
 ## Code that reads a stream {#streams}
 
@@ -208,7 +209,7 @@ events and their signatures, play a transport that takes a body piece by piece a
 
 ## Code that presigns {#presign}
 
-On the branch of 0.7.0, in no release, code that makes a [presigned URL](/guide/s3#presigned) calls
+Code that makes a [presigned URL](/guide/s3#presigned) calls
 `aws.Call.presign`, through a function of `aws.s3.presign` or itself. A fake `aws.Call` that gives
 `send` alone, and `aws.Call.Offline`, answer it with the body of the declaration: an `aws.Error` of
 the kind `Config` and the code `NoPresigning`. So does the real `aws.Call.Live` over a fake

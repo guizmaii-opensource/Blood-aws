@@ -22,13 +22,12 @@ wiring. CI builds all of them and runs them against AWS Emulator on every push.
 | [`examples.bedrock.main`](#bedrock) | Answers read as a stream of events: a model on Amazon Bedrock | No. Against AWS itself its two calls to a model are paid for |
 | [`examples.eventbridgev2.main`](#eventbridgev2) | An rpcv2Cbor service: the operation in the path, CBOR in the body | Creates and deletes the event bus `blood-aws-example` |
 
-::: warning The sources are those of the branch of 0.5.0
-The sources quoted on this page are the files of the repository as they are on the branch of 0.5.0,
-which is in no release. There a union is an `enum`: `.S(value)` in the DynamoDB program, and
-`match event { .ContentBlockDelta(block) => ... }` in the Bedrock one. In 0.4.0 a union is a
+::: warning The sources are those of 0.5.0
+In the sources quoted on this page a union is an `enum`: `.S(value)` in the DynamoDB program, and
+`match event { .ContentBlockDelta(block) => ... }` in the Bedrock one. In 0.4.0 a union was a
 structure of optional members: `AttributeValue { s: .Some(value) }` and
 `if event.content_block_delta is .Some(block)`. See
-[From 0.4.0 to the branch](/project/limits#unions-upgrading).
+[Upgrading from 0.4.0](/project/limits#unions-upgrading).
 :::
 
 ## Running them
@@ -82,9 +81,10 @@ what an emulator does not do:
 Lists the SQS queues and the DynamoDB tables of a region, a page at a time. It only reads, so it is
 the one to try first against a real account. <SourceLink path="examples/list.blood" />
 
-The source below is that of the branch of 0.6.0, which is in no release: it asks for each page with
-[`aws.sqs.pages.list_queues` and `aws.dynamodb.pages.list_tables`](/guide/pagination-concurrency#pages).
-In 0.4.0 the same two functions hand the token on [by hand](/guide/pagination-concurrency#pagination).
+It asks for each page with
+[`aws.sqs.pages.list_queues` and `aws.dynamodb.pages.list_tables`](/guide/pagination-concurrency#pages),
+which are new in 0.5.0. In 0.4.0 the same two functions handed the token on
+[by hand](/guide/pagination-concurrency#pagination).
 
 ::: details Source
 <<< @/../examples/list.blood{blood}
@@ -113,10 +113,9 @@ deletes, and matches the error of a queue that does not exist. <SourceLink path=
 
 Creates a table, puts and reads an item, and has a conditional put refused. The put asks DynamoDB
 to send the item that is there with the refusal, and the example reads it from the error with
-`aws.dynamodb.error.of(e)`: see [the members of an error](/guide/errors#members). That is the
-example of the branch of 0.5.0, which is in no release. In 0.4.0 it matches the refusal by its
-generated constant, `e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION)`, and reads
-nothing more. <SourceLink path="examples/dynamodb.blood" />
+`aws.dynamodb.error.of(e)`: see [the members of an error](/guide/errors#members). In 0.4.0 it
+matched the refusal by its generated constant,
+`e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION)`, and read nothing more. <SourceLink path="examples/dynamodb.blood" />
 
 ::: details Source
 <<< @/../examples/dynamodb.blood{blood}

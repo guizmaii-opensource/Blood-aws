@@ -16,8 +16,7 @@ model of the service says it: every model carries an **endpoint rule set**, a sm
 the region, FIPS, dual stack, a custom endpoint and, for a few services, members of the request. The
 generator writes the rule set next to the client, and `aws.Call.Live` evaluates it for every call with
 `aws.rules`, an interpreter of the rules language written in Blood. The answer is the URL and what to
-sign for. In 0.4.0 the rule set is also parsed for every call. On the branch of 0.8.0, in no release,
-`aws.Call.Live` parses it once and keeps it: [What it costs](#cost).
+sign for. `aws.Call.Live` parses a rule set once and keeps it: [What it costs](#cost).
 
 <div class="addresses">
 
@@ -46,7 +45,7 @@ These fields of [`aws.Config`](/guide/configuration) are the parameters the rule
 `aws.Config.from_env()` reads each of them. A switch is on when its variable says `true`, in upper or
 lower case, and off otherwise.
 
-On the branch of 0.8.0, in no release, there is a fifth:
+There is a fifth, new in 0.5.0:
 
 | Field | From the environment | What the rules make of it |
 |---|---|---|
@@ -83,8 +82,7 @@ client does not is listed under [Limits: Amazon S3](/project/limits#s3).
 
 A few services address a call by what is in it: S3 Control puts the account id in front of the host
 name, Kinesis has endpoints for each account and takes the account from the ARN of a stream,
-DynamoDB's rules ask for the table. In 0.4.0 DynamoDB's rules get the table and the call stays on the
-regional endpoint all the same; on the branch of 0.8.0 a table named by its ARN is reached at
+DynamoDB's rules ask for the table: one named by its ARN is reached at
 [the endpoint of its account](#account). The model marks those members, and for each such operation
 the generator writes a function from the input to the parameters it gives the rules.
 `@aws.op(..., endpoint_params: ...)` names it:
@@ -105,14 +103,13 @@ A model can also name a part of the input by a path instead of marking one membe
 (`smithy.rules#operationContextParams`). Five operations of the 459 models do, all of DynamoDB:
 `BatchGetItem`, `BatchWriteItem`, `ImportTable`, `TransactGetItems` and `TransactWriteItems`. Their
 paths are JMESPath, such as `keys(RequestItems)` and `TransactItems[*].Get.TableName`, and they find
-the tables a call names. 0.4.0 does not read them, so these five operations give the rules no table.
-On the branch of 0.8.0, in no release, the generated function of each evaluates its path with
-[`aws.jmespath`](/reference/api/jmespath), which learned the function `keys` for it, and hands the
-rules the list. The rules look at the first table of the list.
+the tables a call names. The generated function of each evaluates its path with
+[`aws.jmespath`](/reference/api/jmespath) and hands the rules the list. The rules look at the first
+table of the list. That is new in 0.5.0: before it these five operations gave the rules no table.
 
 ## The endpoint of an account {#account}
 
-*On the branch of 0.8.0, in no release. 0.4.0 has none of this section.*
+*New in 0.5.0, and on by default.*
 
 Four services have an endpoint for each account, and their rule sets ask for the account of the
 caller (`AWS::Auth::AccountId`) and for a mode (`AWS::Auth::AccountIdEndpointMode`): DynamoDB,
@@ -132,11 +129,13 @@ The account comes from two places:
 
 - **The credentials.** `aws.Credentials` has a field `account_id`, empty when the source of the
   credentials names no account. `aws.Call.Live` asks the signer for it (`aws.Signer.account_id()`),
-  only for a service whose rule set declares the built-in, only for a call signed with SigV4, and not
-  when the mode is `.Disabled`. See [Credentials](/guide/credentials#account) for where each layer
-  gets it.
+  only for a service whose rule set takes the built-in, only for a call signed with SigV4, not
+  when the mode is `.Disabled`, and not when `endpoint_url` is set. See
+  [Credentials](/guide/credentials#account) for where each layer gets it.
 - **An ARN in the call.** A DynamoDB table named by its ARN is reached in the account of the ARN,
-  whatever the credentials say. So is a Kinesis stream, in 0.4.0 already and in every mode.
+  whatever the credentials say. So is a Kinesis stream, as in 0.4.0, and in every mode:
+  `.Disabled` tells the rules that the endpoints of an account are off, and what a rule set does
+  with that is its own.
 
 What the mode makes of it, for a DynamoDB call in `us-east-1`:
 
@@ -144,7 +143,8 @@ What the mode makes of it, for a DynamoDB call in `us-east-1`:
 |---|---|---|---|
 | `.Preferred` | `111111111111` | `jobs` | `111111111111.ddb.us-east-1.amazonaws.com` |
 | `.Preferred` | `111111111111` | an ARN of account `222222222222` | `222222222222.ddb.us-east-1.amazonaws.com` |
-| `.Preferred` | none, or the credentials cannot be had | `jobs` | `dynamodb.us-east-1.amazonaws.com` |
+| `.Preferred` | none | `jobs` | `dynamodb.us-east-1.amazonaws.com` |
+| `.Preferred` | the credentials cannot be had | `jobs` | nowhere: the error of the credentials |
 | `.Disabled` | any | any | `dynamodb.us-east-1.amazonaws.com` |
 | `.Required` | `111111111111` | `jobs` | `111111111111.ddb.us-east-1.amazonaws.com` |
 | `.Required` | none | `jobs` | nowhere: `NoEndpoint`, before anything is sent |
@@ -158,6 +158,11 @@ name either way. An account that cannot be a label of a host name is refused by 
 FIPS endpoints of an account, DynamoDB has not. A batch or a transaction goes by its first table: named by an ARN, to the account of
 that ARN; named by a name, to the account of the credentials.
 
+Credentials that cannot be had fail the call in `.Preferred` too, with their own error of the kind
+`Credentials`: the call could not be signed either, and it fails once where it would have waited
+for them twice. A signer that fails `account_id()` in any other way sends a `.Preferred` call to the
+regional endpoint.
+
 The rows above are this test of the generated DynamoDB client, over a signer that names an account:
 
 <<< @/.vitepress/excerpts/test-account-endpoint.blood
@@ -166,16 +171,23 @@ Two things to know before you rely on it:
 
 - **It costs one more look at the credentials.** With `aws.crt.Live`, `aws.Signer.account_id()`
   resolves the credentials of the default chain, and signing the call resolves them again: two
-  lookups for each call to one of these four services, where there was one. It is asked with
-  `endpoint_url` set too. `.Disabled` asks nothing.
+  lookups for each call to one of these four services, where there was one. The first reads the
+  access key id and the account from the CRT and nothing else: the secret key is not copied into
+  Blood memory for it. An account longer than the binding has room for reads as none. With
+  `endpoint_url` set, and with `.Disabled`, nothing is asked.
+- **`aws.Config.target` and `aws.Config.url` do not know the account.** They answer the regional
+  endpoint where `aws.Call.Live` goes to the one of the account, and under `.Required` they fail
+  where `aws.Call.Live` finds the account. They are for a URL to show.
+- **A presigned request goes where the call would**: `aws.Call.presign` asks for the account the
+  same way.
 - **None of it has met AWS.** No call has been sent to an endpoint of an account, and the emulator is
   reached through `endpoint_url`, where the mode has no effect. The tests are the ones above and the
   endpoint tests of the four models: [How it is checked](#checked).
 
 ## Endpoint discovery {#discovery}
 
-*On the branch of 0.8.0, in no release. In 0.4.0 these operations are sent to the regional endpoint
-like any other: [Limits](/project/limits#discovery).*
+*New in 0.5.0. 0.4.0 sent these operations to the regional endpoint like any other; 0.5.0 refuses
+them without the layer below: see [Upgrading from 0.4.0](#upgrade).*
 
 {{ $n($t.discovered_operations) }} operations of {{ $list($t.services_with_discovered) }} are not
 handled at the regional endpoint, 14 of Timestream Query and 18 of Timestream Write. Their model says
@@ -185,7 +197,8 @@ address up:
 
 <<< @/.vitepress/excerpts/call-discovery.blood
 
-It stands after `aws.Call.Live` and before a retry layer, and needs `std.sys.Clock`:
+It stands after `aws.Call.Live` and before a retry layer, and needs `aws.Signer` and
+`std.sys.Clock`. A stack with `aws.crt.Live` or `aws.Signer.SigV4` has the signer already:
 
 ```blood
 provide { ..., aws.Call.Live(config), aws.Call.Discovery(config), aws.timestreamwrite.TimestreamWrite.Live } { ... }
@@ -193,25 +206,41 @@ provide { ..., aws.Call.Live(config), aws.Call.Discovery(config), aws.timestream
 
 Neither Timestream client is checked in: [generate](/guide/generating) the one you need.
 
-- **It asks once for each service.** The first such call sends `DescribeEndpoints` with the body
-  `{}` where the rules send the service's calls, takes the first endpoint of the answer, and sends the
-  call to its `Address`. The call is signed for the same region and name as it would be at the regional endpoint.
+- **It asks once for each service and caller.** The first such call sends `DescribeEndpoints` with
+  the body `{}` where the rules send the service's calls, takes the first endpoint of the answer, and
+  sends the call to its `Address`. The call is signed for the same region and name as it would be at
+  the regional endpoint.
+- **The address is taken as a host name and nothing else**, and the call goes there over
+  `https://`. An answer whose address has a scheme, a port, a user or a path, or is not a valid
+  host name, is refused as `EndpointDiscoveryFailed`: an answer is not trusted to say more than a
+  host.
 - **It keeps the address** for the minutes the answer names (`CachePeriodInMinutes`), a week at
   most, for every task that calls through the layer. Then the next call asks again. An answer
-  without a period, or with 0, is asked for again by every call.
+  without a period, or with 0, is kept for one minute.
+- **The address is kept for the caller it was given to**: the access key id the signer signs with
+  (`aws.Signer.key_id()`), else the account of its credentials (`aws.Signer.account_id()`). A
+  program whose credentials change from one account to another does not send the calls of one to
+  the address of the other. A signer of your own that answers neither gets one address for a
+  service whoever it signs for: provide one `aws.Call.Discovery` for each caller then. The signer
+  is asked before the call is signed, so credentials that change between the two are not noticed
+  for that one call.
 - **A discovery that fails fails the call**: with the error of `DescribeEndpoints`, or as
   `EndpointDiscoveryFailed`, kind `Serialization`, when the answer is not JSON or names no address.
   Nothing is kept, and the next call asks again.
-- **`InvalidEndpointException`** from the service drops the address. The call is sent once more, to
+- **`InvalidEndpointException`** from the service drops the address, if it is still the one the
+  call was sent to: an address another task has found since stays. The call is sent once more, to
   an address asked for anew. Refused there as well, it fails with that error. Only a whole call is
   sent again so, not one that is begun as a stream.
-- **Tasks that find no address at the same moment each ask.** The address of the answer that comes
-  last stays.
+- **Tasks that find no address at the same moment share one lookup** (`std.sync.SingleFlight`):
+  one asks, and the others take its answer, or its error.
 - **Without the layer** `aws.Call.Live` refuses such an operation before anything is sent, with an
   error of the kind `Config`, code `NoEndpointDiscovery` (`aws.NO_DISCOVERY`). The other operations of
   the service are sent as before.
 - **With `endpoint_url`** nothing is discovered and nothing is refused, with the layer or without:
   every call goes to that URL.
+- **`Request.address` is held to the same rule.** The layer sets that field of an `aws.Request`,
+  and anybody can. `aws.Call.Live` and `aws.Config.target` refuse one that is not `https://` and a
+  host name, as `InvalidEndpoint`, a `Config` error, before anything is signed.
 
 The test below declares a service of two discovered operations and one plain one, and reads what was
 sent where. `Taped` is a transport that plays back a script and a signer that stamps what it was
@@ -233,8 +262,9 @@ A call the rules have no endpoint for fails before anything is sent, with an `aw
 
 | Code | When |
 |---|---|
-| `NoEndpoint` | The rules end in an error. The message is the rule set's own: `Invalid Configuration: Missing Region`, or that a service has no FIPS endpoint in a partition. Or a service [declared without rules](#by-hand) is asked for a FIPS or a dual-stack endpoint. On the branch of 0.8.0 also a call that [must go to the endpoint of an account](#account) and has none. The constant is `aws.rules.NO_ENDPOINT` |
-| `NoEndpointDiscovery` | On the branch of 0.8.0, in no release: the operation goes to a [discovered endpoint](#discovery), and no `aws.Call.Discovery` stands in the stack. The constant is `aws.NO_DISCOVERY` |
+| `NoEndpoint` | The rules end in an error. The message is the rule set's own: `Invalid Configuration: Missing Region`, or that a service has no FIPS endpoint in a partition. Or a service [declared without rules](#by-hand) is asked for a FIPS or a dual-stack endpoint. Also a call that [must go to the endpoint of an account](#account) and has none. The constant is `aws.rules.NO_ENDPOINT` |
+| `NoEndpointDiscovery` | The operation goes to a [discovered endpoint](#discovery), and no `aws.Call.Discovery` stands in the stack. The constant is `aws.NO_DISCOVERY` |
+| `InvalidEndpoint` | The `address` of the request is not `https://` and a host name: see [Endpoint discovery](#discovery) |
 | `UnsupportedAuth` | The endpoint exists, and can only be signed in a way this client does not know: SigV4A, or the session of S3 Express. See [Limits: only SigV4](/project/limits#sigv4) |
 | `InvalidRegion` | `region_name` is not made of lower-case letters, digits and dashes, and no `endpoint_url` is set |
 | `InvalidEndpointRules` | The rule set cannot be evaluated: it is not the rules language this interpreter knows. The constant is `aws.rules.INVALID_RULES` |
@@ -254,8 +284,8 @@ service without rules is refused with `NoEndpoint` before anything is sent, with
 
 ## What it costs {#cost}
 
-The rule set is JSON text. 0.4.0 parses it again for every call: there is no cache. On a release
-build, asking where one call goes takes, in 0.4.0:
+The rule set is JSON text. 0.4.0 parsed it again for every call. On a release build, asking where
+one call goes took, in 0.4.0:
 
 <table>
 <thead><tr><th>Service</th><th>Size of the rule set</th><th>Time for one call</th></tr></thead>
@@ -266,12 +296,12 @@ build, asking where one call goes takes, in 0.4.0:
 
 That is little next to a request that crosses a network.
 
-On the branch of 0.8.0, in no release, `aws.Call.Live` parses the rule set of a service once and keeps
+Since 0.5.0 `aws.Call.Live` parses the rule set of a service once and keeps
 it for as long as the layer is provided, in an `aws.rules.Cache`. A rule set is found there by the
 name of its service and by its whole text, so two services of one name do not get each other's rules.
-The cache holds 64 rule sets (`aws.rules.CACHE_MOST`). One more empties it, and it starts
-over. Only the parsed rules are kept: they are evaluated for every call, and no resolved endpoint is
-remembered.
+The cache holds 64 rule sets (`aws.rules.CACHE_MOST`). One more takes the place of one that is
+kept, drawn without an order, and the others stay. Only the parsed rules are kept: they are
+evaluated for every call, and no resolved endpoint is remembered.
 
 The engineer who wrote the cache measured one call before and after it, in a release build on a
 sandbox with 4 CPUs. That is another machine than the one of the table above, so the two tables do
@@ -284,12 +314,18 @@ not compare:
 </tbody>
 </table>
 
-The cache belongs to `aws.Call.Live`. Two ways of asking go around it, and parse for every call:
-`aws.Config.target`, and `aws.rules.resolve` called directly. On the branch they are slower than they
-were: the whole document is turned into rules before one is evaluated, where 0.4.0 walks the JSON
-only as far as the answer. For S3 that is
-{{ $facts.measured.endpoints.cost_uncached_s3 }} microseconds on the same machine, by the same
-engineer. Whoever asks more
+Those numbers are one engineer's, on one machine, before a review changed how the cache is
+searched. The reviewer measured 16 to 24 microseconds for S3 from the cache on its own machine, and
+the engineer who made the review's fixes 27 to 29 microseconds for a call in a test build. Take them
+as an order of magnitude: tens of microseconds for S3, less for a small rule set.
+
+The cache belongs to `aws.Call.Live`, which uses it for a call it sends and for one it
+[presigns](/guide/s3#presigned). Two ways of asking go around it, and parse for every call:
+`aws.Config.target`, with `aws.Config.url`, and `aws.rules.resolve` called directly. They are slower
+than they were in 0.4.0: the whole document is turned into rules before one is evaluated, where
+0.4.0 walked the JSON only as far as the answer. For S3 the first engineer measured
+{{ $facts.measured.endpoints.cost_uncached_s3 }} microseconds on the machine of the table, and the
+reviewer 524 on its own. Whoever asks more
 than once parses once with `aws.rules.RuleSet.parse(rules)` and asks the result, `set.resolve(...)`,
 or uses an `aws.rules.Cache`.
 
@@ -310,43 +346,47 @@ The models carry tests of their own rule sets: inputs, and the endpoint each mus
   {{ $n($facts.conformance.services_reaching_every_operation) }} of the
   {{ $n($facts.conformance.services_asked) }} services reach an endpoint for every operation.
 
-On the branch of 0.8.0, in no release, the program also runs the operation inputs of those tests
+Since 0.5.0 the program also runs the operation inputs of those tests
 (`operationInputs`): calls as a client makes them, each of which must reach the endpoint of its test.
 The models have 656, and the engineer who wrote this reports that 656 of 656 do.
 
 [What is tested](/project/testing#endpoints) has the details, and
 [Limits](/project/limits#endpoints) what the rules cannot do here yet.
 
-## Coming from 0.4.0 {#upgrade}
+## Upgrading from 0.4.0 {#upgrade}
 
-Nothing of this is released. When it is, three things change for a program that changes no line:
+Three things change in 0.5.0 for a program that changes no line:
 
 - **DynamoDB, DynamoDB Streams, EventBridgeV2 and Kinesis go to another host** when the account is
   known: from the credentials, or for DynamoDB from the ARN of a table. A DynamoDB call that went to
   `dynamodb.eu-west-1.amazonaws.com` goes to `{account}.ddb.eu-west-1.amazonaws.com`. Whatever names
   the regional host, a firewall or the allow-list of a proxy, has to allow the new one. Or the program
   sets `account_id_endpoint_mode: .Disabled`, or `AWS_ACCOUNT_ID_ENDPOINT_MODE=disabled` with
-  `aws.Config.from_env()`, and its calls go where 0.4.0 sends them. A program with `endpoint_url` is
+  `aws.Config.from_env()`, and its calls go where 0.4.0 sent them. A program with `endpoint_url` is
   not affected. Credentials name an account only where their source does: see
   [Credentials](/guide/credentials#account).
 - **The same four services cost one more credentials lookup for each call** with `aws.crt.Live`.
-  `.Disabled` removes it.
+  `.Disabled` removes it. And a call to one of them whose credentials cannot be had fails with the
+  error of the credentials before its endpoint is resolved.
 - **The Timestream operations with a discovered endpoint are refused** as `NoEndpointDiscovery`
   where they were sent to the regional endpoint. Add `aws.Call.Discovery(config)` after
   `aws.Call.Live(config)`. A program that asked `DescribeEndpoints` itself and built its client with
-  `endpoint_url`, as [Limits](/project/limits#discovery) has it for 0.4.0, goes on working unchanged.
+  `endpoint_url`, as [Limits](/project/limits#discovery) shows it, goes on working unchanged.
 
-And two for code that implements or calls the runtime's own interfaces: `aws.Credentials` has a
-fourth field, `account_id`, empty by default, and `aws.Signer` has a third operation, `account_id()`,
-which answers nothing unless a signer says otherwise. `aws.crt.Native.credentials_get` takes two more
-arguments, so `shim.c` and `crt.blood` go together.
+And for code that implements or calls the runtime's own interfaces: `aws.Credentials` has a
+fourth field, `account_id`, empty by default. `aws.Signer` has two more operations about the
+caller, `account_id()` and `key_id()`, which answer nothing unless a signer says otherwise.
+`aws.Request` has the field `address`, and `aws.Api` the fields `discovery` and `discovered`, all
+with defaults. `aws.crt.Native.credentials_get` takes two more arguments and there is a new entry,
+`blood_aws_credentials_identity`, so `shim.c` and `crt.blood` go together: build and install the CRT
+again from the new tag.
 
 ## Reference
 
 - [`aws.rules`](/reference/api/rules), the interpreter: `aws.rules.resolve` and the functions of the
-  rules language. On the branch of 0.8.0 also `aws.rules.RuleSet` and `aws.rules.Cache`.
+  rules language, `aws.rules.RuleSet` and `aws.rules.Cache`.
 - [`aws.Call.Discovery`](/reference/api/discovery#aws-Call-Discovery) and
-  [`aws.AccountIdEndpointMode`](/reference/api/config#aws-AccountIdEndpointMode), on the same branch.
+  [`aws.AccountIdEndpointMode`](/reference/api/config#aws-AccountIdEndpointMode).
 - [`aws.Config.target`](/reference/api/call#aws-Config-target), which turns a request into a URL and
   what to sign for.
 - <SourceLink path="aws/rules.blood" /> and <SourceLink path="aws/partitions.blood" />, the sources.

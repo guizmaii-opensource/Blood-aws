@@ -320,7 +320,7 @@ function clientPage(client) {
   if (client.unions > 0) {
     out.push(
       `The ${plural(client.unions, 'union')} of this package ${client.unions === 1 ? 'is an `enum`' : 'are `enum`s'}, with a variant for each member and \`Unknown\`: ` +
-        'that is the form of the branch of 0.5.0, which is in no release. In 0.4.0 a union is a structure of optional members. ' +
+        'in 0.4.0 a union was a structure of optional members. ' +
         'See [Unions](../project/limits#unions).',
       '',
     )
@@ -336,7 +336,7 @@ function clientPage(client) {
       parts.push(`\`${pkg}.waiters\` has ${plural(waiterCount, 'waiter')}, on ${plural(waiters.size, 'operation')}`)
     }
     out.push(
-      `On the branch of 0.6.0, which is in no release, ${parts.join(', and ')}. In 0.4.0 the package has neither. ` +
+      `${parts.join(', and ')}. New in 0.5.0. ` +
         'Each is named under its operation below. See ' +
         [pages.size > 0 ? '[Pagination](../guide/pagination-concurrency#pagination)' : '', waiterCount > 0 ? '[Waiting for a resource](../guide/pagination-concurrency#waiting-for-a-resource)' : '']
           .filter((link) => link !== '')
@@ -347,8 +347,8 @@ function clientPage(client) {
   }
   if (client.presign > 0) {
     out.push(
-      `On the branch of 0.7.0, in no release, \`${pkg}.presign\` has ${plural(client.presign, 'function')}, one for each operation but those that answer with events: ` +
-        'each gives the request with its signature in its URL, and sends nothing. In 0.4.0 the package has none. See [Presigned URLs](../guide/s3#presigned).',
+      `\`${pkg}.presign\` has ${plural(client.presign, 'function')}, one for each operation but those that answer with events: ` +
+        'each gives the request with its signature in its URL, and sends nothing. New in 0.5.0. See [Presigned URLs](../guide/s3#presigned).',
       '',
     )
   }
@@ -499,18 +499,18 @@ function clientPage(client) {
         `<dt>Waiters</dt><dd>${waited.map((w) => `<code>${escapeHtml(`${pkg}.waiters.${w.fn}`)}</code>, pausing between ${w.min} and ${w.max} seconds`).join('; ')}</dd>`,
       )
     }
-    // What the branch of 0.7.0 does about checksums is said next to what 0.4.0 does.
-    const named = 'On the branch of 0.7.0, in no release: a request that names an algorithm in <code>' + escapeHtml(op.checksum_algorithm) + '</code> is sent the checksum of that algorithm'
+    // What a request carries as a checksum of its body: aws/rest.blood (`request_of`).
+    const named = 'a request that names an algorithm in <code>' + escapeHtml(op.checksum_algorithm) + '</code> is sent the checksum of that algorithm'
     if (op.checksum && op.checksum_algorithm !== '') {
-      out.push(`<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body. ${named} instead</dd>`)
+      out.push(`<dt>Checksum</dt><dd>required: the client sends a CRC32 of the body in <code>x-amz-checksum-crc32</code>, whatever <code>aws.Config.request_checksums</code> says, and ${named} instead</dd>`)
     } else if (op.checksum) {
-      out.push('<dt>Checksum</dt><dd>the client sends <code>Content-MD5</code> of the body</dd>')
+      out.push('<dt>Checksum</dt><dd>required: the client sends a CRC32 of the body in <code>x-amz-checksum-crc32</code>, whatever <code>aws.Config.request_checksums</code> says</dd>')
     } else if (op.checksum_algorithm !== '') {
-      out.push(`<dt>Checksum</dt><dd>${named}, and one that names none a CRC32 of the body, unless <code>aws.Config.request_checksums</code> says <code>.WhenRequired</code>. 0.4.0 sends none</dd>`)
+      out.push(`<dt>Checksum</dt><dd>${named}, and one that names none a CRC32 of the body, unless <code>aws.Config.request_checksums</code> says <code>.WhenRequired</code></dd>`)
     }
     if (op.checksum_mode !== '') {
       out.push(
-        `<dt>Checksum of the answer</dt><dd>On the branch of 0.7.0, in no release: the client asks for it with <code>${escapeHtml(op.checksum_mode)}: ENABLED</code>, unless <code>aws.Config.response_checksums</code> says <code>.WhenRequired</code>, and checks the body against the checksum the answer states</dd>`,
+        `<dt>Checksum of the answer</dt><dd>the client asks for it with <code>${escapeHtml(op.checksum_mode)}: ENABLED</code>, unless <code>aws.Config.response_checksums</code> says <code>.WhenRequired</code> or the request asks for a range, and checks the body against the checksum the answer states, unless the answer is a range</dd>`,
       )
     }
     if (errorList !== '') out.push(`<dt>Error codes</dt><dd class="op-errors">${errorList}</dd>`)
@@ -533,7 +533,7 @@ function clientPage(client) {
     )
     if (client.modeled > 0) {
       out.push(
-        `On the branch of 0.5.0, which is in no release, \`${pkg}.error.of(e)\` tells which of them an \`aws.Error\` is, as a variant of \`${pkg}.error.Modeled\` ` +
+        `\`${pkg}.error.of(e)\` tells which of them an \`aws.Error\` is, as a variant of \`${pkg}.error.Modeled\` ` +
           `that holds the structure of the error: ${client.modeled === errors.length ? (errors.length === 1 ? 'the one code has its variant' : `each of the ${number(errors.length)} codes has its variant`) : `${number(client.modeled)} of the ${number(errors.length)} codes have a variant`}. ` +
           'See [The members of an error](../guide/errors#members).',
         '',

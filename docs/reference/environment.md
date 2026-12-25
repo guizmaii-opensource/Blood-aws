@@ -14,14 +14,14 @@ description: Every environment variable the library, the AWS Common Runtime, the
 | `AWS_ENDPOINT_URL` | `aws.Config.from_env()` | An address that replaces AWS's for every service: see [Where a call goes](/guide/endpoints#settings) |
 | `AWS_USE_FIPS_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the FIPS 140 endpoints |
 | `AWS_USE_DUALSTACK_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the endpoints that answer over IPv6 as well as IPv4 |
-| `AWS_ACCOUNT_ID_ENDPOINT_MODE` | `aws.Config.from_env()` | On the branch of 0.8.0, in no release: `preferred`, `disabled` or `required`, in upper or lower case. Whether a service with [an endpoint for each account](/guide/endpoints#account) is called there |
-| `AWS_REQUEST_CHECKSUM_CALCULATION` | `aws.Config.from_env()` | On the branch of 0.7.0, in no release: `when_required`, in upper or lower case, to send no [checksum that nobody asked for](/guide/s3#checksum-settings). Anything else, `when_supported` included, is the default |
-| `AWS_RESPONSE_CHECKSUM_VALIDATION` | `aws.Config.from_env()` | On the branch of 0.7.0, in no release: `when_required`, in upper or lower case, to ask for no checksum of an answer. Anything else is the default |
+| `AWS_ACCOUNT_ID_ENDPOINT_MODE` | `aws.Config.from_env()` | `preferred`, `disabled` or `required`, in upper or lower case; `preferred` when it is not set. Whether a service with [an endpoint for each account](/guide/endpoints#account) is called there. Any other word fails `from_env()` as `InvalidAccountIdEndpointMode`. New in 0.5.0 |
+| `AWS_REQUEST_CHECKSUM_CALCULATION` | `aws.Config.from_env()` | `when_supported` or `when_required`, in upper or lower case; `when_supported` when it is not set. `when_required` sends no [checksum that nobody asked for](/guide/s3#checksum-settings). Any other word fails `from_env()` as `InvalidChecksumSetting`. New in 0.5.0 |
+| `AWS_RESPONSE_CHECKSUM_VALIDATION` | `aws.Config.from_env()` | `when_supported` or `when_required`, in upper or lower case; `when_supported` when it is not set. `when_required` asks for no checksum of an answer. Any other word fails `from_env()` as `InvalidChecksumSetting`. New in 0.5.0 |
 | `AWS_CA_BUNDLE` | `aws.crt.Options.from_env()` | A PEM bundle that replaces the system's trust store |
 | `AWS_ACCESS_KEY_ID` | `aws.Credentials.from_env()` | The access key |
 | `AWS_SECRET_ACCESS_KEY` | `aws.Credentials.from_env()` | The secret key |
 | `AWS_SESSION_TOKEN` | `aws.Credentials.from_env()` | The session token of temporary credentials |
-| `AWS_ACCOUNT_ID` | `aws.Credentials.from_env()` | On the branch of 0.8.0, in no release: [the account of the credentials](/guide/credentials#account), twelve digits |
+| `AWS_ACCOUNT_ID` | `aws.Credentials.from_env()` | [The account of the credentials](/guide/credentials#account), twelve digits. New in 0.5.0 |
 | `AWS_BEARER_TOKEN_` and the name a service signs as, such as `AWS_BEARER_TOKEN_BEDROCK` | `aws.bearer_token_from_env(name)` | The [bearer token](/guide/credentials#bearer) of that service. The name is in capitals, with `_` for every `-` and space |
 
 Nothing is read behind your back: each variable is read by the function named next to it, and a

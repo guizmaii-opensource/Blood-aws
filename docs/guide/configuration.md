@@ -14,22 +14,23 @@ sets up the transport. Both are plain values given to a layer in `main`.
 
 <!--@include: @/.vitepress/excerpts/config.md-->
 
-`request_checksums` and `response_checksums` are on the branch of 0.7.0, in no release.
+`account_id_endpoint_mode`, `request_checksums` and `response_checksums` are new in 0.5.0.
 
 ### From the environment
 
 `aws.Config.from_env()` reads the region from `AWS_REGION`, else from `AWS_DEFAULT_REGION`; an
 endpoint to use instead of AWS's from `AWS_ENDPOINT_URL` when that is set; and the two switches from
 `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT`, which are on when the variable says `true`.
-On the branch of 0.8.0, in no release, it also reads `AWS_ACCOUNT_ID_ENDPOINT_MODE` into
+It also reads `AWS_ACCOUNT_ID_ENDPOINT_MODE` into
 `account_id_endpoint_mode`: `preferred`, `disabled` or `required`, in upper or lower case, and
 `preferred` when the variable is not set. Any other word fails with a `Config` error, code
 `InvalidAccountIdEndpointMode`. [The endpoint of an account](/guide/endpoints#account) says what the
 mode does.
-On the branch of 0.7.0, in no release, it reads `AWS_REQUEST_CHECKSUM_CALCULATION` into
+And it reads `AWS_REQUEST_CHECKSUM_CALCULATION` into
 `request_checksums` and `AWS_RESPONSE_CHECKSUM_VALIDATION` into `response_checksums`:
-`when_required`, in upper or lower case, is `.WhenRequired`, and anything else, a word it does not
-know included, is `.WhenSupported`. Neither fails.
+`when_supported` or `when_required`, in upper or lower case, and `when_supported` when the variable
+is not set. Any other word fails with a `Config` error, code `InvalidChecksumSetting`, whose message
+names the variable.
 These are the variables of the AWS SDKs. With no region it fails with a `Config` error, code
 `NoRegion`. It sets no `app_id`; to add one, build the value from what it read:
 
@@ -52,10 +53,14 @@ These are the variables of the AWS SDKs. With no region it fails with a `Config`
 - **`endpoint_url`** replaces AWS's address for every service of the stack. It is how a program is
   pointed at an emulator. An S3 bucket then goes in the path, and the request is signed for
   `region_name`.
-- **`request_checksums`** and **`response_checksums`** are on the branch of 0.7.0, in no release.
-  They say whether a request is given a checksum of its body that nobody asked for, and whether an
+- **`account_id_endpoint_mode`** says whether DynamoDB, DynamoDB Streams, EventBridgeV2 and
+  Kinesis are called at [the endpoint of the account](/guide/endpoints#account) of the credentials:
+  `.Preferred`, the default, `.Disabled` or `.Required`.
+- **`request_checksums`** and **`response_checksums`**
+  say whether a request is given a checksum of its body that nobody asked for, and whether an
   answer is asked to state one: `.WhenSupported`, the default, or `.WhenRequired`. A store that
-  speaks the protocol of Amazon S3 and refuses the headers needs `.WhenRequired` in both.
+  speaks the protocol of Amazon S3 and refuses the headers needs `.WhenRequired` in both. An
+  operation that requires a checksum is sent a CRC32 under both settings.
   [Checksums](/guide/s3#checksum-settings) has the table.
 - **`app_id`** is added to the `user-agent` header, which is otherwise
   `blood-aws/{{ $facts.library_version }}`. With `app_id: "tests"` the header is
@@ -145,8 +150,8 @@ The retry policy is a value too, given to `aws.Call.Retry`:
 
 <!--@include: @/.vitepress/excerpts/retry-policy.md-->
 
-See [Retries, logging, your own layer](/guide/retries-logging). On the branch of 0.6.0, in no
-release, two more retry layers take an `aws.RetryStrategy`:
+See [Retries, logging, your own layer](/guide/retries-logging). Two more retry layers, new in
+0.5.0, take an `aws.RetryStrategy`:
 [The retry strategies of the SDKs](/guide/retries-logging#sdk-strategies).
 
 ## Every variable in one place

@@ -188,7 +188,7 @@ export const SOURCES = {
   'call-retry.blood': [decl('aws/call.blood', 'layer', 'Call.Retry')],
   'call-logged.blood': [decl('aws/call.blood', 'layer', 'Call.Logged')],
   'retry-policy.blood': [decl('aws/call.blood', 'struct', 'RetryPolicy'), decl('aws/call.blood', 'fn', 'RetryPolicy.delay_ms')],
-  // The retry strategies of the SDKs, on the branch of 0.6.0: the two layers, the structure they
+  // The retry strategies of the SDKs: the two layers, the structure they
   // take, and tests that pin them down. The page says in its own words what the layers' comments say.
   'call-retry-sdk.blood': [
     decl('aws/retry.blood', 'layer', 'Call.Retry.Standard', { doc: false }),
@@ -208,7 +208,7 @@ export const SOURCES = {
     () => testSource(read('examples/s3_tests.blood'), 'an error S3 sends after answering 200 is sent again by a retry layer'),
   ],
   'test-retry-adaptive.blood': [test('aws/retry_tests.blood', 'Call.Retry.Adaptive makes tries wait once a service throttles')],
-  // The pages and the waiters, on the branch of 0.6.0.
+  // The pages and the waiters.
   'pages.blood': [decl('aws/pages.blood', 'struct', 'Pages'), decl('aws/pages.blood', 'fn', 'Pages.of')],
   'pages-example.blood': [comment('examples/list.blood'), decl('examples/list.blood', 'fn', 'queue_urls'), decl('examples/list.blood', 'fn', 'table_names')],
   'test-pages-s3.blood': [test('codegen/generated_pages_tests.blood', 'S3 list_objects_v2 pages follow the continuation token until IsTruncated is false')],
@@ -372,10 +372,10 @@ export const SOURCES = {
   ],
   'config-target.blood': [decl('aws/call.blood', 'struct', 'Target')],
 
-  // Checksums and presigned URLs, on the branch of 0.7.0.
+  // Checksums and presigned URLs.
   'checksums.blood': [decl('aws/config.blood', 'enum', 'Checksums')],
   'test-checksum-put.blood': [test('codegen/generated_checksum_tests.blood', 'S3 put_object and upload_part carry a CRC32 of the body, and the algorithm the caller names instead')],
-  'test-checksum-md5.blood': [test('codegen/generated_checksum_tests.blood', 'S3 operations that have to carry a checksum keep their MD5, unless the caller names an algorithm')],
+  'test-checksum-required.blood': [test('codegen/generated_checksum_tests.blood', 'S3 operations that have to carry a checksum are given a CRC32 whatever the settings say, unless the caller names an algorithm')],
   'test-checksum-get.blood': [
     comment('codegen/generated_checksum_tests.blood'),
     decl('codegen/generated_checksum_tests.blood', 'fn', 's3_got'),
