@@ -219,7 +219,7 @@ test "an unset idempotency token is a UUID made from std.sys.Random" {
         assert sent.len() == 1
         assert sent[0].method == "POST"
         assert sent[0].url == "https://scheduler.eu-west-1.amazonaws.com/schedule-groups/nightly"
-        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.4.0 app/tests"
+        assert (sent[0].header("user-agent") ?? "") == "blood-aws/0.5.0 app/tests"
         assert std.text.from_utf8_lossy(sent[0].body) == "{\"ClientToken\":\"e220a839-7b1d-4daf-ae78-9e6aa1b965f4\"}"
     }
 }
