@@ -515,7 +515,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
   the checkout, is refused until it grants their capabilities, type-checks, builds against a
   CRT installed under `/usr/local`, and sends a signed request to a closed port. CI then
   does the same with the pushed commit, fetched from GitHub.
-- Nine examples end to end against AWS's own local emulator, below.
+- Ten examples end to end against AWS's own local emulator, below.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
 - GitHub Actions runs all but the last on every push, in about ten minutes once its caches
   are warm, and sends one request to the real Amazon SQS itself
