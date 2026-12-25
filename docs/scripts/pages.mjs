@@ -10,12 +10,14 @@
 //
 // `npm run build` and `npm run dev` run it first. None of this is checked in: it is whatever
 // the sources say when the site is built. It also checks what VitePress would let through:
-// that every `<<< @/file#region` of a page names a file and a region that exist.
+// that every `<<< @/file#region` of a page names a file and a region that exist, and that the
+// picture a link to the site is shown with was drawn from today's numbers (see card.mjs).
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { DOCS, clients, examples, exists, read, runtimeSources } from './lib/repo.mjs'
 import { docToMarkdown, escapeHtml, firstSentence, scanSource } from './lib/blood.mjs'
 import { excerpts } from './excerpts.mjs'
+import { cardProblem } from './card.mjs'
 
 /** A client with more operations than this lists them in the page, not in the outline beside it. */
 const OUTLINED_OPERATIONS = 40
@@ -471,6 +473,13 @@ function main() {
   }
 
   checkSnippets()
+
+  // The preview picture is checked in, and nothing here can draw it: it must not fall behind.
+  const card = cardProblem()
+  if (card) {
+    console.error(`pages.mjs: ${card}`)
+    process.exit(1)
+  }
 
   console.log(
     `pages.mjs: ${pages.length + 1} API pages, ${generated.length} client pages (${generated.map((c) => c.dir).join(', ')}), ${Object.keys(quoted).length} excerpts`,
