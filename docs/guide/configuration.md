@@ -19,6 +19,11 @@ sets up the transport. Both are plain values given to a layer in `main`.
 `aws.Config.from_env()` reads the region from `AWS_REGION`, else from `AWS_DEFAULT_REGION`; an
 endpoint to use instead of AWS's from `AWS_ENDPOINT_URL` when that is set; and the two switches from
 `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT`, which are on when the variable says `true`.
+On the branch of 0.8.0, in no release, it also reads `AWS_ACCOUNT_ID_ENDPOINT_MODE` into
+`account_id_endpoint_mode`: `preferred`, `disabled` or `required`, in upper or lower case, and
+`preferred` when the variable is not set. Any other word fails with a `Config` error, code
+`InvalidAccountIdEndpointMode`. [The endpoint of an account](/guide/endpoints#account) says what the
+mode does.
 These are the variables of the AWS SDKs. With no region it fails with a `Config` error, code
 `NoRegion`. It sets no `app_id`; to add one, build the value from what it read:
 

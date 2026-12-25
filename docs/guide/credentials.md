@@ -18,7 +18,8 @@ services that take [a bearer token](#bearer).
 Runtime. It looks at:
 
 - the environment: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials,
-  `AWS_SESSION_TOKEN`;
+  `AWS_SESSION_TOKEN`. On the branch of 0.8.0, in no release, the account that `AWS_ACCOUNT_ID`
+  names is taken with them: [The account of the credentials](#account);
 - a profile in `~/.aws`: static keys, `role_arn`, `credential_process`;
 - a web identity token;
 - a container role, or the role of the instance.
@@ -62,10 +63,34 @@ the layer before it:
 
 <!--@include: @/.vitepress/excerpts/credentials.md-->
 
-`aws.Credentials.from_env()` reads the three environment variables above itself, and fails with
-`NoCredentials` when the first two are not both set:
+`aws.Credentials.from_env()` reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_SESSION_TOKEN` itself, and fails with `NoCredentials` when the first two are not both set. On
+the branch of 0.8.0 it reads `AWS_ACCOUNT_ID` as well, into `account_id`:
 
 <<< @/../examples/guide.blood#creds-env{blood}
+
+### The account of the credentials {#account}
+
+*On the branch of 0.8.0, in no release. In 0.4.0 `aws.Credentials` has three fields and no account.*
+
+`account_id` is the account the credentials belong to, twelve digits, or empty when their source
+does not say. It is not sent and not signed. It is there for the four services that have
+[an endpoint for each account](/guide/endpoints#account): `aws.Call.Live` asks the signer for it
+with `aws.Signer.account_id()`, and the rules of the service put it in the host name.
+
+| Layer | Where `account_id()` gets the account |
+|---|---|
+| `aws.crt.Live` | From the credentials of the default chain, through the CRT's `aws_credentials_get_account_id`. It resolves the credentials to ask, so a call to one of the four services resolves them twice |
+| `aws.crt.Live.WithProvider`, `aws.Signer.SigV4` | From `aws.CredentialsProvider.credentials()`: the `account_id` of the credentials your provider returns |
+| A signer of your own | Nothing, unless it implements `account_id()`: the operation has a default that answers the empty string |
+
+A provider that knows the account sets the field, and one that leaves it empty keeps the calls on the
+regional endpoints. So does `account_id_endpoint_mode: .Disabled` of `aws.Config`, which also keeps
+`aws.Call.Live` from asking.
+
+Of the default chain, one source has been seen to name an account: the environment, with
+`AWS_ACCOUNT_ID`, in the checks of the shim. Whether a profile, an assumed role or a metadata service
+hands one through is not tested here.
 
 ::: warning Keep keys out of the source
 A literal key in a program ends up in its repository and in its binary. Read keys from the

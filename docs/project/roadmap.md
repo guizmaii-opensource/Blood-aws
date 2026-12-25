@@ -15,7 +15,7 @@ Each version has an issue in the repository that lists what it holds. None has a
 | 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a>, four parts done on its branch, in no release: see [below](#typed-errors-unions-and-defaults) |
 | 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a>, its four parts done on its branch, in no release: see [below](#retries-pagination-and-waiters) |
 | 0.7.0 | The rest of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
-| 0.8.0 | Credentials and endpoints, the remaining gaps | <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a> |
+| 0.8.0 | Credentials and endpoints, the remaining gaps | <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a>, four of its seven parts done on its branch, in no release: see [below](#endpoints-and-credentials) |
 | 0.9.0 | Every client one command away, and Windows | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a> |
 | 1.0.0 | The promise | <a :href="$facts.repository + '/issues/9'" target="_blank" rel="noreferrer">#9</a> |
 
@@ -165,27 +165,48 @@ are missing:
   endpoints of EventBridge and SES;
 - S3 Express session authentication.
 
-### The rest of endpoint resolution and of credentials
+### The rest of endpoint resolution and of credentials {#endpoints-and-credentials}
 
 *0.8.0.* The endpoint rule sets of the models are evaluated: [Where a call goes](/guide/endpoints).
-What is left:
+In 0.4.0 a rule set is parsed for every call, the rules never learn the account of the credentials,
+the paths of `smithy.rules#operationContextParams` are not read, and an operation that needs a
+discovered endpoint is sent to the regional one.
 
-- the account of the credentials as a parameter of the rules, for DynamoDB's endpoints per account;
-- `smithy.rules#operationContextParams`;
-- the Outposts ARNs of S3 Control;
-- endpoint discovery, for the {{ $n($t.discovered_operations) }} operations of
-  {{ $list($t.services_with_discovered) }} whose model requires it: ask `DescribeEndpoints`, keep
-  the answer for as long as it says, and send the call there;
-- a cache, so that a rule set is parsed once.
+Four of the seven parts are done on the branch of 0.8.0, and are in no release. None of the four
+has met AWS or the emulator.
+
+- **Done:** [a cache](/guide/endpoints#cost). `aws.Call.Live` parses the rule set of a service once
+  and keeps it. Left: no resolved endpoint is kept, and `aws.Config.target` and `aws.rules.resolve`,
+  which do not use the cache, parse for every call more slowly than before;
+- **Done:** [the account of the credentials](/guide/endpoints#account) as a parameter of the rules,
+  with `aws.Config.account_id_endpoint_mode`, for the endpoints per account of DynamoDB, DynamoDB
+  Streams, EventBridgeV2 and Kinesis. Left: with `aws.crt.Live` it costs a second resolution of the
+  credentials for each call to one of them, and the account has come out of the CRT's chain from
+  `AWS_ACCOUNT_ID` only;
+- **Done:** [`smithy.rules#operationContextParams`](/guide/endpoints#request), for the five
+  operations of DynamoDB that have them;
+- **Done:** [endpoint discovery](/guide/endpoints#discovery) where a model requires it, for the
+  {{ $n($t.discovered_operations) }} operations of {{ $list($t.services_with_discovered) }}: the
+  layer `aws.Call.Discovery` asks `DescribeEndpoints`, keeps the answer for as long as it says, and
+  sends the call there. Without the layer such an operation is refused before it is sent. Left:
+  what Timestream really answers has not been seen.
+
+The three parts that are left:
+
+- the SSO and login credential providers. The CRT has both, but its default chain does not reach
+  them yet: the profile provider in aws-c-auth
+  {{ $facts.crt.find((l) => l.name === 'aws-c-auth').tag }} marks SSO and login profiles as not yet
+  supported;
+- a source of bearer tokens that refreshes them;
+- signing and resolving credentials without holding a worker: [below](#the-rest-of-the-waiting).
+
+Two things are open beside them, and in no part of the issue: endpoint discovery where a model
+allows it and does not require it, which is 46 operations of DynamoDB, and the Outposts ARNs of
+S3 Control.
 
 Limits says what a caller sees of each today, under [signatures](/project/limits#sigv4),
 [Amazon S3](/project/limits#s3), [endpoints](/project/limits#endpoints) and
 [endpoint discovery](/project/limits#discovery).
-
-And of credentials: a source of bearer tokens that refreshes them, and the SSO and login credential
-providers. The CRT has both providers, but its default chain does not reach them yet: the profile
-provider in aws-c-auth {{ $facts.crt.find((l) => l.name === 'aws-c-auth').tag }} marks SSO and login
-profiles as not yet supported.
 
 ### The rest of the waiting
 

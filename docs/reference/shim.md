@@ -49,7 +49,7 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `exchange_answer` | The answer of an exchange: the whole response, or the head of one that is read as it arrives, under the number the exchange had. Asked before there is an answer, it ends the exchange. Over HTTP/2 the answer can be there, and be taken, while the body is still being written |
 | `clock_ns` | The clock the shim's deadlines are read from, with which the binding bounds each wait for more of a body |
 | `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given. It is bound to `blood_aws_sign_as`, which takes what the signature says of the body where the body is not at hand: its SHA-256 in 64 lowercase hex digits, or `UNSIGNED-PAYLOAD`, or `STREAMING-AWS4-HMAC-SHA256-EVENTS` for a body that is a stream of events. With none of them, it hashes the body it is given. It signs requests only: [the events of such a body](#events) are signed in Blood |
-| `credentials_get` | Resolve credentials from the default chain |
+| `credentials_get` | Resolve credentials from the default chain. On the branch of 0.8.0, in no release, it also gives the account the chain names for them, from `aws_credentials_get_account_id`, which is empty when the chain names none: `blood_aws_credentials_get` takes a buffer, its size and a length for it, before those of the error |
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
 | `error_text` | The text of an error code |
 

@@ -121,6 +121,17 @@ It does three things, and fails when any of them finds a difference:
    {{ $n($facts.conformance.services_reaching_every_operation) }} of the
    {{ $n($facts.conformance.services_asked) }} services reach an endpoint for every operation.
 
+On the branch of 0.8.0, in no release, the program does a fourth thing. A test of a model may list
+operation inputs (`operationInputs`): calls, each with the input of an operation, the settings of the
+client and the built-ins, that must reach the endpoint of the test. The program runs each as a call.
+It finds the parameters the way a client does: what the model fixes for the operation, the members of
+the input it binds, what its paths find in the input, read by the runtime's own function for
+`operationContextParams`, and the built-ins, the account of the credentials among them. The models
+have 656 such inputs in their 14,917 tests. The engineer who wrote this reports that 656 of 656 reach
+what their test expects, and that 566 did before the account and the paths were handed over. The
+14,917 tests pass as before. `docs/data/conformance.json`, which the other numbers of this page come
+from, does not hold the count of the inputs.
+
 An operation that reaches no endpoint that way, and hands the rules members of its input, is asked
 again with the values the model's own tests use for them. Some operations are reached only so, as
 those of S3 Control, which have the account in their address:

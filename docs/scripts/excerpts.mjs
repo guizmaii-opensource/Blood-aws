@@ -234,6 +234,23 @@ export const SOURCES = {
     decl('aws/dynamodb/waiters.blood', 'fn', 'table_exists'),
   ],
   'config.blood': [decl('aws/config.blood', 'struct', 'Config'), decl('aws/config.blood', 'fn', 'Config.from_env')],
+  // Where a call goes: the endpoint of an account, and endpoint discovery.
+  'account-mode.blood': [decl('aws/config.blood', 'enum', 'AccountIdEndpointMode')],
+  'test-account-endpoint.blood': [
+    comment('codegen/generated_endpoint_tests.blood'),
+    decl('codegen/generated_endpoint_tests.blood', 'layer', 'OwnedNetFake'),
+    decl('codegen/generated_endpoint_tests.blood', 'fn', 'dynamodb_owned'),
+    () => testSource(read('codegen/generated_endpoint_tests.blood'), 'DynamoDB goes to the endpoint of the account its credentials name, as the mode says'),
+  ],
+  'call-discovery.blood': [decl('aws/discovery.blood', 'layer', 'Call.Discovery', { doc: false })],
+  'test-discovery.blood': [
+    comment('aws/discovery_tests.blood'),
+    decl('aws/discovery_tests.blood', 'service', 'Cells'),
+    decl('aws/discovery_tests.blood', 'fn', 'cell'),
+    decl('aws/discovery_tests.blood', 'fn', 'said'),
+    decl('aws/discovery_tests.blood', 'fn', 'cells_sent'),
+    () => testSource(read('aws/discovery_tests.blood'), 'a call with a discovered endpoint asks where it goes, goes there, and asks again when the answer is too old'),
+  ],
   'credentials.blood': [
     decl('aws/credentials.blood', 'struct', 'Credentials'),
     decl('aws/credentials.blood', 'service', 'CredentialsProvider'),

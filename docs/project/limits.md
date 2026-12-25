@@ -225,10 +225,10 @@ request again: it has seen a 200. On the branch of 0.6.0, in no release, a retry
 answer as a failed try and sends the call again when the code of the error is a retryable one:
 [An error after a 200](/guide/retries-logging#late-errors). No test has seen S3 itself answer so.
 
-## Endpoints follow the rule sets, with three gaps {#endpoints}
+## Endpoints follow the rule sets, with three gaps in 0.4.0 {#endpoints}
 
 Where a call goes is decided by the endpoint rule set of its service:
-[Where a call goes](/guide/endpoints). Three things are missing there:
+[Where a call goes](/guide/endpoints). Three things are missing there in 0.4.0:
 
 - **No endpoints per account.** The rules never learn the account of the credentials, so DynamoDB
   stays on its regional endpoints and never uses the ones per account.
@@ -241,19 +241,39 @@ Where a call goes is decided by the endpoint rule set of its service:
   {{ $facts.measured.endpoints.cost.at(-1).service }}, whose rules are
   {{ $facts.measured.endpoints.cost.at(-1).kilobytes }} KB.
 
+On the branch of 0.8.0, in no release, the three are closed, and each leaves something:
+
+- **Endpoints per account.** The rules get the account of the credentials and
+  `aws.Config.account_id_endpoint_mode`, for the four services whose rule sets ask for them: DynamoDB,
+  DynamoDB Streams, EventBridgeV2 and Kinesis. [The endpoint of an account](/guide/endpoints#account)
+  says where a call goes then. Left: no call has been sent to such an endpoint, at AWS or at the
+  emulator. With `aws.crt.Live` each call to one of the four resolves the credentials twice, once for
+  the account and once to sign. And the account has been seen to come out of the CRT's chain from
+  `AWS_ACCOUNT_ID` only: no test has a profile, a role or a metadata service name one.
+- **`operationContextParams`.** The five operations that have them, all of DynamoDB, hand the rules
+  the tables they name: `BatchGetItem`, `BatchWriteItem`, `ImportTable`, `TransactGetItems` and
+  `TransactWriteItems`. Left: their paths are read by `aws.jmespath`, which knows the forms the
+  models use today and refuses the rest of the language. A path the generator cannot read or follow
+  is left out, and its operation hands the rules nothing for it.
+- **A cache.** `aws.Call.Live` parses a rule set once and keeps it:
+  [What it costs](/guide/endpoints#cost). Left: no resolved endpoint is kept, so the rules are still
+  evaluated for every call. The cache holds 64 rule sets and is emptied by one more.
+  `aws.Config.target` and `aws.rules.resolve` do not use it, and parse for every call more slowly
+  than 0.4.0 does.
+
 A service [declared by hand](/guide/endpoints#by-hand) without rules gets the regional pattern, which
 knows no global service, no FIPS and no dual stack: a call that asks for a FIPS or a dual-stack
 endpoint there is refused with `NoEndpoint` before anything is sent.
 
-## No endpoint discovery {#discovery}
+## Endpoint discovery: none in 0.4.0, a layer on the branch of 0.8.0 {#discovery}
 
 {{ $n($t.discovered_operations) }} operations of {{ $list($t.services_with_discovered) }} are not
 handled at the regional endpoint: their model says they must go to an address that the service's
 `DescribeEndpoints` returns (`aws.api#clientDiscoveredEndpoint`, required). The SDKs look that address
-up and keep it for as long as the answer allows. This client does not: it sends such an operation to
+up and keep it for as long as the answer allows. 0.4.0 does not: it sends such an operation to
 the regional endpoint like any other, and the doc comment of the operation says so.
 
-Until it does, ask for the address and build the client with it:
+In 0.4.0, ask for the address and build the client with it:
 
 ```blood
 let found = aws.timestreamwrite.TimestreamWrite.describe_endpoints(aws.timestreamwrite.DescribeEndpointsRequest {})?
@@ -261,9 +281,22 @@ let cell = aws.Config { region_name: "eu-west-1", endpoint_url: "https://${found
 // `aws.Call.Live(cell)` sends every call of the client to that address.
 ```
 
-The answer also says for how many minutes the address holds (`cache_period_in_minutes`). None of this
-has been sent to AWS, and AWS Emulator has no Timestream. DynamoDB marks its operations too, as
-optional: they go to the regional endpoint, which handles them.
+On the branch of 0.8.0, in no release, the layer `aws.Call.Discovery(config)` does it: it asks
+`DescribeEndpoints`, keeps the address for as long as the answer says, a week at most, and sends the
+call there. [Endpoint discovery](/guide/endpoints#discovery) has the layer and its test. What is
+left of it:
+
+- **It is a layer you add.** Without it `aws.Call.Live` refuses such an operation before anything is
+  sent, as `NoEndpointDiscovery`, where 0.4.0 sends it to the regional endpoint. The snippet above
+  goes on working: with `endpoint_url` nothing is refused and nothing is discovered.
+- **It has never met Timestream.** The tests play `DescribeEndpoints` from a script. What the real
+  one answers, and that the service takes the call at the address it names, is not verified.
+- **A discovery that fails fails the call.** The layer keeps no older address to fall back on.
+- **One address for each service.** The layer takes the first endpoint of the answer and keeps it
+  under the name of the service. It is written for the awsJson protocols, which is what the two
+  Timestream services speak.
+- **Optional discovery is not done.** DynamoDB marks 46 operations as ones that may use a discovered
+  endpoint and need not. They go to the endpoint the rules give.
 
 ## What the SDKs add by hand {#by-hand}
 

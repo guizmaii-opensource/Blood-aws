@@ -352,7 +352,9 @@ evaluates them:
   names it. The 459 rule sets come to 2 MB; a program carries those of the services it uses.
 - **`aws.Call.Live` asks the rules for every call.** `aws.Config` supplies what the SDKs call
   built-ins: the region, `use_fips`, `use_dual_stack` and `endpoint_url`. The answer is the
-  URL, the region and the name to sign for when the endpoint names them, and headers.
+  URL, the region and the name to sign for when the endpoint names them, and headers. On the
+  branch of 0.8.0, in no release, the account of the credentials and
+  `account_id_endpoint_mode` are built-ins too.
 - **Parameters that belong to one operation** come from the model in two ways. What it fixes
   (`smithy.rules#staticContextParams`: 413 values on 396 operations of 11 services, such as
   the control or the data plane of a Kinesis operation) the generator adds to the document,
@@ -372,14 +374,22 @@ evaluates them:
 
 Two choices differ from the SDKs. With `endpoint_url` an S3 bucket always goes in the path,
 because an emulator or a proxy seldom answers under `bucket.its-host`; the SDKs would need
-`forcePathStyle` for that. And the rules never get the account of the credentials or an
-account endpoint mode, so DynamoDB and EventBridgeV2 stay on their regional endpoints.
+`forcePathStyle` for that. And in 0.4.0 the rules never get the account of the credentials or
+an account endpoint mode, so DynamoDB and EventBridgeV2 stay on their regional endpoints. On
+the branch of 0.8.0, in no release, they get both, and a call to DynamoDB, DynamoDB Streams,
+EventBridgeV2 or Kinesis goes to the endpoint of the account when the credentials name one:
+[The endpoint of an account](/guide/endpoints#account).
 
-The cost is the JSON parser's: the document is parsed again for every call. Measured on a
-release build, resolving takes 7 microseconds for SQS (4 KB of rules), 21 for IAM (17 KB),
-82 for Kinesis (62 KB) and 150 for S3 (119 KB), of which the evaluation itself is 3 to 8. A
-cache in `Call.Live` would remove most of it; next to a request over TLS it has not mattered
-yet.
+In 0.4.0 the cost is the JSON parser's: the document is parsed again for every call. Measured
+on a release build, resolving takes 7 microseconds for SQS (4 KB of rules), 21 for IAM (17 KB),
+82 for Kinesis (62 KB) and 150 for S3 (119 KB), of which the evaluation itself is 3 to 8. Next
+to a request over TLS it has not mattered yet.
+
+On the branch of 0.8.0 `Call.Live` parses a rule set once and keeps it. The engineer who wrote
+that measured, in a release build on a sandbox with 4 CPUs, one call before and after: 11.4
+microseconds and then 1.4 to 2.4 for SQS, 38.1 and 1.8 for IAM, 29.0 and 2.8 for DynamoDB,
+172.7 and 11.7 to 13.3 for S3. `aws.rules.resolve`, which still parses for every call, got
+slower: 531 to 559 microseconds for S3. [What it costs](/guide/endpoints#cost) has the rest.
 
 ### Idempotency tokens
 
@@ -814,9 +824,12 @@ arrive. What remains, in rough order of value:
    carries no checksum in a trailer yet. The CRT also has `aws-c-s3` for parallel transfers.
 3. **The rest of endpoint resolution.** SigV4A, which the CRT signs, for Multi-Region
    Access Points, CloudFront KeyValueStore and the global endpoints of EventBridge and SES;
-   S3 Express session authentication; the account of the credentials as a parameter of the
-   rules, for DynamoDB's endpoints per account; `smithy.rules#operationContextParams`; the
-   Outposts ARNs of S3 Control; and a cache, so that a rule set is parsed once.
+   S3 Express session authentication; and the Outposts ARNs of S3 Control. Three more are
+   done on the branch of 0.8.0, in no release: the account of the credentials as a parameter
+   of the rules, for the endpoints per account of DynamoDB and three other services;
+   `smithy.rules#operationContextParams`; and a cache, so that a rule set is parsed once. On
+   the same branch a layer, `aws.Call.Discovery`, asks `DescribeEndpoints` for the 32
+   operations of Amazon Timestream that go to a discovered endpoint. None of it has met AWS.
 4. **Typed errors.** Each operation lists its errors in the model. In 0.4.0 an operation fails
    with one `aws.Error`, matched by code. On the branch of 0.5.0, in no release, each
    generated package has an enum of the errors of its model, each variant with the structure

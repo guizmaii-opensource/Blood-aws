@@ -28,6 +28,19 @@ On the branch of 0.6.0, in no release, `aws.Call.Retry.Standard(strategy)` and
 `aws.Call.Retry.Adaptive(strategy)` can stand where `aws.Call.Retry(policy)` does. They need
 `std.sys.Random` as well: [The retry strategies of the SDKs](/guide/retries-logging#sdk-strategies).
 
+On the branch of 0.8.0, in no release, there is one more layer, for the two Amazon Timestream
+services and no other:
+
+| Layer | Provides | Needs | What it does |
+|---|---|---|---|
+| `aws.Call.Discovery(config)` | `aws.Call` | `aws.Call`, `std.sys.Clock` | Asks the service's `DescribeEndpoints` where an operation with a discovered endpoint goes, keeps the address, and sends the call there. Every other call passes untouched |
+
+It stands directly after `aws.Call.Live(config)`, with the same `config`, and before a retry layer.
+Without it `aws.Call.Live` refuses such an operation before anything is sent:
+[Endpoint discovery](/guide/endpoints#discovery). On the same branch `aws.Call.Live` keeps the
+endpoint rule sets it has parsed for as long as it is provided:
+[What it costs](/guide/endpoints#cost).
+
 `std.sys.Host`, which `main` needs, brings the clock, the poller, the random numbers, the environment
 and standard output that these layers use.
 
