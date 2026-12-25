@@ -23,6 +23,10 @@ priv struct SumGet {
     key: str
     @aws.Http(header: "x-amz-checksum-mode")
     mode: Option<str> = .None
+    @aws.Http(header: "Range")
+    range: Option<str> = .None
+    @aws.Http(query: "partNumber")
+    part: Option<i32> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -41,6 +45,11 @@ priv shareable service Sums {
 
     @aws.op(name: "PutRequired", method: "PUT", uri: "/things/{Key}?required", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_required(input: SumPut) fails { Error }
+
+    // What the model of S3 Control says of some operations: a checksum, and no member to name
+    // its algorithm in.
+    @aws.op(name: "PutRequiredOnly", method: "PUT", uri: "/things/{Key}?required", checksum: true)
+    fn put_required_only(input: SumPut) fails { Error }
 
     @aws.op(name: "Put", method: "PUT", uri: "/things/{Key}", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_upload(input: SumPut, options: UploadOptions) -> Upload<NoOutput> fails { Error }
@@ -154,11 +163,18 @@ test "a request of an operation that takes a checksum is given a CRC32, unless t
     }
 }
 
-test "a service that refuses a request without a checksum is sent an MD5 whatever the settings say" {
+test "a service that refuses a request without a checksum is sent a CRC32 whatever the settings say" {
+    // As botocore 1.45.8 sends it (`resolve_request_checksum_algorithm`): the default
+    // algorithm for a required checksum under either setting, named in the header of the
+    // algorithm where the operation has such a member, and no `Content-MD5`.
     for config in [sum_config(), sum_required_only()] {
         provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(config), Sums.Live } {
             Sums.put_required(SumPut { key: "a", body: hello() })?
-            assert sum_said(SumCtl.sent()[0]) == "content-md5: XUFAKrxLKna5cZ2REBfFkg=="
+            assert sum_said(SumCtl.sent()[0]) == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: NhCmhg=="
+            Sums.put_required_only(SumPut { key: "a", body: hello() })?
+            assert sum_said(SumCtl.sent()[1]) == "x-amz-checksum-crc32: NhCmhg=="
+            // The signature covers it.
+            assert std.text.contains(SumCtl.sent()[1].header("authorization") ?? "", "x-amz-checksum-crc32;x-amz-date")
         }
     }
 }
@@ -185,6 +201,11 @@ test "the algorithm a caller names is the one that is computed, and a checksum a
         let .Some(e) = (try Sums.put(SumPut { key: "a", algorithm: .Some("XXHASH64"), body: hello() })).err() else { fail std.NotFound {} }
         assert e.kind == .Serialization && e.code == "InvalidInput"
         assert std.text.contains(e.message, "computes no XXHASH64 checksum")
+        // MD5 is no name the AWS SDKs compute a checksum under either: the refusal says how an
+        // MD5 is sent.
+        let .Some(e) = (try Sums.put_required(SumPut { key: "a", algorithm: .Some("MD5"), body: hello() })).err() else { fail std.NotFound {} }
+        assert e.kind == .Serialization && e.code == "InvalidInput"
+        assert std.text.contains(e.message, "give the MD5 itself in the `Content-MD5` of the input") && std.text.contains(e.message, "or leave the algorithm unset")
         assert SumCtl.sent().len() == 6
     }
 }
@@ -269,6 +290,110 @@ test "the failure of a checksum says what was found, and which request it was" {
     }
 }
 
+/// A transport whose first answer is `first` and every later one `then`.
+priv layer SumTwice(first: HttpResponse, then: HttpResponse): Transport, SumCtl {
+    let wire: std.sync.Mutex<SumWire> = new_sum_wire()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let tries = wire.with { mut w =>
+            w.sent.push(req.clone())
+            w.sent.len()
+        }
+        if tries == 1 { first.clone() } else { then.clone() }
+    }
+
+    fn sent() -> Vec<HttpRequest> {
+        wire.with { mut w => w.sent.clone() }
+    }
+
+    fn closed() -> u64 {
+        0
+    }
+}
+
+test "a whole answer whose bytes are not the ones is asked for again by a retry layer" {
+    let damaged = sum_answer([crc32_of("hello")], "hellp")
+    let right = sum_answer([crc32_of("hello")], "hello")
+    // `Call.Live` fails the try, beneath the layer that sends again: the second answer is read.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTwice(damaged, right), Call.Live(sum_config()), Call.Retry(RetryPolicy { base_delay_ms: 0 }), Sums.Live } {
+        let out = Sums.get(SumGet { key: "a" })?
+        assert std.text.from_utf8_lossy((out.body ?? Blob { bytes: [] }).bytes) == "hello"
+        assert SumCtl.sent().len() == 2
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTwice(damaged, right), Call.Live(sum_config()), Call.Retry.Standard(RetryStrategy {}), Sums.Live } {
+        let out = Sums.get(SumGet { key: "a" })?
+        assert std.text.from_utf8_lossy((out.body ?? Blob { bytes: [] }).bytes) == "hello"
+        assert SumCtl.sent().len() == 2
+    }
+    // Every try damaged: the call fails as the last try did, after as many tries as the policy has.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTwice(damaged, damaged), Call.Live(sum_config()), Call.Retry(RetryPolicy { base_delay_ms: 0 }), Sums.Live } {
+        let .Some(e) = (try Sums.get(SumGet { key: "a" })).err() else { fail std.NotFound {} }
+        assert e.code == "ChecksumMismatch" && e.retryable
+        assert SumCtl.sent().len() == 3
+    }
+    // Without a retry layer the first failure is the call's.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTwice(damaged, right), Call.Live(sum_config()), Sums.Live } {
+        let .Some(e) = (try Sums.get(SumGet { key: "a" })).err() else { fail std.NotFound {} }
+        assert e.code == "ChecksumMismatch"
+        assert SumCtl.sent().len() == 1
+    }
+}
+
+test "an answer that is read as it arrives fails for good when its bytes are not the ones" {
+    // The bytes were handed over before the end: a retry layer above sent the call once, and
+    // the failure says that sending again is not what gets past it.
+    for piece in [4u64, 0] {
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(sum_answer([crc32_of("hello w0rld")], "hello world"), piece), Call.Live(sum_config()), Call.Retry(RetryPolicy { base_delay_ms: 0 }), Sums.Live } {
+            let answer = Sums.get_stream(SumGet { key: "a" })?
+            let .Some(e) = (try answer.rest()).err() else { fail std.NotFound {} }
+            assert e.code == "ChecksumMismatch" && !e.retryable
+            assert SumCtl.sent().len() == 1
+        }
+    }
+}
+
+/// What a whole `get` with `input` comes to when the answer has `status` and `headers` and the
+/// body `he`: the body and what the request said of checksums, or the code of the failure.
+priv fn sum_ranged(input: SumGet, status: u16, headers: Vec<Header>) -> str needs { Signer, std.sys.Random } {
+    let answer = sum_answer(headers, "he")
+    answer.status = status
+    provide { SumNet(answer, 0), Call.Live(sum_config()), Sums.Live } {
+        match try Sums.get(input) {
+            .Ok(out) => "${std.text.from_utf8_lossy((out.body ?? Blob { bytes: [] }).bytes)} [${sum_said(SumCtl.sent()[0])}]",
+            .Err(e) => e.code.clone(),
+        }
+    }
+}
+
+test "a range of an object is not asked for a checksum, and not held against the one of the whole" {
+    // The checksum of the whole object `hello`, next to its first two bytes.
+    let whole = crc32_of("hello")
+    let content_range = Header { name: "Content-Range", value: "bytes 0-1/5" }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4 } {
+        // A request with a `Range` does not ask by default; a caller who asks is heard.
+        assert sum_ranged(SumGet { key: "a", range: .Some("bytes=0-1") }, 206, [content_range.clone(), whole.clone()]) == "he []"
+        assert sum_ranged(SumGet { key: "a", range: .Some("bytes=0-1"), mode: .Some("ENABLED") }, 206, [content_range.clone(), whole.clone()]) == "he [x-amz-checksum-mode: ENABLED]"
+        // A status of 206 or a `Content-Range`, each alone, says that the answer is a range.
+        assert sum_ranged(SumGet { key: "a" }, 206, [whole.clone()]) == "he [x-amz-checksum-mode: ENABLED]"
+        assert sum_ranged(SumGet { key: "a" }, 200, [content_range.clone(), whole.clone()]) == "he [x-amz-checksum-mode: ENABLED]"
+        // Without either it is the whole, and the checksum is held against it.
+        assert sum_ranged(SumGet { key: "a" }, 200, [whole.clone()]) == "ChecksumMismatch"
+        // One part of an object states the checksum of the part, and is held against it,
+        // unless the answer says that the checksum is the one of the whole object.
+        assert sum_ranged(SumGet { key: "a", part: .Some(2) }, 206, [content_range.clone(), crc32_of("he")]) == "he [x-amz-checksum-mode: ENABLED]"
+        assert sum_ranged(SumGet { key: "a", part: .Some(2) }, 206, [content_range.clone(), whole.clone()]) == "ChecksumMismatch"
+        assert sum_ranged(SumGet { key: "a", part: .Some(2) }, 206, [content_range.clone(), whole.clone(), Header { name: "x-amz-checksum-type", value: "FULL_OBJECT" }]) == "he [x-amz-checksum-mode: ENABLED]"
+    }
+    // Read as it arrives: the same rule, at the end of the body.
+    let answer = sum_answer([content_range, whole], "he")
+    answer.status = 206
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(answer, 1), Call.Live(sum_config()), Sums.Live } {
+        let ranged = Sums.get_stream(SumGet { key: "a", range: .Some("bytes=0-1") })?
+        assert std.text.from_utf8_lossy(ranged.rest()?) == "he"
+        assert sum_said(SumCtl.sent()[0]) == ""
+    }
+}
+
 /// The pieces of a streamed `get` of an answer with `headers` and the body `hello world`,
 /// handed over `piece` bytes at a time, with a bar between them and what the end was.
 priv fn sum_streamed(headers: Vec<Header>, piece: u64) -> str needs { Signer, std.sys.Random } fails { Error } {
@@ -340,5 +465,27 @@ test "the settings of checksums are read from the variables of the AWS SDKs" {
         assert one.request_checksums == .WhenRequired && one.response_checksums == .WhenSupported
         std.sys.Env.Test.set("AWS_RESPONSE_CHECKSUM_VALIDATION", "when_required")
         assert Config.from_env()?.response_checksums == .WhenRequired
+    }
+}
+
+test "a setting of checksums that is neither of the two words is refused, by the name of its variable" {
+    for name in ["AWS_REQUEST_CHECKSUM_CALCULATION", "AWS_RESPONSE_CHECKSUM_VALIDATION"] {
+        // A word that is misspelt, and words other settings take.
+        for written in ["when-required", "WHEN_REQUIRE", "false", "disabled", " when_required"] {
+            provide { std.sys.Env.Test } {
+                std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+                std.sys.Env.Test.set(name, written)
+                let .Some(e) = (try Config.from_env()).err() else { fail std.NotFound {} }
+                assert e.kind == .Config && e.code == "InvalidChecksumSetting"
+                assert e.message == "${name} is `${written}`, and it can be `when_supported` or `when_required`"
+            }
+        }
+        // Set to nothing is not set.
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+            std.sys.Env.Test.set(name, "")
+            let plain = Config.from_env()?
+            assert plain.request_checksums == .WhenSupported && plain.response_checksums == .WhenSupported
+        }
     }
 }

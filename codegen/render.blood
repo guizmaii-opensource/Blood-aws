@@ -1171,7 +1171,9 @@ priv fn render_presign(p: Plan) -> str {
         let unsigned = if op.unsigned_payload { ", unsigned_payload: true" } else { "" }
         let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum}${checksum_keys(op)}${unsigned} }"
         out.push("\n")
-        out.push(doc_lines("`${op.wire}` as a request that carries its signature in its URL, good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.", ""))
+        // Whoever sends a presigned request sends a body of their own: the page says so.
+        let unused = if op.input.is_empty() { "" } else { " A body that `input` holds is not used, and no checksum is computed from it." }
+        out.push(doc_lines("`${op.wire}` as a request that carries its signature in its URL, good for `expires_s` seconds: nothing is sent.${unused} See `aws.Call.presign`.", ""))
         if op.input.is_empty() {
             out.push("pub fn ${op.name}(expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {\n")
             out.push("    aws.internal.presign_rest_empty(${api}, ${how}, expires_s)?\n")

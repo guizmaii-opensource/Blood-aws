@@ -96,13 +96,23 @@ test "S3 put_object and upload_part carry a CRC32 of the body, and the algorithm
     }
 }
 
-test "S3 operations that have to carry a checksum keep their MD5, unless the caller names an algorithm" {
+test "S3 operations that have to carry a checksum are given a CRC32 whatever the settings say, unless the caller names an algorithm" {
+    // What the AWS SDK for Python sends for this very call (botocore 1.45.8, both settings):
+    // `x-amz-sdk-checksum-algorithm: CRC32` and `x-amz-checksum-crc32`, and no `Content-MD5`.
+    for config in [in_region("eu-west-1"), aws.Config { region_name: "eu-west-1", request_checksums: .WhenRequired }] {
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(config), aws.s3.S3.Live } {
+            let _ = aws.s3.S3.delete_objects(aws.s3.DeleteObjectsRequest { bucket: "bkt", delete: aws.s3.Delete { objects: [aws.s3.ObjectIdentifier { key: "a" }] } })?
+            let sent = SumSeenCtl.sent()
+            assert std.text.from_utf8_lossy(sent[0].body) == "<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Object><Key>a</Key></Object></Delete>"
+            // The value botocore computes of the same document.
+            assert sum_headers() == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: CEaAGw=="
+        }
+    }
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(in_region("eu-west-1")), aws.s3.S3.Live } {
         let tags = aws.s3.Tagging { tag_set: [aws.s3.Tag { key: "a", value: "b" }] }
         aws.s3.S3.put_bucket_tagging(aws.s3.PutBucketTaggingRequest { bucket: "my-bucket", tagging: tags.clone() })?
         let sent = SumSeenCtl.sent()
-        let md5 = std.enc.base64_str(std.crypto.md5(sent[0].body), .Standard)
-        assert sum_headers() == "content-md5: ${md5}"
+        assert sum_headers() == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: ${aws.checksum.of("CRC32", sent[0].body) ?? ""}"
 
         aws.s3.S3.put_bucket_tagging(aws.s3.PutBucketTaggingRequest { bucket: "my-bucket", tagging: tags, checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.CRC64_NVME) })?
         let crc64 = aws.checksum.of("CRC64NVME", sent[0].body) ?? ""
@@ -231,5 +241,54 @@ test "S3 behind a custom endpoint is presigned with the bucket in the path, and 
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(local) } {
         let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }, 60)?
         assert get.url == "http://localhost:9297/my-bucket/k?x-id=GetObject&${signed_at_zero("AKIDEXAMPLE", 60)}&X-Amz-SignedHeaders=host&X-Amz-Security-Token=a%2Fb%2Bc%3D&X-Amz-Signature=8a1ae11b0e3928669e2ff406d4d48970f28bc4e557329c35f68fb4ed721f0304"
+    }
+}
+
+test "the generated S3 client presigns an upload without a checksum of a body, and keeps the algorithm the caller names" {
+    let signed = signed_at_zero("AKIDEXAMPLE", 60)
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(in_region("eu-west-1")) } {
+        // What `generate_presigned_url("put_object", Params={..., "ChecksumAlgorithm": "CRC32"})`
+        // of botocore 1.45.8 signs: the name of the algorithm, and no `x-amz-checksum-crc32`.
+        let put = aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k", checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.CRC32) }, 60)?
+        // The signature is the one botocore's `S3SigV4QueryAuth` gives that request.
+        assert put.url == "https://my-bucket.s3.eu-west-1.amazonaws.com/k?x-id=PutObject&${signed}&X-Amz-SignedHeaders=host%3Bx-amz-sdk-checksum-algorithm&X-Amz-Signature=b09aa093915f7a7521e7ba70187c0950dceab14a60222d9707a5e04241668a25"
+        assert sent_with(put) == "x-amz-sdk-checksum-algorithm: CRC32"
+        // The body of the input is not what will be sent: nothing is computed from it.
+        let full = aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: "my-bucket", key: "k", body: .Some(aws.Blob.from_text("hello")), checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.SHA256) }, 60)?
+        assert sent_with(full) == "x-amz-sdk-checksum-algorithm: SHA256 | content-type: application/octet-stream"
+        // An operation that has to carry a checksum when it is sent: no CRC32 and no
+        // `Content-MD5` of the document the input was written to.
+        let tagging = aws.s3.presign.put_object_tagging(aws.s3.PutObjectTaggingRequest { bucket: "my-bucket", key: "k", tagging: aws.s3.Tagging { tag_set: [] } }, 60)?
+        assert tagging.url == "https://my-bucket.s3.eu-west-1.amazonaws.com/k?tagging&${signed}&X-Amz-SignedHeaders=content-type%3Bhost&X-Amz-Signature=ce6a60a92ca1a5f30e46f5d8bd31f88a5356067702367b16a05c5741fe01ef56"
+        assert sent_with(tagging) == "content-type: application/xml"
+        assert SumSeenCtl.sent().is_empty()
+    }
+    // An endpoint written with the port of its scheme: the URL names none, as the host that
+    // was signed names none. botocore signs the same host and gives the same signature.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:80" }) } {
+        let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }, 60)?
+        assert get.url == "http://localhost/my-bucket/k?x-id=GetObject&${signed}&X-Amz-SignedHeaders=host&X-Amz-Signature=3ed0a8effdfa7f1af924a1a5b582b774bcff818ae09bb3e543f0f823713c2f67"
+    }
+}
+
+test "a call is presigned for the endpoint of the account its credentials name, as it is sent there" {
+    let describe = aws.Request { api: aws.dynamodb.DynamoDb.api(), operation: "DescribeTable", method: "POST", path: "/", headers: [], body: [] }
+    let owned = aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", account_id: "111111111111" }
+    let required = in_region("us-east-1")
+    required.account_id_endpoint_mode = .Required
+    for config in [in_region("us-east-1"), required.clone()] {
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(owned), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(config) } {
+            let presigned = aws.Call.presign(describe, 60)?
+            assert presigned.url.starts_with("https://111111111111.ddb.us-east-1.amazonaws.com/?X-Amz-Algorithm=")
+        }
+    }
+    // Credentials that name no account: the regional endpoint, and a refusal where the
+    // settings say that a call goes to the endpoint of its account or nowhere.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(in_region("us-east-1")) } {
+        assert aws.Call.presign(describe, 60)?.url.starts_with("https://dynamodb.us-east-1.amazonaws.com/?X-Amz-Algorithm=")
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(required) } {
+        let .Some(e) = (try aws.Call.presign(describe, 60)).err() else { fail std.NotFound {} }
+        assert e.code == "NoEndpoint"
     }
 }

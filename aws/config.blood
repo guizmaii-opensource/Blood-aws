@@ -45,13 +45,16 @@ pub struct Config {
     /// Which requests are given a checksum of their body that the caller did not ask for.
     /// `.WhenSupported`: every request of an operation that takes one and whose body is at
     /// hand, a CRC32 in `x-amz-checksum-crc32`. `.WhenRequired`: none, for a store that speaks
-    /// the protocol of Amazon S3 and refuses such a header. A service that refuses a request
-    /// without a checksum is sent one either way, and so is a caller who names an algorithm.
+    /// the protocol of Amazon S3 and refuses such a header. An operation that refuses a request
+    /// without a checksum is sent a CRC32 either way, as the AWS SDKs send it, and a caller who
+    /// names an algorithm is given the checksum of that one.
     pub request_checksums: Checksums = .WhenSupported
     /// Which answers are asked to state a checksum of their body, which the body is then
     /// checked against. `.WhenSupported`: those of every operation that can be asked.
-    /// `.WhenRequired`: only where the input asks (`checksum_mode`). An answer that states a
-    /// checksum is checked either way: this is about asking for one.
+    /// `.WhenRequired`: only where the input asks (`checksum_mode`). A request for a range of
+    /// bytes (a `Range` header) is not made to ask either way. An answer that states a checksum
+    /// is checked either way, unless it is a range of an object (`aws.checksum.to_check`): this
+    /// is about asking for one.
     pub response_checksums: Checksums = .WhenSupported
 }
 
@@ -63,11 +66,16 @@ pub enum Checksums {
     WhenRequired
 }
 
-/// What the environment variable `name` says of checksums: `when_required`, in upper or lower
-/// case, or anything else, which is the default.
-priv fn env_checksums(name: str) -> Checksums needs { std.sys.Env } {
-    if std.text.ascii_lower_str(std.sys.Env.var_non_empty(name) ?? "") == "when_required" { return .WhenRequired }
-    .WhenSupported
+/// What the environment variable `name` says of checksums: `when_supported` or
+/// `when_required`, in upper or lower case; `when_supported` when it is not set. Anything else
+/// is refused, as the AWS SDKs refuse it: a word that is misspelt would otherwise turn on what
+/// it was written to turn off.
+priv fn env_checksums(name: str) -> Checksums needs { std.sys.Env } fails { Error } {
+    let written = std.sys.Env.var_non_empty(name) ?? "when_supported"
+    let word = std.text.ascii_lower_str(written)
+    if word == "when_supported" { return .WhenSupported }
+    if word == "when_required" { return .WhenRequired }
+    fail Error { kind: .Config, code: "InvalidChecksumSetting", message: "${name} is `${written}`, and it can be `when_supported` or `when_required`" }
 }
 
 /// Whether the environment variable `name` says `true`, in upper or lower case.
@@ -101,8 +109,8 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
         use_fips: env_flag("AWS_USE_FIPS_ENDPOINT"),
         use_dual_stack: env_flag("AWS_USE_DUALSTACK_ENDPOINT"),
         account_id_endpoint_mode: env_account_mode()?,
-        request_checksums: env_checksums("AWS_REQUEST_CHECKSUM_CALCULATION"),
-        response_checksums: env_checksums("AWS_RESPONSE_CHECKSUM_VALIDATION"),
+        request_checksums: env_checksums("AWS_REQUEST_CHECKSUM_CALCULATION")?,
+        response_checksums: env_checksums("AWS_RESPONSE_CHECKSUM_VALIDATION")?,
     }
 }
 

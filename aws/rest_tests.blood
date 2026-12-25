@@ -540,8 +540,9 @@ test "a blob payload is the body, and the bucket leaves the path" {
         assert req.bucket == "my-bucket"
         assert req.path == "/photos/2024/a%20b.jpg?x-id=Upload"
         assert std.text.from_utf8_lossy(req.body) == "hello"
-        // The transport writes the length; the checksum is the one the service asks for.
-        assert pairs(req.headers) == "content-type: application/octet-stream | content-md5: XUFAKrxLKna5cZ2REBfFkg=="
+        // The transport writes the length; the checksum is the one the service asks for, the
+        // CRC-32 of `hello`.
+        assert pairs(req.headers) == "content-type: application/octet-stream | x-amz-checksum-crc32: NhCmhg=="
     }
 }
 

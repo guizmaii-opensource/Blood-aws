@@ -5,6 +5,12 @@ namespace aws.codegen
 
 priv const S3_XMLNS: str = "xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\""
 
+/// What a request with the body `body` says of its checksum when its operation has to carry
+/// one and the caller named none: a CRC32, as `RestFake` writes the two headers down.
+priv fn crc32_said(body: str) -> str {
+    "[x-amz-sdk-checksum-algorithm: CRC32] [x-amz-checksum-crc32: ${aws.checksum.of("CRC32", std.bytes.of_str(body)) ?? ""}]"
+}
+
 priv fn xml_answer(body: str) -> std.sync.Shared<std.sync.Mutex<RestWire>> {
     rest_wire(200, [aws.Header { name: "Content-Type", value: "application/xml" }, aws.Header { name: "x-amz-request-id", value: "656c76696e6727732072657175657374" }], body)
 }
@@ -188,8 +194,7 @@ test "S3 delete_objects sends an XML document with its checksum, and reads what 
         assert failed[0].message == .Some("Access Denied")
     }
     let body = "<Delete ${S3_XMLNS}><Object><Key>sample1.txt</Key></Object><Object><Key>a&lt;b&gt;&amp;\"c\".txt</Key><VersionId>2</VersionId></Object><Quiet>false</Quiet></Delete>"
-    let md5 = std.enc.base64_str(std.crypto.md5(std.bytes.of_str(body)), .Standard)
-    assert rest_sent(w) == ["POST /?delete [content-type: application/xml] [content-md5: ${md5}] (bucket my-bucket) ${body}"]
+    assert rest_sent(w) == ["POST /?delete [content-type: application/xml] ${crc32_said(body)} (bucket my-bucket) ${body}"]
 }
 
 test "S3 complete_multipart_upload names its document after the member, not the type" {
@@ -351,10 +356,9 @@ test "S3 access control lists carry an attribute and the namespace it comes from
         })?
     }
     let body = "<AccessControlPolicy ${S3_XMLNS}><AccessControlList><Grant><Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"Group\"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant></AccessControlList><Owner><DisplayName>CustomersName@amazon.com</DisplayName><ID>75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a</ID></Owner></AccessControlPolicy>"
-    let md5 = std.enc.base64_str(std.crypto.md5(std.bytes.of_str(body)), .Standard)
     assert rest_sent(w) == [
         "GET /?acl (bucket my-bucket)",
-        "PUT /?acl [content-type: application/xml] [content-md5: ${md5}] (bucket my-bucket) ${body}",
+        "PUT /?acl [content-type: application/xml] ${crc32_said(body)} (bucket my-bucket) ${body}",
     ]
 }
 
@@ -409,11 +413,10 @@ test "S3 create_bucket sends where the bucket goes, and a rule set its rules one
         })?
     }
     let rules = "<LifecycleConfiguration ${S3_XMLNS}><Rule><Expiration><Days>30</Days></Expiration><ID>expire-tmp</ID><Filter><Prefix>tmp/</Prefix></Filter><Status>Enabled</Status></Rule><Rule><ID>archive</ID><Filter><Tag><Key>tier</Key><Value>cold</Value></Tag></Filter><Status>Disabled</Status><Transition><Days>90</Days><StorageClass>GLACIER</StorageClass></Transition></Rule></LifecycleConfiguration>"
-    let md5 = std.enc.base64_str(std.crypto.md5(std.bytes.of_str(rules)), .Standard)
     assert rest_sent(w) == [
         "PUT / [x-amz-bucket-object-lock-enabled: true] [content-type: application/xml] (bucket my-bucket) <CreateBucketConfiguration ${S3_XMLNS}><LocationConstraint>eu-west-1</LocationConstraint></CreateBucketConfiguration>",
         "PUT / (bucket my-bucket)",
-        "PUT /?lifecycle [content-type: application/xml] [content-md5: ${md5}] (bucket my-bucket) ${rules}",
+        "PUT /?lifecycle [content-type: application/xml] ${crc32_said(rules)} (bucket my-bucket) ${rules}",
     ]
 }
 
@@ -437,8 +440,8 @@ test "S3 tags are a list inside an element of its own" {
     let none = "<Tagging ${S3_XMLNS}><TagSet></TagSet></Tagging>"
     assert rest_sent(w) == [
         "GET /a/b.txt?tagging (bucket my-bucket)",
-        "PUT /a/b.txt?tagging [content-type: application/xml] [content-md5: ${std.enc.base64_str(std.crypto.md5(std.bytes.of_str(one)), .Standard)}] (bucket my-bucket) ${one}",
-        "PUT /a/b.txt?tagging [content-type: application/xml] [content-md5: ${std.enc.base64_str(std.crypto.md5(std.bytes.of_str(none)), .Standard)}] (bucket my-bucket) ${none}",
+        "PUT /a/b.txt?tagging [content-type: application/xml] ${crc32_said(one)} (bucket my-bucket) ${one}",
+        "PUT /a/b.txt?tagging [content-type: application/xml] ${crc32_said(none)} (bucket my-bucket) ${none}",
     ]
 }
 

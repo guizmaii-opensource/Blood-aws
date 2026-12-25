@@ -113,6 +113,13 @@ pub struct Request {
     /// says `ENABLED` (`x-amz-checksum-mode`), and the request does not say it. `Call.Live`
     /// adds it, unless `Config.response_checksums` says not to ask.
     pub checksum_mode: str = ""
+    /// Not empty: the algorithms of the checksums the answer can state of its body, with a
+    /// space between them (`RestOp.checksum_answers`). `Call.Live` holds an answer that comes
+    /// whole against the one it states (`aws.checksum.to_check`), and fails the try as
+    /// `ChecksumMismatch` when the body does not have it: a failure the retry layers above send
+    /// the call again for. An operation that reads its answer as it arrives leaves this empty,
+    /// and `aws.Body` checks at the end of the body.
+    pub checksum_answers: str = ""
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -227,8 +234,10 @@ pub shareable service Call {
     ///
     /// `Call.Live` resolves the endpoint as it does for `send` and asks `aws.Signer`. The
     /// request is not given the checksum a sent one gets by default, and its body is not part
-    /// of what comes back: whoever sends the request sends the body. A layer that answers every
-    /// call itself, as a fake does, presigns nothing: the answer here is `NoPresigning`.
+    /// of what comes back: whoever sends the request sends the body. A request marked as one
+    /// whose body comes afterwards (`Request.payload`) or that goes over HTTP/2 is refused, as
+    /// `InvalidRequest`. A layer that answers every call itself, as a fake does, presigns
+    /// nothing: the answer here is `NoPresigning`.
     fn presign(req: Request, expires_s: u64) -> Presigned fails { Error } {
         fail Error {
             kind: .Config,
@@ -602,7 +611,12 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         add_checksums(config, mut whole)
         let signed = authenticated(config, target_cached(rule_sets, config, whole)?, whole, streamed)?
         let resp = Transport.send(signed)?
-        if resp.status >= 200 && resp.status < 300 { return resp }
+        if resp.status >= 200 && resp.status < 300 {
+            // Bytes that are not the ones the service sent fail this try, for a retry layer to
+            // send again.
+            aws.checksum.check(req.checksum_answers, req.path, resp)?
+            return resp
+        }
         // An error comes whole. A transport that hands one over open all the same is not left
         // holding it: nobody would read the rest.
         if resp.stream != 0 { Transport.close(resp.stream) }
@@ -691,14 +705,18 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         if req.api.auth != AUTH_SIGV4 {
             fail Error { kind: .Config, code: "UnsupportedAuth", message: "${req.api.sdk_id} ${req.operation} is not signed (`${req.api.auth}`), and only a signature can be put into a URL" }
         }
-        let target = config.target(req)?
+        // What is asked of a call that is begun has no meaning for a URL someone else sends.
+        if req.http2 || !req.payload.is_empty() {
+            fail Error { kind: .Config, code: "InvalidRequest", message: "${req.api.sdk_id} ${req.operation} is marked as a call whose body is written piece by piece, is a stream of events or goes over HTTP/2 (`Request.payload`, `Request.http2`), and such a call is not presigned: a presigned request is one whole HTTP/1.1 request" }
+        }
+        let target = target_cached(rule_sets, config, req)?
         let headers = req.headers.clone()
         add_fixed_headers(req.api, mut headers)
         for wanted in target.headers {
             headers.push(Header { name: wanted.name.clone(), value: wanted.value.clone() })
         }
         headers.push(Header { name: "host", value: host_of(target.url)? })
-        let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone(), payload: req.payload.clone() }
+        let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone() }
         Signer.presign(http, target.signing_region, target.signing_name, expires_s)?
     }
 }

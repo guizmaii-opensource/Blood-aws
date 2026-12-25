@@ -82,3 +82,101 @@ test "what presigns nothing says so" {
         assert e.kind == .Signing && std.text.contains(e.message, "604800")
     }
 }
+
+priv fn presign_put_required() -> RestOp {
+    RestOp { name: "PutRequired", method: "PUT", uri: "/things/{Key}", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }
+}
+
+test "a presigned upload is given no checksum of the body its input holds" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_config()) } {
+        // The name of an algorithm is signed and handed back, and the checksum is left to
+        // whoever sends the body: not the CRC32 of no bytes, and not the one of the input's.
+        // `generate_presigned_url` of botocore 1.45.8 does the same with `ChecksumAlgorithm`.
+        let named = aws.internal.presign_rest<SumPut>(presign_api(), presign_put(), SumPut { key: "a", algorithm: .Some("CRC32") }, 60)?
+        assert unsigned_part(named.url)? == "https://sums.eu-west-1.amazonaws.com/things/a?${AT_ZERO}&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bx-amz-sdk-checksum-algorithm"
+        assert named.headers == [Header { name: "x-amz-sdk-checksum-algorithm", value: "CRC32" }]
+        // With a body the input has a content type, which is signed; the body is not looked at.
+        let with_body = aws.internal.presign_rest<SumPut>(presign_api(), presign_put(), SumPut { key: "a", algorithm: .Some("CRC32"), body: hello() }, 60)?
+        assert unsigned_part(with_body.url)? == "https://sums.eu-west-1.amazonaws.com/things/a?${AT_ZERO}&X-Amz-Expires=60&X-Amz-SignedHeaders=content-type%3Bhost%3Bx-amz-sdk-checksum-algorithm"
+        assert with_body.headers == [Header { name: "x-amz-sdk-checksum-algorithm", value: "CRC32" }, Header { name: "content-type", value: "application/octet-stream" }]
+        // An operation that refuses a request without a checksum: no CRC32 and no MD5 of a
+        // body nobody sends.
+        let bare = aws.internal.presign_rest<SumPut>(presign_api(), presign_put_required(), SumPut { key: "a" }, 60)?
+        assert unsigned_part(bare.url)? == "https://sums.eu-west-1.amazonaws.com/things/a?${AT_ZERO}&X-Amz-Expires=60&X-Amz-SignedHeaders=host"
+        assert bare.headers.is_empty()
+        let required = aws.internal.presign_rest<SumPut>(presign_api(), presign_put_required(), SumPut { key: "a", body: hello() }, 60)?
+        assert unsigned_part(required.url)? == "https://sums.eu-west-1.amazonaws.com/things/a?${AT_ZERO}&X-Amz-Expires=60&X-Amz-SignedHeaders=content-type%3Bhost"
+        assert required.headers == [Header { name: "content-type", value: "application/octet-stream" }]
+        // A checksum the input states is kept, next to the name of its algorithm.
+        let stated = aws.internal.presign_rest<SumPut>(presign_api(), presign_put_required(), SumPut { key: "a", algorithm: .Some("CRC32"), crc32: .Some("NhCmhg==") }, 60)?
+        assert stated.headers == [Header { name: "x-amz-sdk-checksum-algorithm", value: "CRC32" }, Header { name: "x-amz-checksum-crc32", value: "NhCmhg==" }]
+        // An algorithm this client does not compute is nothing it has to compute here.
+        let other = aws.internal.presign_rest<SumPut>(presign_api(), presign_put(), SumPut { key: "a", algorithm: .Some("XXHASH64") }, 60)?
+        assert other.headers == [Header { name: "x-amz-sdk-checksum-algorithm", value: "XXHASH64" }]
+    }
+}
+
+/// The presigned URL of `GET /things`, without its query.
+priv fn presigned_things() -> str needs { Call } fails { Error, std.NotFound } {
+    let presigned = Call.presign(Request { api: presign_api(), operation: "List", method: "GET", path: "/things", headers: [], body: [] }, 60)?
+    presigned.url[0..presigned.url.find("?")?].clone()
+}
+
+test "a presigned URL names no port that is the one of its scheme, as the host it was signed for names none" {
+    for pair in [
+        ("http://localhost:80", "http://localhost/things"),
+        ("https://localhost:443/", "https://localhost/things"),
+        ("HTTP://localhost:80", "HTTP://localhost/things"),
+        // Not the port of the scheme: kept, and signed.
+        ("http://localhost:443", "http://localhost:443/things"),
+        ("https://localhost:80", "https://localhost:80/things"),
+        ("http://localhost:8080", "http://localhost:8080/things"),
+        ("http://localhost", "http://localhost/things"),
+    ] {
+        let (endpoint, url) = pair.clone()
+        let local = Config { region_name: "eu-west-1", endpoint_url: endpoint }
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(local) } {
+            assert presigned_things()? == url
+        }
+    }
+    // The signature is the one of the URL without the port: the two are one request.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(Config { region_name: "eu-west-1", endpoint_url: "http://localhost:80" }) } {
+        let with_port = Call.presign(Request { api: presign_api(), operation: "List", method: "GET", path: "/things", headers: [], body: [] }, 60)?
+        let without = aws.sigv4.presign(HttpRequest { method: "GET", url: "http://localhost/things" }, sum_creds(), "eu-west-1", "sums", std.sys.Clock.wall(), 60)?
+        assert with_port.url == without.url
+    }
+}
+
+test "a call that is sent to the port of its scheme says the host it signs" {
+    for pair in [("http://localhost:80", "localhost"), ("https://localhost:443", "localhost"), ("http://localhost:443", "localhost:443"), ("http://localhost:9297", "localhost:9297")] {
+        let (endpoint, host) = pair.clone()
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(Config { region_name: "eu-west-1", endpoint_url: endpoint.clone() }) } {
+            let _ = Call.send(Request { api: presign_api(), operation: "List", method: "GET", path: "/things", headers: [], body: [] })?
+            let sent = SumCtl.sent()[0]
+            // The transport is given the `host` header that was signed, and writes none of its
+            // own next to it; the URL it connects to keeps the port as it was written.
+            assert sent.header("host") == .Some(host.clone())
+            assert sent.url == "${endpoint}/things"
+            let same = aws.sigv4.sign(HttpRequest { method: "GET", url: sent.url.clone(), headers: [Header { name: "host", value: host }, Header { name: "user-agent", value: sent.header("user-agent") ?? "" }] }, sum_creds(), "eu-west-1", "sums", std.sys.Clock.wall())?
+            assert sent.header("authorization") == same.header("authorization")
+        }
+    }
+}
+
+test "a request marked as one whose body comes afterwards, or as one of HTTP/2, is not presigned" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_config()) } {
+        let plain = Request { api: presign_api(), operation: "Put", method: "PUT", path: "/things/a", headers: [], body: [] }
+        let upload = plain.clone()
+        upload.payload = UNSIGNED_PAYLOAD
+        let events = plain.clone()
+        events.payload = STREAMING_EVENTS
+        let duplex = plain.clone()
+        duplex.http2 = true
+        for marked in [upload, events, duplex] {
+            let .Some(e) = (try Call.presign(marked, 60)).err() else { fail std.NotFound {} }
+            assert e.kind == .Config && e.code == "InvalidRequest"
+            assert std.text.contains(e.message, "Sums Put is marked as a call whose body is written piece by piece")
+        }
+        let _ = Call.presign(plain, 60)?
+    }
+}

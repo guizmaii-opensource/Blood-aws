@@ -170,7 +170,7 @@ test "a structure payload is an XML document in the namespace of its service" {
         assert req.bucket == "photos"
         assert req.path == "/?tagging"
         assert sent_body() == "<Tagging xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><TagSet><Tag><Key>team</Key><Value>a &amp; b</Value></Tag></TagSet></Tagging>"
-        assert pairs(req.headers) == "x-amz-expected-bucket-owner: 123456789012 | content-type: application/xml | content-md5: FxRZuyLNLwMBL3RZu5Y2GA=="
+        assert pairs(req.headers) == "x-amz-expected-bucket-owner: 123456789012 | content-type: application/xml | x-amz-checksum-crc32: ${aws.checksum.of("CRC32", req.body) ?? ""}"
     }
 }
 

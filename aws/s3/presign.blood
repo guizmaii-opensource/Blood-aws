@@ -2,685 +2,799 @@
 namespace aws.s3.presign
 
 /// `AbortMultipartUpload` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn abort_multipart_upload(input: aws.s3.AbortMultipartUploadRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.AbortMultipartUploadRequest>(aws.s3.S3.api(), aws.RestOp { name: "AbortMultipartUpload", method: "DELETE", uri: "/{Bucket}/{Key+}?x-id=AbortMultipartUpload", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `CompleteMultipartUpload` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn complete_multipart_upload(input: aws.s3.CompleteMultipartUploadRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.CompleteMultipartUploadRequest>(aws.s3.S3.api(), aws.RestOp { name: "CompleteMultipartUpload", method: "POST", uri: "/{Bucket}/{Key+}", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `CopyObject` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn copy_object(input: aws.s3.CopyObjectRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.CopyObjectRequest>(aws.s3.S3.api(), aws.RestOp { name: "CopyObject", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=CopyObject", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `CreateBucket` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn create_bucket(input: aws.s3.CreateBucketRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.CreateBucketRequest>(aws.s3.S3.api(), aws.RestOp { name: "CreateBucket", method: "PUT", uri: "/{Bucket}", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `CreateBucketMetadataConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn create_bucket_metadata_configuration(input: aws.s3.CreateBucketMetadataConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.CreateBucketMetadataConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "CreateBucketMetadataConfiguration", method: "POST", uri: "/{Bucket}?metadataConfiguration", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `CreateBucketMetadataTableConfiguration` as a request that carries its signature in its URL,
-/// good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no
+/// checksum is computed from it. See `aws.Call.presign`.
 pub fn create_bucket_metadata_table_configuration(input: aws.s3.CreateBucketMetadataTableConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.CreateBucketMetadataTableConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "CreateBucketMetadataTableConfiguration", method: "POST", uri: "/{Bucket}?metadataTable", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `CreateMultipartUpload` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn create_multipart_upload(input: aws.s3.CreateMultipartUploadRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.CreateMultipartUploadRequest>(aws.s3.S3.api(), aws.RestOp { name: "CreateMultipartUpload", method: "POST", uri: "/{Bucket}/{Key+}?uploads", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `CreateSession` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn create_session(input: aws.s3.CreateSessionRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.CreateSessionRequest>(aws.s3.S3.api(), aws.RestOp { name: "CreateSession", method: "GET", uri: "/{Bucket}?session", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucket` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn delete_bucket(input: aws.s3.DeleteBucketRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucket", method: "DELETE", uri: "/{Bucket}", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketAnalyticsConfiguration` as a request that carries its signature in its URL, good
-/// for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum
+/// is computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_analytics_configuration(input: aws.s3.DeleteBucketAnalyticsConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketAnalyticsConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketAnalyticsConfiguration", method: "DELETE", uri: "/{Bucket}?analytics", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketCors` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn delete_bucket_cors(input: aws.s3.DeleteBucketCorsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketCorsRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketCors", method: "DELETE", uri: "/{Bucket}?cors", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketEncryption` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_encryption(input: aws.s3.DeleteBucketEncryptionRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketEncryptionRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketEncryption", method: "DELETE", uri: "/{Bucket}?encryption", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketIntelligentTieringConfiguration` as a request that carries its signature in its
-/// URL, good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// URL, good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and
+/// no checksum is computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_intelligent_tiering_configuration(input: aws.s3.DeleteBucketIntelligentTieringConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketIntelligentTieringConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketIntelligentTieringConfiguration", method: "DELETE", uri: "/{Bucket}?intelligent-tiering", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketInventoryConfiguration` as a request that carries its signature in its URL, good
-/// for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum
+/// is computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_inventory_configuration(input: aws.s3.DeleteBucketInventoryConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketInventoryConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketInventoryConfiguration", method: "DELETE", uri: "/{Bucket}?inventory", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketLifecycle` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn delete_bucket_lifecycle(input: aws.s3.DeleteBucketLifecycleRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketLifecycleRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketLifecycle", method: "DELETE", uri: "/{Bucket}?lifecycle", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketMetadataConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_metadata_configuration(input: aws.s3.DeleteBucketMetadataConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketMetadataConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketMetadataConfiguration", method: "DELETE", uri: "/{Bucket}?metadataConfiguration", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketMetadataTableConfiguration` as a request that carries its signature in its URL,
-/// good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no
+/// checksum is computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_metadata_table_configuration(input: aws.s3.DeleteBucketMetadataTableConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketMetadataTableConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketMetadataTableConfiguration", method: "DELETE", uri: "/{Bucket}?metadataTable", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketMetricsConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_metrics_configuration(input: aws.s3.DeleteBucketMetricsConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketMetricsConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketMetricsConfiguration", method: "DELETE", uri: "/{Bucket}?metrics", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketOwnershipControls` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_ownership_controls(input: aws.s3.DeleteBucketOwnershipControlsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketOwnershipControlsRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketOwnershipControls", method: "DELETE", uri: "/{Bucket}?ownershipControls", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketPolicy` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn delete_bucket_policy(input: aws.s3.DeleteBucketPolicyRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketPolicyRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketPolicy", method: "DELETE", uri: "/{Bucket}?policy", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketReplication` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn delete_bucket_replication(input: aws.s3.DeleteBucketReplicationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketReplicationRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketReplication", method: "DELETE", uri: "/{Bucket}?replication", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketTagging` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn delete_bucket_tagging(input: aws.s3.DeleteBucketTaggingRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketTaggingRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketTagging", method: "DELETE", uri: "/{Bucket}?tagging", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteBucketWebsite` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn delete_bucket_website(input: aws.s3.DeleteBucketWebsiteRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteBucketWebsiteRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteBucketWebsite", method: "DELETE", uri: "/{Bucket}?website", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteObject` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn delete_object(input: aws.s3.DeleteObjectRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteObjectRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteObject", method: "DELETE", uri: "/{Bucket}/{Key+}?x-id=DeleteObject", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteObjectAnnotation` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn delete_object_annotation(input: aws.s3.DeleteObjectAnnotationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteObjectAnnotationRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteObjectAnnotation", method: "DELETE", uri: "/{Bucket}/{Key+}?annotation", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteObjectTagging` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn delete_object_tagging(input: aws.s3.DeleteObjectTaggingRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteObjectTaggingRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteObjectTagging", method: "DELETE", uri: "/{Bucket}/{Key+}?tagging", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `DeleteObjects` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn delete_objects(input: aws.s3.DeleteObjectsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeleteObjectsRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeleteObjects", method: "POST", uri: "/{Bucket}?delete", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `DeletePublicAccessBlock` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn delete_public_access_block(input: aws.s3.DeletePublicAccessBlockRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.DeletePublicAccessBlockRequest>(aws.s3.S3.api(), aws.RestOp { name: "DeletePublicAccessBlock", method: "DELETE", uri: "/{Bucket}?publicAccessBlock", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketAbac` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_abac(input: aws.s3.GetBucketAbacRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketAbacRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketAbac", method: "GET", uri: "/{Bucket}?abac", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketAccelerateConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_accelerate_configuration(input: aws.s3.GetBucketAccelerateConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketAccelerateConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketAccelerateConfiguration", method: "GET", uri: "/{Bucket}?accelerate", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketAcl` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn get_bucket_acl(input: aws.s3.GetBucketAclRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketAclRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketAcl", method: "GET", uri: "/{Bucket}?acl", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketAnalyticsConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_analytics_configuration(input: aws.s3.GetBucketAnalyticsConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketAnalyticsConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketAnalyticsConfiguration", method: "GET", uri: "/{Bucket}?analytics&x-id=GetBucketAnalyticsConfiguration", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketCors` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_cors(input: aws.s3.GetBucketCorsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketCorsRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketCors", method: "GET", uri: "/{Bucket}?cors", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketDefaultStorageClass` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_default_storage_class(input: aws.s3.GetBucketDefaultStorageClassRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketDefaultStorageClassRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketDefaultStorageClass", method: "GET", uri: "/{Bucket}?default-storage-class", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketEncryption` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_encryption(input: aws.s3.GetBucketEncryptionRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketEncryptionRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketEncryption", method: "GET", uri: "/{Bucket}?encryption", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketIntelligentTieringConfiguration` as a request that carries its signature in its URL,
-/// good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no
+/// checksum is computed from it. See `aws.Call.presign`.
 pub fn get_bucket_intelligent_tiering_configuration(input: aws.s3.GetBucketIntelligentTieringConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketIntelligentTieringConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketIntelligentTieringConfiguration", method: "GET", uri: "/{Bucket}?intelligent-tiering&x-id=GetBucketIntelligentTieringConfiguration", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketInventoryConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_inventory_configuration(input: aws.s3.GetBucketInventoryConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketInventoryConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketInventoryConfiguration", method: "GET", uri: "/{Bucket}?inventory&x-id=GetBucketInventoryConfiguration", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketLifecycleConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_lifecycle_configuration(input: aws.s3.GetBucketLifecycleConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketLifecycleConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketLifecycleConfiguration", method: "GET", uri: "/{Bucket}?lifecycle", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketLocation` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_location(input: aws.s3.GetBucketLocationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketLocationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketLocation", method: "GET", uri: "/{Bucket}?location", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketLogging` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_logging(input: aws.s3.GetBucketLoggingRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketLoggingRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketLogging", method: "GET", uri: "/{Bucket}?logging", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketMetadataConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_metadata_configuration(input: aws.s3.GetBucketMetadataConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketMetadataConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketMetadataConfiguration", method: "GET", uri: "/{Bucket}?metadataConfiguration", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketMetadataTableConfiguration` as a request that carries its signature in its URL, good
-/// for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum
+/// is computed from it. See `aws.Call.presign`.
 pub fn get_bucket_metadata_table_configuration(input: aws.s3.GetBucketMetadataTableConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketMetadataTableConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketMetadataTableConfiguration", method: "GET", uri: "/{Bucket}?metadataTable", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketMetricsConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_metrics_configuration(input: aws.s3.GetBucketMetricsConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketMetricsConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketMetricsConfiguration", method: "GET", uri: "/{Bucket}?metrics&x-id=GetBucketMetricsConfiguration", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketNotificationConfiguration` as a request that carries its signature in its URL, good
-/// for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum
+/// is computed from it. See `aws.Call.presign`.
 pub fn get_bucket_notification_configuration(input: aws.s3.GetBucketNotificationConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketNotificationConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketNotificationConfiguration", method: "GET", uri: "/{Bucket}?notification", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketOwnershipControls` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_ownership_controls(input: aws.s3.GetBucketOwnershipControlsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketOwnershipControlsRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketOwnershipControls", method: "GET", uri: "/{Bucket}?ownershipControls", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketPolicy` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_policy(input: aws.s3.GetBucketPolicyRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketPolicyRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketPolicy", method: "GET", uri: "/{Bucket}?policy", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketPolicyStatus` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_policy_status(input: aws.s3.GetBucketPolicyStatusRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketPolicyStatusRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketPolicyStatus", method: "GET", uri: "/{Bucket}?policyStatus", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketReplication` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_replication(input: aws.s3.GetBucketReplicationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketReplicationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketReplication", method: "GET", uri: "/{Bucket}?replication", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketRequestPayment` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_bucket_request_payment(input: aws.s3.GetBucketRequestPaymentRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketRequestPaymentRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketRequestPayment", method: "GET", uri: "/{Bucket}?requestPayment", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketTagging` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_tagging(input: aws.s3.GetBucketTaggingRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketTaggingRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketTagging", method: "GET", uri: "/{Bucket}?tagging", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketVersioning` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_versioning(input: aws.s3.GetBucketVersioningRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketVersioningRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketVersioning", method: "GET", uri: "/{Bucket}?versioning", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetBucketWebsite` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_bucket_website(input: aws.s3.GetBucketWebsiteRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetBucketWebsiteRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetBucketWebsite", method: "GET", uri: "/{Bucket}?website", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetObject` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn get_object(input: aws.s3.GetObjectRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObject", method: "GET", uri: "/{Bucket}/{Key+}?x-id=GetObject", host_prefix: "", bucket: "Bucket", checksum: false, checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128" }, input, expires_s)?
 }
 
 /// `GetObjectAcl` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn get_object_acl(input: aws.s3.GetObjectAclRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectAclRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObjectAcl", method: "GET", uri: "/{Bucket}/{Key+}?acl", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetObjectAnnotation` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_object_annotation(input: aws.s3.GetObjectAnnotationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectAnnotationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObjectAnnotation", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=GetObjectAnnotation", host_prefix: "", bucket: "Bucket", checksum: false, checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128" }, input, expires_s)?
 }
 
 /// `GetObjectAttributes` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_object_attributes(input: aws.s3.GetObjectAttributesRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectAttributesRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObjectAttributes", method: "GET", uri: "/{Bucket}/{Key+}?attributes", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetObjectLegalHold` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_object_legal_hold(input: aws.s3.GetObjectLegalHoldRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectLegalHoldRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObjectLegalHold", method: "GET", uri: "/{Bucket}/{Key+}?legal-hold", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetObjectLockConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn get_object_lock_configuration(input: aws.s3.GetObjectLockConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectLockConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObjectLockConfiguration", method: "GET", uri: "/{Bucket}?object-lock", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetObjectRetention` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_object_retention(input: aws.s3.GetObjectRetentionRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectRetentionRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObjectRetention", method: "GET", uri: "/{Bucket}/{Key+}?retention", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetObjectTagging` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_object_tagging(input: aws.s3.GetObjectTaggingRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectTaggingRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObjectTagging", method: "GET", uri: "/{Bucket}/{Key+}?tagging", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetObjectTorrent` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_object_torrent(input: aws.s3.GetObjectTorrentRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetObjectTorrentRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetObjectTorrent", method: "GET", uri: "/{Bucket}/{Key+}?torrent", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `GetPart` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn get_part(input: aws.s3.GetPartRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetPartRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetPart", method: "GET", uri: "/{Bucket}/{Key+}?part", host_prefix: "", bucket: "Bucket", checksum: false, checksum_mode: "x-amz-checksum-mode", checksum_answers: "CRC64NVME CRC32 CRC32C SHA256 SHA1 SHA512 MD5 XXHASH64 XXHASH3 XXHASH128" }, input, expires_s)?
 }
 
 /// `GetPublicAccessBlock` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn get_public_access_block(input: aws.s3.GetPublicAccessBlockRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.GetPublicAccessBlockRequest>(aws.s3.S3.api(), aws.RestOp { name: "GetPublicAccessBlock", method: "GET", uri: "/{Bucket}?publicAccessBlock", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `HeadBucket` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn head_bucket(input: aws.s3.HeadBucketRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.HeadBucketRequest>(aws.s3.S3.api(), aws.RestOp { name: "HeadBucket", method: "HEAD", uri: "/{Bucket}", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `HeadObject` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn head_object(input: aws.s3.HeadObjectRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.HeadObjectRequest>(aws.s3.S3.api(), aws.RestOp { name: "HeadObject", method: "HEAD", uri: "/{Bucket}/{Key+}", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListBucketAnalyticsConfigurations` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn list_bucket_analytics_configurations(input: aws.s3.ListBucketAnalyticsConfigurationsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListBucketAnalyticsConfigurationsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListBucketAnalyticsConfigurations", method: "GET", uri: "/{Bucket}?analytics&x-id=ListBucketAnalyticsConfigurations", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListBucketIntelligentTieringConfigurations` as a request that carries its signature in its URL,
-/// good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no
+/// checksum is computed from it. See `aws.Call.presign`.
 pub fn list_bucket_intelligent_tiering_configurations(input: aws.s3.ListBucketIntelligentTieringConfigurationsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListBucketIntelligentTieringConfigurationsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListBucketIntelligentTieringConfigurations", method: "GET", uri: "/{Bucket}?intelligent-tiering&x-id=ListBucketIntelligentTieringConfigurations", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListBucketInventoryConfigurations` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn list_bucket_inventory_configurations(input: aws.s3.ListBucketInventoryConfigurationsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListBucketInventoryConfigurationsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListBucketInventoryConfigurations", method: "GET", uri: "/{Bucket}?inventory&x-id=ListBucketInventoryConfigurations", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListBucketMetricsConfigurations` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn list_bucket_metrics_configurations(input: aws.s3.ListBucketMetricsConfigurationsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListBucketMetricsConfigurationsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListBucketMetricsConfigurations", method: "GET", uri: "/{Bucket}?metrics&x-id=ListBucketMetricsConfigurations", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListBuckets` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn list_buckets(input: aws.s3.ListBucketsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListBucketsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListBuckets", method: "GET", uri: "/?x-id=ListBuckets", host_prefix: "", bucket: "", checksum: false }, input, expires_s)?
 }
 
 /// `ListDirectoryBuckets` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn list_directory_buckets(input: aws.s3.ListDirectoryBucketsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListDirectoryBucketsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListDirectoryBuckets", method: "GET", uri: "/?x-id=ListDirectoryBuckets", host_prefix: "", bucket: "", checksum: false }, input, expires_s)?
 }
 
 /// `ListMultipartUploads` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn list_multipart_uploads(input: aws.s3.ListMultipartUploadsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListMultipartUploadsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListMultipartUploads", method: "GET", uri: "/{Bucket}?uploads", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListObjectAnnotations` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn list_object_annotations(input: aws.s3.ListObjectAnnotationsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListObjectAnnotationsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListObjectAnnotations", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=ListObjectAnnotations", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListObjectVersions` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn list_object_versions(input: aws.s3.ListObjectVersionsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListObjectVersionsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListObjectVersions", method: "GET", uri: "/{Bucket}?versions", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListObjects` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn list_objects(input: aws.s3.ListObjectsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListObjectsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListObjects", method: "GET", uri: "/{Bucket}", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListObjectsV2` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn list_objects_v2(input: aws.s3.ListObjectsV2Request, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListObjectsV2Request>(aws.s3.S3.api(), aws.RestOp { name: "ListObjectsV2", method: "GET", uri: "/{Bucket}?list-type=2", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `ListParts` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn list_parts(input: aws.s3.ListPartsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.ListPartsRequest>(aws.s3.S3.api(), aws.RestOp { name: "ListParts", method: "GET", uri: "/{Bucket}/{Key+}?x-id=ListParts", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `PutBucketAbac` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_abac(input: aws.s3.PutBucketAbacRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketAbacRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketAbac", method: "PUT", uri: "/{Bucket}?abac", host_prefix: "", bucket: "Bucket", checksum: false, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketAccelerateConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_bucket_accelerate_configuration(input: aws.s3.PutBucketAccelerateConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketAccelerateConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketAccelerateConfiguration", method: "PUT", uri: "/{Bucket}?accelerate", host_prefix: "", bucket: "Bucket", checksum: false, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketAcl` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn put_bucket_acl(input: aws.s3.PutBucketAclRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketAclRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketAcl", method: "PUT", uri: "/{Bucket}?acl", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketAnalyticsConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_bucket_analytics_configuration(input: aws.s3.PutBucketAnalyticsConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketAnalyticsConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketAnalyticsConfiguration", method: "PUT", uri: "/{Bucket}?analytics", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `PutBucketCors` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_cors(input: aws.s3.PutBucketCorsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketCorsRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketCors", method: "PUT", uri: "/{Bucket}?cors", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketDefaultStorageClass` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_bucket_default_storage_class(input: aws.s3.PutBucketDefaultStorageClassRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketDefaultStorageClassRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketDefaultStorageClass", method: "PUT", uri: "/{Bucket}?default-storage-class", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketEncryption` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_encryption(input: aws.s3.PutBucketEncryptionRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketEncryptionRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketEncryption", method: "PUT", uri: "/{Bucket}?encryption", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketIntelligentTieringConfiguration` as a request that carries its signature in its URL,
-/// good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no
+/// checksum is computed from it. See `aws.Call.presign`.
 pub fn put_bucket_intelligent_tiering_configuration(input: aws.s3.PutBucketIntelligentTieringConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketIntelligentTieringConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketIntelligentTieringConfiguration", method: "PUT", uri: "/{Bucket}?intelligent-tiering", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `PutBucketInventoryConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_bucket_inventory_configuration(input: aws.s3.PutBucketInventoryConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketInventoryConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketInventoryConfiguration", method: "PUT", uri: "/{Bucket}?inventory", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `PutBucketLifecycleConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_bucket_lifecycle_configuration(input: aws.s3.PutBucketLifecycleConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketLifecycleConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketLifecycleConfiguration", method: "PUT", uri: "/{Bucket}?lifecycle", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketLogging` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_logging(input: aws.s3.PutBucketLoggingRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketLoggingRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketLogging", method: "PUT", uri: "/{Bucket}?logging", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketMetricsConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_bucket_metrics_configuration(input: aws.s3.PutBucketMetricsConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketMetricsConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketMetricsConfiguration", method: "PUT", uri: "/{Bucket}?metrics", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `PutBucketNotificationConfiguration` as a request that carries its signature in its URL, good
-/// for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum
+/// is computed from it. See `aws.Call.presign`.
 pub fn put_bucket_notification_configuration(input: aws.s3.PutBucketNotificationConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketNotificationConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketNotificationConfiguration", method: "PUT", uri: "/{Bucket}?notification", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `PutBucketOwnershipControls` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_bucket_ownership_controls(input: aws.s3.PutBucketOwnershipControlsRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketOwnershipControlsRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketOwnershipControls", method: "PUT", uri: "/{Bucket}?ownershipControls", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketPolicy` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_policy(input: aws.s3.PutBucketPolicyRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketPolicyRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketPolicy", method: "PUT", uri: "/{Bucket}?policy", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketReplication` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_replication(input: aws.s3.PutBucketReplicationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketReplicationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketReplication", method: "PUT", uri: "/{Bucket}?replication", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketRequestPayment` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_bucket_request_payment(input: aws.s3.PutBucketRequestPaymentRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketRequestPaymentRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketRequestPayment", method: "PUT", uri: "/{Bucket}?requestPayment", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketTagging` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_tagging(input: aws.s3.PutBucketTaggingRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketTaggingRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketTagging", method: "PUT", uri: "/{Bucket}?tagging", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketVersioning` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_versioning(input: aws.s3.PutBucketVersioningRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketVersioningRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketVersioning", method: "PUT", uri: "/{Bucket}?versioning", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutBucketWebsite` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_bucket_website(input: aws.s3.PutBucketWebsiteRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutBucketWebsiteRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutBucketWebsite", method: "PUT", uri: "/{Bucket}?website", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutObject` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn put_object(input: aws.s3.PutObjectRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutObjectRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutObject", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=PutObject", host_prefix: "", bucket: "Bucket", checksum: false, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutObjectAcl` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn put_object_acl(input: aws.s3.PutObjectAclRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutObjectAclRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutObjectAcl", method: "PUT", uri: "/{Bucket}/{Key+}?acl", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutObjectAnnotation` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_object_annotation(input: aws.s3.PutObjectAnnotationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutObjectAnnotationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutObjectAnnotation", method: "PUT", uri: "/{Bucket}/{Key+}?annotation", host_prefix: "", bucket: "Bucket", checksum: false, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutObjectLegalHold` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_object_legal_hold(input: aws.s3.PutObjectLegalHoldRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutObjectLegalHoldRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutObjectLegalHold", method: "PUT", uri: "/{Bucket}/{Key+}?legal-hold", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutObjectLockConfiguration` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn put_object_lock_configuration(input: aws.s3.PutObjectLockConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutObjectLockConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutObjectLockConfiguration", method: "PUT", uri: "/{Bucket}?object-lock", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutObjectRetention` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_object_retention(input: aws.s3.PutObjectRetentionRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutObjectRetentionRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutObjectRetention", method: "PUT", uri: "/{Bucket}/{Key+}?retention", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutObjectTagging` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_object_tagging(input: aws.s3.PutObjectTaggingRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutObjectTaggingRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutObjectTagging", method: "PUT", uri: "/{Bucket}/{Key+}?tagging", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `PutPublicAccessBlock` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn put_public_access_block(input: aws.s3.PutPublicAccessBlockRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.PutPublicAccessBlockRequest>(aws.s3.S3.api(), aws.RestOp { name: "PutPublicAccessBlock", method: "PUT", uri: "/{Bucket}?publicAccessBlock", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `RenameObject` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn rename_object(input: aws.s3.RenameObjectRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.RenameObjectRequest>(aws.s3.S3.api(), aws.RestOp { name: "RenameObject", method: "PUT", uri: "/{Bucket}/{Key+}?renameObject", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `RestoreObject` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn restore_object(input: aws.s3.RestoreObjectRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.RestoreObjectRequest>(aws.s3.S3.api(), aws.RestOp { name: "RestoreObject", method: "POST", uri: "/{Bucket}/{Key+}?restore", host_prefix: "", bucket: "Bucket", checksum: false, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `UpdateBucketMetadataAnnotationTableConfiguration` as a request that carries its signature in
-/// its URL, good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// its URL, good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used,
+/// and no checksum is computed from it. See `aws.Call.presign`.
 pub fn update_bucket_metadata_annotation_table_configuration(input: aws.s3.UpdateBucketMetadataAnnotationTableConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.UpdateBucketMetadataAnnotationTableConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "UpdateBucketMetadataAnnotationTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataAnnotationTable", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `UpdateBucketMetadataInventoryTableConfiguration` as a request that carries its signature in its
-/// URL, good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// URL, good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and
+/// no checksum is computed from it. See `aws.Call.presign`.
 pub fn update_bucket_metadata_inventory_table_configuration(input: aws.s3.UpdateBucketMetadataInventoryTableConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.UpdateBucketMetadataInventoryTableConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "UpdateBucketMetadataInventoryTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataInventoryTable", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `UpdateBucketMetadataJournalTableConfiguration` as a request that carries its signature in its
-/// URL, good for `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// URL, good for `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and
+/// no checksum is computed from it. See `aws.Call.presign`.
 pub fn update_bucket_metadata_journal_table_configuration(input: aws.s3.UpdateBucketMetadataJournalTableConfigurationRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.UpdateBucketMetadataJournalTableConfigurationRequest>(aws.s3.S3.api(), aws.RestOp { name: "UpdateBucketMetadataJournalTableConfiguration", method: "PUT", uri: "/{Bucket}?metadataJournalTable", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `UpdateObjectEncryption` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn update_object_encryption(input: aws.s3.UpdateObjectEncryptionRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.UpdateObjectEncryptionRequest>(aws.s3.S3.api(), aws.RestOp { name: "UpdateObjectEncryption", method: "PUT", uri: "/{Bucket}/{Key+}?encryption", host_prefix: "", bucket: "Bucket", checksum: true, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `UploadPart` as a request that carries its signature in its URL, good for `expires_s` seconds:
-/// nothing is sent. See `aws.Call.presign`.
+/// nothing is sent. A body that `input` holds is not used, and no checksum is computed from it. See
+/// `aws.Call.presign`.
 pub fn upload_part(input: aws.s3.UploadPartRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.UploadPartRequest>(aws.s3.S3.api(), aws.RestOp { name: "UploadPart", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPart", host_prefix: "", bucket: "Bucket", checksum: false, checksum_algorithm: "x-amz-sdk-checksum-algorithm" }, input, expires_s)?
 }
 
 /// `UploadPartCopy` as a request that carries its signature in its URL, good for `expires_s`
-/// seconds: nothing is sent. See `aws.Call.presign`.
+/// seconds: nothing is sent. A body that `input` holds is not used, and no checksum is computed
+/// from it. See `aws.Call.presign`.
 pub fn upload_part_copy(input: aws.s3.UploadPartCopyRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.UploadPartCopyRequest>(aws.s3.S3.api(), aws.RestOp { name: "UploadPartCopy", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPartCopy", host_prefix: "", bucket: "Bucket", checksum: false }, input, expires_s)?
 }
 
 /// `WriteGetObjectResponse` as a request that carries its signature in its URL, good for
-/// `expires_s` seconds: nothing is sent. See `aws.Call.presign`.
+/// `expires_s` seconds: nothing is sent. A body that `input` holds is not used, and no checksum is
+/// computed from it. See `aws.Call.presign`.
 pub fn write_get_object_response(input: aws.s3.WriteGetObjectResponseRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.WriteGetObjectResponseRequest>(aws.s3.S3.api(), aws.RestOp { name: "WriteGetObjectResponse", method: "POST", uri: "/WriteGetObjectResponse", host_prefix: "{RequestRoute}.", bucket: "", checksum: false, unsigned_payload: true }, input, expires_s)?
 }

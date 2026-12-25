@@ -158,6 +158,18 @@ priv fn written_authority(url: str) -> str {
     url[start..end].clone()
 }
 
+/// `url` without a port that is the one of its scheme: `http://localhost:80/a` is
+/// `http://localhost/a`.
+priv fn without_default_port(url: str) -> str {
+    let lower = std.text.ascii_lower_str(url)
+    let port = if lower.starts_with("http://") { ":80" } else if lower.starts_with("https://") { ":443" } else { return url.clone() }
+    let authority = written_authority(url)
+    if !authority.ends_with(port) { return url.clone() }
+    // `http://` is 7 bytes and `https://` 8.
+    let end = port.len() + 4 + authority.len()
+    "${url[0..end - port.len()]}${url[end..]}"
+}
+
 /// The path of `url` exactly as it is written. `std.url.parse` tidies a path, and an S3 key may
 /// hold `.` and `..` segments and empty ones, which are signed as they are sent.
 priv fn written_path(url: str) -> str {
@@ -436,6 +448,9 @@ pub fn presign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_regi
 
     let base = req.url.clone()
     if (try req.url.find("?")).ok() is .Some(mark) { base = req.url[0..mark].clone() }
+    // The host that was signed has no port that is the scheme's own (`std.url.parse` drops
+    // it), so the URL that is handed out names none: both say the same host.
+    base = without_default_port(base)
     // What whoever sends the request has to send with it: the headers the signature covers.
     // `host` is the transport's to write.
     let carried: Vec<aws.Header> = []

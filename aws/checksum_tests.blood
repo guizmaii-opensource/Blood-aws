@@ -68,5 +68,37 @@ test "the checksum an answer states is the first of the model's list it has, whe
     let .Some(next) = stated("CRC32 SHA1", parts) else { fail std.NotFound {} }
     assert next.algorithm == "SHA1"
     // An answer that is still on the wire is not checked here.
-    check("CRC32", aws.HttpResponse { status: 200, headers: [aws.Header { name: "x-amz-checksum-crc32", value: "c" }], stream: 7 })?
+    check("CRC32", "/a", aws.HttpResponse { status: 200, headers: [aws.Header { name: "x-amz-checksum-crc32", value: "c" }], stream: 7 })?
+}
+
+test "the table of CRC64NVME that is written out is the one its polynomial gives" {
+    for n in 0..256u64 {
+        let c = n
+        for _ in 0..8u64 {
+            c = if c & 1 == 1 { (c >> 1) ^ CRC64_POLY } else { c >> 1 }
+        }
+        assert CRC64_TABLE[n] == c
+    }
+}
+
+test "the checksum next to a range of an object is held against its bytes only where it is known to be theirs" {
+    let crc: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-crc32", value: "c" }]
+    let range: Vec<aws.Header> = [aws.Header { name: "Content-Range", value: "bytes 0-1/5" }, aws.Header { name: "x-amz-checksum-crc32", value: "c" }]
+    let composite: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-crc32", value: "c" }, aws.Header { name: "x-amz-checksum-type", value: "COMPOSITE" }]
+    let full: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-crc32", value: "c" }, aws.Header { name: "x-amz-checksum-type", value: "FULL_OBJECT" }]
+    assert ranged(206, []) && ranged(200, range) && !ranged(200, crc)
+    assert to_check("CRC32", "/k", 200, crc) is .Some(_)
+    // A whole object says FULL_OBJECT of its checksum too.
+    assert to_check("CRC32", "/k", 200, full) is .Some(_)
+    assert to_check("CRC32", "/k", 206, crc) is .None
+    assert to_check("CRC32", "/k", 200, range) is .None
+    // One part of an object: its own checksum, unless the answer says it is the object's.
+    assert to_check("CRC32", "/k?partNumber=2", 206, crc) is .Some(_)
+    assert to_check("CRC32", "/k?versionId=v&partNumber=2", 206, composite) is .Some(_)
+    assert to_check("CRC32", "/k?partNumber=2", 206, full) is .None
+    assert to_check("CRC32", "/k?partNumber=1", 200, full) is .Some(_)
+    // A range that is wrong is not a failure, and a whole answer that is wrong is.
+    let body = std.bytes.of_str("he")
+    check("CRC32", "/k", aws.HttpResponse { status: 206, headers: crc.clone(), body: body.clone() })?
+    assert (try check("CRC32", "/k", aws.HttpResponse { status: 200, headers: crc, body })).err() is .Some(_)
 }

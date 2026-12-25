@@ -50,9 +50,11 @@ pub fn Body.of(move resp: HttpResponse) -> Body {
     Body { stream, held: body, at: 0, request_id, stated: .None, running: .None }
 }
 
-/// `Body.of` for a response that states a checksum of its body (`aws.checksum.stated`): the
+/// `Body.of` for a response that states a checksum of its body (`aws.checksum.to_check`): the
 /// bytes are summed as they are handed over, and the read that would say that the body is
-/// over fails instead, as `ChecksumMismatch`, when the sum is not the one that was stated.
+/// over fails instead, as `ChecksumMismatch`, when the sum is not the one that was stated. That
+/// failure is not `retryable`: no retry layer sees it, and a caller that asks again reads again
+/// from the first byte.
 ///
 /// So a reader learns of damaged bytes at the end and no sooner: what `next` handed over
 /// before is not known to be right until `next` has answered `.None`. A reader that acts on
@@ -73,7 +75,12 @@ priv fn Body.verify(b: Body) fails { Error } {
     let .Some(said) = b.stated else { return }
     let .Some(running) = b.running else { return }
     let found = running.value()
-    if found != said.value { fail aws.checksum.mismatch(said, found, b.request_id) }
+    if found != said.value {
+        // The bytes were handed over already: no layer can send the call again and take them back.
+        let failure = aws.checksum.mismatch(said, found, b.request_id)
+        failure.retryable = false
+        fail failure
+    }
 }
 
 priv fn Body.sum(mut b: Body, piece: [u8]) {
