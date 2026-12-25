@@ -56,6 +56,16 @@ pub trait op {}
 /// the output `aws.Xml`; in an rpcv2Cbor service the structures derive `aws.Cbor`. The
 /// derive refuses anything else, and any protocol it cannot speak, at compile time.
 ///
+/// An operation that takes an input can return its answer as it arrives instead. What it
+/// returns says so:
+///
+/// - `aws.Streamed<O>`, in a REST service: the output `O` as the status and the headers give
+///   it, and the payload as an `aws.Body`, read piece by piece. The member of `O` that is the
+///   payload stays unset.
+/// - `aws.Events<O, E>`, in a REST, an awsJson or an rpcv2Cbor service: the output `O`
+///   without its event stream, and the events of the stream, each an `E`, which implements
+///   `aws.EventUnion`.
+///
 /// Declare the service `pub shareable service`: `Live` needs only `aws.Call`, which is
 /// shareable, and only a shareable service can be called from `std.tasks.par_map` and other
 /// parallel closures.
@@ -72,6 +82,8 @@ pub trait op {}
         aws.internal.call_query_empty, aws.internal.call_query_bare,
         aws.internal.call_cbor, aws.internal.call_cbor_unit,
         aws.internal.call_cbor_empty, aws.internal.call_cbor_bare,
+        aws.internal.call_rest_stream, aws.internal.call_rest_events,
+        aws.internal.call_json_events, aws.internal.call_cbor_events,
     ],
 )
 pub trait Client {}
@@ -141,6 +153,14 @@ priv fn is_op_key(key: str) -> bool {
     false
 }
 
+/// `O` and `E` when `ty` is `aws.Events<O, E>`.
+priv fn events_types(s: std.meta.Schema, ty: std.meta.Ty) -> Option<(std.meta.Ty, std.meta.Ty)> {
+    if std.meta.ty_node(s, ty) is std.meta.TyNode.Named { def, args } {
+        if args.len() == 2 && std.meta.def_info(s, def).path == "aws.Events" { return .Some((args[0], args[1])) }
+    }
+    .None
+}
+
 priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
     let std.meta.DefShape.Service { ops, attrs, .. } = shape else {
@@ -169,6 +189,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let call_cbor_unit = std.meta.declared_use(s, "aws.internal.call_cbor_unit")?
     let call_cbor_empty = std.meta.declared_use(s, "aws.internal.call_cbor_empty")?
     let call_cbor_bare = std.meta.declared_use(s, "aws.internal.call_cbor_bare")?
+    let call_rest_stream = std.meta.declared_use(s, "aws.internal.call_rest_stream")?
+    let call_rest_events = std.meta.declared_use(s, "aws.internal.call_rest_events")?
+    let call_json_events = std.meta.declared_use(s, "aws.internal.call_json_events")?
+    let call_cbor_events = std.meta.declared_use(s, "aws.internal.call_cbor_events")?
 
     // The service description, from `@aws.api(...)`.
     let values: Map<str, str> = []
@@ -277,6 +301,18 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         }
         let out_ty = op.sig.return_type
         let returns_unit = std.meta.ty_node(s, out_ty) is std.meta.TyNode.Unit
+        // An answer that is read as it arrives: its bytes, or its events.
+        let bytes_of = std.meta.instance_item(s, out_ty, "aws.Streamed")
+        let events_of = events_types(s, out_ty)
+        if (bytes_of is .Some(_) || events_of is .Some(_)) && op.sig.params.len() != 1 {
+            fail refused(op_name, "an operation whose answer is read as it arrives takes one input structure")
+        }
+        if bytes_of is .Some(_) && !rest {
+            fail refused(op_name, "`aws.Streamed` is the payload of a REST answer: an ${protocol} service has none")
+        }
+        if events_of is .Some(_) && query {
+            fail refused(op_name, "`aws.Events` needs a REST, an awsJson or an rpcv2Cbor service: ${protocol} has no event streams")
+        }
         let body: std.meta.Expr = if rest {
             if (texts.get_cloned("method") ?? "").is_empty() || (texts.get_cloned("uri") ?? "").is_empty() {
                 fail refused(op_name, "an operation of a ${protocol} service needs `@aws.op(method: \"...\", uri: \"...\")`")
@@ -293,7 +329,11 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             if op.sig.params.len() == 1 {
                 let in_ty = op.sig.params[0].ty
                 let input = std.meta.param(mut b, 0)
-                if returns_unit {
+                if bytes_of is .Some(whole) {
+                    quote { $call_rest_stream::<$(in_ty), $(whole)>($api_call, $how, $input)? }
+                } else if events_of is .Some((rest_of, event)) {
+                    quote { $call_rest_events::<$(in_ty), $(rest_of), $(event)>($api_call, $how, $input)? }
+                } else if returns_unit {
                     quote { $call_rest_unit::<$(in_ty)>($api_call, $how, $input)? }
                 } else {
                     quote { $call_rest::<$(in_ty), $(out_ty)>($api_call, $how, $input)? }
@@ -325,7 +365,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 let in_ty = op.sig.params[0].ty
                 let input = std.meta.param(mut b, 0)
                 let token_lit = std.meta.str_lit(mut b, token)
-                if returns_unit {
+                if events_of is .Some((rest_of, event)) {
+                    let with_events = if cbor { call_cbor_events } else { call_json_events }
+                    quote { $with_events::<$(in_ty), $(rest_of), $(event)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
+                } else if returns_unit {
                     quote { $with_input::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
                 } else {
                     quote { $with_both::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }

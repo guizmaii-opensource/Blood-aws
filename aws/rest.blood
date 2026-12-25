@@ -455,8 +455,11 @@ pub fn get_json<T: std.Json + std.Default>(resp: aws.HttpResponse, name: str) ->
     }
 }
 
-pub fn get_payload_raw<P: aws.Payload>(resp: aws.HttpResponse) -> P {
-    P.from_payload(resp.body)
+/// A member that is the body as it is. The body of an open response is still on the wire: the
+/// member is then left as a new structure has it, and the bytes are read from the response.
+pub fn get_payload_raw<P: aws.Payload + std.Default>(resp: aws.HttpResponse) -> P {
+    if resp.stream != 0 { return std.Default.default() }
+    aws.Payload.from_payload<P>(resp.body)
 }
 
 pub fn get_payload_json<T: std.Json + std.Default>(resp: aws.HttpResponse) -> T fails { aws.Error } {
@@ -688,4 +691,30 @@ pub fn call_rest_empty<O: aws.RestOutput>(api: aws.Api, op: aws.RestOp) -> O nee
 /// An operation with neither input nor output.
 pub fn call_rest_bare(api: aws.Api, op: aws.RestOp) needs { aws.Call } fails { aws.Error } {
     let _ = aws.Call.send(rest_request(api, op, new_parts(api, ""))?)?
+}
+
+/// What `HttpResponse.stream` says in the head `streamed` reads an output from: the body is
+/// not part of it, whether the transport left it on the wire or handed it over whole.
+priv const HEAD_ONLY: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// The answer of a call that asked for its response as it arrives: the output the status and
+/// the headers give, and the body. The member of the output that is the body stays unset. A
+/// response whose head cannot be read is closed before the call fails.
+priv fn streamed<O: aws.RestOutput>(move resp: aws.HttpResponse) -> aws.Streamed<O> needs { aws.Call } fails { aws.Error } {
+    let head = aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), stream: HEAD_ONLY }
+    match try decoded<O>(head) {
+        .Ok(output) => aws.Streamed.of<O>(move output, aws.Body.of(move resp)),
+        .Err(e) => {
+            aws.Body.of(move resp).close()
+            fail e
+        }
+    }
+}
+
+/// An operation whose answer is read as it arrives: the output without its payload, and the
+/// payload as an `aws.Body`.
+pub fn call_rest_stream<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I) -> aws.Streamed<O> needs { aws.Call } fails { aws.Error } {
+    let req = rest_request(api, op, bound<I>(api, input)?)?
+    req.streamed = true
+    streamed<O>(aws.Call.send(req)?)?
 }

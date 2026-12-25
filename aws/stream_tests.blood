@@ -291,7 +291,7 @@ test "a streamed answer reads and closes as its body does" {
 
 test "the rest of a streamed answer closes it" {
     provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 6, 0), Call.Live(there()) } {
-        let answer = Streamed { output: Listing { count: 10 }, body: Body.of(Call.send(fetch(true))?) }
+        let answer = Streamed.of(Listing { count: 10 }, Body.of(Call.send(fetch(true))?))
         assert std.text.from_utf8_lossy(answer.rest()?) == "abcdefghij"
         assert ReelCtl.closed() == [REEL]
     }

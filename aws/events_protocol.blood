@@ -200,7 +200,7 @@ pub fn call_rest_events<I: aws.RestInput, O: aws.RestOutput, E: aws.EventUnion>(
     let req = rest_request(api, op, bound<I>(api, input)?)?
     req.streamed = true
     let resp = aws.Call.send(req)?
-    let head = aws.HttpResponse { status: resp.status, headers: resp.headers.clone() }
+    let head = aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), stream: HEAD_ONLY }
     let id = request_id(resp)
     let messages = aws.eventstream.Reader.of(aws.Body.of(move resp))
     match try decoded<O>(head) {
