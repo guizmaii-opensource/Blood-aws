@@ -18,9 +18,10 @@ namespace aws
 /// so asking again asks for the same page, and `input` can be kept to go on from later.
 ///
 /// The pages end with an answer that has no token or an empty one, and with one that has the
-/// token it was asked with, which would be the same page for ever. Nothing else is looked at:
-/// where a service says in another member that more follows (`IsTruncated`), its model names
-/// the token all the same.
+/// token it was asked with, which would be the same page for ever. Where the structure that
+/// holds the token also has a boolean `IsTruncated` (S3, IAM, Route 53, CloudFront), an answer
+/// in which it is false is the last page too, whatever token it names: S3 `ListParts` names
+/// one on every page. An answer without the flag ends by its token alone.
 pub struct Pages<I> {
     pub input: I
     /// The last page was handed over: there is nothing more to ask for.

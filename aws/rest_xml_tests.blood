@@ -492,3 +492,19 @@ test "an error document after 200 is sent again only where it is the failure of 
     assert aws.internal.late_error(xml_answer("")) is .None
     assert aws.internal.late_error(xml_answer("  <Error><Code>SlowDown</Code></Error>")) is .Some(e) && e.code == "SlowDown" && e.retryable
 }
+
+test "an error document after 200 is found behind a byte-order mark, a declaration and comments" {
+    let slow = "<Error><Code>SlowDown</Code></Error>"
+    for before in ["\u{feff}", "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", "<!-- x -->", "<?xml version=\"1.0\"?><!-- a > b --> <!----><!-- <Result> -->\n", "\u{feff} <!-- x --><?xml version=\"1.0\"?>"] {
+        let found = aws.internal.late_error(xml_answer("${before}${slow}"))
+        assert found is .Some(e) && e.code == "SlowDown" && e.retryable
+    }
+    // What stands in a comment is not the document, and a comment without an end is none.
+    assert aws.internal.late_error(xml_answer("<!-- ${slow} --><Result/>")) is .None
+    assert aws.internal.late_error(xml_answer("<!-- ${slow}")) is .None
+    assert aws.internal.late_error(xml_answer("<!-")) is .None
+    assert aws.internal.late_error(xml_answer("\u{feff}")) is .None
+    assert aws.internal.late_error(xml_answer("<!-- x --")) is .None
+    // The mark stands at the very start, or it is no mark.
+    assert aws.internal.late_error(xml_answer(" \u{feff}${slow}")) is .None
+}

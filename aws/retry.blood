@@ -21,7 +21,9 @@ pub struct RetryStrategy {
     /// The pause before the first retry is a random time below this; the bound doubles with
     /// every retry.
     pub base_delay_ms: u64 = 500
-    /// No pause is longer than this, a pause the service asks for included.
+    /// No pause is longer than this, a pause the service asks for included. It bounds each
+    /// sleep, not their sum: under `Call.Retry.Adaptive` a try sleeps as often as it takes for
+    /// a token of the rate limiter to be there for it.
     pub max_delay_ms: u64 = 20_000
     /// The tokens of the retry quota. 0: no quota, every retry the other rules allow is made.
     pub quota: u64 = 500
@@ -76,21 +78,37 @@ priv fn limiter_started(now: f64) -> RateLimiter {
 
 priv fn limiter_refill(mut l: RateLimiter, now: f64) {
     if l.filled {
-        l.capacity = std.f64.min(l.max_capacity, l.capacity + (now - l.filled_at) * l.fill_rate)
+        // A clock that stepped back fills nothing, and takes nothing away.
+        let elapsed = std.f64.max(0.0, now - l.filled_at)
+        l.capacity = std.f64.min(l.max_capacity, l.capacity + elapsed * l.fill_rate)
     }
     l.filled = true
     l.filled_at = now
 }
 
-/// Takes the token of one try, and returns how long the try waits for it, in seconds. The
-/// token is taken at once: whoever comes while this one waits finds the bucket in debt, and
-/// waits longer.
+/// Takes the token of one try when the bucket holds one, and returns 0. When it holds none,
+/// nothing is taken, and what is returned is how long the rest of one token takes to come at
+/// the rate of this moment, in seconds: the try asks again after that. So the bucket is never
+/// in debt: a try that is given up while it waits owes nothing, and a wait is never worked out
+/// from a rate that has changed since.
 priv fn limiter_acquire(mut l: RateLimiter, now: f64) -> f64 {
     if !l.enabled { return 0.0 }
     limiter_refill(mut l, now)
-    let wait = if l.capacity < 1.0 { (1.0 - l.capacity) / l.fill_rate } else { 0.0 }
-    l.capacity = l.capacity - 1.0
-    wait
+    if l.capacity >= 1.0 {
+        l.capacity = l.capacity - 1.0
+        return 0.0
+    }
+    (1.0 - l.capacity) / l.fill_rate
+}
+
+/// One sleep of a try that waits `wait` seconds for its token, in milliseconds: rounded up, so
+/// that the token is there on waking, at least one, and never more than `max_delay_ms`.
+priv fn limiter_slice_ms(wait: f64, max_delay_ms: u64) -> u64 {
+    let top: u64 = if max_delay_ms == 0 { 1 } else { max_delay_ms }
+    // The comparison is made on floats: a wait too long for a `u64` must not be converted.
+    if !(wait * 1000.0 < top.to_f64()) { return top }
+    let ms = std.f64.ceil(wait * 1000.0).to_u64()
+    if ms == 0 { 1 } else if ms > top { top } else { ms }
 }
 
 /// What the answer to one try changes: `throttled` says that it was a throttling error.
@@ -180,14 +198,44 @@ priv fn entropy() -> u64 needs { std.sys.Random, std.sys.Clock } {
     n
 }
 
-/// One try of `req`: the request with the two headers the SDKs send with every try, the id
-/// of the call and which try it is. They are added before the layers beneath sign, so they are
-/// signed like any other header of the call.
-priv fn attempt_of(req: Request, invocation: str, attempt: u32, max_attempts: u32) -> Request {
-    let out = req.clone()
-    if !invocation.is_empty() { out.headers.push(Header { name: "amz-sdk-invocation-id", value: invocation.clone() }) }
-    out.headers.push(Header { name: "amz-sdk-request", value: "attempt=${attempt}; max=${max_attempts}" })
-    out
+/// Gives `headers` the header `name`, in the place of the one it has of that name or else at
+/// the end.
+priv fn set_header(mut headers: Vec<Header>, name: str, value: str) {
+    for i in 0..headers.len() {
+        if std.text.eq_ignore_ascii_case(headers[i].name, name) {
+            headers[i].value = value.clone()
+            return
+        }
+    }
+    headers.push(Header { name: name.clone(), value: value.clone() })
+}
+
+/// Makes `req` one try of its call: it gets the two headers the SDKs send with every try, the
+/// id of the call and which try it is. They are set before the layers beneath sign, so they
+/// are signed like any other header of the call. They are set by name: the next try, and a
+/// retry layer beneath this one, replace them and never send two.
+priv fn mark_attempt(mut req: Request, invocation: str, attempt: u32, max_attempts: u32) {
+    if !invocation.is_empty() { set_header(mut req.headers, "amz-sdk-invocation-id", invocation) }
+    set_header(mut req.headers, "amz-sdk-request", "attempt=${attempt}; max=${max_attempts}")
+}
+
+/// Waits until the rate limiter of the scope `at` has a token for one try, and takes it. The
+/// wait is slept in slices, each the time one token takes at the rate of that moment and never
+/// more than `max_delay_ms`, and the bucket is asked again after each: a rate that has grown
+/// back shortens the wait. How long a try waits in all is not bounded: while a service
+/// throttles, tries go out at the rate it bears, and the tries of the tasks that wait at once
+/// go out one after the other. Sending past the limit after some time would put back the load
+/// the limit is there to take away.
+priv fn limiter_wait(state: std.sync.Mutex<RetryState>, at: u64, max_delay_ms: u64) needs { std.sys.Clock } {
+    loop {
+        let now = seconds(std.sys.Clock.now())
+        let wait = state.with { mut s => limiter_acquire(mut s.scopes[at].limiter, now) }
+        // In a cancelled scope a sleep ends at once: the layers beneath say what becomes of
+        // the call. No token was taken, so none is owed.
+        if wait <= 0.0 || std.tasks.scope_cancelled() { break }
+        // Nothing is held while a task sleeps.
+        std.sys.Clock.sleep(std.time.millis(limiter_slice_ms(wait, max_delay_ms).to_i64()))
+    }
 }
 
 /// Sends `req` as the strategy says. `adaptive` adds the rate limiter.
@@ -195,15 +243,13 @@ priv fn send_with(state: std.sync.Mutex<RetryState>, strategy: RetryStrategy, ad
     let started = seconds(std.sys.Clock.now())
     let at = state.with { mut s => s.scope(req.api.sdk_id, started) }
     let invocation = (try std.Uuid.v4()).ok().map { move id => id.text() } ?? ""
+    // One copy of the request, body included, for all the tries: only its two headers change.
+    let trying = req.clone()
     // `owed` is what a success gives back to the quota: what the last retry took.
     loop (attempt: u32 = 1, owed: u64 = RETRY_PAYBACK) {
-        if adaptive {
-            let now = seconds(std.sys.Clock.now())
-            let wait = state.with { mut s => limiter_acquire(mut s.scopes[at].limiter, now) }
-            // Nothing is held while a task sleeps.
-            if wait > 0.0 { std.sys.Clock.sleep(std.time.nanos((wait * 1_000_000_000.0).to_u64())) }
-        }
-        let result = try Call.send(attempt_of(req, invocation, attempt, strategy.max_attempts))
+        if adaptive { limiter_wait(state, at, strategy.max_delay_ms) }
+        mark_attempt(mut trying, invocation, attempt, strategy.max_attempts)
+        let result = try Call.send(trying)
         let failure = aws.internal.failure_of(req, result)
         if adaptive {
             let now = seconds(std.sys.Clock.now())

@@ -210,6 +210,45 @@ test "the pause of a waiter doubles from the shortest, stays under the longest a
     assert wait_delay_ms(0, 0, 1, 600_000, 99) == 1
 }
 
+test "a wait and pauses too long to count are taken as the longest that is counted" {
+    let forever = std.u64.MAX
+    provide { std.sys.Clock.Test, JobsFake([job("RUNNING"), job("RUNNING"), job("DONE")], []) } {
+        wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: forever })?
+        assert JobsCtl.calls() == 3
+        let waited_s = std.sys.Clock.Test.reading() / 1_000_000_000
+        assert waited_s >= 40 && waited_s <= 60
+    }
+    // A shortest pause as long as the whole wait leaves no room for a second try.
+    provide { std.sys.Clock.Test, JobsFake([job("RUNNING"), job("DONE")], []) } {
+        let out = try wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: forever, min_delay_s: .Some(forever), max_delay_s: .Some(forever) })
+        assert out is .Err(e) && e.code == WAITER_TIMEOUT
+        assert JobsCtl.calls() == 1 && std.sys.Clock.Test.reading() == 0
+    }
+    // The longest pause that is counted is slept without an overflow.
+    provide { std.sys.Clock.Test, JobsFake([job("RUNNING"), job("DONE")], []) } {
+        wait_job_done(JobName { name: "j" }, WaitOptions { max_wait_s: forever, min_delay_s: .Some(250_000_000), max_delay_s: .Some(forever) })?
+        assert JobsCtl.calls() == 2 && std.sys.Clock.Test.reading() == 250_000_000_000_000_000
+    }
+}
+
+test "the pause of a waiter is worked out for any try and any size" {
+    let top = std.u64.MAX
+    // Try 0 is the first.
+    assert wait_delay_ms(2000, 120_000, 0, 600_000, 12345) == 2000
+    assert wait_delay_ms(2000, 120_000, top, 600_000, 0) == 2000
+    // A doubling that does not fit is the longest pause, not what is left of its bits.
+    assert wait_delay_ms(1 << 62, top, 3, top, 0) == 1 << 62
+    assert wait_delay_ms(1 << 62, top, 3, top, top) == (1 << 62) + top % ((1 << 62) * 3)
+    assert wait_delay_ms(10_000_000_000, 10_000_000_000_000_000_000, 32, top, 9_000_000_000_000_000_000) == 9_000_000_010_000_000_000
+    for attempt in 0..70 {
+        let pause = wait_delay_ms(top / 3, top, attempt, top, top - attempt)
+        assert pause >= top / 3
+        assert wait_delay_ms(top, top, attempt, top, attempt) == 1
+        assert wait_delay_ms(top, 0, attempt, top - 1, attempt) == 1
+        assert wait_delay_ms(0, top, attempt, top, top) >= 1
+    }
+}
+
 test "the comparators of a waiter" {
     let w = Waiter {
         name: "W",

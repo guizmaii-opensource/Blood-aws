@@ -160,13 +160,25 @@ pub fn Waiter.after_error(w: Waiter, e: Error) -> WaitState {
 /// shortest pause doubled for each try behind, at most the longest; then somewhere between
 /// the shortest and that, by `entropy`; and when what is `left` of the wait allows no pause
 /// after this one, all that is left but one shortest pause, so that the last try comes late.
-/// At least a millisecond.
+/// At least a millisecond. Try 0 is taken as the first, and no input is too large.
 pub fn wait_delay_ms(min_ms: u64, max_ms: u64, attempt: u64, left_ms: u64, entropy: u64) -> u64 {
-    let doubled = if attempt > 32 { max_ms } else { min_ms << (attempt - 1) }
-    let top = if doubled > max_ms { max_ms } else { doubled }
-    let delay = if top > min_ms { min_ms + entropy % (top - min_ms + 1) } else { min_ms }
-    if left_ms <= delay + min_ms { delay = if left_ms > min_ms { left_ms - min_ms } else { 0 } }
+    let shift: u64 = if attempt == 0 { 0 } else { attempt - 1 }
+    // Asked of `max_ms`, so that no bit of the doubled pause is lost.
+    let top = if attempt > 32 || min_ms > max_ms >> shift { max_ms } else { min_ms << shift }
+    // One of the `top - min_ms + 1` pauses from the shortest to `top`; when that count is all
+    // of `u64`, `entropy` is one of them as it is.
+    let delay = if top <= min_ms { min_ms } else if top - min_ms == std.u64.MAX { entropy } else { min_ms + entropy % (top - min_ms + 1) }
+    if left_ms <= delay || left_ms - delay <= min_ms { delay = if left_ms > min_ms { left_ms - min_ms } else { 0 } }
     if delay == 0 { 1 } else { delay }
+}
+
+/// The longest wait and the longest pause that are counted, in seconds: some thirty years.
+/// What is asked beyond is taken as this, so that neither its milliseconds nor the nanoseconds
+/// of a sleep overflow.
+priv const WAIT_TOP_S: u64 = 1_000_000_000
+
+priv fn wait_ms(s: u64) -> u64 {
+    (if s > WAIT_TOP_S { WAIT_TOP_S } else { s }) * 1000
 }
 
 /// Waits: makes `call` until the acceptors of `w` say of an answer that what is waited for is
@@ -176,10 +188,10 @@ pub fn wait_delay_ms(min_ms: u64, max_ms: u64, attempt: u64, left_ms: u64, entro
 /// `WaiterFailed` when an answer does; and with kind `Wait` and code `WaiterTimeout` when
 /// `options.max_wait_s` leaves no time for another try.
 pub fn Waiter.wait<O>(w: Waiter, options: WaitOptions, call: () -> Result<O, Error>, view: O -> aws.jmespath.Value) needs { std.sys.Clock } fails { Error } {
-    let min_ms = (options.min_delay_s ?? w.min_delay_s) * 1000
-    let longest = (options.max_delay_s ?? w.max_delay_s) * 1000
+    let min_ms = wait_ms(options.min_delay_s ?? w.min_delay_s)
+    let longest = wait_ms(options.max_delay_s ?? w.max_delay_s)
     let max_ms = if longest < min_ms { min_ms } else { longest }
-    let total_ms = options.max_wait_s * 1000
+    let total_ms = wait_ms(options.max_wait_s)
     let started = std.sys.Clock.now()
     loop (attempt: u64 = 1) {
         let got = call()

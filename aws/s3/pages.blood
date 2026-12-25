@@ -29,19 +29,23 @@ pub fn list_object_annotations(mut pages: aws.Pages<aws.s3.ListObjectAnnotations
 }
 
 /// The next page of `ListObjectsV2`, or `.None` after the last: see `aws.Pages`.
-/// `NextContinuationToken` of an answer is `ContinuationToken` of the next request.
+/// `NextContinuationToken` of an answer is `ContinuationToken` of the next request. An answer whose
+/// `IsTruncated` is false is the last page, whatever token it names.
 pub fn list_objects_v2(mut pages: aws.Pages<aws.s3.ListObjectsV2Request>) -> Option<aws.s3.ListObjectsV2Output> needs { aws.s3.S3 } fails { aws.Error } {
     if pages.done { return .None }
     let page = aws.s3.S3.list_objects_v2(pages.input)?
-    pages.done = aws.internal.last_page(mut pages.input.continuation_token, page.next_continuation_token)
+    let more: Option<bool> = page.is_truncated
+    pages.done = more == .Some(false) || aws.internal.last_page(mut pages.input.continuation_token, page.next_continuation_token)
     .Some(page)
 }
 
 /// The next page of `ListParts`, or `.None` after the last: see `aws.Pages`. `NextPartNumberMarker`
-/// of an answer is `PartNumberMarker` of the next request.
+/// of an answer is `PartNumberMarker` of the next request. An answer whose `IsTruncated` is false
+/// is the last page, whatever token it names.
 pub fn list_parts(mut pages: aws.Pages<aws.s3.ListPartsRequest>) -> Option<aws.s3.ListPartsOutput> needs { aws.s3.S3 } fails { aws.Error } {
     if pages.done { return .None }
     let page = aws.s3.S3.list_parts(pages.input)?
-    pages.done = aws.internal.last_page(mut pages.input.part_number_marker, page.next_part_number_marker)
+    let more: Option<bool> = page.is_truncated
+    pages.done = more == .Some(false) || aws.internal.last_page(mut pages.input.part_number_marker, page.next_part_number_marker)
     .Some(page)
 }

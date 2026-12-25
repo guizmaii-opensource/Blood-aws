@@ -188,6 +188,40 @@ test "the pages of an operation take the tokens the operation names, or else the
     assert !paged_op(p, "GetThing").paginated
 }
 
+test "a boolean IsTruncated beside the token ends the pages too, and nothing else of that name" {
+    // Beside a token at the top of the answer, where it may be missing; beside one inside a
+    // member, where the model says it always comes; and one that is no boolean.
+    let top = std.text.replace(PAGED_MODEL, "\"com.example#ListThingsOutput\": {\"type\": \"structure\", \"members\": {", "\"com.example#ListThingsOutput\": {\"type\": \"structure\", \"members\": {\"IsTruncated\": {\"target\": \"smithy.api#Boolean\"}, ")
+    let nested = std.text.replace(top, "\"com.example#PartList\": {\"type\": \"structure\", \"members\": {", "\"com.example#PartList\": {\"type\": \"structure\", \"members\": {\"IsTruncated\": {\"target\": \"smithy.api#Boolean\", \"traits\": {\"smithy.api#required\": {}}}, ")
+    let text = std.text.replace(nested, "\"com.example#ListSureOutput\": {\"type\": \"structure\", \"members\": {", "\"com.example#ListSureOutput\": {\"type\": \"structure\", \"members\": {\"IsTruncated\": {\"target\": \"smithy.api#String\"}, ")
+    let made = plan_text(text)
+    let .Ok(p) = made else { fail refuse("the model is refused") }
+    assert paged_op(p, "ListThings").truncated == "page.is_truncated"
+    assert paged_op(p, "ListParts").truncated == "if page.result is .Some(inner0) { .Some(inner0.is_truncated) } else { .None }"
+    assert paged_op(p, "ListSure").truncated == "" && paged_op(p, "ListSure").pages_skipped == ""
+    assert paged_op(p, "ListKeys").truncated == ""
+    // A flag at the top of the answer is not the flag of a token inside a member.
+    assert paged_op(paged_plan(), "ListThings").truncated == ""
+    let pages = ""
+    for f in render(p) {
+        if f.name == "pages.blood" { pages = f.text.clone() }
+    }
+    assert pages.contains(r#"
+/// The next page of `ListThings`, or `.None` after the last: see `aws.Pages`. `NextToken` of an
+/// answer is `NextToken` of the next request. An answer whose `IsTruncated` is false is the last
+/// page, whatever token it names.
+pub fn list_things(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aws.pager.ListThingsOutput> needs { aws.pager.Pager } fails { aws.Error } {
+    if pages.done { return .None }
+    let page = aws.pager.Pager.list_things(pages.input)?
+    let more: Option<bool> = page.is_truncated
+    pages.done = more == .Some(false) || aws.internal.last_page(mut pages.input.next_token, page.next_token)
+    .Some(page)
+}
+"#)
+    assert pages.contains("    let more: Option<bool> = if page.result is .Some(inner0) { .Some(inner0.is_truncated) } else { .None }\n    pages.done = more == .Some(false) || aws.internal.last_page(mut pages.input.marker, if page.result is .Some(inner0) { inner0.next_marker.clone() } else { .None })\n")
+    assert pages.contains("    pages.done = aws.internal.last_page(mut pages.input.next_token, .Some(page.next_token.clone()))\n")
+}
+
 test "a token that is no string has no pages where the service does not speak JSON" {
     let made = plan_text(std.text.replace(PAGED_MODEL, "aws.protocols#awsJson1_0", "aws.protocols#awsQuery"))
     let .Ok(p) = made else { fail refuse("the model is refused") }

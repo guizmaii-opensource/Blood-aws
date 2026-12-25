@@ -176,3 +176,42 @@ test "what is not supported is refused by name, and so is what is no expression"
     assert refusal("a[?b") == "4: expected `]` here"
     assert refusal("a # b") == "2: this character starts nothing JMESPath has"
 }
+
+priv fn deep_path(open: str, n: u64, inner: str, close: str) -> str {
+    let text = ""
+    for _ in 0..n { text.push(open) }
+    text.push(inner)
+    for _ in 0..n { text.push(close) }
+    text
+}
+
+priv fn refused_as_deep(text: str) -> bool {
+    refusal(text).ends_with(": the expression is nested deeper than 64")
+}
+
+test "an expression nested or chained deeper than 64 is refused, and one that is not is read" {
+    // 200 000 of each would end the program with its stack, in the parser or in `search`.
+    assert refused_as_deep(deep_path("(", 200000, "a", ")"))
+    assert refused_as_deep(deep_path("!", 200000, "a", ""))
+    assert refused_as_deep(deep_path("[", 200000, "a", "]"))
+    assert refused_as_deep(deep_path("length(", 200000, "a", ")"))
+    assert refused_as_deep(deep_path("a[?", 200000, "a", "]"))
+    assert refused_as_deep(deep_path("a.", 200000, "a", ""))
+    assert refused_as_deep(deep_path("a || ", 200000, "a", ""))
+    assert refused_as_deep(deep_path("a == ", 200000, "a", ""))
+    assert refused_as_deep(deep_path("a | ", 200000, "a", ""))
+    assert refused_as_deep(deep_path("[]", 200000, "", ""))
+    assert refused_as_deep(deep_path("(a.b) | ", 200000, "c", ""))
+    // A literal is JSON, and Blood's reader of JSON has a bound of its own.
+    assert refusal("`${deep_path("[", 200000, "", "]")}`") == "0: the literal between the backticks is not JSON"
+    assert refused_as_deep(deep_path("(", 64, "a", ")"))
+    assert refused_as_deep(deep_path("a.", 64, "a", ""))
+
+    let doc = "{\"a\":{\"a\":{\"a\":1}}}"
+    assert found(deep_path("(", 60, "a.a.a", ")"), doc) == "1"
+    assert found(deep_path("(", 63, "a", ")"), doc) == "{\"a\":{\"a\":1}}"
+    assert found(deep_path("@ | ", 62, "a", ""), doc) == "{\"a\":{\"a\":1}}"
+    assert found(deep_path("!", 62, "a", ""), doc) == "true"
+    // The depth is that of the deepest part, not the sum of the parts.
+    assert refusal(deep_path("[", 1, deep_path("(a.a.a == `1`), ", 500, "a", ""), "]")) == "read"
+}

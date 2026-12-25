@@ -560,17 +560,35 @@ priv fn late_error_in(resp: aws.HttpResponse, root: aws.xml.Node) -> Option<aws.
     .Some(xml_error_in(aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), body: error_body_of(resp.body) }, root))
 }
 
-/// Whether the document in `body` begins with an `<Error>` element, behind an XML declaration
-/// or none. It keeps `late_error` from parsing every listing twice.
+/// Whether `body` has the bytes of `text` at `at`.
+priv fn has_at(body: [u8], at: u64, text: str) -> bool {
+    if body.len() < at || body.len() - at < text.len() { return false }
+    for i in 0..text.len() {
+        if body[at + i] != text.byte(i) { return false }
+    }
+    true
+}
+
+/// Whether the document in `body` begins with an `<Error>` element, behind what may stand
+/// before the root of a document: a byte-order mark, an XML declaration, comments. It keeps
+/// `late_error` from parsing every listing twice.
 priv fn opens_as_error(body: [u8]) -> bool {
-    let at: u64 = 0
+    // The byte-order mark of UTF-8.
+    let at: u64 = if body.len() >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF { 3 } else { 0 }
     loop {
         while at < body.len() && (body[at] == ' ' || body[at] == '\n' || body[at] == '\r' || body[at] == '\t') { at += 1 }
         if at + 1 >= body.len() || body[at] != '<' { return false }
-        if body[at + 1] != '?' { break }
-        // An XML declaration ends at the next `>`.
-        while at < body.len() && body[at] != '>' { at += 1 }
-        at += 1
+        if has_at(body, at, "<!--") {
+            // A comment ends at the next `-->`.
+            at += 4
+            while at < body.len() && !has_at(body, at, "-->") { at += 1 }
+            at += 3
+        } else {
+            if body[at + 1] != '?' { break }
+            // An XML declaration ends at the next `>`.
+            while at < body.len() && body[at] != '>' { at += 1 }
+            at += 1
+        }
     }
     let name = "<Error"
     if at + name.len() >= body.len() { return false }

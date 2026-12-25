@@ -303,9 +303,20 @@ priv fn power(kind: Tok) -> u64 {
     }
 }
 
+/// How deep an expression may be: in what is open at once while it is read (parentheses,
+/// brackets, arguments, `!`), and in operators one after the other. The parser and `search`
+/// call themselves once or a few times for each level, so a text without this bound, 200 000
+/// parentheses or dots, would end the program with its stack. No waiter of the models comes
+/// near: the deepest is 4 deep and has 10 operators.
+priv const MAX_DEPTH: u64 = 64
+
 priv struct Parser {
     priv tokens: Vec<Token>
     priv at: u64 = 0
+    /// The expressions that are being read, one inside the other.
+    priv open: u64 = 0
+    /// The depth of the deepest expression read since this was last set to 0.
+    priv deep: u64 = 0
 }
 
 priv fn Parser.peek(p: Parser) -> Tok {
@@ -456,10 +467,23 @@ priv fn Parser.then(mut p: Parser, move left: Expr) -> Expr fails { Bad } {
 
 /// An expression that ends before the first operator that holds no tighter than `hold`.
 priv fn Parser.expression(mut p: Parser, hold: u64) -> Expr fails { Bad } {
+    if p.open >= MAX_DEPTH { fail bad(p.here(), "the expression is nested deeper than ${MAX_DEPTH}") }
+    p.open += 1
+    // `deep` is counted for this expression from 0, and put back as the deepest of this one
+    // and those read before it.
+    let before = p.deep
+    p.deep = 0
     let left = p.first()?
+    let deep = p.deep + 1
     while hold < power(p.peek()) {
+        p.deep = 0
         left = p.then(move left)?
+        // What the operator made stands above `left` and above what it read on its right.
+        deep = (if p.deep > deep { p.deep } else { deep }) + 1
+        if deep > MAX_DEPTH { fail bad(p.here(), "the expression is nested deeper than ${MAX_DEPTH}") }
     }
+    p.open -= 1
+    p.deep = if before > deep { before } else { deep }
     left
 }
 

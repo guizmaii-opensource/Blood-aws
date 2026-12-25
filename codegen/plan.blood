@@ -319,6 +319,10 @@ priv struct OpDef {
     /// What the model calls the two tokens: `ExclusiveStartKey`, `LastEvaluatedKey`.
     priv token_sent: str = ""
     priv token_got: str = ""
+    /// The `IsTruncated` of an answer `page` as written, an `Option<bool>`, where the structure
+    /// that holds the token has a boolean member of that name; else empty. Such a service says
+    /// there that a page is the last, and may name a token all the same (S3 `ListParts`).
+    priv truncated: str = ""
     /// The waiters of the operation, those that are not written included.
     priv waiters: Vec<WaiterDef> = []
     /// The members of the output the paths of the written waiters name.
@@ -1670,6 +1674,14 @@ priv fn plan_pages(model: Model, structs: Vec<StructDef>, names: Vec<str>, proto
     op.token_got = paging.output_token.clone()
     op.next_token = got
     op.last_page = if ty == "str" { "last_page" } else { "last_page_of" }
+    // The flag is looked for beside the token: `DistributionList.IsTruncated` for
+    // `DistributionList.NextMarker`.
+    let beside: str = if (try paging.output_token.rfind(".")).ok() is .Some(dot) { paging.output_token[0..dot + 1].clone() } else { "" }
+    let flag = try token_read(model, structs, names, shape.output, "${beside}IsTruncated", "page", 0)
+    if flag is .Ok((more, flag_ty)) {
+        // A `bool` copies on its own: the copy `token_read` writes for a token is left out.
+        if flag_ty == "bool" { op.truncated = std.text.replace(more, ".clone()", "") }
+    }
 }
 
 /// Where a walk along a waiter's path stands: at a value of the shape `shape`, reached by

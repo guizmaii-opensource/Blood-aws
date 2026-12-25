@@ -343,10 +343,105 @@ test "the adaptive limiter measures the rate of sending, and makes a try wait fo
     // The bucket holds what came in at the lowest rate until then, a quarter of a token: the
     // rest of one takes 0.75/11.2 s to come.
     assert rt_near(limiter_acquire(mut l, 0.6), 0.067)
-    // Whoever comes at the same moment waits behind that one.
-    assert rt_near(limiter_acquire(mut l, 0.6), 0.156)
+    // Nothing was taken: whoever comes at the same moment is told the same, and asks again.
+    assert rt_near(limiter_acquire(mut l, 0.6), 0.067)
+    assert rt_near(l.capacity, 0.25)
     // A second later the bucket is full, 11.2 tokens, and nobody waits.
     assert limiter_acquire(mut l, 1.8) == 0.0
+    assert rt_near(l.capacity, 10.2)
+}
+
+test "the adaptive limiter is never in debt, however many tries ask at once" {
+    let l = limiter_started(10.0)
+    limiter_update(mut l, 10.1, true)
+    // 100 tries at once after the first throttling error, at one token in two seconds: each
+    // is told the time one token takes, not the time 100 take, and the bucket stays at 0.
+    let longest: f64 = 0.0
+    for _ in 0..100 { longest = std.f64.max(longest, limiter_acquire(mut l, 10.1)) }
+    assert rt_near(longest, 2.0) && l.capacity >= 0.0
+    // Two seconds later there is one token, for one of them.
+    assert limiter_acquire(mut l, 12.1) == 0.0
+    assert rt_near(limiter_acquire(mut l, 12.1), 2.0) && l.capacity >= 0.0
+    // A rate that has grown back shortens the wait of whoever asks again.
+    l.fill_rate = 8.0
+    assert rt_near(limiter_acquire(mut l, 12.1), 0.125)
+}
+
+test "a clock that steps back takes nothing from the adaptive limiter" {
+    let l = RateLimiter { enabled: true, fill_rate: 10.0, max_capacity: 10.0, capacity: 10.0, filled: true, filled_at: 100.0 }
+    assert limiter_acquire(mut l, 50.0) == 0.0
+    assert rt_near(l.capacity, 9.0)
+    let empty = RateLimiter { enabled: true, fill_rate: 10.0, max_capacity: 10.0, capacity: 0.5, filled: true, filled_at: 100.0 }
+    assert rt_near(limiter_acquire(mut empty, 50.0), 0.05) && rt_near(empty.capacity, 0.5)
+}
+
+test "one sleep for a token of the adaptive limiter is rounded up and never longer than max_delay_ms" {
+    assert limiter_slice_ms(2.0, 20_000) == 2_000
+    assert limiter_slice_ms(0.0101, 20_000) == 11
+    assert limiter_slice_ms(0.0000001, 20_000) == 1
+    assert limiter_slice_ms(2.0, 300) == 300
+    assert limiter_slice_ms(2.0, 0) == 1
+    assert limiter_slice_ms(1.0e30, 20_000) == 20_000
+    assert limiter_slice_ms(1.0e30, 18446744073709551615) == 18446744073709551615
+}
+
+/// A `Clock` that notes in `longest` the longest sleep it was asked for, in milliseconds, and
+/// passes every call on.
+priv layer RtNapping(longest: std.sync.Shared<std.sync.Mutex<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(d: std.time.Duration) {
+        let ms = (d.ns / 1_000_000).to_u64()
+        std.sync.Shared.with_mutex<u64, ()>(longest, |mut l: u64| { if ms > l { l = ms } })
+        std.sys.Clock.sleep(d)
+    }
+    ..
+}
+
+test "Call.Retry.Adaptive sleeps for a token in slices of at most max_delay_ms" {
+    let longest = std.sync.Shared.new_mutex<u64>(0)
+    defer std.sync.Shared.release_mutex<u64>(move longest)
+    provide {
+        std.sys.Clock.Test,
+        RtNapping(longest),
+        RtDice(0),
+        RtScripted([rt_failed(400, "ThrottlingException"), rt_ok()]),
+        Call.Retry.Adaptive(RetryStrategy { max_delay_ms: 300 }),
+    } {
+        // The token of the second try takes two seconds to come: seven sleeps, none longer
+        // than the longest pause, and the try is sent when the token is there.
+        assert rt_try("Demo") == "ok"
+        assert rt_ms() == 2_000
+    }
+    assert std.sync.Shared.with_mutex<u64, u64>(longest, |mut l: u64| -> u64 { l }) == 300
+}
+
+test "two retry layers, one above the other, send each of the two headers once" {
+    provide {
+        std.sys.Clock.Test,
+        RtDice(0),
+        RtScripted([rt_failed(503, "ServiceUnavailable"), rt_failed(503, "ServiceUnavailable"), rt_ok()]),
+        Call.Retry.Standard(RetryStrategy { max_attempts: 2 }),
+        Call.Retry.Adaptive(RetryStrategy { max_attempts: 5 }),
+    } {
+        let call = rt_call("Demo")
+        call.headers.push(Header { name: "Amz-Sdk-Request", value: "attempt=9; max=9" })
+        call.headers.push(Header { name: "x-kept", value: "1" })
+        assert (try Call.send(call)) is .Ok(_)
+        let sent = RtCtl.sent()
+        assert sent.len() == 3
+        let tries: Vec<str> = []
+        for r in sent {
+            let names: Vec<str> = []
+            for h in r.headers { names.push(h.name.clone()) }
+            // A header of that name is replaced where it stands.
+            assert names == ["Amz-Sdk-Request", "x-kept", "amz-sdk-invocation-id"]
+            tries.push(r.headers[0].value.clone())
+        }
+        // What is sent is what the layer next to the wire says: its tries, of its call.
+        assert tries == ["attempt=1; max=2", "attempt=2; max=2", "attempt=1; max=2"]
+        assert sent[0].headers[2].value.len() == 36 && sent[0].headers[2].value == sent[1].headers[2].value
+        // The caller's request is not touched.
+        assert call.headers[0].value == "attempt=9; max=9"
+    }
 }
 
 test "Call.Retry.Adaptive makes tries wait once a service throttles" {

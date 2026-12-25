@@ -196,12 +196,14 @@ priv fn listing(keys: str, more: str) -> aws.HttpResponse {
     said(200, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>my-bucket</Name>${keys}${more}</ListBucketResult>")
 }
 
-test "S3 list_objects_v2 pages follow the continuation token, whatever IsTruncated says" {
+test "S3 list_objects_v2 pages follow the continuation token until IsTruncated is false" {
     let w = turns([
         listing("<Contents><Key>a.txt</Key><Size>1</Size></Contents><Contents><Key>b.txt</Key><Size>2</Size></Contents>", "<IsTruncated>true</IsTruncated><NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken>"),
-        // The model names the token and nothing else: a page that hands one over has a next.
-        listing("<Contents><Key>c.txt</Key><Size>3</Size></Contents>", "<IsTruncated>false</IsTruncated><NextContinuationToken>t2</NextContinuationToken>"),
-        listing("", "<IsTruncated>false</IsTruncated><KeyCount>0</KeyCount>"),
+        // Without the flag the token alone decides: a page that hands one over has a next.
+        listing("<Contents><Key>c.txt</Key><Size>3</Size></Contents>", "<NextContinuationToken>t2</NextContinuationToken>"),
+        // The flag says this page is the last, whatever token comes with it.
+        listing("<Contents><Key>d.txt</Key><Size>4</Size></Contents>", "<IsTruncated>false</IsTruncated><NextContinuationToken>t3</NextContinuationToken>"),
+        listing("<Contents><Key>never.txt</Key><Size>5</Size></Contents>", "<IsTruncated>false</IsTruncated>"),
     ])
     defer turns_over(move w)
     provide { TurnFake(w), aws.s3.S3.Live } {
@@ -212,13 +214,50 @@ test "S3 list_objects_v2 pages follow the continuation token, whatever IsTruncat
                 if object.key is .Some(key) { keys.push(key.clone()) }
             }
         }
-        assert keys == ["a.txt", "b.txt", "c.txt"]
+        assert keys == ["a.txt", "b.txt", "c.txt", "d.txt"]
+        // The request is left as the last page was asked for.
+        assert pages.done && pages.input.continuation_token == .Some("t2")
     }
     assert turns_sent(w) == [
         "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F (bucket my-bucket)",
         "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F&continuation-token=1ueGcxLPRx1Tr%2FXYExHnhbYLgveDs2J%2Fwm36Hy4vbOwM%3D (bucket my-bucket)",
         "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F&continuation-token=t2 (bucket my-bucket)",
     ]
+}
+
+priv fn parts_listed(parts: str, marker: str, next: str, truncated: str) -> aws.HttpResponse {
+    said(200, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListPartsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>b</Bucket><Key>k</Key><UploadId>u</UploadId><PartNumberMarker>${marker}</PartNumberMarker><NextPartNumberMarker>${next}</NextPartNumberMarker><MaxParts>1000</MaxParts><IsTruncated>${truncated}</IsTruncated>${parts}</ListPartsResult>")
+}
+
+test "S3 list_parts pages end where IsTruncated is false, though every answer names a marker" {
+    let part = "<Part><PartNumber>1</PartNumber><ETag>\"a\"</ETag><Size>5</Size></Part>"
+    let other = "<Part><PartNumber>2</PartNumber><ETag>\"b\"</ETag><Size>5</Size></Part>"
+    // S3 names the marker of the last part on the last page too, and 0 when asked from behind
+    // it: by the marker alone the pages would go 1, 2, 0, 1, 2, 0 for ever.
+    let w = turns([parts_listed(part, "0", "1", "true"), parts_listed(other, "1", "2", "false"), parts_listed("", "2", "0", "false"), parts_listed(part, "0", "1", "true")])
+    defer turns_over(move w)
+    let asked: u64 = 0
+    let seen: u64 = 0
+    provide { TurnFake(w), aws.s3.S3.Live } {
+        let pages = aws.Pages.of(aws.s3.ListPartsRequest { bucket: "b", key: "k", upload_id: "u" })
+        while aws.s3.pages.list_parts(mut pages)? is .Some(page) {
+            asked += 1
+            seen += (page.parts ?? []).len()
+            if asked == 12 { break }
+        }
+    }
+    assert asked == 2 && seen == 2
+    assert turns_sent(w).len() == 2
+
+    // An upload without a part: one answer, marker 0, not truncated.
+    let none = turns([parts_listed("", "0", "0", "false")])
+    defer turns_over(move none)
+    provide { TurnFake(none), aws.s3.S3.Live } {
+        let pages = aws.Pages.of(aws.s3.ListPartsRequest { bucket: "b", key: "k", upload_id: "u" })
+        assert aws.s3.pages.list_parts(mut pages)? is .Some(_)
+        assert aws.s3.pages.list_parts(mut pages)? is .None
+    }
+    assert turns_sent(none).len() == 1
 }
 
 test "the S3 waiters bucket_exists and object_exists ask while the answer is 404" {

@@ -987,11 +987,17 @@ priv fn render_pages(p: Plan) -> str {
         if !op.paginated || !op.pages_skipped.is_empty() { continue }
         written = true
         out.push("\n")
-        out.push(doc_lines("The next page of `${op.wire}`, or `.None` after the last: see `aws.Pages`. `${op.token_got}` of an answer is `${op.token_sent}` of the next request.", ""))
+        let flagged = if op.truncated.is_empty() { "" } else { " An answer whose `IsTruncated` is false is the last page, whatever token it names." }
+        out.push(doc_lines("The next page of `${op.wire}`, or `.None` after the last: see `aws.Pages`. `${op.token_got}` of an answer is `${op.token_sent}` of the next request.${flagged}", ""))
         out.push("pub fn ${op.name}(mut pages: aws.Pages<${p.package}.${op.input}>) -> Option<${p.package}.${op.output}> needs { ${p.package}.${p.service} } fails { aws.Error } {\n")
         out.push("    if pages.done { return .None }\n")
         out.push("    let page = ${p.package}.${p.service}.${op.name}(pages.input)?\n")
-        out.push("    pages.done = aws.internal.${op.last_page}(mut pages.input.${op.token_field}, ${op.next_token})\n")
+        if op.truncated.is_empty() {
+            out.push("    pages.done = aws.internal.${op.last_page}(mut pages.input.${op.token_field}, ${op.next_token})\n")
+        } else {
+            out.push("    let more: Option<bool> = ${op.truncated}\n")
+            out.push("    pages.done = more == .Some(false) || aws.internal.${op.last_page}(mut pages.input.${op.token_field}, ${op.next_token})\n")
+        }
         out.push("    .Some(page)\n")
         out.push("}\n")
     }
