@@ -1,0 +1,118 @@
+namespace aws
+
+/// What a call that copies from another region says of the presigned URL it takes of itself:
+/// `CopySnapshot` of Amazon EC2, and `CopyDBSnapshot` and its like of Amazon RDS, Neptune and
+/// DocumentDB. The service in the region the copy is for shows that URL to the region the
+/// source is in, which is how the source region learns that the caller may read the source.
+/// No model says so: the AWS SDKs fill the member by hand, and so does `Call.Live`, as
+/// botocore does (`inject_presigned_url_ec2`, `inject_presigned_url_rds`).
+///
+/// A generated client puts one on the request of such an operation (`Request.copy`), whose
+/// body is the form of the protocol. `Call.Live.send` then presigns the same operation, with
+/// the same form and `DestinationRegion` set to the region of the call, as a `GET` for the
+/// endpoint of the source region, good for an hour and with no header but `host`, and sends
+/// the URL under `url_member`. It does so when the source region is not the region of the
+/// call (`Config.region_name`) and the form states no URL. Everything else is sent as it is:
+///
+/// - a copy inside one region. botocore presigns that one too; the service needs no URL for
+///   it, and the call stays the one the input says;
+/// - a call under settings that name no region;
+/// - a call whose signer presigns nothing (`NoPresigning`, the answer of a signer that only
+///   signs requests). It goes out without the URL, as every such call did before the client
+///   filled it: Amazon EC2 takes the copy of a snapshot that is not encrypted so, and refuses
+///   one that is encrypted with an error that says what is missing. Any other failure of the
+///   presigning fails the call, and nothing is sent.
+///
+/// With `Config.endpoint_url` the URL is for that address, and only its signature is for the
+/// source region; where the host name of the address holds the region of the call, as that of
+/// an interface endpoint of a VPC does, the URL has the source region in its place, as
+/// botocore writes it. (botocore rewrites the whole address, a path too; here it is the host
+/// name alone.)
+///
+/// This aims nothing but that URL at the other region: the call itself goes where every call
+/// of the settings goes. A layer that answers calls itself, as a fake in a test does, is
+/// handed the call as the input says it and presigns nothing.
+pub struct PresignedCopy {
+    /// The key of the member that takes the URL in the form: `PresignedUrl` in Amazon EC2,
+    /// `PreSignedUrl` in the others.
+    pub url_member: str
+    /// `SourceRegion` and `DestinationRegion` are members of the operation, which the service
+    /// takes, as in Amazon EC2: the call that is sent with a URL then says `DestinationRegion`
+    /// as well, the region of the call whatever the input said. Without it the source region
+    /// is a member of the client's alone, and the form of the request does not have it.
+    pub sends_regions: bool = false
+    /// The region the source is in, as the input names it. Empty for an input that names
+    /// none: nothing is presigned then.
+    pub source_region: str = ""
+}
+
+/// How long the URL a copy from another region is presigned with is good for, in seconds: an
+/// hour, as in the AWS SDKs.
+priv const COPY_URL_EXPIRES_S: u64 = 3600
+
+/// The code of the failure of a signer or of an `aws.Call` that presigns nothing.
+priv const NO_PRESIGNING: str = "NoPresigning"
+
+/// `url` with `to` wherever its host name says `from`. The rest of it stays.
+priv fn rehosted(url: str, from: str, to: str) -> str {
+    let .Some(scheme) = (try url.find("://")).ok() else { return url.clone() }
+    let start = scheme + 3
+    let end = (try std.text.find_from(url, "/", start)).ok() ?? url.len()
+    "${url[0..start]}${std.text.replace(url[start..end].clone(), from, to)}${url[end..]}"
+}
+
+/// The settings the URL of a copy from `source` is presigned with: those of the call, in the
+/// region of the source. No endpoint of an account is asked for there, and an address of the
+/// settings' own that names the region of the call names the source instead.
+priv fn settings_for_copy(config: Config, source: str) -> Config {
+    let there = config.clone()
+    there.region_name = source.clone()
+    there.account_id_endpoint_mode = .Disabled
+    if !config.endpoint_url.is_empty() { there.endpoint_url = rehosted(config.endpoint_url, config.region_name, source) }
+    there
+}
+
+/// The call `req` as `send` sends it: where it says that it copies from another region
+/// (`Request.copy`), with the presigned URL of itself in its form. See `PresignedCopy`.
+priv fn with_copy_url(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, req: Request) -> Request needs { Signer } fails { Error } {
+    let out = req.clone()
+    let .Some(copy) = req.copy else { return out }
+    let source = copy.source_region.clone()
+    let destination = config.region_name.clone()
+    if source.is_empty() || destination.is_empty() || source == destination { return out }
+    let form = aws.query.Writer.resumed(std.text.from_utf8_lossy(req.body))
+    if form.has(copy.url_member) { return out }
+    // The region goes into a host name and into the scope of a signature.
+    if !region_ok(source) {
+        fail Error { kind: .Config, code: "InvalidRegion", message: "${req.api.sdk_id} ${req.operation}: `${source}` is not a region name, and the source region is where the presigned URL of the copy goes" }
+    }
+    // What is sent says the region of the call where the service takes it, whatever the input
+    // said; what is presigned always says it.
+    form.remove("DestinationRegion")
+    let asked = form.clone()
+    asked.pair("DestinationRegion", destination)
+    // Nothing of where this call goes is the URL's: not a discovered address, not a session.
+    let there = Request { api: req.api.clone(), operation: req.operation.clone(), method: "GET", path: "/?${asked.finish()}", headers: [], body: [], host_prefix: req.host_prefix.clone() }
+    let presigned = match try copy_presigned(cache, settings_for_copy(config, source), there) {
+        .Ok(url) => url,
+        .Err(e) => if e.code == NO_PRESIGNING { return out } else { fail e },
+    }
+    form.pair(copy.url_member, presigned)
+    if copy.sends_regions { form.pair("DestinationRegion", destination) }
+    out.body = std.bytes.of_str(form.finish())
+    out
+}
+
+/// The URL of `there`, the copy as the source region is asked for it, presigned under the
+/// settings `from`: a `GET` that carries no header but `host`, as the AWS SDKs presign it.
+priv fn copy_presigned(cache: std.sync.Mutex<aws.rules.Cache>, from: Config, there: Request) -> str needs { Signer } fails { Error } {
+    if there.api.auth != AUTH_SIGV4 {
+        fail Error { kind: .Config, code: "UnsupportedAuth", message: "${there.api.sdk_id} ${there.operation} copies from ${from.region_name} and is not signed (`${there.api.auth}`), and only a signature can be put into the URL of the copy" }
+    }
+    let target = target_cached(cache, from, there)?
+    if target.scheme != SCHEME_SIGV4 {
+        fail Error { kind: .Config, code: "UnsupportedAuth", message: "${there.api.sdk_id} ${there.operation} copies from ${from.region_name}, whose endpoint is signed with ${target.scheme}, and the URL of a copy is presigned with sigv4 only" }
+    }
+    let http = HttpRequest { method: there.method.clone(), url: target.url.clone(), headers: [Header { name: "host", value: host_of(target.url)? }], body: [] }
+    Signer.presign(http, target.signing_region, target.signing_name, COPY_URL_EXPIRES_S)?.url
+}

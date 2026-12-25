@@ -619,3 +619,173 @@ test "a service whose rules take no account does not ask the signer for one" {
         assert net_sent(w) == ["sent to https://sqs.eu-west-1.amazonaws.com/"]
     }
 }
+
+// The settings of Amazon S3 and STS that are built-ins of their endpoint rules. Each address
+// below is the one the endpoint tests of the model (`smithy.rules#endpointTests`, named by
+// their `documentation`) expect for the parameters the setting comes to, and, where a line
+// says so, the one botocore 1.45.8 resolves for the same setting.
+
+test "S3 Transfer Acceleration is the endpoint of the bucket, and is refused where it cannot be" {
+    provide { std.sys.Random.Fixed } {
+        let fast = aws.Config { region_name: "us-west-2", s3_accelerate: true }
+        // "accelerate (dualstack=false)@us-west-2"; botocore, `use_accelerate_endpoint`.
+        assert s3_get(fast, "bucket-name", "k") == "GET https://bucket-name.s3-accelerate.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        // "accelerate + dualstack@us-west-2"; botocore.
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true, use_dual_stack: true }, "bucket-name", "k") == "GET https://bucket-name.s3-accelerate.dualstack.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        // A call without a bucket has nothing to accelerate; botocore goes there too.
+        assert s3_list_buckets(fast) == "GET https://s3.us-west-2.amazonaws.com/?x-id=ListBuckets for us-west-2/s3"
+        // Acceleration is a host name of the bucket's, so the bucket is not put in the path
+        // for it, whatever the addressing style says; botocore, `addressing_style: path`.
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true, s3_addressing_style: .Path }, "bucket-name", "k") == "GET https://bucket-name.s3-accelerate.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        // "accelerate + fips = error@us-west-2".
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true, use_fips: true }, "bucket-name", "k") == "NoEndpoint: Accelerate cannot be used with FIPS"
+        // "path style can't be used with accelerate": a name that is no host name; botocore.
+        assert s3_get(fast, "bucket.name", "k") == "NoEndpoint: Path-style addressing cannot be used with S3 Accelerate"
+        // "MRAP does not support S3 Accelerate".
+        assert s3_get(fast, "arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap", "k") == "NoEndpoint: S3 MRAP does not support S3 Accelerate"
+        // botocore: "A custom endpoint cannot be combined with S3 Accelerate".
+        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com", s3_accelerate: true }, "bucket-name", "k") == "NoEndpoint: A custom endpoint cannot be combined with S3 Accelerate"
+        // Off, which is the default, nothing changes.
+        assert s3_get(in_region("us-west-2"), "bucket-name", "k") == "GET https://bucket-name.s3.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+    }
+}
+
+test "the addressing style says whether an S3 bucket is in the host name or in the path" {
+    provide { std.sys.Random.Fixed } {
+        // "vanilla path style@us-west-2"; botocore, `addressing_style: path`.
+        let path = aws.Config { region_name: "us-west-2", s3_addressing_style: .Path }
+        assert s3_get(path, "bucket-name", "k") == "GET https://s3.us-west-2.amazonaws.com/bucket-name/k?x-id=GetObject for us-west-2/s3"
+        assert s3_head_bucket(path, "bucket-name") == "HEAD https://s3.us-west-2.amazonaws.com/bucket-name for us-west-2/s3"
+        // "path style + dualstack@us-west-2".
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_addressing_style: .Path, use_dual_stack: true }, "bucket-name", "k") == "GET https://s3.dualstack.us-west-2.amazonaws.com/bucket-name/k?x-id=GetObject for us-west-2/s3"
+        // `.Virtual` and `.Auto` are one thing at the endpoints of Amazon S3; botocore.
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_addressing_style: .Virtual }, "bucket-name", "k") == "GET https://bucket-name.s3.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+
+        // With an address of the settings' own the bucket is in the path, as it always was
+        // here, unless the style says `.Virtual`: the three are botocore's for `auto`, `path`
+        // and `virtual`.
+        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com" }, "bucket-name", "k") == "GET https://example.com/bucket-name/k?x-id=GetObject for us-west-2/s3"
+        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com", s3_addressing_style: .Path }, "bucket-name", "k") == "GET https://example.com/bucket-name/k?x-id=GetObject for us-west-2/s3"
+        let named = aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com", s3_addressing_style: .Virtual }
+        assert s3_get(named, "bucket-name", "k") == "GET https://bucket-name.example.com/k?x-id=GetObject for us-west-2/s3"
+        assert s3_head_bucket(named, "bucket-name") == "HEAD https://bucket-name.example.com/ for us-west-2/s3"
+        // An address that is a number takes no name in front of it; botocore.
+        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "http://127.0.0.1:4566", s3_addressing_style: .Virtual }, "bucket-name", "k") == "GET http://127.0.0.1:4566/bucket-name/k?x-id=GetObject for us-west-2/s3"
+
+        // A bucket that is named by an ARN is never in the path ("path style + ARN bucket" is
+        // an error of the rules, and the AWS SDKs do not ask for it): botocore goes to the
+        // same places for `addressing_style: path` and for an address of its own.
+        let point = "arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint"
+        assert s3_get(path, point, "k") == "GET https://myendpoint-123456789012.s3-accesspoint.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com" }, point, "k") == "GET https://myendpoint-123456789012.example.com/k?x-id=GetObject for us-west-2/s3"
+    }
+}
+
+test "an S3 ARN of another region is followed there unless the settings say not to" {
+    provide { std.sys.Random.Fixed } {
+        let point = "arn:aws:s3:us-east-1:123456789012:accesspoint:myendpoint"
+        // "vanilla access point arn with region mismatch and UseArnRegion=true" (there with the
+        // two regions the other way round); botocore, by default and with
+        // `AWS_S3_USE_ARN_REGION=true`.
+        let there = "GET https://myendpoint-123456789012.s3-accesspoint.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+        assert s3_get(in_region("us-west-2"), point, "k") == there
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_use_arn_region: .Some(true) }, point, "k") == there
+        // "vanilla access point arn with region mismatch and UseArnRegion=false"; botocore,
+        // `use_arn_region: false` and `AWS_S3_USE_ARN_REGION=false`.
+        let stay = aws.Config { region_name: "us-west-2", s3_use_arn_region: .Some(false) }
+        assert s3_get(stay, point, "k") == "NoEndpoint: Invalid configuration: region from ARN `us-east-1` does not match client region `us-west-2` and UseArnRegion is `false`"
+        // An ARN of the region of the settings is not a mismatch.
+        assert s3_get(stay, "arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint", "k") == "GET https://myendpoint-123456789012.s3-accesspoint.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        // "outposts arn with region mismatch and UseArnRegion=false".
+        assert s3_get(stay, "arn:aws:s3-outposts:us-east-1:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint", "k") == "NoEndpoint: Invalid configuration: region from ARN `us-east-1` does not match client region `us-west-2` and UseArnRegion is `false`"
+    }
+}
+
+test "a Multi-Region Access Point of S3 is refused where the settings turn them off" {
+    provide { std.sys.Random.Fixed } {
+        let everywhere = "arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap"
+        // "MRAP explicitly disabled"; botocore, `s3_disable_multiregion_access_points` and
+        // `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS=true`.
+        assert s3_get(aws.Config { region_name: "us-east-1", s3_disable_multiregion_access_points: true }, everywhere, "k") == "NoEndpoint: Invalid configuration: Multi-Region Access Point ARNs are disabled."
+        // Any other bucket is called as before.
+        assert s3_get(aws.Config { region_name: "us-east-1", s3_disable_multiregion_access_points: true }, "my-bucket", "k") == "GET https://my-bucket.s3.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+    }
+}
+
+test "S3 in us-east-1 is called at its regional endpoint, and at the one of old where the settings say legacy" {
+    provide { std.sys.Random.Fixed } {
+        // The default is the regional endpoint, as before (botocore: `regional`).
+        assert s3_get(in_region("us-east-1"), "bucket-name", "k") == "GET https://bucket-name.s3.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+        let old = aws.Config { region_name: "us-east-1", s3_us_east_1_regional_endpoint: .Legacy }
+        // "virtual addressing, UseGlobalEndpoint and us-east-1 region uses the global
+        // endpoint"; botocore, `us_east_1_regional_endpoint: legacy`, which is its default.
+        assert s3_get(old, "bucket-name", "k") == "GET https://bucket-name.s3.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+        // "UseGlobalEndpoints=true, region=us-east-1 uses the global endpoint"; botocore.
+        assert s3_list_buckets(old) == "GET https://s3.amazonaws.com/?x-id=ListBuckets for us-east-1/s3"
+        // "ForcePathStyle, UseGlobalEndpoint us-east-1 region uses the global endpoint"; botocore.
+        assert s3_get(aws.Config { region_name: "us-east-1", s3_us_east_1_regional_endpoint: .Legacy, s3_addressing_style: .Path }, "bucket-name", "k") == "GET https://s3.amazonaws.com/bucket-name/k?x-id=GetObject for us-east-1/s3"
+        // "virtual addressing, UseGlobalEndpoint and us-east-1 region and dualstack uses the
+        // regional dualstack endpoint"; botocore.
+        assert s3_get(aws.Config { region_name: "us-east-1", s3_us_east_1_regional_endpoint: .Legacy, use_dual_stack: true }, "bucket-name", "k") == "GET https://bucket-name.s3.dualstack.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+        // "virtual addressing, UseGlobalEndpoint and us-east-1 region and fips uses the regional
+        // fips endpoint".
+        assert s3_get(aws.Config { region_name: "us-east-1", s3_us_east_1_regional_endpoint: .Legacy, use_fips: true }, "bucket-name", "k") == "GET https://bucket-name.s3-fips.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+        // The setting is about us-east-1 alone; botocore.
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_us_east_1_regional_endpoint: .Legacy }, "bucket-name", "k") == "GET https://bucket-name.s3.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        // An access point is where its ARN says; botocore.
+        assert s3_get(old, "arn:aws:s3:us-east-1:123456789012:accesspoint:myendpoint", "k") == "GET https://myendpoint-123456789012.s3-accesspoint.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+    }
+}
+
+test "STS is called at the one endpoint of old where the settings say legacy and the region was served there" {
+    provide { std.sys.Random.Fixed } {
+        let old = aws.Config { region_name: "eu-west-1", sts_regional_endpoints: .Legacy }
+        // "UseGlobalEndpoint with legacy region `eu-west-1`"; botocore,
+        // `AWS_STS_REGIONAL_ENDPOINTS=legacy`.
+        assert sts_goes(old) == "POST https://sts.amazonaws.com/ for us-east-1/sts"
+        // "UseGlobalEndpoint with legacy region `us-east-1`"; botocore.
+        assert sts_goes(aws.Config { region_name: "us-east-1", sts_regional_endpoints: .Legacy }) == "POST https://sts.amazonaws.com/ for us-east-1/sts"
+        // A region that came later was never served there; botocore.
+        assert sts_goes(aws.Config { region_name: "ap-east-1", sts_regional_endpoints: .Legacy }) == "POST https://sts.ap-east-1.amazonaws.com/ for ap-east-1/sts"
+        // botocore: an address of the settings' own, and a FIPS endpoint, are what they are.
+        assert sts_goes(aws.Config { region_name: "eu-west-1", endpoint_url: "https://example.com", sts_regional_endpoints: .Legacy }) == "POST https://example.com/ for eu-west-1/sts"
+        assert sts_goes(aws.Config { region_name: "us-west-2", use_fips: true, sts_regional_endpoints: .Legacy }) == "POST https://sts-fips.us-west-2.amazonaws.com/ for us-west-2/sts"
+        // The default is the region, here and in botocore.
+        assert sts_goes(in_region("eu-west-1")) == "POST https://sts.eu-west-1.amazonaws.com/ for eu-west-1/sts"
+    }
+}
+
+priv fn s3_put(config: aws.Config, bucket: str, key: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { NetFake(w), aws.Call.Live(config), aws.s3.S3.Live } {
+        failure_of<aws.s3.PutObjectOutput>(try aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), body: .Some(aws.Blob.from_text("hi")) }))
+    }
+    went(net_sent(w), failure)
+}
+
+test "S3 on Outposts is reached through an access point ARN, at the endpoint of the outpost and signed as s3-outposts" {
+    provide { std.sys.Random.Fixed } {
+        let point = "arn:aws:s3-outposts:us-west-2:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint"
+        // "outposts arn@us-west-2" of the model, and botocore: the endpoint offers SigV4A
+        // first and Signature Version 4 second, and this client signs with the second, as
+        // botocore does where it has no CRT.
+        assert s3_get(in_region("us-west-2"), point, "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3-outposts"
+        assert s3_put(in_region("us-west-2"), point, "a b") == "PUT https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/a%20b?x-id=PutObject for us-west-2/s3-outposts"
+        assert s3_head_bucket(in_region("us-west-2"), point) == "HEAD https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/ for us-west-2/s3-outposts"
+        // The ARN with slashes is the same access point.
+        assert s3_get(in_region("us-west-2"), "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01234567890123456/accesspoint/myaccesspoint", "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3-outposts"
+        // "outposts arn with region mismatch and UseArnRegion=true"; botocore.
+        assert s3_get(in_region("us-west-2"), "arn:aws:s3-outposts:us-east-1:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint", "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3-outposts"
+        // What an outpost does not have; each is botocore's refusal too.
+        assert s3_get(aws.Config { region_name: "us-west-2", use_fips: true }, point, "k") == "NoEndpoint: S3 Outposts does not support FIPS"
+        assert s3_get(aws.Config { region_name: "us-west-2", use_dual_stack: true }, point, "k") == "NoEndpoint: S3 Outposts does not support Dual-stack"
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true }, point, "k") == "NoEndpoint: S3 Outposts does not support S3 Accelerate"
+        // An address of the settings' own takes the access point and the outpost in front of
+        // it; botocore.
+        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.amazonaws.com" }, point, "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.example.amazonaws.com/k?x-id=GetObject for us-west-2/s3-outposts"
+        // The ARN of a bucket on an outpost is for Amazon S3 Control: Amazon S3 takes the
+        // access point. "outposts arn with bucket" of the model; botocore refuses the name.
+        assert s3_get(in_region("us-west-2"), "arn:aws:s3-outposts:us-west-2:123456789012:outpost:op-01234567890123456:bucket:mybucket", "k") == "NoEndpoint: Expected an outpost type `accesspoint`, found bucket"
+    }
+}

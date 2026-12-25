@@ -369,3 +369,11 @@ test "a body that ends with its checksum goes through the CRT in chunks, with th
         }
     }
 }
+
+test "the window of this transport is the one an upload cuts its pieces for" {
+    // `aws.Upload` hands on pieces that fit `aws.TRANSPORT_WINDOW` with the frame of a chunk
+    // around them, and `write_on` cuts what it is handed at `STREAM_WINDOW`, which is
+    // `BA_STREAM_WINDOW` of `shim.c`: were the two to differ, every piece of an upload with a
+    // checksum behind it would be handed to the CRT in two.
+    assert STREAM_WINDOW == aws.TRANSPORT_WINDOW
+}

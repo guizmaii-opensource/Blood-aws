@@ -739,10 +739,7 @@ priv enum BodyIs {
 
 /// The failure of a request that names an algorithm no checksum is computed for.
 priv fn no_such_checksum(op: aws.RestOp, algorithm: str) -> aws.Error {
-    if std.text.eq_ignore_ascii_case(algorithm, "MD5") {
-        return invalid(op, "this client computes no checksum under the name MD5, as the AWS SDKs compute none: give the MD5 itself in the `Content-MD5` of the input where it has one, name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512, or leave the algorithm unset")
-    }
-    invalid(op, "this client computes no ${algorithm} checksum: give the checksum itself in its member of the input, or name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512")
+    aws.checksum.not_computed(op.name, algorithm)
 }
 
 /// `rest_request` for a body that is where `body` says.

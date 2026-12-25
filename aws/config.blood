@@ -28,6 +28,42 @@ pub fn AccountIdEndpointMode.text(mode: AccountIdEndpointMode) -> str {
     }
 }
 
+/// Where Amazon S3 is told the bucket of a call: the `addressing_style` of the AWS SDKs.
+@derive(Copy, Eq)
+pub enum S3AddressingStyle {
+    /// In the host name (`bucket.s3.eu-west-1.amazonaws.com`) where the name of the bucket can
+    /// be part of one, else in the path; and with `Config.endpoint_url` always in the path,
+    /// since an emulator or a proxy seldom answers under `bucket.its-host`.
+    Auto
+    /// In the path (`s3.eu-west-1.amazonaws.com/bucket`), wherever the call goes.
+    Path
+    /// In the host name where the name of the bucket can be part of one, with
+    /// `Config.endpoint_url` too (`bucket.its-host`): for a store that answers under the names
+    /// of its buckets. An address that is a number, such as `127.0.0.1`, has the bucket in the
+    /// path all the same: the rules of S3 put no name in front of one.
+    Virtual
+}
+
+/// Whether a service that once had one endpoint for every region is called there or in the
+/// region of the settings: the `regional` and `legacy` of the AWS SDKs.
+@derive(Copy, Eq)
+pub enum RegionalEndpoints {
+    /// The endpoint of the region.
+    Regional
+    /// The one endpoint of old, `s3.amazonaws.com` or `sts.amazonaws.com`, where the region
+    /// is one that was served from it.
+    Legacy
+}
+
+/// The regions the AWS Security Token Service served from `sts.amazonaws.com` before it had
+/// regional endpoints: where `RegionalEndpoints.Legacy` sends a call there, as in botocore
+/// (`LEGACY_GLOBAL_STS_REGIONS`).
+priv const STS_LEGACY_REGIONS: [str; 16] = [
+    "ap-northeast-1", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "aws-global", "ca-central-1",
+    "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1",
+    "us-east-1", "us-east-2", "us-west-1", "us-west-2",
+]
+
 /// Client settings shared by every service.
 pub struct Config {
     /// For example `eu-west-1`.
@@ -71,6 +107,74 @@ pub struct Config {
     /// bucket: the `s3_disable_express_session_auth` of the AWS SDKs. `aws.Call.S3Express`
     /// then asks for no session.
     pub s3_disable_express_session_auth: bool = false
+    /// Call Amazon S3 at its Transfer Acceleration endpoint
+    /// (`bucket.s3-accelerate.amazonaws.com`), for a bucket that has acceleration turned on:
+    /// the `use_accelerate_endpoint` of the AWS SDKs. The bucket is then in the host name
+    /// whatever `s3_addressing_style` says, and the rules of S3 refuse what acceleration does
+    /// not go with before anything is sent: `endpoint_url`, `use_fips`, a bucket whose name
+    /// cannot be part of a host name. A call that names no bucket goes to the regional
+    /// endpoint. The AWS SDKs read this from a configuration file only, and `from_env` leaves
+    /// it off.
+    pub s3_accelerate: bool = false
+    /// Whether the bucket of an Amazon S3 call is in the host name or in the path: see
+    /// `S3AddressingStyle`. A bucket that is named by an ARN, as an access point is, is never
+    /// in the path. The AWS SDKs read this from a configuration file only, and `from_env`
+    /// leaves it at `.Auto`.
+    pub s3_addressing_style: S3AddressingStyle = .Auto
+    /// Whether a call that names its bucket or access point by an ARN goes to the region of
+    /// the ARN where that is not `region_name`: the `s3_use_arn_region` of the AWS SDKs. On, it
+    /// goes there and is signed for that region; off, such a call is refused before anything
+    /// is sent, as `NoEndpoint`. Unset, which is the default, it is on for Amazon S3 and off
+    /// for Amazon S3 Control, as in the AWS SDKs; set, it holds for both.
+    pub s3_use_arn_region: Option<bool> = .None
+    /// Refuse a call that names a Multi-Region Access Point, as `NoEndpoint`, before anything
+    /// is sent: the `s3_disable_multiregion_access_points` of the AWS SDKs. Such a call can
+    /// be served from any region, which a program that must stay in one may not want.
+    pub s3_disable_multiregion_access_points: bool = false
+    /// Where Amazon S3 is called under `region_name: "us-east-1"`: at
+    /// `s3.us-east-1.amazonaws.com`, or with `.Legacy` at `s3.amazonaws.com`, the
+    /// `s3_us_east_1_regional_endpoint` of the AWS SDKs. Either is signed for `us-east-1`.
+    /// The default here is `.Regional`, as in the newer AWS SDKs and as this client has
+    /// always called it; the AWS SDK for Python and the AWS CLI default to `legacy`. Without
+    /// effect in every other region, and with `use_fips` or `use_dual_stack`.
+    pub s3_us_east_1_regional_endpoint: RegionalEndpoints = .Regional
+    /// Where the AWS Security Token Service is called: in the region of the settings, or with
+    /// `.Legacy` at `sts.amazonaws.com`, signed for `us-east-1`, from the regions that were
+    /// served there once (the commercial regions of before 2019): the `sts_regional_endpoints`
+    /// of the AWS SDKs, whose default is `regional` too.
+    pub sts_regional_endpoints: RegionalEndpoints = .Regional
+}
+
+/// Adds the built-ins of the endpoint rules that the settings of single services decide, for
+/// a call whose bucket is `bucket` (empty where it has none): those of Amazon S3, of Amazon
+/// S3 Control and of the AWS Security Token Service, with the values the AWS SDKs give them
+/// (botocore: `compute_endpoint_resolver_builtin_defaults`). The rules of another service bind
+/// none of them.
+priv fn service_built_ins(config: Config, bucket: str, mut built_ins: Vec<aws.rules.Param>) {
+    let custom = !config.endpoint_url.is_empty()
+    // The bucket is in the path with an address of the settings' own, where an emulator or a
+    // proxy seldom answers under `bucket.its-host`, unless the settings say otherwise. An ARN
+    // is never in the path, and acceleration is a host name of the bucket's.
+    let in_path = if config.s3_accelerate || bucket.starts_with("arn:") {
+        false
+    } else if custom {
+        config.s3_addressing_style != .Virtual
+    } else {
+        config.s3_addressing_style == .Path
+    }
+    built_ins.push(flag_param("AWS::S3::ForcePathStyle", in_path))
+    built_ins.push(flag_param("AWS::S3::Accelerate", config.s3_accelerate))
+    built_ins.push(flag_param("AWS::S3::UseArnRegion", config.s3_use_arn_region ?? true))
+    built_ins.push(flag_param("AWS::S3Control::UseArnRegion", config.s3_use_arn_region ?? false))
+    built_ins.push(flag_param("AWS::S3::DisableMultiRegionAccessPoints", config.s3_disable_multiregion_access_points))
+    built_ins.push(flag_param("AWS::S3::UseGlobalEndpoint", config.s3_us_east_1_regional_endpoint == .Legacy && config.region_name == "us-east-1"))
+    let sts_legacy = false
+    if config.sts_regional_endpoints == .Legacy {
+        for served in STS_LEGACY_REGIONS {
+            if served == config.region_name { sts_legacy = true }
+        }
+    }
+    built_ins.push(flag_param("AWS::STS::UseGlobalEndpoint", sts_legacy))
 }
 
 /// When a checksum travels that nobody asked for: the two settings the AWS SDKs have had
@@ -119,6 +223,23 @@ pub fn region_set_ok(set: str) -> bool {
     true
 }
 
+/// What the environment variable `name` says of regional endpoints: `regional` or `legacy`,
+/// in lower case; `regional` when it is not set. Anything else is refused, as botocore
+/// refuses it.
+priv fn env_regional(name: str) -> RegionalEndpoints needs { std.sys.Env } fails { Error } {
+    let written = std.sys.Env.var_non_empty(name) ?? "regional"
+    if written == "regional" { return .Regional }
+    if written == "legacy" { return .Legacy }
+    fail Error { kind: .Config, code: "InvalidRegionalEndpoints", message: "${name} is `${written}`, and it can be `regional` or `legacy`" }
+}
+
+/// What the environment variable `name` says of a switch that has a default of its own:
+/// nothing when it is not set, else whether it says `true`, in upper or lower case.
+priv fn env_flag_opt(name: str) -> Option<bool> needs { std.sys.Env } {
+    let .Some(written) = std.sys.Env.var_non_empty(name) else { return .None }
+    .Some(std.text.ascii_lower_str(written) == "true")
+}
+
 /// `AWS_SIGV4A_SIGNING_REGION_SET`: empty when it is not set.
 priv fn env_region_set() -> str needs { std.sys.Env } fails { Error } {
     let written = std.sys.Env.var_non_empty("AWS_SIGV4A_SIGNING_REGION_SET") ?? ""
@@ -131,8 +252,11 @@ priv fn env_region_set() -> str needs { std.sys.Env } fails { Error } {
 /// `AWS_REGION`, else `AWS_DEFAULT_REGION`, plus the optional `AWS_ENDPOINT_URL`,
 /// `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
 /// `AWS_REQUEST_CHECKSUM_CALCULATION`, `AWS_RESPONSE_CHECKSUM_VALIDATION`,
-/// `AWS_SIGV4A_SIGNING_REGION_SET` and `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH`: the variables of
-/// the AWS SDKs.
+/// `AWS_SIGV4A_SIGNING_REGION_SET`, `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH`,
+/// `AWS_S3_USE_ARN_REGION`, `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS`,
+/// `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` and `AWS_STS_REGIONAL_ENDPOINTS`: the variables of
+/// the AWS SDKs. `s3_accelerate` and `s3_addressing_style` have none there, and are set in
+/// the `Config` itself.
 pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
     let name = std.sys.Env.var_non_empty("AWS_REGION") ?? (std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") ?? "")
     if name.is_empty() {
@@ -148,6 +272,10 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
         response_checksums: env_checksums("AWS_RESPONSE_CHECKSUM_VALIDATION")?,
         sigv4a_signing_region_set: env_region_set()?,
         s3_disable_express_session_auth: env_flag("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH"),
+        s3_use_arn_region: env_flag_opt("AWS_S3_USE_ARN_REGION"),
+        s3_disable_multiregion_access_points: env_flag("AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS"),
+        s3_us_east_1_regional_endpoint: env_regional("AWS_S3_US_EAST_1_REGIONAL_ENDPOINT")?,
+        sts_regional_endpoints: env_regional("AWS_STS_REGIONAL_ENDPOINTS")?,
     }
 }
 

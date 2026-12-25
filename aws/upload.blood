@@ -17,8 +17,19 @@ pub struct UploadOptions {
     pub sha256: str = ""
 }
 
-/// The most `Upload.write` hands the transport in one piece.
-priv const WRITE_PIECE: u64 = 262_144
+/// The most of a body a transport is handed in one `Transport.write` without cutting it: what
+/// the transport of `aws.crt` keeps of a body that is on its way (256 KiB), and so the most it
+/// takes at once. A longer piece is handed to it in two.
+pub const TRANSPORT_WINDOW: u64 = 262_144
+
+/// The most the chunk of an `aws-chunked` body is longer than the piece in it: the length in
+/// hex, which is 5 digits for a piece below `TRANSPORT_WINDOW`, and two line breaks.
+priv const CHUNK_FRAME_MOST: u64 = 16
+
+/// The most `Upload.write` hands on in one piece: what fits the window of the transport as
+/// one chunk of a body that ends with a checksum (`aws.Call.Live`), so that no piece is cut
+/// in two on its way out.
+priv const WRITE_PIECE: u64 = TRANSPORT_WINDOW - CHUNK_FRAME_MOST
 
 /// The most an upload keeps of a body that it sends whole, in bytes: what a transport takes of
 /// one (`aws.MOST_AT_ONCE`).

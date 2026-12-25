@@ -255,7 +255,7 @@ priv fn op_call(p: Plan, op: OpDef) -> str {
     }
     // `plan` marks only an operation of a query protocol, and such an operation has an input.
     if !op.presigned_url.is_empty() {
-        return "aws.internal.call_query_presigned<${op.input}, ${op.output}>(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}, ${op.sends_regions}, ${string_literal(op.presigned_url)}, input)?"
+        return "aws.internal.call_query_presigned<${op.input}, ${op.output}>(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}, aws.PresignedCopy { url_member: ${string_literal(op.presigned_url)}, sends_regions: ${op.sends_regions} }, input)?"
     }
     "aws.internal.call_${family}${shape}${types}(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}${input})?"
 }

@@ -107,11 +107,11 @@ pub struct Request {
     /// operation that has no discovered endpoint (`Request.discovered`): no other call is
     /// sent anywhere but where its rules say. Not used with `Config.endpoint_url`.
     pub address: str = ""
-    /// Not empty: the region the call goes to and is signed for, in place of
-    /// `Config.region_name`. A call that is presigned for the region a copy comes from says
-    /// that region here. With `Config.endpoint_url` the call goes to that address all the
-    /// same, and only its signature is for this region.
-    pub region_name: str = ""
+    /// The call copies from another region and takes a presigned URL of itself for it: what
+    /// `Call.Live.send` presigns for the region of the source and adds to the form in `body`.
+    /// A generated client sets it for the few operations that work so; see `PresignedCopy`.
+    /// `begin` and `presign` do not look at it.
+    pub copy: Option<PresignedCopy> = .None
     /// Not empty: the operation takes a checksum of the request body, the request has none,
     /// and this is the header that names the algorithm of one (`x-amz-sdk-checksum-algorithm`).
     /// `Call.Live` adds a CRC32 and names it there, unless `Config.request_checksums` says
@@ -164,12 +164,6 @@ pub shareable service Call {
     /// can tell a retry from a second call.
     fn token() -> str fails { Error }
 
-    /// The region the calls that are sent here go to: `Config.region_name` for `Call.Live`.
-    /// An operation that copies from another region tells the service which region the copy
-    /// is for, and asks this. Empty where the layer has no region to say, which is the answer
-    /// here: a fake that answers every call itself has none.
-    fn region_name() -> str { "" }
-
     /// Whether a `streamed` request may be sent here: whether the response of one can come
     /// back open, and `read` and `close` then act on it. The operations that read an answer as
     /// it arrives ask this before they send, and take the answer whole on a no.
@@ -206,7 +200,8 @@ pub shareable service Call {
     /// `content-length` among `req.headers` how long it is.
     ///
     /// `Call.Live` sends the body with a checksum behind it where the operation takes one
-    /// (`Request.checksum_algorithm`, `Request.checksum_required`): see `Call.Live`.
+    /// (`Request.checksum_algorithm`, `Request.checksum_required`), and refuses a call whose
+    /// checksum was asked for and cannot come behind its body: see `Call.Live`.
     ///
     /// A call that is begun is sent once. No layer sends it again: the bytes that went out are
     /// not kept.
@@ -413,8 +408,9 @@ priv fn flag_param(name: str, value: bool) -> aws.rules.Param {
 priv const ACCOUNT_BUILT_IN: str = "AWS::Auth::AccountId"
 
 /// The built-ins the SDKs supply to the endpoint rules, from the settings of `config`, and
-/// the account of the caller where it is known: `account` is empty where it is not.
-priv fn built_ins_of(config: Config, account: str) -> Vec<aws.rules.Param> {
+/// the account of the caller where it is known: `account` is empty where it is not. `bucket`
+/// is the S3 bucket of the call, empty where it has none.
+priv fn built_ins_of(config: Config, bucket: str, account: str) -> Vec<aws.rules.Param> {
     let built_ins: Vec<aws.rules.Param> = []
     built_ins.push(text_param("AWS::Auth::AccountIdEndpointMode", config.account_id_endpoint_mode.text()))
     // The rules take an account that is there for a real one: one that is not known is left out.
@@ -422,12 +418,9 @@ priv fn built_ins_of(config: Config, account: str) -> Vec<aws.rules.Param> {
     if !config.region_name.is_empty() { built_ins.push(text_param("AWS::Region", config.region_name)) }
     built_ins.push(flag_param("AWS::UseFIPS", config.use_fips))
     built_ins.push(flag_param("AWS::UseDualStack", config.use_dual_stack))
-    if !config.endpoint_url.is_empty() {
-        built_ins.push(text_param("SDK::Endpoint", config.endpoint_url))
-        // An emulator or a proxy seldom answers under `bucket.its-host`, so S3 is told to put
-        // the bucket in the path.
-        built_ins.push(flag_param("AWS::S3::ForcePathStyle", true))
-    }
+    if !config.endpoint_url.is_empty() { built_ins.push(text_param("SDK::Endpoint", config.endpoint_url)) }
+    // What Amazon S3, S3 Control and STS take from settings of their own.
+    service_built_ins(config, bucket, mut built_ins)
     built_ins
 }
 
@@ -479,7 +472,6 @@ priv fn new_rule_cache() -> std.sync.Mutex<aws.rules.Cache> {
 /// does) is given the one the signer's credentials name, unless `config` turns the endpoints
 /// of an account off.
 priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, req: Request) -> Target needs { Signer } fails { Error } {
-    if !req.region_name.is_empty() { return target_cached(cache, config.in_region(req.region_name), req.in_no_region())? }
     if req.api.endpoint_rules.is_empty() { return config.target(req)? }
     region_checked(config)?
     discovery_checked(config, req)?
@@ -489,7 +481,7 @@ priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, re
     // With an address of your own the rules answer it whatever the account is: nobody is asked.
     if mode != .Disabled && req.api.auth == AUTH_SIGV4 && config.endpoint_url.is_empty() {
         // One look answers the many rule sets that take no account.
-        let without = built_ins_of(config, "")
+        let without = built_ins_of(config, req.bucket, "")
         let first = cache.with { mut c => try c.resolve_unless(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, without, ACCOUNT_BUILT_IN) }
         match first {
             .Ok(.Some(endpoint)) => return config.aimed(req, endpoint)?,
@@ -504,26 +496,12 @@ priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, re
             .Err(e) => if mode == .Required || e.kind == .Credentials { fail e } else { "" },
         }
     }
-    let built_ins = built_ins_of(config, account)
+    let built_ins = built_ins_of(config, req.bucket, account)
     let found = cache.with { mut c => try c.resolve(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, built_ins) }
     match found {
         .Ok(endpoint) => config.aimed(req, endpoint)?,
         .Err(e) => fail e,
     }
-}
-
-/// `config` for a call that names a region of its own (`Request.region_name`).
-priv fn Config.in_region(config: Config, region_name: str) -> Config {
-    let there = config.clone()
-    there.region_name = region_name.clone()
-    there
-}
-
-/// `req` once its region is in the settings it is aimed with.
-priv fn Request.in_no_region(req: Request) -> Request {
-    let asked = req.clone()
-    asked.region_name = ""
-    asked
 }
 
 /// Whether `url` has a path of its own behind the host name.
@@ -536,7 +514,8 @@ priv fn has_path(url: str) -> bool {
 ///
 /// With endpoint rules (`Api.endpoint_rules`) they decide: the URL, the region and the name
 /// to sign for when the endpoint names them, the headers it wants. `Config.region_name`,
-/// `endpoint_url`, `use_fips`, `use_dual_stack` and `account_id_endpoint_mode` are their
+/// `endpoint_url`, `use_fips`, `use_dual_stack`, `account_id_endpoint_mode` and the settings
+/// of Amazon S3 and STS (`s3_accelerate` and its like, `sts_regional_endpoints`) are their
 /// built-in parameters (the account of the credentials is known to `Call.Live` only), the bucket
 /// of an S3 call is their `Bucket`, and `Api.endpoint_params` are the parameters the call
 /// takes from its input. Without rules it is the regional pattern of `Config.endpoint`. A
@@ -549,13 +528,12 @@ priv fn has_path(url: str) -> bool {
 /// every time it is asked, about a millisecond for the rules of S3, where `Call.Live` keeps
 /// it parsed: ask it for a URL to show, not once for every call.
 pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
-    if !req.region_name.is_empty() { return config.in_region(req.region_name).target(req.in_no_region())? }
     discovery_checked(config, req)?
     if req.api.endpoint_rules.is_empty() {
         return Target { url: patterned(config, req)?, signing_region: config.region_name.clone(), signing_name: req.api.signing_name.clone() }
     }
     region_checked(config)?
-    let endpoint = aws.rules.resolve(req.api.endpoint_rules, req.operation, rule_params_of(config, req), built_ins_of(config, ""))?
+    let endpoint = aws.rules.resolve(req.api.endpoint_rules, req.operation, rule_params_of(config, req), built_ins_of(config, req.bucket, ""))?
     config.aimed(req, endpoint)?
 }
 
@@ -742,9 +720,8 @@ priv fn checksum_wanted(config: Config, req: Request) -> str fails { Error } {
     if states_checksum(req.headers) { return "" }
     let named: Option<str> = if req.checksum_algorithm.is_empty() { .None } else { find_header(req.headers, req.checksum_algorithm) }
     if named is .Some(algorithm) {
-        if !aws.checksum.known(algorithm) {
-            fail Error { kind: .Config, code: "InvalidRequest", message: "${req.api.sdk_id} ${req.operation}: this client computes no ${algorithm} checksum: it computes CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512" }
-        }
+        // The failure a generated client has for it where it puts the request together.
+        if !aws.checksum.known(algorithm) { fail aws.checksum.not_computed("${req.api.sdk_id} ${req.operation}", algorithm) }
         return std.text.ascii_upper_str(algorithm)
     }
     if req.checksum_required || config.request_checksums == .WhenSupported { return aws.checksum.CRC32 }
@@ -782,6 +759,75 @@ priv struct Trailer {
     running: aws.checksum.Running
     /// The exchange is over before its body: nothing more is written to it.
     over: bool
+    /// A task is writing a piece: `running` is with that task until its piece is out. The
+    /// entry stays here meanwhile, so that whoever else comes for the call finds it taken and
+    /// does not mistake it for a call without a checksum.
+    busy: bool
+}
+
+/// What a task that writes to a call finds of the checksum of that call.
+priv enum TrailerTurn {
+    /// The call ends with no checksum: its body goes out as it is written.
+    Absent
+    /// Another task is writing a piece of the call.
+    Busy
+    /// There is nothing to write, a piece of no bytes or an exchange that is over: the answer
+    /// of `write`.
+    Idle(bool)
+    /// The checksum so far, to sum the piece into and to hand back (`trailer_back`).
+    Mine(aws.checksum.Running)
+}
+
+/// Marks the trailer of the call `upload` as taken by the task that writes a piece to it,
+/// and hands that task its checksum.
+priv fn trailer_turn(mut all: Vec<Trailer>, upload: u64, nothing: bool) -> TrailerTurn {
+    for i in 0..all.len() {
+        if all[i].upload != upload { continue }
+        if all[i].busy { return .Busy }
+        if nothing || all[i].over { return .Idle(!all[i].over) }
+        all[i].busy = true
+        return .Mine(all[i].running.clone())
+    }
+    .Absent
+}
+
+/// Hands the checksum of the call `upload` back once its piece is out. A call that was closed
+/// meanwhile has no trailer any more, and is given none back.
+priv fn trailer_back(mut all: Vec<Trailer>, upload: u64, running: aws.checksum.Running, over: bool) {
+    for i in 0..all.len() {
+        if all[i].upload == upload && all[i].busy {
+            all[i].running = running.clone()
+            all[i].over = over
+            all[i].busy = false
+            return
+        }
+    }
+}
+
+/// What a task that ends the body of a call finds of the checksum of that call.
+priv enum TrailerEnd {
+    /// Another task is writing a piece of the call: the end cannot come before that piece.
+    Busy
+    /// What ends the body: see `last_chunk_of`.
+    Last(Option<Vec<u8>>)
+}
+
+/// Takes the trailer of the call `upload` out of `all` for the end of its body, unless a task
+/// is writing a piece of it.
+priv fn trailer_end(mut all: Vec<Trailer>, upload: u64) -> TrailerEnd {
+    for i in 0..all.len() {
+        if all[i].upload == upload && all[i].busy { return .Busy }
+    }
+    .Last(last_chunk_of(take_trailer(mut all, upload)))
+}
+
+/// The failure of a task that comes for a call while another writes a piece of it.
+priv fn concurrent_write(upload: u64, what: str) -> Error {
+    Error {
+        kind: .Config,
+        code: "ConcurrentWrite",
+        message: "the call ${upload} cannot ${what} while another task writes a piece of it: its body ends with a checksum of the pieces in the order they are written, so it is written by one task at a time, and ended once the last piece is out",
+    }
 }
 
 /// The trailers of the calls one `Call.Live` has begun and not closed.
@@ -797,17 +843,41 @@ priv fn take_trailer(mut all: Vec<Trailer>, upload: u64) -> Option<Trailer> {
     .None
 }
 
-/// The algorithm of the checksum that ends the body of the begun call `req`, which goes to
-/// `target`, or nothing where the body goes out as it is written.
+/// Why no checksum can come behind the body of the begun call `req`, which goes to `target`;
+/// empty where one can.
 ///
 /// A trailer is for a body the signature does not cover (`UNSIGNED_PAYLOAD`), and then only
 /// over TLS, as in the AWS SDKs: the checksum is all that vouches for such a body, and over
 /// plain HTTP the trailer would be signed chunk by chunk, which this client does not do. A
-/// body whose SHA-256 the caller gave is covered by the signature, and gets none.
+/// body whose SHA-256 the caller gave is covered by the signature.
+priv fn no_trailer(target: Target, req: Request) -> str {
+    if req.api.auth != AUTH_SIGV4 { return "a checksum behind a body is for a call that is signed, and this one is not (`${req.api.auth}`)" }
+    if req.payload != UNSIGNED_PAYLOAD { return "a checksum behind a body is for a body the signature does not cover, and the signature of this one covers it (`aws.UploadOptions.sha256`)" }
+    if !std.text.ascii_lower_str(target.url).starts_with("https://") { return "a checksum behind a body goes over HTTPS only, and this call goes over plain HTTP" }
+    ""
+}
+
+/// The algorithm of the checksum that ends the body of the begun call `req`, which goes to
+/// `target`, or nothing where the body goes out as it is written, with no checksum.
+///
+/// It is the one `checksum_wanted` names, where a checksum can come behind the body
+/// (`no_trailer`). Where none can, the checksum nobody asked for is left out: the call is the
+/// one that was sent before bodies ended with checksums. One that was asked for is not left
+/// out in silence: a call that names an algorithm, or whose service requires a checksum, is
+/// refused as `InvalidRequest` before anything is sent.
 priv fn trailer_wanted(config: Config, target: Target, req: Request) -> str fails { Error } {
-    if req.api.auth != AUTH_SIGV4 || req.payload != UNSIGNED_PAYLOAD { return "" }
-    if !std.text.ascii_lower_str(target.url).starts_with("https://") { return "" }
-    checksum_wanted(config, req)?
+    let algorithm = checksum_wanted(config, req)?
+    if algorithm.is_empty() { return "" }
+    let why_not = no_trailer(target, req)
+    if why_not.is_empty() { return algorithm }
+    let named: Option<str> = if req.checksum_algorithm.is_empty() { .None } else { find_header(req.headers, req.checksum_algorithm) }
+    if named is .None && !req.checksum_required { return "" }
+    let asked = if named is .Some(name) { "names the checksum algorithm ${name}" } else { "requires a checksum of its body" }
+    fail Error {
+        kind: .Config,
+        code: "InvalidRequest",
+        message: "${req.api.sdk_id} ${req.operation} ${asked}, and its body is written piece by piece, so the checksum would come behind it; ${why_not}: state the checksum in the input (`${aws.checksum.header_name(algorithm)}`), or send the body whole, with the operation that takes it in its input",
+    }
 }
 
 /// The begun call `req` as one whose body travels in the chunks of `aws-chunked` and ends
@@ -887,9 +957,17 @@ priv fn last_chunk_of(ended: Option<Trailer>) -> Option<Vec<u8>> {
 /// which Amazon S3 documents as required, so an upload to it says its length. The algorithm
 /// is the one the request names, else CRC32 where the service requires a checksum or
 /// `Config.request_checksums` is `.WhenSupported`. This is done for a body the signature
-/// does not cover (`UNSIGNED_PAYLOAD`), over HTTPS only: over plain HTTP, and for a body
-/// whose SHA-256 the caller gave, the body goes out as it is written and without a checksum,
-/// and a request that states a checksum in a header is left as it is.
+/// does not cover (`UNSIGNED_PAYLOAD`), over HTTPS only. Over plain HTTP, and for a body
+/// whose SHA-256 the caller gave, no checksum can come behind the body: the one nobody asked
+/// for is left out and the body goes out as it is written, and a call that names an algorithm
+/// or whose service requires a checksum is refused as `InvalidRequest` before anything is
+/// sent, since it would go out without what it asks for. A request that states a checksum in
+/// a header is left as it is, wherever it goes.
+///
+/// A call that ends with a checksum is written by one task at a time: the checksum is of the
+/// pieces in the order they are written. A `write`, `finish` or `end` that comes while
+/// another task writes a piece of the same call fails as `ConcurrentWrite`, and the call goes
+/// on undisturbed.
 ///
 /// What `Api.auth` says decides the signing: a `sigv4` request goes through `aws.Signer`, a
 /// `bearer` one is sent with the token `Call.Bearer` gave it, and a `none` one as it is.
@@ -902,7 +980,8 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
     fn send(req: Request) -> HttpResponse fails { Error } {
         // A response is asked for as it arrives only of a transport that reads and closes one.
         let streamed = req.streamed && Transport.streams()
-        let whole = req.clone()
+        // A copy from another region is sent with the presigned URL of itself.
+        let whole = with_copy_url(rule_sets, config, req)?
         whole.payload = ""
         add_checksums(config, mut whole)?
         let signed = authenticated(config, target_cached(rule_sets, config, whole)?, whole, streamed)?
@@ -917,10 +996,6 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         // holding it: nobody would read the rest.
         if resp.stream != 0 { Transport.close(resp.stream) }
         fail aws.internal.error_for(req.api, move resp)
-    }
-
-    fn region_name() -> str {
-        config.region_name.clone()
     }
 
     fn token() -> str fails { Error } {
@@ -939,7 +1014,8 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
     }
 
     fn close(stream: u64) {
-        // A call that is given up leaves no trailer behind.
+        // A call that is given up leaves no trailer behind, and a task that is still writing a
+        // piece of it puts none back (`trailer_back`).
         let _ = trailers.with { mut all => take_trailer(mut all, stream) }
         Transport.close(stream)
     }
@@ -965,32 +1041,30 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
             return Transport.begin(signed)?
         }
         // `checksum_wanted` answers with an algorithm this client computes.
-        let .Some(running) = aws.checksum.Running.new(algorithm) else {
-            fail Error { kind: .Config, code: "InvalidRequest", message: "${req.api.sdk_id} ${req.operation}: this client computes no ${algorithm} checksum" }
-        }
+        let .Some(running) = aws.checksum.Running.new(algorithm) else { fail aws.checksum.not_computed("${req.api.sdk_id} ${req.operation}", algorithm) }
         let signed = authenticated(config, target, with_trailer(req, algorithm), streamed)?
         signed.body = []
         let upload = Transport.begin(signed)?
-        let trailer = Trailer { upload, name: aws.checksum.header_name(algorithm), running, over: false }
+        let trailer = Trailer { upload, name: aws.checksum.header_name(algorithm), running, over: false, busy: false }
         trailers.with { mut all => all.push(trailer) }
         upload
     }
 
     fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
-        // The trailer is taken out while its piece is summed, so that the calls that are
-        // written at once do not wait for each other.
-        let .Some(trailer) = trailers.with { mut all => take_trailer(mut all, upload) } else {
-            return Transport.write(upload, piece)?
+        // The piece is summed and written outside the lock, so that the calls that are written
+        // at once do not wait for each other; the trailer stays where it is meanwhile, marked
+        // as taken.
+        let turn = trailers.with { mut all => trailer_turn(mut all, upload, piece.is_empty()) }
+        let running = match turn {
+            .Absent => return Transport.write(upload, piece)?,
+            .Busy => fail concurrent_write(upload, "be written to"),
+            .Idle(taken) => return taken,
+            .Mine(sum) => sum,
         }
-        if piece.is_empty() || trailer.over {
-            let taken = !trailer.over
-            trailers.with { mut all => all.push(trailer) }
-            return taken
-        }
-        trailer.running.update(piece)
+        running.update(piece)
         let written = try Transport.write(upload, chunk_of(piece))
-        trailer.over = !(written is .Ok(true))
-        trailers.with { mut all => all.push(trailer) }
+        let over = !(written is .Ok(true))
+        trailers.with { mut all => trailer_back(mut all, upload, running, over) }
         match written {
             .Ok(taken) => taken,
             .Err(e) => fail e,
@@ -1000,14 +1074,16 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
     fn finish(upload: u64) -> HttpResponse fails { Error } {
         // The end of the chunks and the checksum first. An exchange that is over before its
         // body takes neither, and has its answer already.
-        let ended = trailers.with { mut all => take_trailer(mut all, upload) }
-        if last_chunk_of(ended) is .Some(last) { let _ = Transport.write(upload, last)? }
+        let ended = trailers.with { mut all => trailer_end(mut all, upload) }
+        let .Last(last) = ended else { fail concurrent_write(upload, "be finished") }
+        if last is .Some(bytes) { let _ = Transport.write(upload, bytes)? }
         Transport.finish(upload)?
     }
 
     fn end(upload: u64) fails { Error } {
-        let ended = trailers.with { mut all => take_trailer(mut all, upload) }
-        if last_chunk_of(ended) is .Some(last) { let _ = Transport.write(upload, last)? }
+        let ended = trailers.with { mut all => trailer_end(mut all, upload) }
+        let .Last(last) = ended else { fail concurrent_write(upload, "be ended") }
+        if last is .Some(bytes) { let _ = Transport.write(upload, bytes)? }
         Transport.end(upload)?
     }
 

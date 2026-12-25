@@ -1391,8 +1391,9 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
 /// the copy is for shows the URL to the region of the source. No trait of the models marks
 /// them. Every AWS SDK lists them by hand, and this is the list of botocore
 /// (`inject_presigned_url_ec2` and `inject_presigned_url_rds` in `handlers.py`). `plan` holds
-/// each against its model (`presigned_copy`), so a model that stops fitting stops the
-/// generator instead of producing a client that fills nothing.
+/// each against its model (`presigned_copy`) and the list against what it planned
+/// (`listed_copies_marked`), so a model that stops fitting stops the generator instead of
+/// producing a client that fills nothing.
 priv const PRESIGNED_COPIES: [(str, str); 10] = [
     ("EC2", "CopySnapshot"),
     ("RDS", "CopyDBClusterSnapshot"),
@@ -1415,6 +1416,27 @@ priv fn is_presigned_copy(sdk_id: str, operation: str) -> bool {
         if service == sdk_id && name == operation { return true }
     }
     false
+}
+
+/// Holds what was planned for the service `sdk_id` against `PRESIGNED_COPIES`: every
+/// operation the list names for the service is there, has a call, and is marked as one that
+/// takes the URL. A model that lost such an operation, one the client has no call for, and a
+/// service that is generated for a protocol the URL is not filled in, each stop the generator:
+/// the client would be one that fills nothing, and nobody would be told.
+priv fn listed_copies_marked(sdk_id: str, protocol: str, ops: Vec<OpDef>) fails { Error } {
+    for (service, name) in PRESIGNED_COPIES {
+        if service != sdk_id { continue }
+        let listed = "`${name}` of ${sdk_id} is listed as an operation that takes a presigned URL of itself"
+        let found = false
+        for o in ops {
+            if o.wire != name { continue }
+            found = true
+            if !is_query(protocol) { fail refuse("${listed}, and the client of the service speaks ${protocol}: the URL is filled in the form of an awsQuery or ec2Query call only") }
+            if !o.skipped.is_empty() { fail refuse("${listed}, and the client has no call for it: ${o.skipped}") }
+            if o.presigned_url.is_empty() { fail refuse("${listed}, and it was not marked as one") }
+        }
+        if !found { fail refuse("${listed}, and the model of the service has no such operation") }
+    }
 }
 
 /// For the operation `op` of `PRESIGNED_COPIES`: the key of the member that takes the URL in
@@ -2429,6 +2451,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         }
         ops.push(planned)
     }
+    listed_copies_marked(traits.sdk_id, protocol, ops)?
     // The waiters are named once every operation is: the function that writes an answer down
     // for them takes its name first.
     let waiter_names: Set<str> = []

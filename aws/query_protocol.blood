@@ -83,54 +83,30 @@ pub fn call_query_bare(api: aws.Api, operation: str, host_prefix: str) needs { a
     let _ = aws.Call.send(query_request(api, operation, host_prefix, move body))?
 }
 
-/// How long the URL a copy from another region is presigned with is good for, in seconds: an
-/// hour, as in the AWS SDKs.
-priv const COPY_URL_EXPIRES_S: u64 = 3600
-
 /// `call_query` for an operation that copies something from another region and takes a
 /// presigned URL of itself for it: `CopySnapshot` of Amazon EC2, and `CopyDBSnapshot` and its
-/// like of Amazon RDS, Neptune and DocumentDB. The service in the region the copy is for
-/// sends that URL to the region the source is in, which is how the source region learns that
-/// the caller may read the source. No model says so: the AWS SDKs fill the member by hand, and
-/// so does this function, as botocore does (`inject_presigned_url_ec2`,
-/// `inject_presigned_url_rds`).
+/// like of Amazon RDS, Neptune and DocumentDB. `copy` says how the operation takes the URL:
+/// the key of its member, and whether `SourceRegion` and `DestinationRegion` are members the
+/// service takes, as in EC2. Without that `SourceRegion` is the client's own member, which the
+/// generator adds to the input as the AWS SDKs do, and it is taken out of the form before
+/// anything is sent.
 ///
-/// `url_member` is the key of the member that takes the URL (`PresignedUrl`, `PreSignedUrl`).
-/// When the input names a source region (`SourceRegion`) that is not the region the call goes
-/// to (`aws.Call.region_name`), and leaves `url_member` unset, the same operation with the same
-/// input and `DestinationRegion` set to the region of the call is presigned as a `GET` for the
-/// endpoint of the source region, good for an hour, and the URL is sent in `url_member`.
-/// Nothing is filled for an input that states a URL, names no source region or names the
-/// region of the call, nor under an `aws.Call` that names no region, as a fake does.
-///
-/// `regions_sent` says that `SourceRegion` and `DestinationRegion` are members of the
-/// operation, as in EC2: the call that is sent then says `DestinationRegion` as well. Without
-/// it `SourceRegion` is the client's own member, which the generator adds to the input as the
-/// AWS SDKs do, and it is taken out of the form before anything is sent or presigned.
-pub fn call_query_presigned<I: aws.Query, O: aws.Xml>(api: aws.Api, operation: str, host_prefix: str, token: str, regions_sent: bool, url_member: str, input: I) -> O needs { aws.Call } fails { aws.Error } {
+/// Nothing is presigned here. An input that names a source region and states no URL is sent
+/// as a request that says so (`aws.Request.copy`), and `aws.Call.Live` fills the URL where the
+/// copy comes from another region than the one it sends to: see `aws.PresignedCopy`. A layer
+/// that answers every call itself, as a fake does, is handed the call as the input says it.
+pub fn call_query_presigned<I: aws.Query, O: aws.Xml>(api: aws.Api, operation: str, host_prefix: str, token: str, copy: aws.PresignedCopy, input: I) -> O needs { aws.Call } fails { aws.Error } {
     let w = query_form(api, operation)
     I.to_query(input, "", mut w)
     if !w.refused().is_empty() { fail unsendable(w.refused()) }
     if !token.is_empty() && !w.has(token) { w.pair(token, aws.Call.token()?) }
     let source = w.value("SourceRegion") ?? ""
-    if !regions_sent { w.remove("SourceRegion") }
-    let destination = aws.Call.region_name()
-    if !source.is_empty() && !destination.is_empty() && source != destination && !w.has(url_member) {
-        // The region goes into a host name and into the scope of a signature.
-        if !aws.region_ok(source) {
-            fail aws.Error { kind: .Config, code: "InvalidRegion", message: "${api.sdk_id} ${operation}: `${source}` is not a region name, and the source region is where the presigned URL of the copy goes" }
-        }
-        // What is sent says the region of the call where the service takes it, whatever the
-        // input said; what is presigned always says it.
-        w.remove("DestinationRegion")
-        let asked = w.clone()
-        asked.pair("DestinationRegion", destination)
-        let there = aws.Request { api: api.clone(), operation: operation.clone(), method: "GET", path: "/?${asked.finish()}", headers: [], body: [], host_prefix: host_prefix.clone(), region_name: source }
-        let presigned = aws.Call.presign(there, COPY_URL_EXPIRES_S)?
-        w.pair(url_member, presigned.url)
-        if regions_sent { w.pair("DestinationRegion", destination) }
+    if !copy.sends_regions { w.remove("SourceRegion") }
+    let stated = w.has(copy.url_member)
+    let req = query_request(api, operation, host_prefix, std.bytes.of_str(w.finish()))
+    if !source.is_empty() && !stated {
+        req.copy = .Some(aws.PresignedCopy { url_member: copy.url_member.clone(), sends_regions: copy.sends_regions, source_region: source })
     }
-    let body = std.bytes.of_str(w.finish())
-    let resp = aws.Call.send(query_request(api, operation, host_prefix, move body))?
+    let resp = aws.Call.send(req)?
     query_decoded<O>(api, operation, resp)?
 }

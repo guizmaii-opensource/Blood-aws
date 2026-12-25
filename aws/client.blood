@@ -61,8 +61,8 @@ pub trait api {}
 /// member that takes a presigned URL of the operation itself, for a copy from another region:
 /// `@aws.op(name: "CopyDBSnapshot", presigned_url: "PreSignedUrl")`. Left unset by a caller
 /// who names a source region (`SourceRegion`) other than the region of the call, the member is
-/// sent with a URL the client presigns for the source region (see
-/// `aws.internal.call_query_presigned`). `sends_regions: true` beside it says that
+/// sent with a URL `aws.Call.Live` presigns for the source region (see `aws.PresignedCopy`).
+/// `sends_regions: true` beside it says that
 /// `SourceRegion` and `DestinationRegion` are members the service takes, as `CopySnapshot` of
 /// Amazon EC2 has them; without it `SourceRegion` is a member only the client reads.
 ///
@@ -112,7 +112,7 @@ pub trait op {}
     aws.internal.derive_client,
     outputs: ["fn {T}.api", "layer {T}.Live"],
     uses: [
-        aws.api, aws.op, aws.Api, aws.Call, aws.RestOp, aws.internal.addressed, aws.internal.with_auth,
+        aws.api, aws.op, aws.Api, aws.Call, aws.RestOp, aws.PresignedCopy, aws.internal.addressed, aws.internal.with_auth,
         aws.internal.call_json, aws.internal.call_json_unit,
         aws.internal.call_json_empty, aws.internal.call_json_bare,
         aws.internal.call_rest, aws.internal.call_rest_unit,
@@ -223,6 +223,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let api_def = std.meta.declared_use(s, "aws.Api")?
     let call_svc = std.meta.declared_use(s, "aws.Call")?
     let rest_op = std.meta.declared_use(s, "aws.RestOp")?
+    let presigned_copy = std.meta.declared_use(s, "aws.PresignedCopy")?
     let addressed = std.meta.declared_use(s, "aws.internal.addressed")?
     let with_auth = std.meta.declared_use(s, "aws.internal.with_auth")?
     let call_json = std.meta.declared_use(s, "aws.internal.call_json")?
@@ -476,7 +477,12 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 } else if !presigned_url.is_empty() {
                     let member_lit = std.meta.str_lit(mut b, presigned_url)
                     let regions_lit = std.meta.bool_lit(mut b, sends_regions)
-                    quote { $call_query_presigned::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $regions_lit, $member_lit, $input)? }
+                    let copy_inits: Vec<std.meta.FieldInit> = [
+                        std.meta.FieldInit { name: "url_member", value: member_lit },
+                        std.meta.FieldInit { name: "sends_regions", value: regions_lit },
+                    ]
+                    let copy: std.meta.Expr = quote { $presigned_copy { ..$copy_inits } }
+                    quote { $call_query_presigned::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $copy, $input)? }
                 } else if returns_unit {
                     quote { $with_input::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
                 } else {

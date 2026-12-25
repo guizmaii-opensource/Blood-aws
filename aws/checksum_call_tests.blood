@@ -425,6 +425,18 @@ priv fn sum_trailed(config: Config, input: SumPut, options: UploadOptions, piece
     }
 }
 
+/// The failure of an upload with the settings `config` that is refused before it is begun.
+priv fn sum_refused(config: Config, input: SumPut, options: UploadOptions, which: u64) -> Error needs { Signer, std.sys.Random } {
+    provide { SumTaker(200, 0), Call.Live(config), Sums.Live } {
+        let out = try sum_upload(input, options, ["hello", "world"], which)
+        assert SumTakerCtl.begun().is_empty()
+        match out {
+            .Ok(_) => Error { kind: .Service, code: "Sent", message: "the upload was sent" },
+            .Err(e) => e,
+        }
+    }
+}
+
 test "which body ends with a checksum: the settings, the algorithm a caller names, and what a service requires" {
     // Each line is what botocore 1.45.8 sends for the same `PutObject` (its
     // `Transfer-Encoding: chunked` is the transport's here).
@@ -469,12 +481,23 @@ test "which body ends with a checksum: the settings, the algorithm a caller name
 test "a body ends with a checksum only where its signature does not cover it, and only over TLS" {
     let ten = UploadOptions { length: .Some(10) }
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4 } {
-        // Over plain HTTP the body goes out as it is written, as it did before, whatever the
-        // operation takes or requires: the name of an algorithm stays in its header.
+        // Over plain HTTP no checksum comes behind the body. The one nobody asked for is left
+        // out, and the body goes out as it is written, with no word of a checksum.
         let in_the_clear = Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9000" }
         assert sum_trailed(in_the_clear, SumPut { key: "a" }, ten, ["hello", "world"], 0)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | helloworld"
-        assert sum_trailed(in_the_clear, SumPut { key: "a" }, ten, ["hello", "world"], 2)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | helloworld"
-        assert sum_trailed(in_the_clear, SumPut { key: "a", algorithm: .Some("SHA256") }, ten, ["hello", "world"], 0)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | x-amz-sdk-checksum-algorithm: SHA256 | helloworld"
+        assert sum_trailed(in_the_clear, SumPut { key: "a" }, ten, ["hello", "world"], 4)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | helloworld"
+        // A checksum the caller states needs no trailer.
+        assert sum_trailed(in_the_clear, SumPut { key: "a", algorithm: .Some("CRC32"), crc32: .Some("mine") }, ten, ["hello", "world"], 2)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: mine | helloworld"
+        // The one a caller names, and the one the service requires, are not left out in
+        // silence: such a call is refused before anything is sent. (It went out without its
+        // checksum before, the name of the algorithm in its header and nothing to go with it.)
+        for (input, which) in [(SumPut { key: "a", algorithm: .Some("SHA256") }, 0u64), (SumPut { key: "a" }, 2u64), (SumPut { key: "a" }, 3u64), (SumPut { key: "a", algorithm: .Some("crc32c") }, 2u64)] {
+            let e = sum_refused(in_the_clear, input, ten, which)
+            assert e.kind == .Config && e.code == "InvalidRequest"
+            assert std.text.contains(e.message, "a checksum behind a body goes over HTTPS only") && std.text.contains(e.message, "state the checksum in the input") && std.text.contains(e.message, "send the body whole")
+        }
+        assert std.text.contains(sum_refused(in_the_clear, SumPut { key: "a", algorithm: .Some("SHA256") }, ten, 0).message, "names the checksum algorithm SHA256")
+        assert std.text.contains(sum_refused(in_the_clear, SumPut { key: "a" }, ten, 3).message, "requires a checksum of its body")
         // An address of the caller's own over TLS is no different from the service's.
         let own = Config { region_name: "eu-west-1", endpoint_url: "HTTPS://localhost:9297" }
         assert std.text.ends_with(sum_trailed(own, SumPut { key: "a" }, ten, ["hello", "world"], 0)?, HELLO_WORLD_CHUNKS)
@@ -485,11 +508,56 @@ test "a body ends with a checksum only where its signature does not cover it, an
         let hashed = UploadOptions { length: .Some(10), sha256: hash.clone() }
         assert sum_trailed(sum_config(), SumPut { key: "a" }, hashed, ["hello", "world"], 1)? == "content-length: 10 | helloworld"
         assert sum_trailed(sum_config(), SumPut { key: "a" }, hashed, ["hello", "world"], 0)? == "content-length: 10 | helloworld"
-        assert sum_trailed(sum_config(), SumPut { key: "a" }, hashed, ["hello", "world"], 2)? == "content-length: 10 | helloworld"
+        assert sum_trailed(sum_config(), SumPut { key: "a", crc32: .Some("mine") }, hashed, ["hello", "world"], 2)? == "content-length: 10 | x-amz-checksum-crc32: mine | helloworld"
+        // Here too the checksum a caller names or the service requires is not dropped.
+        for (input, which) in [(SumPut { key: "a", algorithm: .Some("SHA256") }, 1u64), (SumPut { key: "a", algorithm: .Some("SHA256") }, 0u64), (SumPut { key: "a" }, 2u64)] {
+            let e = sum_refused(sum_config(), input, hashed, which)
+            assert e.kind == .Config && e.code == "InvalidRequest"
+            assert std.text.contains(e.message, "a checksum behind a body is for a body the signature does not cover") && std.text.contains(e.message, "state the checksum in the input")
+        }
     }
     // A call that carries a token in place of a signature has no word for such a body.
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTaker(200, 0), Call.Live(sum_config()), Call.Bearer("sums", "secret"), Sums.Live } {
         assert sum_wire(SumPut { key: "a" }, ten, ["hello", "world"], 0)? == "content-length: 10 | helloworld"
+        let .Some(e) = (try sum_upload(SumPut { key: "a", algorithm: .Some("SHA256") }, ten, ["hello"], 0)).err() else { fail std.NotFound {} }
+        assert e.code == "InvalidRequest" && std.text.contains(e.message, "a checksum behind a body is for a call that is signed")
+        assert SumTakerCtl.begun().len() == 1
+    }
+}
+
+test "an algorithm this client does not compute is the same failure wherever it is found" {
+    // The request of a generated client is refused where it is put together
+    // (`InvalidInput`). One that is written by hand comes as far as `Call.Live`, which says
+    // the same of it, for a call that is sent whole and for one that is begun.
+    let req = Request {
+        api: Api { sdk_id: "Sums", endpoint_prefix: "sums", signing_name: "sums", protocol: "restJson1", version: "2020-01-01" },
+        operation: "Put",
+        method: "PUT",
+        path: "/things/a",
+        headers: [Header { name: "x-amz-sdk-checksum-algorithm", value: "XXHASH64" }],
+        body: std.bytes.of_str("hello"),
+        checksum_algorithm: "x-amz-sdk-checksum-algorithm",
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_config()), Sums.Live } {
+        let .Some(derived) = (try Sums.put(SumPut { key: "a", algorithm: .Some("XXHASH64"), body: hello() })).err() else { fail std.NotFound {} }
+        let .Some(whole) = (try Call.send(req)).err() else { fail std.NotFound {} }
+        assert (derived.kind, derived.code) == (ErrorKind.Serialization, "InvalidInput")
+        assert (whole.kind, whole.code) == (ErrorKind.Serialization, "InvalidInput")
+        assert derived.message == "Put: this client computes no XXHASH64 checksum: give the checksum itself in its member of the input, or name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512"
+        assert whole.message == "Sums ${derived.message}"
+        assert SumCtl.sent().is_empty()
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTaker(200, 0), Call.Live(sum_config()) } {
+        let begun = req.clone()
+        begun.payload = UNSIGNED_PAYLOAD
+        let .Some(e) = (try Call.begin(begun)).err() else { fail std.NotFound {} }
+        assert (e.kind, e.code) == (ErrorKind.Serialization, "InvalidInput")
+        assert e.message == "Sums Put: this client computes no XXHASH64 checksum: give the checksum itself in its member of the input, or name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512"
+        let md5 = begun.clone()
+        md5.headers = [Header { name: "x-amz-sdk-checksum-algorithm", value: "md5" }]
+        let .Some(e) = (try Call.begin(md5)).err() else { fail std.NotFound {} }
+        assert e.code == "InvalidInput" && std.text.contains(e.message, "give the MD5 itself in the `Content-MD5` of the input")
+        assert SumTakerCtl.begun().is_empty()
     }
 }
 
@@ -501,21 +569,34 @@ test "the chunks of a body are the pieces that are written, and a piece of no by
         let piece = std.Vec.filled<u8>(300, 97u8)
         upload.write(piece)?
         upload.write(std.bytes.of_str(""))?
-        // A piece larger than an upload hands over at once is two chunks: 40000 is 262144.
+        // A piece larger than an upload hands on at once is two chunks. The first is as much
+        // as fits the window of a transport with its frame around it, 262128 bytes, which is
+        // 3fff0: no chunk is cut in two on its way out.
         let large = std.Vec.filled<u8>(262_145, 98u8)
         upload.write(large)?
         let _ = upload.finish_response()?
         let body = SumTakerCtl.body()
-        let sum = aws.checksum.Running.new("CRC32") ?? fail std.NotFound {}
-        sum.update(piece)
-        sum.update(large)
-        let last = "0\r\nx-amz-checksum-crc32:${sum.value()}\r\n\r\n"
-        assert SumTakerCtl.pieces() == [307, 262_153, 6, last.len()]
+        // The CRC-32 of 300 `a` and 262145 `b` is 4b4580a8 (`zlib.crc32`).
+        let last = "0\r\nx-amz-checksum-crc32:S0WAqA==\r\n\r\n"
+        assert SumTakerCtl.pieces() == [307, 262_137, 23, last.len()]
+        for written in SumTakerCtl.pieces() {
+            assert written <= TRANSPORT_WINDOW
+        }
         assert body[0..5].to_vec() == std.bytes.of_str("12c\r\n") && body[305..307].to_vec() == std.bytes.of_str("\r\n")
-        assert body[307..314].to_vec() == std.bytes.of_str("40000\r\n")
-        assert body[262_458..262_466].to_vec() == std.bytes.of_str("\r\n1\r\nb\r\n")
-        assert std.text.from_utf8_lossy(body[262_466..body.len()]) == last
+        assert body[307..314].to_vec() == std.bytes.of_str("3fff0\r\n")
+        assert body[262_442..262_448].to_vec() == std.bytes.of_str("\r\n11\r\n") && body[262_465..262_467].to_vec() == std.bytes.of_str("\r\n")
+        assert std.text.from_utf8_lossy(body[262_467..body.len()]) == last
     }
+}
+
+test "the largest piece an upload hands on fits the window of a transport with the frame of its chunk" {
+    // What `Upload.write` cuts a body into, and what `Call.Live` makes of one such piece.
+    assert WRITE_PIECE + CHUNK_FRAME_MOST == TRANSPORT_WINDOW
+    let framed = chunk_of(std.Vec.filled<u8>(WRITE_PIECE, 0u8))
+    assert framed.len() == WRITE_PIECE + 9 && framed.len() <= TRANSPORT_WINDOW
+    // The frame is the length in hex and two line breaks: no piece below the window has a
+    // longer one than the room that is left for it.
+    assert chunk_of(std.Vec.filled<u8>(TRANSPORT_WINDOW - 1, 0u8)).len() - (TRANSPORT_WINDOW - 1) <= CHUNK_FRAME_MOST
 }
 
 test "an upload that the service ends early is sent no checksum, and one that is given up leaves none behind" {
@@ -821,5 +902,148 @@ test "a setting of checksums that is neither of the two words is refused, by the
             let plain = Config.from_env()?
             assert plain.request_checksums == .WhenSupported && plain.response_checksums == .WhenSupported
         }
+    }
+}
+
+priv shareable service SumGateCtl {
+    /// Makes the next `write` wait inside the transport.
+    fn arm()
+    /// Returns once a `write` waits inside the transport.
+    fn inside()
+    /// Lets the waiting `write` go on.
+    fn go()
+    fn body() -> str
+}
+
+priv fn new_sum_bytes() -> std.sync.Mutex<Vec<u8>> {
+    std.sync.Mutex.new([])
+}
+
+priv fn new_sum_flag() -> std.sync.Mutex<bool> {
+    std.sync.Mutex.new(false)
+}
+
+priv fn new_sum_turn() -> std.sync.Semaphore {
+    std.sync.Semaphore.new(0)
+}
+
+priv fn sum_disarm(mut armed: bool) -> bool {
+    let was = armed
+    armed = false
+    was
+}
+
+/// A transport that takes a body piece by piece, and can hold one `write` inside itself while
+/// the test does something else to the same call.
+priv layer SumGated: Transport, SumGateCtl {
+    // What was written, in the order it came.
+    let written: std.sync.Mutex<Vec<u8>> = new_sum_bytes()
+    // The next `write` waits inside the transport until it is let go.
+    let armed: std.sync.Mutex<bool> = new_sum_flag()
+    let entered: std.sync.Semaphore = new_sum_turn()
+    let let_go: std.sync.Semaphore = new_sum_turn()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        fail Error { kind: .Transport, code: "NotBegun", message: "this transport is only given requests that are begun, and was sent ${req.method} ${req.url}" }
+    }
+
+    fn uploads() -> bool {
+        true
+    }
+
+    fn begin(req: HttpRequest) -> u64 fails { Error } {
+        written.with { mut b => b.clear() }
+        7
+    }
+
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
+        let held = armed.with { mut a => sum_disarm(mut a) }
+        if held {
+            entered.release(1)
+            let_go.acquire(1)
+        }
+        written.with { mut b => b.push_bytes(piece) }
+        true
+    }
+
+    fn end(upload: u64) fails { Error } {}
+
+    fn close(stream: u64) {}
+
+    fn arm() {
+        armed.with { mut a => { a = true } }
+    }
+
+    fn inside() {
+        entered.acquire(1)
+    }
+
+    fn go() {
+        let_go.release(1)
+    }
+
+    fn body() -> str {
+        written.with { mut b => std.text.from_utf8_lossy(b) }
+    }
+}
+
+priv fn sum_begun_by_hand() -> Request {
+    Request {
+        api: Api { sdk_id: "Sums", endpoint_prefix: "sums", signing_name: "sums", protocol: "restJson1", version: "2020-01-01" },
+        operation: "Put",
+        method: "PUT",
+        path: "/things/a",
+        headers: [],
+        body: [],
+        payload: UNSIGNED_PAYLOAD,
+        checksum_required: true,
+    }
+}
+
+priv fn sum_write(upload: u64, piece: str) -> bool needs { Call } fails { Error } {
+    Call.write(upload, std.bytes.of_str(piece))?
+}
+
+test "a call that ends with a checksum is written by one task at a time, and one that is closed while it is written leaves nothing behind" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumGated, Call.Live(sum_config()) } {
+        // A second task writes, and then ends, a call while the first is still inside the
+        // transport with its piece: both are refused, and neither puts a byte between the
+        // chunks or sums one in.
+        let upload = Call.begin(sum_begun_by_hand())?
+        SumGateCtl.arm()
+        let (first, second, ended) = scope {
+            let writer: std.tasks.Task<bool, Error> = fork { sum_write(upload, "hello")? }
+            SumGateCtl.inside()
+            let second = try sum_write(upload, "world")
+            let ended = try Call.end(upload)
+            SumGateCtl.go()
+            (std.tasks.Task.join(move writer), second, ended)
+        }
+        assert first? == true
+        let .Some(e) = second.err() else { fail std.NotFound {} }
+        assert e.kind == .Config && e.code == "ConcurrentWrite" && !e.retryable
+        assert std.text.contains(e.message, "one task at a time")
+        assert ended is .Err(late) && late.code == "ConcurrentWrite"
+        // The call is whole: it goes on, and ends with the checksum of what was written.
+        assert sum_write(upload, "!")?
+        Call.end(upload)?
+        // The CRC-32 of `hello!` is 9a86c960 (`zlib.crc32`).
+        assert SumGateCtl.body() == "5\r\nhello\r\n1\r\n!\r\n0\r\nx-amz-checksum-crc32:mobJYA==\r\n\r\n"
+        Call.close(upload)
+
+        // A call that is closed while a piece of it is written is gone when the write
+        // returns: what is done to its number afterwards finds no checksum to write.
+        let given_up = Call.begin(sum_begun_by_hand())?
+        SumGateCtl.arm()
+        let written = scope {
+            let writer: std.tasks.Task<bool, Error> = fork { sum_write(given_up, "hello")? }
+            SumGateCtl.inside()
+            Call.close(given_up)
+            SumGateCtl.go()
+            std.tasks.Task.join(move writer)
+        }
+        assert written? == true
+        Call.end(given_up)?
+        assert SumGateCtl.body() == "5\r\nhello\r\n"
     }
 }

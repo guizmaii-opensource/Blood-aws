@@ -3814,7 +3814,7 @@ pub layer Ec2.Live: Ec2 needs { aws.Call } {
     }
 
     fn copy_snapshot(input: CopySnapshotRequest) -> CopySnapshotResult fails { aws.Error } {
-        aws.internal.call_query_presigned<CopySnapshotRequest, CopySnapshotResult>(Ec2.api(), "CopySnapshot", "", "", true, "PresignedUrl", input)?
+        aws.internal.call_query_presigned<CopySnapshotRequest, CopySnapshotResult>(Ec2.api(), "CopySnapshot", "", "", aws.PresignedCopy { url_member: "PresignedUrl", sends_regions: true }, input)?
     }
 
     fn copy_volumes(input: CopyVolumesRequest) -> CopyVolumesResult fails { aws.Error } {

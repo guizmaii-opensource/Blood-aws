@@ -572,25 +572,46 @@ test "a written-out client speaks awsJson and REST as the derive does" {
 }
 
 /// A service with a copy from another region: `id` is its `sdkId`, `protocol` the trait of
-/// its protocol and `members` the members of the copy's input.
-priv fn copy_model(id: str, protocol: str, operation: str, members: str) -> str {
+/// its protocol and `members` the members of the copy's input. `others` names more
+/// operations of the same kind, with a space between them: each has an input of its own,
+/// which takes a `PreSignedUrl` and nothing else.
+priv fn copy_model_with(id: str, protocol: str, operation: str, members: str, others: str) -> str {
+    let targets = ""
+    let shapes = ""
+    if !others.is_empty() {
+        for other in others.split(" ") {
+            targets.push(", {\"target\": \"com.example#${other}\"}")
+            shapes.push("\"com.example#${other}\": {\"type\": \"operation\", \"input\": {\"target\": \"com.example#${other}Message\"}, \"output\": {\"target\": \"com.example#CopyResult\"}},\n")
+            shapes.push("\"com.example#${other}Message\": {\"type\": \"structure\", \"members\": {\"PreSignedUrl\": {\"target\": \"smithy.api#String\"}}},\n")
+        }
+    }
     let model = r#"{
     "smithy": "2.0",
     "shapes": {
         "com.example#Copies": {
             "type": "service",
             "version": "2014-10-31",
-            "operations": [{"target": "com.example#OPERATION"}, {"target": "com.example#Other"}],
+            "operations": [{"target": "com.example#OPERATION"}, {"target": "com.example#Other"}TARGETS],
             "traits": {"aws.api#service": {"sdkId": "SDKID", "endpointPrefix": "copies"}, "aws.auth#sigv4": {"name": "copies"}, "aws.protocols#PROTOCOL": {}}
         },
-        "com.example#OPERATION": {"type": "operation", "input": {"target": "com.example#CopyMessage"}, "output": {"target": "com.example#CopyResult"}},
+        SHAPES"com.example#OPERATION": {"type": "operation", "input": {"target": "com.example#CopyMessage"}, "output": {"target": "com.example#CopyResult"}},
         "com.example#Other": {"type": "operation", "input": {"target": "com.example#OtherMessage"}, "output": {"target": "com.example#CopyResult"}},
         "com.example#CopyMessage": {"type": "structure", "members": {MEMBERS}},
         "com.example#OtherMessage": {"type": "structure", "members": {"PreSignedUrl": {"target": "smithy.api#String"}}},
         "com.example#CopyResult": {"type": "structure", "members": {"Id": {"target": "smithy.api#String"}}}
     }
 }"#
-    std.text.replace(std.text.replace(std.text.replace(std.text.replace(model, "SDKID", id), "PROTOCOL", protocol), "OPERATION", operation), "MEMBERS", members)
+    let named = std.text.replace(std.text.replace(model, "TARGETS", targets), "SHAPES", shapes)
+    std.text.replace(std.text.replace(std.text.replace(std.text.replace(named, "SDKID", id), "PROTOCOL", protocol), "OPERATION", operation), "MEMBERS", members)
+}
+
+/// The other copies the generator lists for Amazon RDS beside `CopyDBSnapshot`.
+priv const RDS_OTHER_COPIES: str = "CopyDBClusterSnapshot CreateDBCluster CreateDBInstanceReadReplica StartDBInstanceAutomatedBackupsReplication"
+
+/// `copy_model_with` for a service with every copy the generator lists for it: the one of
+/// Amazon EC2, or those of Amazon RDS around `CopyDBSnapshot`.
+priv fn copy_model(id: str, protocol: str, operation: str, members: str) -> str {
+    copy_model_with(id, protocol, operation, members, if id == "RDS" { RDS_OTHER_COPIES } else { "" })
 }
 
 priv const RDS_COPY_MEMBERS: str = r#""SourceDBSnapshotIdentifier": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}}, "PreSignedUrl": {"target": "smithy.api#String"}"#
@@ -607,7 +628,7 @@ test "the copies that take a presigned URL of themselves are marked, and Amazon 
     assert declared.contains("    @aws.op(name: \"CopyDBSnapshot\", presigned_url: \"PreSignedUrl\")\n")
     assert declared.contains("sends the URL in `PreSignedUrl`. `source_region` is a member of")
     assert render_struct(the_struct(rds, "CopyMessage")).contains("    @aws.Query(name: \"SourceRegion\")\n    pub source_region: Option<str> = .None\n")
-    assert op_call(rds, copy) == "aws.internal.call_query_presigned<CopyMessage, CopyResult>(Rds.api(), \"CopyDBSnapshot\", \"\", \"\", false, \"PreSignedUrl\", input)?"
+    assert op_call(rds, copy) == "aws.internal.call_query_presigned<CopyMessage, CopyResult>(Rds.api(), \"CopyDBSnapshot\", \"\", \"\", aws.PresignedCopy { url_member: \"PreSignedUrl\", sends_regions: false }, input)?"
     // No other operation is marked, whatever its members are called, and no other input is
     // given the member.
     let other = the_op(rds, "Other")
@@ -622,7 +643,7 @@ test "the copies that take a presigned URL of themselves are marked, and Amazon 
     assert snapshot.presigned_url == "PresignedUrl" && snapshot.sends_regions
     assert the_struct(ec2, "CopyMessage").fields.len() == 3
     assert render_op(snapshot).contains("    @aws.op(name: \"CopySnapshot\", presigned_url: \"PresignedUrl\", sends_regions: true)\n")
-    assert op_call(ec2, snapshot) == "aws.internal.call_query_presigned<CopyMessage, CopyResult>(Ec2.api(), \"CopySnapshot\", \"\", \"\", true, \"PresignedUrl\", input)?"
+    assert op_call(ec2, snapshot) == "aws.internal.call_query_presigned<CopyMessage, CopyResult>(Ec2.api(), \"CopySnapshot\", \"\", \"\", aws.PresignedCopy { url_member: \"PresignedUrl\", sends_regions: true }, input)?"
 
     // The list names an operation of a service: the same name elsewhere is like any other.
     let elsewhere = plan_text(copy_model("Registry", "awsQuery", "CopyDBSnapshot", RDS_COPY_MEMBERS)).ok() ?? empty_plan()
@@ -640,4 +661,21 @@ test "a listed copy whose model no longer fits stops the generator" {
     assert plan_error(copy_model("EC2", "ec2Query", "CopySnapshot", r#""PresignedUrl": {"target": "smithy.api#String"}, "DestinationRegion": {"target": "smithy.api#String"}, "SourceRegion": {"target": "smithy.api#String", "traits": {"aws.protocols#ec2QueryName": "From"}}"#)) == "`com.example#CopySnapshot` takes a presigned URL of itself, and its member `SourceRegion` travels as `From`: the client reads the source region from `SourceRegion`"
     // A member where the client's would go.
     assert plan_error(copy_model("RDS", "awsQuery", "CopyDBSnapshot", r#""PreSignedUrl": {"target": "smithy.api#String"}, "Source_Region": {"target": "smithy.api#String"}"#)) == "`com.example#CopyDBSnapshot` takes a presigned URL of itself, and its input `com.example#CopyMessage` has a member `Source_Region` where the client's `source_region` goes"
+}
+
+test "a listed copy the generator did not mark stops it: one the model lost, one the client has no call for, and a service of another protocol" {
+    // The list says that Amazon RDS has five such operations. A model without one of them is
+    // a model the list no longer fits, whatever became of the operation.
+    assert plan_error(copy_model_with("RDS", "awsQuery", "CopyDBSnapshot", RDS_COPY_MEMBERS, "CopyDBClusterSnapshot CreateDBCluster StartDBInstanceAutomatedBackupsReplication")) == "`CreateDBInstanceReadReplica` of RDS is listed as an operation that takes a presigned URL of itself, and the model of the service has no such operation"
+    assert plan_error(copy_model_with("RDS", "awsQuery", "Unlisted", RDS_COPY_MEMBERS, RDS_OTHER_COPIES)) == "`CopyDBSnapshot` of RDS is listed as an operation that takes a presigned URL of itself, and the model of the service has no such operation"
+    // An operation the client has no call for is declared and not generated: a copy among
+    // those would be one that fills nothing.
+    let labelled = std.text.replace(copy_model("EC2", "ec2Query", "CopySnapshot", EC2_COPY_MEMBERS), r#""com.example#CopySnapshot": {"type": "operation","#, r#""com.example#CopySnapshot": {"type": "operation", "traits": {"smithy.api#endpoint": {"hostPrefix": "{SourceRegion}."}},"#)
+    assert plan_error(labelled) == "`CopySnapshot` of EC2 is listed as an operation that takes a presigned URL of itself, and the client has no call for it: its host prefix `{SourceRegion}.` has labels"
+    // The URL is filled in the form of an awsQuery or ec2Query call. A service that speaks
+    // another protocol would be generated without it, and without a word.
+    assert plan_error(copy_model("EC2", "awsJson1_1", "CopySnapshot", EC2_COPY_MEMBERS)) == "`CopySnapshot` of EC2 is listed as an operation that takes a presigned URL of itself, and the client of the service speaks awsJson1_1: the URL is filled in the form of an awsQuery or ec2Query call only"
+    assert plan_error(copy_model("RDS", "restXml", "CopyDBSnapshot", RDS_COPY_MEMBERS)) == "`CopyDBClusterSnapshot` of RDS is listed as an operation that takes a presigned URL of itself, and the client of the service speaks restXml: the URL is filled in the form of an awsQuery or ec2Query call only"
+    // A service the list does not name is held to nothing.
+    assert plan_error(copy_model("Registry", "awsJson1_1", "CopyDBSnapshot", RDS_COPY_MEMBERS)) == "no error"
 }

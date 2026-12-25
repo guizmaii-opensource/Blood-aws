@@ -20,6 +20,12 @@ pub fn Writer.new(ec2: bool) -> Writer {
     Writer { out: "", ec2 }
 }
 
+/// A writer that goes on from `form`, the body another writer finished: what `aws.Call.Live`
+/// reads the form of a call with that it adds a pair to.
+pub fn Writer.resumed(form: str) -> Writer {
+    Writer { out: form.clone() }
+}
+
 /// Says that the body cannot be sent, and why. The first reason is kept.
 pub fn Writer.refuse(mut w: Writer, reason: str) {
     if w.refused.is_empty() { w.refused = reason.clone() }

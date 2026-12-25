@@ -679,3 +679,104 @@ test "the wrapping layers hand a request for a token on, and two requests get tw
         assert LogCtl.lines().len() == 0
     }
 }
+
+/// The switches of the settings that ask for the endpoints of old in the region `place`.
+priv fn legacy_in(place: str) -> str {
+    switches_of(Config { region_name: place.clone(), s3_us_east_1_regional_endpoint: .Legacy, sts_regional_endpoints: .Legacy }, "")
+}
+
+/// What the settings come to as built-ins of the endpoint rules: `name=value` for the switches,
+/// in the order they are given.
+priv fn switches_of(config: Config, bucket: str) -> str {
+    let out = ""
+    for p in built_ins_of(config, bucket, "") {
+        if p.value is .Flag { value } {
+            if !out.is_empty() { out.push(" ") }
+            out.push("${p.name}=${value}")
+        }
+    }
+    out
+}
+
+test "the settings of S3 and STS are the built-ins of their endpoint rules, with the defaults of the AWS SDKs" {
+    let common = "AWS::UseFIPS=false AWS::UseDualStack=false"
+    // The defaults: botocore's `compute_endpoint_resolver_builtin_defaults`, but for the
+    // global endpoint of S3 in us-east-1, which stays off here as it was.
+    let plain = "AWS::S3::ForcePathStyle=false AWS::S3::Accelerate=false AWS::S3::UseArnRegion=true AWS::S3Control::UseArnRegion=false AWS::S3::DisableMultiRegionAccessPoints=false AWS::S3::UseGlobalEndpoint=false AWS::STS::UseGlobalEndpoint=false"
+    assert switches_of(Config { region_name: "us-east-1" }, "my-bucket") == "${common} ${plain}"
+
+    // One setting, one built-in. `s3_use_arn_region` is the two of S3 and S3 Control.
+    let all = Config {
+        region_name: "us-east-1",
+        s3_accelerate: true,
+        s3_use_arn_region: .Some(false),
+        s3_disable_multiregion_access_points: true,
+        s3_us_east_1_regional_endpoint: .Legacy,
+        sts_regional_endpoints: .Legacy,
+    }
+    assert switches_of(all, "my-bucket") == "${common} AWS::S3::ForcePathStyle=false AWS::S3::Accelerate=true AWS::S3::UseArnRegion=false AWS::S3Control::UseArnRegion=false AWS::S3::DisableMultiRegionAccessPoints=true AWS::S3::UseGlobalEndpoint=true AWS::STS::UseGlobalEndpoint=true"
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", s3_use_arn_region: .Some(true) }, ""), "AWS::S3::UseArnRegion=true AWS::S3Control::UseArnRegion=true")
+
+    // The bucket in the path: asked for, or with an address of the settings' own and nothing
+    // said; never for an ARN, nor with acceleration.
+    let in_path = "AWS::S3::ForcePathStyle=true"
+    let in_host = "AWS::S3::ForcePathStyle=false"
+    let point = "arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint"
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", s3_addressing_style: .Path }, "b"), in_path)
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", s3_addressing_style: .Virtual }, "b"), in_host)
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", endpoint_url: "http://127.0.0.1:4566" }, "b"), in_path)
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", endpoint_url: "http://127.0.0.1:4566" }, ""), in_path)
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", endpoint_url: "http://127.0.0.1:4566", s3_addressing_style: .Path }, "b"), in_path)
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", endpoint_url: "http://127.0.0.1:4566", s3_addressing_style: .Virtual }, "b"), in_host)
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", s3_addressing_style: .Path }, point), in_host)
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", endpoint_url: "http://127.0.0.1:4566" }, point), in_host)
+    assert std.text.contains(switches_of(Config { region_name: "us-west-2", s3_addressing_style: .Path, s3_accelerate: true }, "b"), in_host)
+
+    // The global endpoint of S3 is a thing of us-east-1, and that of STS one of the regions
+    // it once served (botocore: `LEGACY_GLOBAL_STS_REGIONS`).
+    assert std.text.contains(legacy_in("us-east-1"), "AWS::S3::UseGlobalEndpoint=true AWS::STS::UseGlobalEndpoint=true")
+    assert std.text.contains(legacy_in("eu-west-1"), "AWS::S3::UseGlobalEndpoint=false AWS::STS::UseGlobalEndpoint=true")
+    assert std.text.contains(legacy_in("aws-global"), "AWS::S3::UseGlobalEndpoint=false AWS::STS::UseGlobalEndpoint=true")
+    for late in ["ap-east-1", "me-south-1", "af-south-1", "eu-south-1", "us-gov-west-1", "cn-north-1"] {
+        assert std.text.contains(legacy_in(late), "AWS::S3::UseGlobalEndpoint=false AWS::STS::UseGlobalEndpoint=false")
+    }
+}
+
+test "Config.from_env reads the settings of S3 and STS that the AWS SDKs read from the environment" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+        let plain = Config.from_env()?
+        assert !plain.s3_accelerate && plain.s3_addressing_style == .Auto && plain.s3_use_arn_region is .None
+        assert !plain.s3_disable_multiregion_access_points
+        assert plain.s3_us_east_1_regional_endpoint == .Regional && plain.sts_regional_endpoints == .Regional
+
+        std.sys.Env.Test.set("AWS_S3_USE_ARN_REGION", "false")
+        std.sys.Env.Test.set("AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS", "true")
+        std.sys.Env.Test.set("AWS_S3_US_EAST_1_REGIONAL_ENDPOINT", "legacy")
+        std.sys.Env.Test.set("AWS_STS_REGIONAL_ENDPOINTS", "legacy")
+        let set = Config.from_env()?
+        assert set.s3_use_arn_region is .Some(on) && !on
+        assert set.s3_disable_multiregion_access_points
+        assert set.s3_us_east_1_regional_endpoint == .Legacy && set.sts_regional_endpoints == .Legacy
+
+        std.sys.Env.Test.set("AWS_S3_USE_ARN_REGION", "True")
+        std.sys.Env.Test.set("AWS_S3_US_EAST_1_REGIONAL_ENDPOINT", "regional")
+        std.sys.Env.Test.set("AWS_STS_REGIONAL_ENDPOINTS", "regional")
+        let back = Config.from_env()?
+        assert back.s3_use_arn_region is .Some(on) && on
+        assert back.s3_us_east_1_regional_endpoint == .Regional && back.sts_regional_endpoints == .Regional
+
+        // A word that is neither is refused, as botocore refuses it, and so is one in upper case.
+        std.sys.Env.Test.set("AWS_STS_REGIONAL_ENDPOINTS", "LEGACY")
+        let loud = try Config.from_env()
+        assert loud is .Err(e) && e.code == "InvalidRegionalEndpoints"
+        std.sys.Env.Test.set("AWS_STS_REGIONAL_ENDPOINTS", "global")
+        let odd = try Config.from_env()
+        assert odd is .Err(e) && e.kind == .Config && e.code == "InvalidRegionalEndpoints"
+        assert odd is .Err(e) && e.message == "AWS_STS_REGIONAL_ENDPOINTS is `global`, and it can be `regional` or `legacy`"
+        std.sys.Env.Test.set("AWS_STS_REGIONAL_ENDPOINTS", "regional")
+        std.sys.Env.Test.set("AWS_S3_US_EAST_1_REGIONAL_ENDPOINT", "yes")
+        let other = try Config.from_env()
+        assert other is .Err(e) && e.code == "InvalidRegionalEndpoints"
+    }
+}

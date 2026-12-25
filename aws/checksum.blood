@@ -109,6 +109,18 @@ pub fn known(algorithm: str) -> bool {
     name == CRC32 || name == CRC32C || name == CRC64NVME || name == SHA1 || name == SHA256 || name == SHA512
 }
 
+/// The failure of the request `of` (`Put`, or `S3 PutObject`), which names `algorithm`, one
+/// no checksum is computed for: the same wherever the name is found, in the input of a
+/// generated client or in a request `aws.Call.Live` is handed.
+pub fn not_computed(of: str, algorithm: str) -> aws.Error {
+    let message = if std.text.eq_ignore_ascii_case(algorithm, "MD5") {
+        "this client computes no checksum under the name MD5, as the AWS SDKs compute none: give the MD5 itself in the `Content-MD5` of the input where it has one, name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512, or leave the algorithm unset"
+    } else {
+        "this client computes no ${algorithm} checksum: give the checksum itself in its member of the input, or name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512"
+    }
+    aws.Error { kind: .Serialization, code: "InvalidInput", message: "${of}: ${message}" }
+}
+
 /// The checksum of no bytes yet, or `.None` for an algorithm this client does not compute.
 pub fn Running.new(algorithm: str) -> Option<Running> {
     if !known(algorithm) { return .None }
