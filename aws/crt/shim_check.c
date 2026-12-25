@@ -3530,10 +3530,6 @@ static void s_check_streams(struct server *server, uint16_t silent_port) {
     CHECK(s_requests_held_settled() == 0, "requests still held after the streams: %zu", blood_aws_requests_held());
 }
 
-/*
- * One request answered with two responses, where the first is being read as a stream: its reader
- * gets what the first response held, and then the failure. Never a byte of the second.
- */
 /* Starts a streamed GET for `kind` and waits until there is news of it: its head, here. */
 static void *s_start_stream(uint64_t rt, const char *url, const char *kind) {
     char headers[96];
@@ -3596,6 +3592,10 @@ static void s_check_streams_unopened(struct server *server) {
     CHECK(blood_aws_streams_open() == 0, "streams open after a runtime was closed over an unopened one: %zu", blood_aws_streams_open());
 }
 
+/*
+ * One request answered with two responses, where the first is being read as a stream: its reader
+ * gets what the first response held, and then the failure. Never a byte of the second.
+ */
 static void s_check_two_responses_streamed(struct server *server) {
     enum { BODY = 24 * 1024 * 1024 };
     static const char *const refused[] = {"plain",  "chunked", "again", "chunks0",  "length0",
