@@ -1,8 +1,15 @@
 #!/bin/sh
-# Runs aws/crt/shim_check.c, a C program that drives the CRT shim directly, three
-# times: plain, under AddressSanitizer + UndefinedBehaviorSanitizer, and under
+# Runs aws/crt/shim_check.c, a C program that drives the CRT shim directly, four
+# times: plain, plain again with the end of every exchange held up on its event loop
+# thread, under AddressSanitizer + UndefinedBehaviorSanitizer, and under
 # ThreadSanitizer. Before each, aws/crt/crt_check.c drives that copy of the CRT alone,
 # through what aws/crt/patches is there for.
+#
+# The held run is there for what depends on which thread is first: the shim hands a
+# connection back to its pool as an exchange ends, the caller asks for the next one a
+# moment later, and what the CRT still does to the connection in between is seen by
+# that next call on a slow machine only. Held for 30 ms (BA_CHECK_HOLD_MS), it is seen
+# every time.
 #
 # The sanitizer runs link their own copies of the CRT, built with the same
 # sanitizer, so that the checks reach into the CRT: AddressSanitizer then sees a
@@ -71,6 +78,7 @@ run() {
 }
 
 run plain "$CRT/vendor"
+run held "$CRT/vendor" '-DBA_CHECK_HOLD_MS=30'
 
 asan=$(crt_copy asan -fsanitize=address)
 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
