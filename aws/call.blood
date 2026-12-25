@@ -452,6 +452,27 @@ pub layer Call.Logged: Call needs { Call, std.Log, std.sys.Clock } {
     ..
 }
 
+/// A `Call` that reaches no service: every call fails as `Offline`.
+///
+/// It is what a test provides under a fake of a generated client whose answers hold a body or
+/// events. `aws.Body.of_bytes` and `aws.Events.of_events` read from memory, and ask the `Call`
+/// in scope for nothing; reading them still needs one.
+///
+/// ```blood
+/// provide { FakeBedrock, aws.Call.Offline } {
+///     summarize(prompt)?
+/// }
+/// ```
+pub layer Call.Offline: Call {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        fail Error { kind: .Config, code: "Offline", message: "`aws.Call.Offline` sends nothing, and ${req.api.sdk_id} ${req.operation} was called" }
+    }
+
+    fn token() -> str fails { Error } {
+        fail Error { kind: .Config, code: "Offline", message: "`aws.Call.Offline` sends nothing, and has no token for a call" }
+    }
+}
+
 namespace aws.internal
 
 /// `api` for one call: with the parameters the call's input gives the endpoint rules.

@@ -1,0 +1,154 @@
+namespace aws
+
+/// The events of one operation: the members of the union its stream is in the model, without
+/// those that are errors. The generator writes one `impl` for each such union, next to the
+/// structure the union is generated as; nothing here is meant to be written by hand.
+pub trait EventUnion {
+    /// The event called `name`, read from the payload of its message. `.None` for a name this
+    /// client does not know: an event a newer service sends, which is passed over.
+    fn of_event(name: str, payload: [u8]) -> Option<Self> fails { Error }
+
+    /// The code of the error whose member of the union is called `name`, as `Error.code` holds
+    /// it: `throttlingException` is `ThrottlingException`. A name the union does not have is
+    /// its own code.
+    fn error_code(name: str) -> str
+}
+
+/// The answer of an operation that answers with events: the rest of its output, and the events
+/// one at a time, as the service sends them.
+///
+/// ```blood
+/// let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(request)?
+/// defer answer.close()
+/// loop {
+///     let .Some(event) = answer.next()? else { break }
+///     if event.content_block_delta is .Some(delta) { ... }
+/// }
+/// ```
+///
+/// An event is the union of the model as the generator writes it: a structure of which exactly
+/// one member is set. An error the service sends in the stream is the failure of `next`.
+///
+/// It is linear, as the response it reads is: close it on every path, which `defer` does.
+/// Closing before the last event is how to stop listening; the connection is then not used
+/// again. Reading needs `aws.Call`, as reading an `aws.Body` does.
+pub linear struct Events<O, E> {
+    /// The output of the operation, without the member that is the stream: what the headers of
+    /// the response said, or for the protocols that have none to say it in, the first message.
+    pub output: O
+    /// Events that are there already, the next one last: what a fake answers with.
+    priv ready: Vec<E>
+    priv messages: aws.eventstream.Reader
+    /// A message that was read to learn the output, and is still to hand over.
+    priv first: Option<aws.eventstream.Message>
+    priv protocol: str
+    priv request_id: str
+    /// The error the service ended the stream with.
+    priv ended: Option<Error>
+}
+
+/// An answer of `output` and `events`, and nothing on the wire: what a fake of a generated
+/// client answers with.
+///
+/// ```blood
+/// fn converse_stream(input: ConverseStreamRequest) -> aws.Events<ConverseStreamResponse, ConverseStreamOutput> fails { aws.Error } {
+///     aws.Events.of_events(ConverseStreamResponse {}, [ConverseStreamOutput { message_stop: .Some(stop) }])
+/// }
+/// ```
+pub fn Events.of_events<O, E>(move output: O, move events: Vec<E>) -> Events<O, E> {
+    events.reverse()
+    Events {
+        output,
+        ready: events,
+        messages: aws.eventstream.Reader.of(Body.of_bytes([])),
+        first: .None,
+        protocol: "",
+        request_id: "",
+        ended: .None,
+    }
+}
+
+/// The answer whose events are the messages of `messages`: what the generated clients build.
+/// `first` is a message that was read already and comes before those, `protocol` the protocol
+/// of the service, which says how the payload of an error is read, and `request_id` what the
+/// response called its request.
+pub fn Events.of_messages<O, E>(move output: O, move messages: aws.eventstream.Reader, move first: Option<aws.eventstream.Message>, protocol: str, request_id: str) -> Events<O, E> {
+    Events {
+        output,
+        ready: [],
+        messages,
+        first,
+        protocol: protocol.clone(),
+        request_id: request_id.clone(),
+        ended: .None,
+    }
+}
+
+priv fn same(e: Error) -> Error {
+    Error { kind: e.kind, code: e.code.clone(), message: e.message.clone(), status: e.status, request_id: e.request_id.clone(), retryable: e.retryable }
+}
+
+/// The next event: `.None` when the service has sent its last.
+///
+/// It waits for as long as the transport waits for more of a response
+/// (`aws.crt.Options.request_timeout_ms`) and then fails as `Timeout`: the stream is still open,
+/// and `next` waits again. That is what a stream with long silences does, as a live tail of logs
+/// has them.
+///
+/// An error the service sends in the stream is the failure of this call, with `kind: .Service`
+/// and the code of the error, and it is the end of the stream: every `next` after it fails the
+/// same way. An event whose payload cannot be read fails as `MalformedEvent`, and the events
+/// after it can still be asked for; a response that is no sound event stream fails as that too,
+/// and nothing can be read after it.
+pub fn Events.next<O, E: EventUnion>(mut ev: Events<O, E>) -> Option<E> needs { Call } fails { Error } {
+    loop {
+        if ev.ended is .Some(e) { fail same(e) }
+        if !ev.ready.is_empty() { return (try ev.ready.pop()).ok() }
+        let message = match std.mem.take(mut ev.first) {
+            .Some(held) => held,
+            .None => {
+                let .Some(read) = ev.messages.next()? else { return .None }
+                read
+            },
+        }
+        let kind = message.text(":message-type") ?? "event"
+        if kind == "exception" {
+            let name = message.text(":exception-type") ?? ""
+            let e = aws.internal.event_exception(ev.protocol, E.error_code(name), message.payload, ev.request_id)
+            ev.ended = .Some(same(e))
+            fail e
+        }
+        if kind == "error" {
+            let e = aws.internal.event_error(message.text(":error-code") ?? "", message.text(":error-message") ?? "", ev.request_id)
+            ev.ended = .Some(same(e))
+            fail e
+        }
+        let name = message.text(":event-type") ?? ""
+        let event = try E.of_event(name, message.payload)
+        match event {
+            .Ok(.Some(known)) => return .Some(known),
+            // An event this client does not know: the next one is asked for.
+            .Ok(.None) => {},
+            .Err(e) => fail aws.internal.event_unread(name, e, ev.request_id),
+        }
+    }
+}
+
+/// Every event that is left, in memory, and the answer closed: for a stream that is known to be
+/// short. An error the service ends the stream with is the failure of this call, and the events
+/// before it are lost with it.
+pub fn Events.rest<O, E: EventUnion>(move ev: Events<O, E>) -> Vec<E> needs { Call } fails { Error } {
+    defer ev.close()
+    let out: Vec<E> = []
+    loop {
+        let .Some(event) = ev.next()? else { break }
+        out.push(event)
+    }
+    out
+}
+
+/// Closes the answer. Before the last event, the exchange ends here and its connection with it.
+pub fn Events.close<O, E>(move ev: Events<O, E>) needs { Call } {
+    let Events { messages, .. } = ev
+    messages.close()
+}

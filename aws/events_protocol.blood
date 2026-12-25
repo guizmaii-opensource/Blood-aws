@@ -1,0 +1,213 @@
+/// The operations that answer with events (`application/vnd.amazon.eventstream`). Generated
+/// code calls the `call_*_events` functions, and the `impl aws.EventUnion` the generator writes
+/// for a stream calls the `event_*` ones; nothing here is meant to be called by hand.
+namespace aws.internal
+
+priv const EVENT_STREAM: str = "application/vnd.amazon.eventstream"
+
+priv fn bad_event(message: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: "MalformedEvent", message: message.clone() }
+}
+
+/// A structure that is the payload of an event of a JSON protocol. A payload with nothing in
+/// it is a structure with no member set.
+pub fn event_json<T: std.Json>(payload: [u8]) -> T fails { aws.Error } {
+    try {
+        if blank(payload) { std.json.decode<T>("{}")? } else { std.json.decode_bytes<T>(payload)? }
+    } catch {
+        std.json.Bad { at, expected, .. } => fail bad_event("its payload is not the JSON the model describes: expected ${expected} at byte ${at}"),
+    }
+}
+
+/// A structure that is the payload of an event of the rpcv2Cbor protocol.
+pub fn event_cbor<T: aws.Cbor>(payload: [u8]) -> T fails { aws.Error } {
+    let value = aws.cbor.Value.Map { entries: [] }
+    if !payload.is_empty() {
+        value = try { aws.cbor.decode(payload)? } catch {
+            aws.cbor.Bad { at, reason } => fail bad_event("its payload is not CBOR: ${reason} at byte ${at}"),
+        }
+    }
+    try { T.from_cbor(value)? } catch {
+        aws.Error { message, .. } => fail bad_event("its payload is not the CBOR the model describes: ${message}"),
+    }
+}
+
+/// A structure that is the payload of an event of the restXml protocol, whatever its root
+/// element is called.
+pub fn event_xml<T: aws.Xml + std.Default>(payload: [u8]) -> T fails { aws.Error } {
+    if blank(payload) { return std.Default.default() }
+    let root = try { aws.xml.parse(payload)? } catch {
+        aws.xml.Bad { at, reason } => fail bad_event("its payload is not XML: ${reason} at byte ${at}"),
+    }
+    try { get_xml_inner<T>(root)? } catch {
+        aws.Error { message, .. } => fail bad_event("its payload is not the XML the model describes: ${message}"),
+    }
+}
+
+/// The failure to read the event called `name`, said with that name.
+pub fn event_unread(name: str, e: aws.Error, request_id: str) -> aws.Error {
+    aws.Error { kind: e.kind, code: e.code.clone(), message: "event `${name}`: ${e.message}", status: e.status, request_id: request_id.clone() }
+}
+
+/// The message of an error whose structure is `payload`, in the body format of `protocol`.
+priv fn exception_message(protocol: str, payload: [u8]) -> str {
+    if protocol == "rpcv2Cbor" {
+        let read = try aws.cbor.decode(payload)
+        return match read {
+            .Ok(body) => {
+                let message = cbor_text(body, "message")
+                if message.is_empty() { cbor_text(body, "Message") } else { message }
+            },
+            .Err(_) => "",
+        }
+    }
+    if protocol == "restXml" || protocol == "awsQuery" || protocol == "ec2Query" {
+        let read = try aws.xml.parse(payload)
+        return match read {
+            .Ok(root) => {
+                let message = error_text(root, "Message")
+                if message.is_empty() { root.child_text("message") ?? "" } else { message }
+            },
+            .Err(_) => "",
+        }
+    }
+    let c = std.json.Cursor.new(payload)
+    let message = body_str(c, "message")
+    if message.is_empty() { message = body_str(c, "Message") }
+    if message.is_empty() { message = body_str(c, "errorMessage") }
+    message
+}
+
+/// The failure a stream ends with when the service sends one of the errors of the model in it
+/// (`:message-type: exception`): `code` is the code of that error, and `payload` its structure.
+/// No status goes with it: the response that carries the stream began as a success.
+pub fn event_exception(protocol: str, code: str, payload: [u8], request_id: str) -> aws.Error {
+    let name = if code.is_empty() { "UnknownError" } else { code.clone() }
+    aws.Error {
+        kind: .Service,
+        code: name.clone(),
+        message: exception_message(protocol, payload),
+        request_id: request_id.clone(),
+        retryable: throttled(0, name) || transient(0, name),
+    }
+}
+
+/// The failure a stream ends with when the service sends an error the model does not have
+/// (`:message-type: error`), which says its code and its message in headers.
+pub fn event_error(code: str, message: str, request_id: str) -> aws.Error {
+    let name = if code.is_empty() { "UnknownError" } else { code.clone() }
+    aws.Error {
+        kind: .Service,
+        code: name.clone(),
+        message: message.clone(),
+        request_id: request_id.clone(),
+        retryable: throttled(0, name) || transient(0, name),
+    }
+}
+
+/// What the stream of an RPC protocol begins with. These protocols have no headers to say the
+/// rest of the output in, so the service sends it as a first message, `initial-response`; one
+/// whose output has nothing to say may send none.
+priv struct Opening {
+    /// The payload of the initial response; empty when the service sent none.
+    output: Vec<u8>
+    /// The first message when it is something else, and so still to hand over.
+    first: Option<aws.eventstream.Message>
+}
+
+priv fn opening(mut messages: aws.eventstream.Reader) -> Opening needs { aws.Call } fails { aws.Error } {
+    let .Some(first) = messages.next()? else { return Opening { output: [], first: .None } }
+    let initial = (first.text(":message-type") ?? "event") == "event" && (first.text(":event-type") ?? "") == "initial-response"
+    if !initial { return Opening { output: [], first: .Some(first) } }
+    Opening { output: first.payload.clone(), first: .None }
+}
+
+/// The failure to learn the output of a call whose response `status` and `request_id` name.
+priv fn in_response(e: aws.Error, status: u16, request_id: str) -> aws.Error {
+    aws.Error { kind: e.kind, code: e.code.clone(), message: e.message.clone(), status, request_id: request_id.clone(), retryable: e.retryable }
+}
+
+/// An awsJson operation that answers with events. The output is what the first message says of
+/// it, so the call returns once that message is there.
+pub fn call_json_events<I: std.Json, O: std.Json, E: aws.EventUnion>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
+    let body = json_body<I>(input, token)?
+    let req = json_request(api, operation, host_prefix, move body)
+    req.streamed = true
+    let resp = aws.Call.send(req)?
+    let status = resp.status
+    let id = request_id(resp)
+    let messages = aws.eventstream.Reader.of(aws.Body.of(move resp))
+    match try opening(mut messages) {
+        .Err(e) => {
+            messages.close()
+            fail in_response(e, status, id)
+        },
+        .Ok(found) => {
+            let Opening { output: said, first } = found
+            match try event_json<O>(said) {
+                .Err(e) => {
+                    messages.close()
+                    fail in_response(event_unread("initial-response", e, id), status, id)
+                },
+                .Ok(output) => aws.Events.of_messages<O, E>(move output, move messages, move first, api.protocol, id),
+            }
+        },
+    }
+}
+
+/// An rpcv2Cbor operation that answers with events, which it asks for by their media type.
+pub fn call_cbor_events<I: aws.Cbor, O: aws.Cbor, E: aws.EventUnion>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
+    let body = cbor_body<I>(input, token)?
+    let req = cbor_request(api, operation, host_prefix, EVENT_STREAM, true, move body)
+    req.streamed = true
+    let resp = aws.Call.send(req)?
+    let status = resp.status
+    let id = request_id(resp)
+    let spoken = speaks_cbor(resp)
+    let messages = aws.eventstream.Reader.of(aws.Body.of(move resp))
+    if !spoken {
+        // An answer that is not one of the protocol is not read: a proxy or a wrong endpoint wrote it.
+        messages.close()
+        fail aws.Error {
+            kind: .Serialization,
+            code: "MalformedResponse",
+            message: "the response is not one of the rpcv2Cbor protocol: it has no `smithy-protocol: rpc-v2-cbor` header",
+            status,
+            request_id: id,
+        }
+    }
+    match try opening(mut messages) {
+        .Err(e) => {
+            messages.close()
+            fail in_response(e, status, id)
+        },
+        .Ok(found) => {
+            let Opening { output: said, first } = found
+            match try event_cbor<O>(said) {
+                .Err(e) => {
+                    messages.close()
+                    fail in_response(event_unread("initial-response", e, id), status, id)
+                },
+                .Ok(output) => aws.Events.of_messages<O, E>(move output, move messages, move first, api.protocol, id),
+            }
+        },
+    }
+}
+
+/// A REST operation that answers with events. The rest of its output is in the status and the
+/// headers of the response, so the call returns as soon as those are there.
+pub fn call_rest_events<I: aws.RestInput, O: aws.RestOutput, E: aws.EventUnion>(api: aws.Api, op: aws.RestOp, input: I) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
+    let req = rest_request(api, op, bound<I>(api, input)?)?
+    req.streamed = true
+    let resp = aws.Call.send(req)?
+    let head = aws.HttpResponse { status: resp.status, headers: resp.headers.clone() }
+    let id = request_id(resp)
+    let messages = aws.eventstream.Reader.of(aws.Body.of(move resp))
+    match try decoded<O>(head) {
+        .Err(e) => {
+            messages.close()
+            fail e
+        },
+        .Ok(output) => aws.Events.of_messages<O, E>(move output, move messages, .None, api.protocol, id),
+    }
+}

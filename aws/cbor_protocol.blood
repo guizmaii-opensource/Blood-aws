@@ -5,16 +5,18 @@
 namespace aws.internal
 
 priv const RPC_V2_CBOR: str = "rpc-v2-cbor"
+priv const CBOR: str = "application/cbor"
 
 /// The request of one operation. The service is called by the name of its shape in the
 /// model, which `Api.target_prefix` holds. An operation without an input sends no body, and
-/// so does not say what its body is: `with_body` is false for it.
-priv fn cbor_request(api: aws.Api, operation: str, host_prefix: str, with_body: bool, move body: Vec<u8>) -> aws.Request {
+/// so does not say what its body is: `with_body` is false for it. `accept` is the media type
+/// of the answer the operation has: one map, or a stream of events.
+priv fn cbor_request(api: aws.Api, operation: str, host_prefix: str, accept: str, with_body: bool, move body: Vec<u8>) -> aws.Request {
     let headers: Vec<aws.Header> = [
         aws.Header { name: "smithy-protocol", value: RPC_V2_CBOR },
-        aws.Header { name: "accept", value: "application/cbor" },
+        aws.Header { name: "accept", value: accept.clone() },
     ]
-    if with_body { headers.push(aws.Header { name: "content-type", value: "application/cbor" }) }
+    if with_body { headers.push(aws.Header { name: "content-type", value: CBOR }) }
     aws.Request {
         api: api.clone(),
         operation: operation.clone(),
@@ -97,26 +99,26 @@ priv fn cbor_output<O: aws.Cbor>(resp: aws.HttpResponse) -> O fails { aws.Error 
 /// idempotency token; most operations have none either.
 pub fn call_cbor<I: aws.Cbor, O: aws.Cbor>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> O needs { aws.Call } fails { aws.Error } {
     let body = cbor_body<I>(input, token)?
-    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, true, move body))?
+    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, CBOR, true, move body))?
     cbor_output<O>(resp)?
 }
 
 /// An operation with no output.
 pub fn call_cbor_unit<I: aws.Cbor>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) needs { aws.Call } fails { aws.Error } {
     let body = cbor_body<I>(input, token)?
-    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, true, move body))?
+    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, CBOR, true, move body))?
     cbor_checked(resp)?
 }
 
 /// An operation with no input.
 pub fn call_cbor_empty<O: aws.Cbor>(api: aws.Api, operation: str, host_prefix: str) -> O needs { aws.Call } fails { aws.Error } {
-    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, false, []))?
+    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, CBOR, false, []))?
     cbor_output<O>(resp)?
 }
 
 /// An operation with neither input nor output.
 pub fn call_cbor_bare(api: aws.Api, operation: str, host_prefix: str) needs { aws.Call } fails { aws.Error } {
-    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, false, []))?
+    let resp = aws.Call.send(cbor_request(api, operation, host_prefix, CBOR, false, []))?
     cbor_checked(resp)?
 }
 
