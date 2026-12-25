@@ -1,0 +1,298 @@
+namespace aws
+
+priv struct Reel {
+    /// What is left of the body of the open response.
+    left: Vec<u8>
+    /// The requests the transport was sent.
+    sent: Vec<HttpRequest>
+    reads: u64
+    closed: Vec<u64>
+}
+
+priv shareable service ReelCtl {
+    fn sent() -> Vec<HttpRequest>
+    fn reads() -> u64
+    fn closed() -> Vec<u64>
+}
+
+/// The number the reel gives its open response.
+priv const REEL: u64 = 7
+
+/// The state of a reel whose response has `body`. A layer hands its parameter on as it is:
+/// what is worked out of it is worked out here.
+priv fn new_reel(body: str) -> std.sync.Mutex<Reel> {
+    std.sync.Mutex.new(Reel { left: std.bytes.of_str(body), sent: [], reads: 0, closed: [] })
+}
+
+/// What a read of `most` bytes gets from the reel: at most `piece` bytes at a time, and a
+/// failure once `breaks_at` bytes are left, where that is not 0.
+priv fn reel_read(mut r: Reel, most: u64, piece: u64, breaks_at: u64) -> Result<Vec<u8>, Error> {
+    r.reads += 1
+    if breaks_at != 0 && r.left.len() <= breaks_at {
+        return .Err(Error { kind: .Transport, code: "ConnectionError", message: "the connection broke", retryable: true })
+    }
+    let n = if most < piece { most } else { piece }
+    if breaks_at != 0 && r.left.len() - breaks_at < n { n = r.left.len() - breaks_at }
+    if n > r.left.len() { n = r.left.len() }
+    let out = r.left[0..n].to_vec()
+    r.left = r.left[n..r.left.len()].to_vec()
+    .Ok(out)
+}
+
+/// A transport that answers a streamed request with an open response of `status`, whose body
+/// comes `piece` bytes at a time, and any other request with the body whole. Its signer hands
+/// back a request of its own making, as a signer does.
+priv layer Reeled(status: u16, body: str, piece: u64, breaks_at: u64): Transport, Signer, ReelCtl {
+    let reel: std.sync.Mutex<Reel> = new_reel(body)
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        reel.with { mut r => r.sent.push(req.clone()) }
+        let length = Header { name: "content-length", value: "${body.len()}" }
+        if req.streamed { return HttpResponse { status, headers: [length], stream: REEL } }
+        HttpResponse { status, headers: [length], body: std.bytes.of_str(body) }
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { Error } {
+        if stream != REEL { fail Error { kind: .Config, code: "ResponseClosed", message: "no response ${stream} is open" } }
+        let got = reel.with { mut r => reel_read(mut r, most, piece, breaks_at) }
+        match got {
+            .Ok(bytes) => bytes,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn close(stream: u64) {
+        reel.with { mut r => r.closed.push(stream) }
+    }
+
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
+    }
+
+    fn sent() -> Vec<HttpRequest> {
+        reel.with { mut r => r.sent.clone() }
+    }
+
+    fn reads() -> u64 {
+        reel.with { mut r => r.reads }
+    }
+
+    fn closed() -> Vec<u64> {
+        reel.with { mut r => r.closed.clone() }
+    }
+}
+
+/// A `Call` as a test writes one: it answers every call whole, and gives nothing else.
+priv layer Canned(body: str): Call {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        HttpResponse { status: 200, body: std.bytes.of_str(body) }
+    }
+
+    fn token() -> str fails { Error } {
+        "token"
+    }
+}
+
+priv fn fetch(streamed: bool) -> Request {
+    Request {
+        api: Api { sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "restJson1", version: "2020-01-01" },
+        operation: "Fetch",
+        method: "GET",
+        path: "/thing",
+        headers: [],
+        body: [],
+        streamed,
+    }
+}
+
+priv fn there() -> Config {
+    Config { region_name: "eu-west-1" }
+}
+
+/// Reads `body` to its end, `most` bytes at a time, and says what came: the pieces, joined
+/// with a bar.
+priv fn pieces(mut body: Body, most: u64) -> str needs { Call } fails { Error } {
+    let seen = ""
+    loop {
+        let .Some(piece) = body.read(most)? else { break }
+        if !seen.is_empty() { seen.push("|") }
+        seen.push(std.text.from_utf8_lossy(piece))
+    }
+    seen
+}
+
+/// Reads the body of `resp` to its end, `most` bytes at a time, closes it and says what came.
+priv fn drained(move resp: HttpResponse, most: u64) -> str needs { Call } fails { Error } {
+    let body = Body.of(move resp)
+    defer body.close()
+    let seen = pieces(mut body, most)?
+    // The end is the end, as often as it is asked for.
+    assert body.next()? is .None
+    seen
+}
+
+/// Reads `head` bytes of the body of `resp`, then the rest of it, and says both. No `defer`
+/// here: the body is closed on the path that fails, and by `rest` on the other, and the compiler
+/// refuses the function when one of the two is missing.
+priv fn head_then_rest(move resp: HttpResponse, head: u64) -> str needs { Call } fails { Error } {
+    let body = Body.of(move resp)
+    let first = try body.read(head)
+    match first {
+        .Ok(piece) => {
+            let rest = body.rest()?
+            "${std.text.from_utf8_lossy(piece ?? [])}+${std.text.from_utf8_lossy(rest)}"
+        },
+        .Err(e) => {
+            body.close()
+            fail e
+        },
+    }
+}
+
+test "a body that came whole is read from memory, piece by piece" {
+    provide { Canned("abcdefghij") } {
+        let body = Body.of(Call.send(fetch(true))?)
+        defer body.close()
+        assert pieces(mut body, 4)? == "abcd|efgh|ij"
+        // The end is the end, as often as it is asked for.
+        assert body.next()? is .None
+        assert body.read(1)? is .None
+    }
+}
+
+test "a body of bytes a test wrote reads like any other" {
+    provide { Canned("") } {
+        let body = Body.of_bytes(std.bytes.of_str("hello"))
+        assert std.text.from_utf8_lossy(body.rest()?) == "hello"
+
+        let empty = Body.of_bytes([])
+        defer empty.close()
+        assert empty.next()? is .None
+
+        // The rest of a body that came whole is what was not read yet, and all of it when
+        // nothing was.
+        assert head_then_rest(HttpResponse { status: 200, body: std.bytes.of_str("hello") }, 2)? == "he+llo"
+        assert head_then_rest(HttpResponse { status: 200, body: std.bytes.of_str("hello") }, 5)? == "hello+"
+        assert Body.of(HttpResponse { status: 200 }).rest()?.is_empty()
+    }
+}
+
+test "an open response is read through the transport and closed once" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 3, 0), Call.Live(there()) } {
+        let resp = Call.send(fetch(true))?
+        assert resp.stream == REEL
+        assert resp.body.is_empty()
+        assert (resp.header("content-length") ?? "") == "10"
+        // The signer handed back a request that asks for nothing: the transport was asked all
+        // the same.
+        assert ReelCtl.sent()[0].streamed
+
+        assert ReelCtl.closed().is_empty()
+        assert drained(move resp, 4)? == "abc|def|ghi|j"
+        assert ReelCtl.closed() == [REEL]
+    }
+}
+
+test "a call that asks for nothing is answered whole" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 3, 0), Call.Live(there()) } {
+        let resp = Call.send(fetch(false))?
+        assert resp.stream == 0
+        assert !ReelCtl.sent()[0].streamed
+        assert std.text.from_utf8_lossy(Body.of(move resp).rest()?) == "abcdefghij"
+        assert ReelCtl.reads() == 0
+        assert ReelCtl.closed().is_empty()
+    }
+}
+
+test "the rest of a body is read to its end, and the body closed" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 3, 0), Call.Live(there()) } {
+        assert head_then_rest(Call.send(fetch(true))?, 2)? == "ab+cdefghij"
+        assert ReelCtl.closed() == [REEL]
+    }
+}
+
+test "a body that breaks hands over what came before, and then the failure" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 4, 3), Call.Live(there()) } {
+        let body = Body.of(Call.send(fetch(true))?)
+        defer body.close()
+        assert std.text.from_utf8_lossy(body.next()? ?? []) == "abcd"
+        assert std.text.from_utf8_lossy(body.next()? ?? []) == "efg"
+        let broken = try body.next()
+        assert broken is .Err(e) && e.kind == .Transport && e.code == "ConnectionError"
+        // And again, as often as it is asked for.
+        let again = try body.next()
+        assert again is .Err(_)
+    }
+}
+
+test "the rest of a body that breaks fails, and the body is closed all the same" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 4, 3), Call.Live(there()) } {
+        let rest = try Body.of(Call.send(fetch(true))?).rest()
+        assert rest is .Err(e) && e.code == "ConnectionError"
+        assert ReelCtl.closed() == [REEL]
+    }
+}
+
+test "a read of no bytes is refused" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abc", 3, 0), Call.Live(there()) } {
+        let body = Body.of(Call.send(fetch(true))?)
+        defer body.close()
+        let none = try body.read(0)
+        assert none is .Err(e) && e.kind == .Config && e.code == "InvalidRequest"
+        assert ReelCtl.reads() == 0
+    }
+}
+
+test "an error response that comes open is closed, and fails as the error it is" {
+    provide { std.sys.Random.Fixed, Reeled(503, "", 3, 0), Call.Live(there()) } {
+        let out = try Call.send(fetch(true))
+        assert out is .Err(e) && e.kind == .Service && e.status == 503
+        assert ReelCtl.closed() == [REEL]
+    }
+}
+
+test "a Call that only sends has no open response to read from" {
+    provide { Canned("abc") } {
+        let read = try Call.read(3, 10)
+        assert read is .Err(e) && e.kind == .Config && e.code == "ResponseClosed"
+        Call.close(3)
+    }
+}
+
+test "the layers around a Call hand its open responses through" {
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Fixed,
+        Reeled(200, "abcdefghij", 5, 0),
+        Call.Live(there()),
+        Call.Retry(RetryPolicy {}),
+        Call.Bearer("other", "secret"),
+    } {
+        assert drained(Call.send(fetch(true))?, 64)? == "abcde|fghij"
+        assert ReelCtl.closed() == [REEL]
+    }
+}
+
+priv struct Listing {
+    pub count: u64
+}
+
+test "a streamed answer reads and closes as its body does" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 6, 0), Call.Live(there()) } {
+        let answer = Streamed { output: Listing { count: 10 }, body: Body.of(Call.send(fetch(true))?) }
+        defer answer.close()
+        assert answer.output.count == 10
+        assert std.text.from_utf8_lossy(answer.next()? ?? []) == "abcdef"
+        assert std.text.from_utf8_lossy(answer.read(2)? ?? []) == "gh"
+        assert std.text.from_utf8_lossy(answer.next()? ?? []) == "ij"
+        assert answer.next()? is .None
+    }
+}
+
+test "the rest of a streamed answer closes it" {
+    provide { std.sys.Random.Fixed, Reeled(200, "abcdefghij", 6, 0), Call.Live(there()) } {
+        let answer = Streamed { output: Listing { count: 10 }, body: Body.of(Call.send(fetch(true))?) }
+        assert std.text.from_utf8_lossy(answer.rest()?) == "abcdefghij"
+        assert ReelCtl.closed() == [REEL]
+    }
+}

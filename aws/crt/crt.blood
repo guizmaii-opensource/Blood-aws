@@ -24,6 +24,11 @@
 /// a cancellation around the call ends the wait, and the exchange with it. Signing and resolving
 /// credentials are still one blocking call each, with a deadline.
 ///
+/// A request that asks for its response as it arrives (`aws.HttpRequest.streamed`) gets it that
+/// way when it is a success: the head first, and then the body piece by piece, each piece waited
+/// for on the same descriptor. The CRT reads no further ahead than 256 KiB of a body that nobody
+/// takes, so a slow reader slows the service down instead of filling memory.
+///
 /// The tasks that use a layer of this package end inside its `provide` block. One that is still
 /// running afterwards finds the runtime closed: its calls fail as `RuntimeClosed`.
 namespace aws.crt
@@ -36,6 +41,15 @@ priv const ERR_SIGNING: i32 = -5
 priv const ERR_TOO_LARGE: i32 = -7
 priv const ERR_CANCELLED: i32 = -8
 priv const ERR_CLOSED: i32 = -9
+/// `Native.http_open`: the call has no stream to open, and `Native.http_take` says what it has.
+priv const NOT_A_STREAM: i32 = 1
+/// `Native.stream_read`: nothing came since the last piece.
+priv const PENDING: i32 = 2
+
+/// The most `shim.c` keeps of a streamed body, and so the most one read can hand over.
+priv const STREAM_WINDOW: u64 = 262_144
+/// The room a read makes when nothing waits to be taken yet.
+priv const SMALL_READ: u64 = 4096
 
 /// How long a task that waits inside C stays there before it looks whether it was cancelled:
 /// what Blood's own waits take to notice.
@@ -69,6 +83,7 @@ pub shareable extern service Native {
         body: [u8],
         timeout_ms: u64,
         with_descriptor: u32,
+        streamed: u32,
         mut fd: i32,
         mut code: i32,
         mut err_buf: [u8],
@@ -87,6 +102,34 @@ pub shareable extern service Native {
     ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_http_take"
 
     priv fn http_drop(call: std.ffi.MutPtr<u8>) = "blood_aws_http_drop"
+
+    priv fn http_open(
+        call: std.ffi.MutPtr<u8>,
+        mut stream: u64,
+        mut code: i32,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_http_open"
+
+    priv fn stream_enter(runtime: u64, stream: u64, mut fd: i32) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_stream_enter"
+
+    priv fn stream_leave(entered: std.ffi.MutPtr<u8>) = "blood_aws_stream_leave"
+
+    priv fn stream_read(
+        entered: std.ffi.MutPtr<u8>,
+        mut out: [u8],
+        mut out_len: std.ffi.CSize,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> i32 = "blood_aws_stream_read"
+
+    priv fn stream_wait(entered: std.ffi.MutPtr<u8>, slice_ms: u64) -> u32 = "blood_aws_stream_wait"
+
+    priv fn stream_held(entered: std.ffi.MutPtr<u8>) -> std.ffi.CSize = "blood_aws_stream_held"
+
+    priv fn stream_close(runtime: u64, stream: u64) = "blood_aws_stream_close"
+
+    priv fn clock_ns() -> u64 = "blood_aws_clock_ns"
 
     priv fn sign(
         runtime: u64,
@@ -151,7 +194,10 @@ pub struct Options {
     pub proxy_from_env: bool = true
     /// Bounds connecting, and then the TLS handshake once more.
     pub connect_timeout_ms: u32 = 10_000
-    /// Bounds one HTTP exchange, from taking a connection to the last byte of the body.
+    /// Bounds one HTTP exchange, from taking a connection to the last byte of the body. Of a
+    /// response that is read as it arrives it bounds the time to the first byte of the body, and
+    /// then each wait for more of it: a body may take as long as it likes, as long as it keeps
+    /// coming.
     pub request_timeout_ms: u64 = 60_000
     /// Bounds credential resolution, which may call the instance metadata service, the
     /// container endpoint or STS.
@@ -224,6 +270,16 @@ priv fn failure(code: i32, message: str, resolving: bool) -> aws.Error {
         return aws.Error { kind: .Config, code: "RuntimeClosed", message: message.clone() }
     }
     aws.Error { kind: .Transport, code: "CrtFailure", message: message.clone() }
+}
+
+/// What a read from a response that is not open fails as: one that was closed, whose transport
+/// was closed, or a number this transport never gave out.
+priv fn response_closed(stream: u64) -> aws.Error {
+    aws.Error {
+        kind: .Config,
+        code: "ResponseClosed",
+        message: "no response ${stream} is open: it was closed, the transport it came from was closed, or this transport never opened one under that number",
+    }
 }
 
 /// Whether `bytes` holds one that ends a line or a C string: `shim.c` refuses the same three.
@@ -375,6 +431,7 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64, how: Waiting) 
         req.body,
         timeout_ms,
         if how is .OnDescriptor { 1u32 } else { 0u32 },
+        if req.streamed { 1u32 } else { 0u32 },
         mut fd,
         mut code,
         mut err_buf.slice_mut(0, ERR_CAP),
@@ -383,12 +440,26 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64, how: Waiting) 
         fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
     }
     // The exchange is under way on the CRT's threads. Whatever ends this function, a timeout or
-    // a cancellation around it included, ends the exchange with it.
+    // a cancellation around it included, ends the exchange with it: unless the response was
+    // opened as a stream, which lives on under its number.
     defer Native.http_drop(call)
     // Without a descriptor, or without a poller for it (a process that has run out of
     // descriptors gets neither), the wait is the one inside C.
     let polled = if fd >= 0 { (try poll_until_over(call, fd)) is .Ok(_) } else { false }
     if !polled { wait_in_c(call) }
+    if req.streamed {
+        let stream: u64 = 0
+        let opened = Native.http_open(call, mut stream, mut code, mut err_buf.slice_mut(0, ERR_CAP), mut err_len)
+        if opened is .Some(head) {
+            // From here to the return nothing fails: the open response is the caller's to close.
+            defer Native.result_free(head)
+            return aws.HttpResponse { status: Native.result_status(head).to_u16(), headers: result_headers(head), stream }
+        }
+        if code != NOT_A_STREAM {
+            fail failure(code, err_text(err_buf, err_len.to_u64(), "the response was not opened"), false)
+        }
+        // No stream: the response is an error, which comes whole, or there is none.
+    }
     let .Some(result) = Native.http_take(call, mut code, mut err_buf.slice_mut(0, ERR_CAP), mut err_len) else {
         fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
     }
@@ -400,7 +471,10 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64, how: Waiting) 
     }
 }
 
-/// Sends `req` over a pooled connection and returns the whole response.
+/// Sends `req` over a pooled connection and returns the response: whole, or, when the request
+/// is `streamed` and the response a success, open, with its body still on the wire
+/// (`aws.HttpResponse.stream`) for `Runtime.read_response` to read and `Runtime.close_response`
+/// to close.
 ///
 /// The task waits for it without holding its worker, where the system gives it a descriptor to
 /// wait on: on Windows, and in a process that has none left, it waits inside C and holds it. A
@@ -409,11 +483,114 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64, how: Waiting) 
 /// An exchange that is cut short, by `timeout_ms` or from outside, costs its connection, which
 /// is closed.
 ///
+/// `timeout_ms` bounds the exchange to the last byte of a response that comes whole, and to the
+/// first byte of the body of one that comes open: over HTTP/1.1 the CRT hands a head over as the
+/// body behind it begins.
+///
 /// A failure says what kind it is: `Timeout` and `ConnectionError` may pass on another try;
 /// `InvalidRequest` (a URL, a method or a header the CRT will not write), `ResponseTooLarge` and
 /// `Cancelled` (the call was ended from outside) will not.
 pub fn Runtime.send(rt: Runtime, req: aws.HttpRequest, timeout_ms: u64) -> aws.HttpResponse needs { Native, std.sys.Poll } fails { aws.Error } {
     send_on(rt.handle, req, timeout_ms, .OnDescriptor)?
+}
+
+/// Waits on `fd` until there is something to read from the response behind `entered`, the clock
+/// of the shim says `until_ns`, or the task is cancelled. As in `poll_until_over`, only what the
+/// shim says ends the wait: the poller answers nothing after a signal too.
+priv fn poll_for_more(fd: i32, until_ns: u64) needs { Native, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let now = Native.clock_ns()
+        if now >= until_ns { break }
+        let left = until_ns - now
+        let asked = if left > 3_600_000_000_000 { 3_600_000_000_000 } else { left }
+        let ready = std.sys.Poll.wait(mut poller, mut events, .Some(asked))?
+        if ready > 0 || std.tasks.scope_cancelled() { break }
+    }
+}
+
+/// The same wait inside C, which holds the worker: it comes back every `WAIT_SLICE_MS` to look
+/// at the clock and at whether the task was cancelled.
+priv fn wait_for_more_in_c(entered: std.ffi.MutPtr<u8>, until_ns: u64) needs { Native } {
+    loop {
+        if Native.stream_wait(entered, WAIT_SLICE_MS) != 0 { break }
+        if Native.clock_ns() >= until_ns || std.tasks.scope_cancelled() { break }
+    }
+}
+
+/// The next bytes of the open response `stream`: `aws.Transport.read`, with `idle_ms` as the
+/// longest it waits for bytes that do not come.
+priv fn read_on(h: Handle, stream: u64, most: u64, idle_ms: u64, how: Waiting) -> Vec<u8> needs { Native, std.sys.Poll } fails { aws.Error } {
+    if most == 0 {
+        fail aws.Error { kind: .Config, code: "InvalidRequest", message: "a read asks for at least one byte" }
+    }
+    let fd: i32 = -1
+    let .Some(entered) = Native.stream_enter(h.id, stream, mut fd) else {
+        fail response_closed(stream)
+    }
+    // What `entered` names stays whole until it is left, whoever closes the response meanwhile:
+    // the descriptor too.
+    defer Native.stream_leave(entered)
+
+    let out: Vec<u8> = []
+    let out_len = std.ffi.CSize.from_u64(0)
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+
+    // 0 means the default, as it does for a request; and no wait is longer than a day, so that
+    // nothing here counts past what a clock holds.
+    let idle = if idle_ms == 0 { 60_000 } else if idle_ms > 86_400_000 { 86_400_000 } else { idle_ms }
+    let until_ns = Native.clock_ns() + idle * 1_000_000
+    loop {
+        // Room for what waits to be taken, and no more: a piece of a hundred bytes does not cost
+        // a buffer of `most`. Before anything waits, room for a little, which is what comes when
+        // the first bytes arrive between this look and the read.
+        let held = Native.stream_held(entered).to_u64()
+        let room = if held == 0 { SMALL_READ } else { held }
+        if room > most { room = most }
+        if room > STREAM_WINDOW { room = STREAM_WINDOW }
+        if out.len() < room { out = std.Vec.zeroed_u8(room) }
+        let code = Native.stream_read(entered, mut out.slice_mut(0, room), mut out_len, mut err_buf.slice_mut(0, ERR_CAP), mut err_len)
+        if code == 0 {
+            // Bytes, or none: the end of the body.
+            out.truncate(out_len.to_u64())
+            return out
+        }
+        if code == ERR_CLOSED { fail response_closed(stream) }
+        if code != PENDING {
+            fail failure(code, err_text(err_buf, err_len.to_u64(), "the response broke off"), false)
+        }
+        // Nothing yet. The descriptor is quiet from that answer on, until something comes.
+        if std.tasks.scope_cancelled() {
+            fail failure(ERR_CANCELLED, "cancelled while waiting for more of the response", false)
+        }
+        if Native.clock_ns() >= until_ns {
+            fail failure(ERR_TIMEOUT, "nothing came of the response for ${idle} ms: it is still open, and a read waits again", false)
+        }
+        let polled = if fd >= 0 && how is .OnDescriptor { (try poll_for_more(fd, until_ns)) is .Ok(_) } else { false }
+        if !polled { wait_for_more_in_c(entered, until_ns) }
+    }
+}
+
+/// The next bytes of the body of the open response `stream`, as `aws.Transport.read` says:
+/// at most `most`, at least one as soon as there is one, and none at the end of the body.
+///
+/// The task waits for them as it waits for a response: on a descriptor, without holding its
+/// worker, where there is one. `timeout_ms` is the longest it waits for bytes that do not come
+/// (0 means 60 seconds); the read then fails as `Timeout`, the response stays open, and reading
+/// again waits again. A cancellation of the task ends the wait as `Cancelled`.
+pub fn Runtime.read_response(rt: Runtime, stream: u64, most: u64, timeout_ms: u64) -> Vec<u8> needs { Native, std.sys.Poll } fails { aws.Error } {
+    read_on(rt.handle, stream, most, timeout_ms, .OnDescriptor)?
+}
+
+/// Closes the open response `stream`, as `aws.Transport.close` says. Before the end of its body
+/// the connection is closed with it; after it, the connection went back to its pool when the
+/// last byte came. Closing the runtime closes the responses that are still open on it.
+pub fn Runtime.close_response(rt: Runtime, stream: u64) needs { Native } {
+    Native.stream_close(rt.handle.id, stream)
 }
 
 priv fn sign_request(
@@ -457,6 +634,7 @@ priv fn sign_request(
         url: req.url.clone(),
         headers: result_headers(result),
         body: req.body.clone(),
+        streamed: req.streamed,
     }
 }
 
@@ -574,13 +752,23 @@ pub fn error_text(code: i32) -> str needs { Native } {
 /// The CRT as transport, signer and credentials provider.
 ///
 /// Requests go over HTTP/1.1 on pooled TLS connections, are signed with Signature Version 4 by
-/// aws-c-auth, and the default credential provider chain supplies the keys.
+/// aws-c-auth, and the default credential provider chain supplies the keys. A response that was
+/// asked for as it arrives is handed over open, and read in pieces; one that is still open when
+/// the block of the layer ends is closed with the runtime.
 pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error } {
     let handle: Handle = open_handle(options)?
     defer close_handle(handle)
 
     fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
         send_on(handle, req, options.request_timeout_ms, .OnDescriptor)?
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { aws.Error } {
+        read_on(handle, stream, most, options.request_timeout_ms, .OnDescriptor)?
+    }
+
+    fn close(stream: u64) {
+        Native.stream_close(handle.id, stream)
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
@@ -600,6 +788,14 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
 
     fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
         send_on(handle, req, options.request_timeout_ms, .OnDescriptor)?
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { aws.Error } {
+        read_on(handle, stream, most, options.request_timeout_ms, .OnDescriptor)?
+    }
+
+    fn close(stream: u64) {
+        Native.stream_close(handle.id, stream)
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
