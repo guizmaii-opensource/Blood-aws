@@ -1,0 +1,235 @@
+/// Clients `@derive(aws.Client)` writes for operations whose answer is read as it arrives: the
+/// payload of a REST answer as an `aws.Streamed`, and events as an `aws.Events` in each
+/// protocol family. They answer from the spool of `events_tests.blood`.
+namespace aws
+
+/// The output of `Fetch`: a header, and the payload.
+@derive(aws.RestOutput, Default)
+priv struct EvFetched {
+    @aws.Http(header: "x-session")
+    session: Option<str> = .None
+    @aws.Http(payload: "blob")
+    body: Option<Blob> = .None
+}
+
+/// The same with a payload the model requires, and a header that is a number.
+@derive(aws.RestOutput, Default)
+priv struct EvCounted {
+    @aws.Http(header: "x-session")
+    session: Option<i32> = .None
+    @aws.Http(payload: "blob")
+    body: Blob
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "restJson1", version: "2020-01-01")
+priv shareable service EvRestDemo {
+    @aws.op(name: "Listen", method: "POST", uri: "/feeds/{Feed}/listen")
+    fn listen(input: EvRestAsk) -> Events<EvRestStarted, EvFeed> fails { Error }
+
+    @aws.op(name: "Fetch", method: "GET", uri: "/feeds/{Feed}")
+    fn fetch(input: EvRestAsk) -> EvFetched fails { Error }
+
+    @aws.op(name: "Fetch", method: "GET", uri: "/feeds/{Feed}")
+    fn fetch_stream(input: EvRestAsk) -> Streamed<EvFetched> fails { Error }
+
+    @aws.op(name: "Count", method: "GET", uri: "/feeds/{Feed}/count")
+    fn count_stream(input: EvRestAsk) -> Streamed<EvCounted> fails { Error }
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "awsJson1_1", target_prefix: "Demo", version: "2020-01-01")
+priv shareable service EvJsonDemo {
+    @aws.op(name: "Listen", token: "topic")
+    fn listen(input: EvAsk) -> Events<EvStarted, EvFeed> fails { Error }
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "rpcv2Cbor", target_prefix: "Demo", version: "2020-01-01")
+priv shareable service EvCborDemo {
+    @aws.op(name: "Listen")
+    fn listen(input: EvCborAsk) -> Events<EvCborStarted, EvCborFeed> fails { Error }
+}
+
+priv fn ev_hex(text: str) -> str {
+    std.enc.hex_str(std.bytes.of_str(text))
+}
+
+/// The pieces of `answer` as text, with a bar between them.
+priv fn ev_pieces<O>(mut answer: Streamed<O>) -> str needs { Call } fails { Error } {
+    let out = ""
+    loop {
+        let .Some(piece) = answer.next()? else { break }
+        if !out.is_empty() { out.push("|") }
+        out.push(std.text.from_utf8_lossy(piece))
+    }
+    out
+}
+
+test "a derived client hands a payload over as it arrives, and leaves its member unset" {
+    provide { Spooled(ev_hex("hello world"), 4, 0, 0), EvRestDemo.Live } {
+        let answer = EvRestDemo.fetch_stream(EvRestAsk { feed: "f 1" })?
+        defer answer.close()
+        // The headers are read before a byte of the body is.
+        assert answer.output.session == .Some("s-9")
+        assert answer.output.body is .None
+        assert SpoolCtl.reads() == 0
+        assert ev_pieces<EvFetched>(mut answer)? == "hell|o wo|rld"
+        let sent = SpoolCtl.sent()
+        assert sent.len() == 1
+        assert sent[0].streamed
+        assert sent[0].operation == "Fetch"
+        assert sent[0].method == "GET"
+        assert sent[0].path == "/feeds/f%201"
+    }
+    // The same operation asked for whole: the payload is the member, and nothing is left open.
+    provide { Spooled(ev_hex("hello world"), 4, 0, 0), EvRestDemo.Live } {
+        let whole = EvRestDemo.fetch(EvRestAsk { feed: "f 1" })?
+        assert whole.session == .Some("s-9")
+        assert whole.body == .Some(Blob { bytes: std.bytes.of_str("hello world") })
+        assert !SpoolCtl.sent()[0].streamed
+        assert SpoolCtl.reads() == 0
+        assert SpoolCtl.closed() == 0
+    }
+}
+
+/// The first two bytes of what `Fetch` answers, and the answer closed there.
+priv fn ev_first_two() -> str needs { EvRestDemo, Call } fails { Error } {
+    let answer = EvRestDemo.fetch_stream(EvRestAsk { feed: "f" })?
+    defer answer.close()
+    std.text.from_utf8_lossy(answer.read(2)? ?? [])
+}
+
+test "a streamed answer is closed once, read to its end or not" {
+    provide { Spooled(ev_hex("hello world"), 4, 0, 0), EvRestDemo.Live } {
+        let answer = EvRestDemo.fetch_stream(EvRestAsk { feed: "f" })?
+        assert std.text.from_utf8_lossy(answer.rest()?) == "hello world"
+        assert SpoolCtl.closed() == 1
+    }
+    provide { Spooled(ev_hex("hello world"), 4, 0, 0), EvRestDemo.Live } {
+        assert ev_first_two()? == "he"
+        assert SpoolCtl.closed() == 1
+        assert SpoolCtl.reads() == 1
+    }
+}
+
+test "a transport that answers whole is read the same way" {
+    // The spool hands its response over whole when its pieces are of no size.
+    provide { Spooled(ev_hex("hello world"), 0, 0, 0), EvRestDemo.Live } {
+        let answer = EvRestDemo.fetch_stream(EvRestAsk { feed: "f" })?
+        defer answer.close()
+        // The payload is the body of the answer and not the member too.
+        assert answer.output.body is .None
+        assert answer.output.session == .Some("s-9")
+        assert std.text.from_utf8_lossy(answer.read(5)? ?? []) == "hello"
+        assert std.text.from_utf8_lossy(answer.next()? ?? []) == " world"
+        assert answer.next()? is .None
+        assert SpoolCtl.reads() == 0
+    }
+}
+
+test "a payload the model requires is empty in the output of a streamed answer" {
+    provide { Spooled(ev_hex("12345"), 2, 0, 0), EvRestDemo.Live } {
+        // The header is not the number the output wants: the call fails as a whole one would,
+        // and the response it opened is closed.
+        let called = try EvRestDemo.count_stream(EvRestAsk { feed: "f" })
+        match called {
+            .Ok(answer) => {
+                answer.close()
+                assert false
+            },
+            .Err(e) => {
+                assert e.kind == .Serialization
+                assert e.status == 200
+                assert e.request_id == "req-1"
+            },
+        }
+        assert SpoolCtl.reads() == 0
+        assert SpoolCtl.closed() == 1
+    }
+}
+
+test "a streamed answer of an operation that fails is the failure, and nothing is open" {
+    provide { Call.Offline, EvRestDemo.Live } {
+        let called = try EvRestDemo.fetch_stream(EvRestAsk { feed: "f" })
+        match called {
+            .Ok(answer) => {
+                answer.close()
+                assert false
+            },
+            .Err(e) => assert e.code == "Offline",
+        }
+    }
+    // An input that cannot be sent fails before anything is.
+    provide { Spooled(ev_hex("x"), 1, 0, 0), EvRestDemo.Live } {
+        let called = try EvRestDemo.fetch_stream(EvRestAsk { feed: "" })
+        match called {
+            .Ok(answer) => {
+                answer.close()
+                assert false
+            },
+            .Err(e) => assert e.code == "InvalidInput",
+        }
+        assert SpoolCtl.sent().is_empty()
+    }
+}
+
+test "a derived REST client answers with events, the output from the head of the response" {
+    let tape = ev_tape([ev_event("tick", "{\"n\":1}"), ev_event("done", "")])
+    provide { Spooled(tape, 9, 0, 0), EvRestDemo.Live } {
+        let feed = EvRestDemo.listen(EvRestAsk { feed: "f 1", topic: .Some("t") })?
+        defer feed.close()
+        assert feed.output.session == .Some("s-9")
+        assert feed.output.status == .Some(200)
+        assert ev_told<EvRestStarted>(mut feed) == "tick 1|done|."
+        let sent = SpoolCtl.sent()
+        assert sent[0].streamed
+        assert sent[0].operation == "Listen"
+        assert sent[0].path == "/feeds/f%201/listen"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"topic\":\"t\"}"
+    }
+}
+
+test "a derived awsJson client answers with events, the output from the first message" {
+    let tape = ev_tape([ev_event("initial-response", "{\"sessionId\":\"s-1\"}"), ev_event("tick", "{\"n\":7}"), ev_exception("tooFast", "{\"message\":\"slow down\"}")])
+    provide { Spooled(tape, 9, 0, 0), EvJsonDemo.Live } {
+        let feed = EvJsonDemo.listen(EvAsk {})?
+        defer feed.close()
+        assert feed.output.session_id == .Some("s-1")
+        assert ev_told<EvStarted>(mut feed) == "tick 7|!ThrottlingException: slow down"
+        let sent = SpoolCtl.sent()
+        assert sent[0].streamed
+        assert (find_header(sent[0].headers, "x-amz-target") ?? "") == "Demo.Listen"
+        // The member the operation names as its idempotency token was left unset, and made.
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"topic\":\"token\"}"
+    }
+}
+
+test "a derived rpcv2Cbor client answers with events" {
+    let started: Vec<u8> = []
+    EvCborStarted.to_cbor(EvCborStarted { session: .Some("s-2") }, mut started)
+    let tape = ev_tape([
+        ev_message([":message-type", "event", ":event-type", "initial-response", ":content-type", "application/cbor"], started),
+        ev_message([":message-type", "event", ":event-type", "tick", ":content-type", "application/cbor"], ev_cbor(EvCborTick { n: .Some(3) })),
+    ])
+    provide { Spooled(tape, 9, 0, 0), EvCborDemo.Live } {
+        let feed = EvCborDemo.listen(EvCborAsk { topic: .Some("t") })?
+        defer feed.close()
+        assert feed.output.session == .Some("s-2")
+        let first = feed.next()?
+        assert first is .Some(e) && e.tick is .Some(tick) && tick.n == .Some(3)
+        assert feed.next()? is .None
+        let sent = SpoolCtl.sent()
+        assert sent[0].path == "/service/Demo/operation/Listen"
+        assert (find_header(sent[0].headers, "accept") ?? "") == "application/vnd.amazon.eventstream"
+    }
+}
+
+test "a fake of a client answers with a body of its own" {
+    provide { Call.Offline } {
+        let answer = Streamed.of(EvFetched { session: .Some("fake") }, Body.of_bytes(std.bytes.of_str("bytes")))
+        defer answer.close()
+        assert answer.output.session == .Some("fake")
+        assert ev_pieces<EvFetched>(mut answer)? == "bytes"
+    }
+}

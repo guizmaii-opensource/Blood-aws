@@ -117,6 +117,18 @@ pub linear struct Streamed<O> {
     pub body: Body
 }
 
+/// The answer that is `output` and `body`: what the generated clients build, and what a fake of
+/// one answers with.
+///
+/// ```blood
+/// fn get_object_stream(input: GetObjectRequest) -> aws.Streamed<GetObjectOutput> fails { aws.Error } {
+///     aws.Streamed.of(GetObjectOutput { content_length: .Some(5) }, aws.Body.of_bytes(std.bytes.of_str("hello")))
+/// }
+/// ```
+pub fn Streamed.of<O>(move output: O, move body: Body) -> Streamed<O> {
+    Streamed { output, body }
+}
+
 /// The next piece of the body: `Body.next`.
 pub fn Streamed.next<O>(mut s: Streamed<O>) -> Option<Vec<u8>> needs { Call } fails { Error } {
     s.body.next()?
