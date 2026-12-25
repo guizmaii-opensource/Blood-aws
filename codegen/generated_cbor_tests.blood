@@ -310,16 +310,24 @@ priv fn eventbridgev2_goes(config: aws.Config, bus: str) -> str needs { std.sys.
 
 test "EventBridgeV2 goes where the rule set of its model sends it" {
     provide { std.sys.Random.Fixed } {
-        // The model binds the bus to the rules' `EventBusArn`, which only counts in an account
-        // endpoint mode, and this client sets none.
+        // The model binds the bus to the rules' `EventBusArn`. With the endpoints of an account
+        // turned off the call goes to the regional one.
         assert aws.eventbridgev2.endpoint.describe_event_bus(aws.eventbridgev2.DescribeEventBusRequest { event_bus_arn: ORDERS_BUS }).len() == 1
-        assert eventbridgev2_goes(in_region("us-east-1"), ORDERS_BUS) == "POST https://eventsv2.us-east-1.amazonaws.com/service/AWSEventsV2/operation/DescribeEventBus for us-east-1/events"
-        assert eventbridgev2_goes(in_region("cn-north-1"), ORDERS_BUS) == "POST https://eventsv2.cn-north-1.amazonaws.com.cn/service/AWSEventsV2/operation/DescribeEventBus for cn-north-1/events"
+        let regional = in_region("us-east-1")
+        regional.account_id_endpoint_mode = .Disabled
+        assert eventbridgev2_goes(regional, ORDERS_BUS) == "POST https://eventsv2.us-east-1.amazonaws.com/service/AWSEventsV2/operation/DescribeEventBus for us-east-1/events"
+        let china = in_region("cn-north-1")
+        china.account_id_endpoint_mode = .Disabled
+        assert eventbridgev2_goes(china, ORDERS_BUS) == "POST https://eventsv2.cn-north-1.amazonaws.com.cn/service/AWSEventsV2/operation/DescribeEventBus for cn-north-1/events"
         let fips = in_region("us-east-1")
         fips.use_fips = true
+        fips.account_id_endpoint_mode = .Disabled
         assert eventbridgev2_goes(fips, ORDERS_BUS) == "POST https://eventsv2-fips.us-east-1.amazonaws.com/service/AWSEventsV2/operation/DescribeEventBus for us-east-1/events"
         let dual = in_region("us-east-1")
         dual.use_dual_stack = true
+        dual.account_id_endpoint_mode = .Disabled
         assert eventbridgev2_goes(dual, ORDERS_BUS) == "POST https://eventsv2.us-east-1.api.aws/service/AWSEventsV2/operation/DescribeEventBus for us-east-1/events"
+        // As the SDKs do unless told otherwise: to the endpoint of the account the bus's ARN names.
+        assert eventbridgev2_goes(in_region("us-east-1"), ORDERS_BUS) == "POST https://123456789012.eventsv2.us-east-1.amazonaws.com/service/AWSEventsV2/operation/DescribeEventBus for us-east-1/events"
     }
 }

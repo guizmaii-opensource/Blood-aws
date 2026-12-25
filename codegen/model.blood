@@ -113,6 +113,13 @@ priv struct Member {
     priv default: str = ""
 }
 
+/// One entry of `smithy.rules#operationContextParams`: the parameter of the endpoint rules,
+/// and the JMESPath expression that finds its value in the operation's input.
+priv struct ContextPath {
+    priv name: str
+    priv path: str
+}
+
 /// `smithy.api#paginated`, on an operation or as what a service says for all of its own: the
 /// member of the input that takes the token, the one of the output that gives the next (a
 /// path: `Result.NextToken`), the one that holds the items and the one that takes the size
@@ -205,6 +212,9 @@ priv struct Shape {
     priv unwrapped_output: bool = false
     /// An operation's `smithy.rules#staticContextParams`, as `static_params_text` writes them.
     priv static_params: str = ""
+    /// An operation's `smithy.rules#operationContextParams`: the parameters of the endpoint
+    /// rules it fills with what a JMESPath expression finds in its input.
+    priv context_paths: Vec<ContextPath> = []
     /// `aws.api#clientDiscoveredEndpoint` with `required: true`: the regional endpoint does
     /// not handle the operation, which must go to an address the service's discovery
     /// operation gives.
@@ -461,6 +471,18 @@ priv fn static_params_text(traits: Option<std.json.DocNode>) -> str {
     out
 }
 
+/// What `smithy.rules#operationContextParams` says of an operation, in the model's order.
+priv fn context_paths_of(traits: Option<std.json.DocNode>) -> Vec<ContextPath> {
+    let out: Vec<ContextPath> = []
+    let .Some(node) = traits else { return out }
+    let .Some(params) = node.get("smithy.rules#operationContextParams") else { return out }
+    let it = params.fields()
+    while it.next(params) is .Some(field) {
+        out.push(ContextPath { name: field.key_str(), path: text_at(field.value, "path") })
+    }
+    out
+}
+
 priv fn paging_of(traits: Option<std.json.DocNode>) -> Paging {
     let .Some(node) = traits else { return Paging {} }
     let .Some(said) = node.get("smithy.api#paginated") else { return Paging {} }
@@ -642,6 +664,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.unsigned_payload = has_trait(traits, "aws.auth#unsignedPayload")
         shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
         shape.static_params = static_params_text(traits)
+        shape.context_paths = context_paths_of(traits)
         shape.discovered = trait_flag(traits, "aws.api#clientDiscoveredEndpoint", "required")
         shape.paging = paging_of(traits)
         read_waiters(traits, mut shape.waiters)

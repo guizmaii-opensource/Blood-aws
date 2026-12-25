@@ -7,6 +7,11 @@ namespace aws
 pub shareable service Signer {
     fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error }
 
+    /// The account of the credentials this signer signs with, where they say it
+    /// (`Credentials.account_id`); else empty, which is the answer here. `Call.Live` asks it
+    /// for a service that has an endpoint for each account, such as DynamoDB.
+    fn account_id() -> str fails { Error } { "" }
+
     /// Signs one event of a request whose body is a stream of events
     /// (`HttpRequest.payload` is `aws.STREAMING_EVENTS`), and returns the message that goes
     /// out: `message`, which is an encoded event-stream message or nothing at all, inside a
@@ -44,6 +49,10 @@ pub layer Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock } {
     fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
         let creds = CredentialsProvider.credentials()?
         aws.sigv4.sign(req, creds, signing_region, signing_name, std.sys.Clock.wall())?
+    }
+
+    fn account_id() -> str fails { Error } {
+        CredentialsProvider.credentials()?.account_id
     }
 
     fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str, key_id: str) -> EventSigned fails { Error } {

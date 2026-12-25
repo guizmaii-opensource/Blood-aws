@@ -1,0 +1,227 @@
+namespace aws
+
+/// A service whose `Write` and `Read` go where its `DescribeEndpoints` says, as the operations
+/// of Amazon Timestream do; `Plain` is handled at the regional endpoint.
+@derive(aws.Client)
+@aws.api(sdk_id: "Cells", endpoint_prefix: "cells", signing_name: "cells", protocol: "awsJson1_0", target_prefix: "Cells_1", version: "2020-01-01", discovery: "DescribeEndpoints", discovered: "Write Read")
+priv shareable service Cells {
+    @aws.op(name: "Write")
+    fn write(input: EchoInput) -> EchoOutput fails { Error }
+
+    @aws.op(name: "Read")
+    fn read(input: EchoInput) -> EchoOutput fails { Error }
+
+    @aws.op(name: "Plain")
+    fn plain(input: EchoInput) -> EchoOutput fails { Error }
+}
+
+priv fn cell(name: str, minutes: u64) -> Result<HttpResponse, Error> {
+    reply(200, "{\"Endpoints\":[{\"Address\":\"${name}.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":${minutes}}]}")
+}
+
+priv fn said(word: str) -> Result<HttpResponse, Error> {
+    reply(200, "{\"Message\":\"${word}\"}")
+}
+
+/// Where the requests went and what each asked for: `host target`.
+priv fn cells_sent() -> Vec<str> needs { TapeCtl } {
+    let out: Vec<str> = []
+    for req in TapeCtl.sent() {
+        out.push("${req.header("host") ?? ""} ${req.header("x-amz-target") ?? ""}")
+    }
+    out
+}
+
+test "a call with a discovered endpoint asks where it goes, goes there, and asks again when the answer is too old" {
+    let script: Vec<Result<HttpResponse, Error>> = [cell("cell-1", 2), said("a"), said("b"), said("c"), said("d"), said("f"), cell("cell-2", 2), said("e")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+        assert Cells.write(EchoInput { message: "1" })?.message == "a"
+        // The address is kept: the next call asks nothing, and neither does another operation.
+        assert Cells.write(EchoInput { message: "2" })?.message == "b"
+        assert Cells.read(EchoInput { message: "3" })?.message == "c"
+        // An operation the regional endpoint handles goes there.
+        assert Cells.plain(EchoInput { message: "4" })?.message == "d"
+        let sent = TapeCtl.sent()
+        assert cells_sent() == [
+            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+            "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Read",
+            "cells.eu-west-1.amazonaws.com Cells_1.Plain",
+        ]
+        assert sent[0].url == "https://cells.eu-west-1.amazonaws.com/" && sent[0].method == "POST"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{}"
+        assert (sent[0].header("content-type") ?? "") == "application/x-amz-json-1.0"
+        // The call itself is as it would be anywhere else, signed for the same region and name.
+        assert sent[1].url == "https://cell-1.cells.eu-west-1.amazonaws.com/"
+        assert (sent[1].header("x-signed-for") ?? "") == "eu-west-1/cells"
+        assert std.text.from_utf8_lossy(sent[1].body) == "{\"Message\":\"1\"}"
+        assert TapeCtl.signed() == 5
+
+        // Two minutes is what the answer allowed: just short of them the address still holds.
+        std.sys.Clock.Test.advance(std.time.seconds(119))
+        assert Cells.read(EchoInput { message: "5" })?.message == "f"
+        assert TapeCtl.sent().len() == 6
+        assert cells_sent()[5] == "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Read"
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        assert Cells.write(EchoInput { message: "6" })?.message == "e"
+        let later = cells_sent()
+        assert later.len() == 8
+        assert later[6] == "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints"
+        assert later[7] == "cell-2.cells.eu-west-1.amazonaws.com Cells_1.Write"
+    }
+}
+
+/// What a `Cells.write` came to: its message, or the code of its error.
+priv fn cell_written(word: str) -> str needs { Cells } {
+    let out = try Cells.write(EchoInput { message: word.clone() })
+    match out {
+        .Ok(o) => o.message,
+        .Err(e) => "${e.code}",
+    }
+}
+
+test "without the discovery layer such a call is refused and nothing is sent, and an address of your own needs none" {
+    provide { std.sys.Random.Fixed, Taped([said("a")]), Call.Live(eu()), Cells.Live } {
+        let refused = try Cells.write(EchoInput { message: "1" })
+        assert refused is .Err(e) && e.kind == .Config && e.code == NO_DISCOVERY
+        assert refused is .Err(e) && e.message == "Cells Write goes to an address that DescribeEndpoints returns, and nobody asked for it: provide `aws.Call.Discovery(config)` after `aws.Call.Live`"
+        assert TapeCtl.sent().len() == 0
+        assert Cells.plain(EchoInput { message: "2" })?.message == "a"
+    }
+    let local = Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566" }
+    provide { std.sys.Random.Fixed, Taped([said("a")]), Call.Live(local), Cells.Live } {
+        assert cell_written("1") == "a"
+        assert TapeCtl.sent()[0].url == "http://127.0.0.1:4566/"
+    }
+    // With the layer too: nothing is asked of an emulator.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([said("a")]), Call.Live(local), Call.Discovery(local), Cells.Live } {
+        assert cell_written("1") == "a"
+        assert cells_sent() == ["127.0.0.1:4566 Cells_1.Write"]
+    }
+    // The pure question, where a call goes, has the same two answers.
+    let req = Request { api: Cells.api(), operation: "Write", method: "POST", path: "/", headers: [], body: [] }
+    let nowhere = try eu().target(req)
+    assert nowhere is .Err(e) && e.code == NO_DISCOVERY
+    req.address = "https://cell-9.cells.eu-west-1.amazonaws.com"
+    assert eu().target(req)?.url == "https://cell-9.cells.eu-west-1.amazonaws.com/"
+    assert local.target(req)?.url == "http://127.0.0.1:4566/"
+}
+
+test "a discovery that fails fails the call, and the next call asks again" {
+    let script: Vec<Result<HttpResponse, Error>> = [
+        reply_typed(400, "ThrottlingException", "{\"message\":\"slow down\"}"),
+        reply(200, "{\"Endpoints\":[]}"),
+        reply(200, "{\"Endpoints\":[{\"CachePeriodInMinutes\":5}]}"),
+        reply(200, "not json"),
+        cell("cell-1", 1),
+        said("a"),
+    ]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+        assert cell_written("1") == "ThrottlingException"
+        assert cell_written("2") == DISCOVERY_FAILED
+        assert cell_written("3") == DISCOVERY_FAILED
+        let odd = try Cells.write(EchoInput { message: "4" })
+        assert odd is .Err(e) && e.message == "Cells DescribeEndpoints answered with what is not JSON, and Write has nowhere else to go"
+        // Nothing but the question went out so far.
+        assert TapeCtl.sent().len() == 4
+        assert cell_written("5") == "a"
+        assert cells_sent()[5] == "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write"
+    }
+}
+
+test "an address that holds for no time is asked for again by the next call" {
+    let script: Vec<Result<HttpResponse, Error>> = [cell("cell-1", 0), said("a"), cell("cell-2", 0), said("b")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+        assert cell_written("1") == "a"
+        assert cell_written("2") == "b"
+        assert cells_sent() == [
+            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+            "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+            "cell-2.cells.eu-west-1.amazonaws.com Cells_1.Write",
+        ]
+    }
+}
+
+test "a call refused at an address that is no longer the one is sent once more, to a new address" {
+    let gone = reply_typed(421, "InvalidEndpointException", "{\"message\":\"not here\"}")
+    let script: Vec<Result<HttpResponse, Error>> = [cell("cell-1", 60), gone.clone(), cell("cell-2", 60), said("a"), said("b"), gone.clone(), cell("cell-3", 60), gone]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+        assert cell_written("1") == "a"
+        assert cell_written("2") == "b"
+        assert cells_sent() == [
+            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+            "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+            "cell-2.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            "cell-2.cells.eu-west-1.amazonaws.com Cells_1.Write",
+        ]
+        // Refused at the new address as well, the call fails: it is sent twice, not for ever.
+        assert cell_written("3") == "InvalidEndpointException"
+        assert TapeCtl.sent().len() == 8
+    }
+}
+
+priv struct CellNet {
+    asked: u64 = 0
+    astray: u64 = 0
+    served: u64 = 0
+}
+
+priv shareable service CellNetCtl {
+    fn seen() -> CellNet
+}
+
+priv fn new_cell_net() -> std.sync.Mutex<CellNet> {
+    std.sync.Mutex.new(CellNet {})
+}
+
+/// A network that answers by what is asked: the discovery with one address, and a call with
+/// its word, counting those that came to the wrong host.
+priv layer CellsNet: Transport, Signer, CellNetCtl {
+    let net: std.sync.Mutex<CellNet> = new_cell_net()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let host = req.header("host") ?? ""
+        if (req.header("x-amz-target") ?? "") == "Cells_1.DescribeEndpoints" {
+            net.with { mut n => n.asked += 1 }
+            return HttpResponse { status: 200, body: std.bytes.of_str("{\"Endpoints\":[{\"Address\":\"cell-1.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":10}]}") }
+        }
+        net.with { mut n =>
+            n.served += 1
+            if host != "cell-1.cells.eu-west-1.amazonaws.com" { n.astray += 1 }
+        }
+        HttpResponse { status: 200, body: std.bytes.of_str("{\"Message\":\"ok\"}") }
+    }
+
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
+    }
+
+    fn seen() -> CellNet {
+        net.with { mut n => CellNet { asked: n.asked, astray: n.astray, served: n.served } }
+    }
+}
+
+test "tasks that call at once share what one discovery found" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Random.Fixed, std.sys.Clock.Test, CellsNet, Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+        let words: Vec<str> = []
+        for i in 0..32 {
+            words.push("w${i}")
+        }
+        let answers = std.tasks.par_map(words, |word: str| -> str { cell_written(word) })
+        for answer in answers {
+            assert answer == "ok"
+        }
+        let first = CellNetCtl.seen()
+        assert first.served == 32 && first.astray == 0
+        // Tasks that found nothing at the same moment each asked; no more than there are tasks.
+        assert first.asked >= 1 && first.asked <= 32
+        // From then on nobody asks.
+        let again = std.tasks.par_map(words, |word: str| -> str { cell_written(word) })
+        assert again.len() == 32
+        let second = CellNetCtl.seen()
+        assert second.served == 64 && second.astray == 0 && second.asked == first.asked
+    }
+}

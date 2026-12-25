@@ -464,57 +464,123 @@ priv fn call(fun: str, args: Vec<Value>) -> Value fails { aws.Error } {
     fail broken("the function `${fun}` is not known")
 }
 
-/// The value of an expression: a template, a literal, a reference or a function call.
-priv fn eval(node: std.json.DocNode, scope: Scope) -> Value fails { aws.Error } {
-    if node.is_str() { return Value.Text { value: template(node.as_str() ?? "", scope)? } }
-    if node.is_bool() { return flag(node.as_bool() ?? false) }
-    if node.is_number() { return Value.Number { value: node.as_i64() ?? 0 } }
-    if !node.is_object() { fail broken("an expression is an array or null") }
-    if node.get("ref") is .Some(name) { return scope.get(name.as_str() ?? "") }
-    let .Some(fun) = node.get("fn") else { fail broken("an expression is neither a reference nor a function") }
-    let args: Vec<Value> = []
+// --- the parsed form --------------------------------------------------------------------------
+//
+// A rule set is read once into the tree below and evaluated from it. What the document gets
+// wrong is kept where it stands (`Bad`) and fails when a call reaches it, not before: a rule
+// set with a broken branch still serves the calls that never go there.
+
+/// An expression: a template, a literal, a reference or a function call.
+priv enum Expr {
+    Text { source: str }
+    Flag { value: bool }
+    Number { value: i64 }
+    Ref { name: str }
+    Apply { fun: str, args: Vec<Expr> }
+    Bad { why: str }
+}
+
+/// A value the document writes out: a property of an endpoint, the default of a parameter.
+/// Its strings are templates.
+priv enum Lit {
+    Unset
+    Text { source: str }
+    Flag { value: bool }
+    Number { value: i64 }
+    List { items: Vec<Lit> }
+    Record { keys: Vec<str>, values: Vec<Lit> }
+}
+
+priv struct Condition {
+    expr: Expr
+    /// The name the value is known by in the conditions and rules behind this one.
+    assign: Option<str> = .None
+}
+
+priv struct HeaderRule {
+    name: str
+    values: Vec<Expr>
+}
+
+/// What a rule is once its conditions hold.
+priv enum Then {
+    Reach { url: Expr, properties: Option<Lit>, headers: Vec<HeaderRule> }
+    Refuse { message: Expr }
+    Among { rules: Vec<Rule> }
+    Bad { why: str }
+}
+
+priv struct Rule {
+    conditions: Vec<Condition>
+    then: Then
+}
+
+/// A parameter as the rule set declares it.
+priv struct Declared {
+    name: str
+    built_in: Option<str> = .None
+    kind: str = ""
+    default: Lit = Lit.Unset
+    required: bool = false
+}
+
+/// What the document fixes for one operation (`OPERATION_PARAMS`).
+priv struct Fixed {
+    operation: str
+    names: Vec<str> = []
+    values: Vec<Lit> = []
+}
+
+/// A rule set, parsed: what `RuleSet.parse` makes of the JSON document, to be evaluated any
+/// number of times with `RuleSet.resolve`. `aws.Call.Live` keeps one for each service it
+/// calls, so that the document is read once and not for every call.
+pub struct RuleSet {
+    priv declared: Vec<Declared> = []
+    priv fixed: Vec<Fixed> = []
+    /// Nothing when the document has no `rules`.
+    priv rules: Option<Vec<Rule>> = .None
+}
+
+priv fn expr_of(node: std.json.DocNode) -> Expr {
+    if node.is_str() { return Expr.Text { source: node.as_str() ?? "" } }
+    if node.is_bool() { return Expr.Flag { value: node.as_bool() ?? false } }
+    if node.is_number() { return Expr.Number { value: node.as_i64() ?? 0 } }
+    if !node.is_object() { return Expr.Bad { why: "an expression is an array or null" } }
+    if node.get("ref") is .Some(name) { return Expr.Ref { name: name.as_str() ?? "" } }
+    let .Some(fun) = node.get("fn") else { return Expr.Bad { why: "an expression is neither a reference nor a function" } }
+    let args: Vec<Expr> = []
     if node.get("argv") is .Some(argv) {
         let it = argv.elems()
         while it.next(argv) is .Some(arg) {
-            args.push(eval(arg, scope)?)
+            args.push(expr_of(arg))
         }
     }
-    call(fun.as_str() ?? "", args)?
+    Expr.Apply { fun: fun.as_str() ?? "", args }
 }
 
-/// The value of a property of an endpoint: strings are templates, arrays and objects are
-/// taken member by member.
-priv fn literal(node: std.json.DocNode, scope: Scope) -> Value fails { aws.Error } {
-    if node.is_str() { return Value.Text { value: template(node.as_str() ?? "", scope)? } }
-    if node.is_bool() { return flag(node.as_bool() ?? false) }
-    if node.is_number() { return Value.Number { value: node.as_i64() ?? 0 } }
+priv fn lit_of(node: std.json.DocNode) -> Lit {
+    if node.is_str() { return Lit.Text { source: node.as_str() ?? "" } }
+    if node.is_bool() { return Lit.Flag { value: node.as_bool() ?? false } }
+    if node.is_number() { return Lit.Number { value: node.as_i64() ?? 0 } }
     if node.is_array() {
-        let items: Vec<Value> = []
+        let items: Vec<Lit> = []
         let it = node.elems()
         while it.next(node) is .Some(item) {
-            items.push(literal(item, scope)?)
+            items.push(lit_of(item))
         }
-        return Value.List { items }
+        return Lit.List { items }
     }
     if node.is_object() {
         let keys: Vec<str> = []
-        let values: Vec<Value> = []
+        let values: Vec<Lit> = []
         let it = node.fields()
         while it.next(node) is .Some(field) {
             keys.push(field.key_str())
-            values.push(literal(field.value, scope)?)
+            values.push(lit_of(field.value))
         }
-        return Value.Record { keys, values }
+        return Lit.Record { keys, values }
     }
-    Value.Unset
-}
-
-// --- rules ------------------------------------------------------------------------------------
-
-priv enum Outcome {
-    NoMatch
-    Found { endpoint: Endpoint }
-    Refused { message: str }
+    Lit.Unset
 }
 
 priv fn kind_of(rule: std.json.DocNode) -> str {
@@ -522,62 +588,200 @@ priv fn kind_of(rule: std.json.DocNode) -> str {
     kind.as_str() ?? ""
 }
 
-priv fn endpoint_of(node: std.json.DocNode, scope: Scope) -> Endpoint fails { aws.Error } {
-    let .Some(url) = node.get("url") else { fail broken("an endpoint has no url") }
-    let .Some(resolved) = eval(url, scope)?.as_text() else { fail broken("the url of an endpoint is not a string") }
-    let properties = Value.Record { keys: [], values: [] }
-    if node.get("properties") is .Some(written) { properties = literal(written, scope)? }
-    let headers: Vec<aws.Header> = []
+priv fn reach_of(node: std.json.DocNode) -> Then {
+    let .Some(url) = node.get("url") else { return Then.Bad { why: "an endpoint has no url" } }
+    let properties: Option<Lit> = match node.get("properties") {
+        .Some(written) => .Some(lit_of(written)),
+        .None => .None,
+    }
+    let headers: Vec<HeaderRule> = []
     if node.get("headers") is .Some(written) {
         let it = written.fields()
         while it.next(written) is .Some(field) {
-            let values = field.value.elems()
-            while values.next(field.value) is .Some(value) {
-                let .Some(one) = eval(value, scope)?.as_text() else { fail broken("a header of an endpoint is not a string") }
-                headers.push(aws.Header { name: field.key_str(), value: one })
+            let values: Vec<Expr> = []
+            let each = field.value.elems()
+            while each.next(field.value) is .Some(value) {
+                values.push(expr_of(value))
             }
+            headers.push(HeaderRule { name: field.key_str(), values })
         }
     }
-    Endpoint { url: resolved, properties, headers }
+    Then.Reach { url: expr_of(url), properties, headers }
+}
+
+priv fn rules_of(rules: std.json.DocNode) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    let it = rules.elems()
+    while it.next(rules) is .Some(rule) {
+        out.push(rule_of(rule))
+    }
+    out
+}
+
+priv fn rule_of(rule: std.json.DocNode) -> Rule {
+    let conditions: Vec<Condition> = []
+    if rule.get("conditions") is .Some(written) {
+        let it = written.elems()
+        while it.next(written) is .Some(condition) {
+            let assign: Option<str> = match condition.get("assign") {
+                .Some(name) => .Some(name.as_str() ?? ""),
+                .None => .None,
+            }
+            conditions.push(Condition { expr: expr_of(condition), assign })
+        }
+    }
+    let kind = kind_of(rule)
+    let then = if kind == "endpoint" {
+        match rule.get("endpoint") {
+            .Some(written) => reach_of(written),
+            .None => Then.Bad { why: "an endpoint rule has no endpoint" },
+        }
+    } else if kind == "error" {
+        match rule.get("error") {
+            .Some(written) => Then.Refuse { message: expr_of(written) },
+            .None => Then.Bad { why: "an error rule has no error" },
+        }
+    } else if kind == "tree" {
+        match rule.get("rules") {
+            .Some(written) => Then.Among { rules: rules_of(written) },
+            .None => Then.Bad { why: "a tree rule has no rules" },
+        }
+    } else {
+        Then.Bad { why: "a rule is of the type `${kind}`" }
+    }
+    Rule { conditions, then }
+}
+
+/// The member of a rule set document that holds, operation by operation, the parameters the
+/// model fixes for it (`smithy.rules#staticContextParams`). The generator adds it to the rule
+/// set it writes next to a client; a rule set as the model has it carries none.
+pub const OPERATION_PARAMS: str = "operationParams"
+
+/// Reads the rule set `rules`, a JSON document. Fails with `INVALID_RULES` when it is not
+/// JSON; what else is wrong with it shows when a call is resolved.
+pub fn RuleSet.parse(rules: str) -> RuleSet fails { aws.Error } {
+    let doc = try { std.json.Doc.parse(rules)? } catch {
+        std.json.Bad { at, expected, .. } => fail broken("they are not JSON: expected ${expected} at byte ${at}"),
+    }
+    let root = doc.root()
+    let out = RuleSet {}
+    if root.get(OPERATION_PARAMS) is .Some(table) {
+        let it = table.fields()
+        while it.next(table) is .Some(operation) {
+            let fixed = Fixed { operation: operation.key_str() }
+            let each = operation.value.fields()
+            while each.next(operation.value) is .Some(field) {
+                fixed.names.push(field.key_str())
+                fixed.values.push(lit_of(field.value))
+            }
+            out.fixed.push(fixed)
+        }
+    }
+    if root.get("parameters") is .Some(declared) {
+        let it = declared.fields()
+        while it.next(declared) is .Some(field) {
+            let one = Declared { name: field.key_str() }
+            if field.value.get("builtIn") is .Some(built_in) { one.built_in = .Some(built_in.as_str() ?? "") }
+            if field.value.get("type") is .Some(written) { one.kind = written.as_str() ?? "" }
+            if field.value.get("default") is .Some(default) { one.default = lit_of(default) }
+            if field.value.get("required") is .Some(written) { one.required = written.as_bool() ?? false }
+            out.declared.push(one)
+        }
+    }
+    if root.get("rules") is .Some(top) { out.rules = .Some(rules_of(top)) }
+    out
+}
+
+// --- evaluation -------------------------------------------------------------------------------
+
+priv fn eval(expr: Expr, scope: Scope) -> Value fails { aws.Error } {
+    match expr {
+        Expr.Text { source } => Value.Text { value: template(source, scope)? },
+        Expr.Flag { value } => flag(value),
+        Expr.Number { value } => Value.Number { value },
+        Expr.Ref { name } => scope.get(name),
+        Expr.Apply { fun, args } => {
+            let values: Vec<Value> = []
+            for arg in args {
+                values.push(eval(arg, scope)?)
+            }
+            call(fun, values)?
+        },
+        Expr.Bad { why } => fail broken(why),
+    }
+}
+
+/// The value of what the document writes out: strings are templates, arrays and objects are
+/// taken member by member.
+priv fn literal(lit: Lit, scope: Scope) -> Value fails { aws.Error } {
+    match lit {
+        Lit.Unset => Value.Unset,
+        Lit.Text { source } => Value.Text { value: template(source, scope)? },
+        Lit.Flag { value } => flag(value),
+        Lit.Number { value } => Value.Number { value },
+        Lit.List { items } => {
+            let out: Vec<Value> = []
+            for item in items {
+                out.push(literal(item, scope)?)
+            }
+            Value.List { items: out }
+        },
+        Lit.Record { keys, values } => {
+            let out: Vec<Value> = []
+            for value in values {
+                out.push(literal(value, scope)?)
+            }
+            Value.Record { keys: keys.clone(), values: out }
+        },
+    }
+}
+
+priv enum Outcome {
+    NoMatch
+    Found { endpoint: Endpoint }
+    Refused { message: str }
 }
 
 /// One rule: its conditions in order, each seeing what the ones before it assigned, then what
 /// the rule is.
-priv fn apply(rule: std.json.DocNode, mut scope: Scope) -> Outcome fails { aws.Error } {
-    if rule.get("conditions") is .Some(conditions) {
-        let it = conditions.elems()
-        while it.next(conditions) is .Some(condition) {
-            let value = eval(condition, scope)?
-            if value is .Unset { return Outcome.NoMatch }
-            if condition.get("assign") is .Some(name) { scope.bind(name.as_str() ?? "", value) }
-            if value.as_flag() is .Some(holds) {
-                if !holds { return Outcome.NoMatch }
-            }
+priv fn apply(rule: Rule, mut scope: Scope) -> Outcome fails { aws.Error } {
+    for condition in rule.conditions {
+        let value = eval(condition.expr, scope)?
+        if value is .Unset { return Outcome.NoMatch }
+        if condition.assign is .Some(name) { scope.bind(name, value) }
+        if value.as_flag() is .Some(holds) {
+            if !holds { return Outcome.NoMatch }
         }
     }
-    let kind = kind_of(rule)
-    if kind == "endpoint" {
-        let .Some(written) = rule.get("endpoint") else { fail broken("an endpoint rule has no endpoint") }
-        return Outcome.Found { endpoint: endpoint_of(written, scope)? }
+    match rule.then {
+        Then.Reach { url, properties, headers } => {
+            let .Some(resolved) = eval(url, scope)?.as_text() else { fail broken("the url of an endpoint is not a string") }
+            let found = Endpoint { url: resolved, properties: Value.Record { keys: [], values: [] } }
+            if properties is .Some(written) { found.properties = literal(written, scope)? }
+            for header in headers {
+                for value in header.values {
+                    let .Some(one) = eval(value, scope)?.as_text() else { fail broken("a header of an endpoint is not a string") }
+                    found.headers.push(aws.Header { name: header.name.clone(), value: one })
+                }
+            }
+            Outcome.Found { endpoint: found }
+        },
+        Then.Refuse { message } => {
+            let .Some(said) = eval(message, scope)?.as_text() else { fail broken("the error of a rule is not a string") }
+            Outcome.Refused { message: said }
+        },
+        Then.Among { rules } => {
+            let outcome = first(rules, mut scope)?
+            if outcome is .NoMatch { fail broken("no rule of a tree matched") }
+            outcome
+        },
+        Then.Bad { why } => fail broken(why),
     }
-    if kind == "error" {
-        let .Some(written) = rule.get("error") else { fail broken("an error rule has no error") }
-        let .Some(message) = eval(written, scope)?.as_text() else { fail broken("the error of a rule is not a string") }
-        return Outcome.Refused { message }
-    }
-    if kind == "tree" {
-        let .Some(rules) = rule.get("rules") else { fail broken("a tree rule has no rules") }
-        let outcome = first(rules, mut scope)?
-        if outcome is .NoMatch { fail broken("no rule of a tree matched") }
-        return outcome
-    }
-    fail broken("a rule is of the type `${kind}`")
 }
 
 /// The outcome of the first rule that matches. What a rule assigned is gone after it.
-priv fn first(rules: std.json.DocNode, mut scope: Scope) -> Outcome fails { aws.Error } {
-    let it = rules.elems()
-    while it.next(rules) is .Some(rule) {
+priv fn first(rules: Vec<Rule>, mut scope: Scope) -> Outcome fails { aws.Error } {
+    for rule in rules {
         let mark = scope.names.len()
         let outcome = apply(rule, mut scope)?
         scope.names.truncate(mark)
@@ -607,13 +811,19 @@ priv fn fits(value: Value, kind: str) -> bool {
     }
 }
 
-/// The member of a rule set document that holds, operation by operation, the parameters the
-/// model fixes for it (`smithy.rules#staticContextParams`). The generator adds it to the rule
-/// set it writes next to a client; a rule set as the model has it carries none.
-pub const OPERATION_PARAMS: str = "operationParams"
+/// What the document fixes for `operation` under the name `name`, if anything.
+priv fn RuleSet.fixed_for(set: RuleSet, operation: str, name: str, scope: Scope) -> Value fails { aws.Error } {
+    for fixed in set.fixed {
+        if fixed.operation != operation { continue }
+        for i in 0..fixed.names.len() {
+            if fixed.names[i] == name { return literal(fixed.values[i], scope)? }
+        }
+        break
+    }
+    Value.Unset
+}
 
-/// Evaluates the rule set `rules`, a JSON document, to the endpoint it gives the operation
-/// `operation` for `params`.
+/// The endpoint the rule set gives the operation `operation` for `params`.
 ///
 /// A parameter of the rule set takes its value from `params` by its name; when it is not
 /// there, from what the document fixes for `operation` (`OPERATION_PARAMS`); then from
@@ -623,54 +833,100 @@ pub const OPERATION_PARAMS: str = "operationParams"
 /// Fails with the code `NO_ENDPOINT` and the rule set's own message when the rules end in an
 /// error (`Invalid Configuration: Missing Region`), and with `INVALID_RULES` when the rule
 /// set cannot be evaluated.
-pub fn resolve(rules: str, operation: str, params: Vec<Param>, built_ins: Vec<Param>) -> Endpoint fails { aws.Error } {
-    let doc = try { std.json.Doc.parse(rules)? } catch {
-        std.json.Bad { at, expected, .. } => fail broken("they are not JSON: expected ${expected} at byte ${at}"),
-    }
-    let root = doc.root()
-    let fixed: Option<std.json.DocNode> = match root.get(OPERATION_PARAMS) {
-        .Some(table) => table.get(operation),
-        .None => .None,
-    }
+pub fn RuleSet.resolve(set: RuleSet, operation: str, params: Vec<Param>, built_ins: Vec<Param>) -> Endpoint fails { aws.Error } {
     let scope = Scope {}
-    if root.get("parameters") is .Some(declared) {
-        let it = declared.fields()
-        while it.next(declared) is .Some(field) {
-            let name = field.key_str()
-            let value = given(params, name)
-            if value is .Unset {
-                if fixed is .Some(table) {
-                    if table.get(name) is .Some(written) { value = literal(written, scope)? }
-                }
-            }
-            if value is .Unset {
-                if field.value.get("builtIn") is .Some(built_in) { value = given(built_ins, built_in.as_str() ?? "") }
-            }
-            let kind = match field.value.get("type") {
-                .Some(written) => written.as_str() ?? "",
-                .None => "",
-            }
-            if !fits(value, kind) { fail broken("the parameter `${name}` is not a ${kind}") }
-            if value is .Unset {
-                if field.value.get("default") is .Some(default) { value = literal(default, scope)? }
-            }
-            if value is .Unset {
-                let required = match field.value.get("required") {
-                    .Some(written) => written.as_bool() ?? false,
-                    .None => false,
-                }
-                if required {
-                    fail aws.Error { kind: .Config, code: NO_ENDPOINT, message: "the endpoint rules need a value for `${name}`" }
-                }
-                continue
-            }
-            scope.bind(name, value)
+    for declared in set.declared {
+        let value = given(params, declared.name)
+        if value is .Unset { value = set.fixed_for(operation, declared.name, scope)? }
+        if value is .Unset {
+            if declared.built_in is .Some(built_in) { value = given(built_ins, built_in) }
         }
+        if !fits(value, declared.kind) { fail broken("the parameter `${declared.name}` is not a ${declared.kind}") }
+        if value is .Unset { value = literal(declared.default, scope)? }
+        if value is .Unset {
+            if declared.required {
+                fail aws.Error { kind: .Config, code: NO_ENDPOINT, message: "the endpoint rules need a value for `${declared.name}`" }
+            }
+            continue
+        }
+        scope.bind(declared.name, value)
     }
-    let .Some(top) = root.get("rules") else { fail broken("they have no rules") }
+    let .Some(top) = set.rules else { fail broken("they have no rules") }
     match first(top, mut scope)? {
         Outcome.Found { endpoint } => endpoint,
         Outcome.Refused { message } => fail aws.Error { kind: .Config, code: NO_ENDPOINT, message },
         Outcome.NoMatch => fail broken("no rule matched"),
     }
+}
+
+/// Whether a parameter of the rule set takes its value from the built-in `built_in`
+/// (`AWS::Auth::AccountId`): whether it is worth finding that value out.
+pub fn RuleSet.binds(set: RuleSet, built_in: str) -> bool {
+    for declared in set.declared {
+        if declared.built_in is .Some(name) {
+            if name == built_in { return true }
+        }
+    }
+    false
+}
+
+/// Evaluates the rule set `rules`, a JSON document, to the endpoint it gives the operation
+/// `operation` for `params`: `RuleSet.parse`, then `RuleSet.resolve`. Whoever asks more than
+/// once keeps the parsed rule set instead.
+pub fn resolve(rules: str, operation: str, params: Vec<Param>, built_ins: Vec<Param>) -> Endpoint fails { aws.Error } {
+    RuleSet.parse(rules)?.resolve(operation, params, built_ins)?
+}
+
+// --- a cache ----------------------------------------------------------------------------------
+
+/// How many rule sets a `Cache` keeps. A program calls a handful of services; past this
+/// many the cache starts over.
+pub const CACHE_MOST: u64 = 64
+
+/// The rule sets that were asked for, parsed: what `aws.Call.Live` keeps for as long as it
+/// is provided. A rule set is found by the name it was given and by its text, both: two
+/// services that share a name do not get each other's rules.
+pub struct Cache {
+    priv names: Vec<str> = []
+    priv texts: Vec<str> = []
+    priv sets: Vec<RuleSet> = []
+    /// How often a rule set was parsed.
+    pub parsed: u64 = 0
+}
+
+/// A cache with nothing in it.
+pub fn Cache.new() -> Cache {
+    Cache {}
+}
+
+/// Where the cache holds the rule set `rules` of the service `name`, which it parses when
+/// it has not.
+priv fn Cache.at(mut cache: Cache, name: str, rules: str) -> u64 fails { aws.Error } {
+    for i in 0..cache.names.len() {
+        if cache.names[i] == name && cache.texts[i] == rules { return i }
+    }
+    let set = RuleSet.parse(rules)?
+    cache.parsed += 1
+    if cache.names.len() >= CACHE_MOST {
+        cache.names.clear()
+        cache.texts.clear()
+        cache.sets.clear()
+    }
+    cache.names.push(name.clone())
+    cache.texts.push(rules.clone())
+    cache.sets.push(set)
+    cache.sets.len() - 1
+}
+
+/// `resolve` for the rule set `rules` of the service `name`, parsed at most once while the
+/// cache has room for it.
+pub fn Cache.resolve(mut cache: Cache, name: str, rules: str, operation: str, params: Vec<Param>, built_ins: Vec<Param>) -> Endpoint fails { aws.Error } {
+    let at = cache.at(name, rules)?
+    cache.sets[at].resolve(operation, params, built_ins)?
+}
+
+/// `RuleSet.binds` for the rule set `rules` of the service `name`.
+pub fn Cache.binds(mut cache: Cache, name: str, rules: str, built_in: str) -> bool fails { aws.Error } {
+    let at = cache.at(name, rules)?
+    cache.sets[at].binds(built_in)
 }

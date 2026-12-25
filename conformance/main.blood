@@ -1,6 +1,6 @@
 namespace aws.conformance
 
-priv const USAGE: str = "usage: aws.conformance MODELS_DIR [GENERATED_DIR]\n\nMODELS_DIR is the `models` directory of a checkout of github.com/aws/api-models-aws.\nEvaluates every endpoint test of every model with `aws.rules.resolve` and compares the\nendpoint or the error with the one the test expects.\n\nGENERATED_DIR is what `scripts/generate.sh --all` wrote. With it the tests of a model run\na second time on the rule set its generated package carries, and every operation of every\ngenerated service is asked where it goes, the way `aws.Call.Live` asks: what reaches no\nendpoint is listed."
+priv const USAGE: str = "usage: aws.conformance MODELS_DIR [GENERATED_DIR]\n\nMODELS_DIR is the `models` directory of a checkout of github.com/aws/api-models-aws.\nEvaluates every endpoint test of every model with `aws.rules` and compares the\nendpoint or the error with the one the test expects; the operation inputs of a test are\nrun as calls, with the parameters a client finds for them.\n\nGENERATED_DIR is what `scripts/generate.sh --all` wrote. With it the tests of a model run\na second time on the rule set its generated package carries, and every operation of every\ngenerated service is asked where it goes, the way `aws.Call.Live` asks: what reaches no\nendpoint is listed."
 
 /// How many differences are printed before the rest is only counted.
 priv const SHOWN: u64 = 40
@@ -112,6 +112,9 @@ priv fn shown(v: aws.rules.Value) -> str {
 priv struct Tally {
     models: u64 = 0
     cases: u64 = 0
+    /// The operation inputs of the cases, run as calls, and those that differed.
+    inputs: u64 = 0
+    failed_inputs: u64 = 0
     /// Everything that is not as it should be: the cases that differ, and what could not be
     /// tested at all (a model without rules, a package without a model).
     failed: u64 = 0
@@ -170,17 +173,9 @@ priv fn same_headers(a: Vec<aws.Header>, b: Vec<aws.Header>) -> bool {
     true
 }
 
-/// Runs one test case and says what differs from what it expects; nothing when it passes.
-priv fn run_case(rules: str, case: std.json.DocNode) -> Option<str> {
-    let params: Vec<aws.rules.Param> = []
-    if case.get("params") is .Some(written) {
-        let it = written.fields()
-        while it.next(written) is .Some(field) {
-            params.push(aws.rules.Param { name: field.key_str(), value: value_of(field.value) })
-        }
-    }
+/// What differs between `outcome` and what the case `case` expects; nothing when they agree.
+priv fn judged(outcome: Result<aws.rules.Endpoint, aws.Error>, case: std.json.DocNode) -> Option<str> {
     let .Some(expect) = case.get("expect") else { return .Some("the case expects nothing") }
-    let outcome = try aws.rules.resolve(rules, "", params, [])
     if expect.get("error") is .Some(wanted) {
         let message = wanted.as_str() ?? ""
         return match outcome {
@@ -211,6 +206,84 @@ priv fn run_case(rules: str, case: std.json.DocNode) -> Option<str> {
             .None
         },
     }
+}
+
+/// The members of the object under `key` of `node` as parameters, by their names.
+priv fn params_at(node: std.json.DocNode, key: str, mut params: Vec<aws.rules.Param>) {
+    let .Some(written) = node.get(key) else { return }
+    let it = written.fields()
+    while it.next(written) is .Some(field) {
+        params.push(aws.rules.Param { name: field.key_str(), value: value_of(field.value) })
+    }
+}
+
+/// Runs one test case and says what differs from what it expects; nothing when it passes.
+priv fn run_case(rules: aws.rules.RuleSet, case: std.json.DocNode) -> Option<str> {
+    let params: Vec<aws.rules.Param> = []
+    params_at(case, "params", mut params)
+    judged(try rules.resolve("", params, []), case)
+}
+
+/// Runs one of a case's operation inputs (`operationInputs`): a call as a client makes it,
+/// which the case says must reach the same endpoint. The parameters are found the way a
+/// client finds them, from what the model says of the operation: what it fixes
+/// (`staticContextParams`), the members of the input it binds (`contextParam`), what its
+/// paths find in the input (`operationContextParams`, read by the runtime's own
+/// `aws.internal.endpoint_param_at`), the settings of the client by name, and the built-ins
+/// by theirs, the account of the credentials among them.
+priv fn run_input(rules: aws.rules.RuleSet, shapes: std.json.DocNode, namespace_of: str, case: std.json.DocNode, input: std.json.DocNode) -> Option<str> {
+    let name = match input.get("operationName") {
+        .Some(written) => written.as_str() ?? "",
+        .None => "",
+    }
+    let .Some(operation) = shapes.get("${namespace_of}#${name}") else { return .Some("the model has no operation `${name}`") }
+    let params: Vec<aws.rules.Param> = []
+    let traits = operation.get("traits")
+    if traits is .Some(given) {
+        if given.get("smithy.rules#staticContextParams") is .Some(fixed) {
+            let it = fixed.fields()
+            while it.next(fixed) is .Some(field) {
+                if field.value.get("value") is .Some(value) { params.push(aws.rules.Param { name: field.key_str(), value: value_of(value) }) }
+            }
+        }
+    }
+    if input.get("operationParams") is .Some(members) {
+        let target = match operation.get("input") {
+            .Some(reference) => match reference.get("target") {
+                .Some(written) => written.as_str() ?? "",
+                .None => "",
+            },
+            .None => "",
+        }
+        if shapes.get(target) is .Some(shape) {
+            if shape.get("members") is .Some(declared) {
+                let it = declared.fields()
+                while it.next(declared) is .Some(member) {
+                    let .Some(member_traits) = member.value.get("traits") else { continue }
+                    let .Some(bound) = member_traits.get("smithy.rules#contextParam") else { continue }
+                    let .Some(to) = bound.get("name") else { continue }
+                    if members.get(member.key_str()) is .Some(value) { params.push(aws.rules.Param { name: to.as_str() ?? "", value: value_of(value) }) }
+                }
+            }
+        }
+        if traits is .Some(given) {
+            if given.get("smithy.rules#operationContextParams") is .Some(paths) {
+                let seen = aws.jmespath.Value.of_json(members.to_value())
+                let it = paths.fields()
+                while it.next(paths) is .Some(field) {
+                    let path = match field.value.get("path") {
+                        .Some(written) => written.as_str() ?? "",
+                        .None => "",
+                    }
+                    aws.internal.endpoint_param_at(mut params, field.key_str(), path, seen)
+                }
+            }
+        }
+    }
+    params_at(input, "clientParams", mut params)
+    let built_ins: Vec<aws.rules.Param> = []
+    params_at(input, "builtInParams", mut built_ins)
+    judged(try rules.resolve("", params, built_ins), case)
 }
 
 /// What a generated package says of where its service lives.
@@ -448,7 +521,11 @@ priv fn run_model(service: str, path: str, generated: str, mut tally: Tally) nee
             tally.differs(service, "the model", "it has no endpoint rule set")
             continue
         }
-        let rules = rule_set.encode()
+        // Parsed once for all its cases, as `aws.Call.Live` keeps it.
+        let .Some(rules) = (try aws.rules.RuleSet.parse(rule_set.encode())).ok() else {
+            tally.differs(service, "the model", "its endpoint rule set cannot be read")
+            continue
+        }
         tally.models += 1
         // `scripts/generate.sh --all` names a package after the model's directory.
         let package_dir = std.text.replace(service, "-", "")
@@ -456,9 +533,12 @@ priv fn run_model(service: str, path: str, generated: str, mut tally: Tally) nee
         if !generated.is_empty() && package is .None {
             tally.differs(service, "the generated package", "aws/${package_dir} is not in the generated directory, or its endpoint_rules.blood cannot be read")
         }
-        let carried: Option<str> = match package {
-            .Some(read) => .Some(read.rules.clone()),
+        let carried: Option<aws.rules.RuleSet> = match package {
+            .Some(read) => (try aws.rules.RuleSet.parse(read.rules)).ok(),
             .None => .None,
+        }
+        if package is .Some(_) && carried is .None {
+            tally.differs(service, "the generated package", "the rule set of aws/${package_dir} cannot be read")
         }
         let known_cases: Option<std.json.DocNode> = match traits.get("smithy.rules#endpointTests") {
             .Some(tests) => tests.get("testCases"),
@@ -478,6 +558,17 @@ priv fn run_model(service: str, path: str, generated: str, mut tally: Tally) nee
             }
             tally.cases += 1
             if run_case(rules, case) is .Some(why) { tally.case_differs(service, title, why) }
+            if case.get("operationInputs") is .Some(inputs) {
+                let namespace_of: str = if (try field.key_str().find("#")).ok() is .Some(hash) { field.key_str()[0..hash].clone() } else { "" }
+                let one = inputs.elems()
+                while one.next(inputs) is .Some(input) {
+                    tally.inputs += 1
+                    if run_input(rules, shapes, namespace_of, case, input) is .Some(why) {
+                        tally.failed_inputs += 1
+                        tally.differs("${service} as a call", title, why)
+                    }
+                }
+            }
             if carried is .Some(text) {
                 tally.package_cases += 1
                 if run_case(text, case) is .Some(why) { tally.case_differs("${service} as generated", title, why) }
@@ -584,6 +675,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
             report.push("\n  ${line}")
         }
     }
+    report.push("\noperation inputs of those cases, run as calls with the parameters a client finds: ${tally.inputs - tally.failed_inputs} of ${tally.inputs} reach what their case expects")
     report.push("\n")
     let printed = try std.sys.Stdio.write_out(report)
     // A generated directory without one package in it is a wrong directory.

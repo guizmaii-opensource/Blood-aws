@@ -2,10 +2,10 @@
 namespace aws.ec2
 
 /// Where EC2 is reached: the endpoint rule set of the model (`smithy.rules#endpointRuleSet`)
-/// without its documentation, a JSON document. `aws.Call.Live` evaluates it with
-/// `aws.rules.resolve` for every call: the region, FIPS, dual stack and a custom endpoint of
-/// `aws.Config` are its parameters. Under `operationParams` are the parameters the model fixes for
-/// single operations.
+/// without its documentation, a JSON document. `aws.Call.Live` reads it once and evaluates it for
+/// every call (`aws.rules`): the region, FIPS, dual stack and a custom endpoint of `aws.Config` are
+/// its parameters. Under `operationParams` are the parameters the model fixes for single
+/// operations.
 pub fn endpoint_rules() -> str {
     r#"{"version":"1.0",
 "parameters":{

@@ -3704,6 +3704,9 @@ int32_t blood_aws_credentials_get(
     uint8_t *token,
     size_t token_cap,
     size_t *token_len,
+    uint8_t *account,
+    size_t account_cap,
+    size_t *account_len,
     uint8_t *err_buf,
     size_t err_cap,
     size_t *err_len) {
@@ -3724,7 +3727,9 @@ int32_t blood_aws_credentials_get(
     }
     if (s_copy_field(aws_credentials_get_access_key_id(credentials), access_key, access_key_cap, access_key_len) ||
         s_copy_field(aws_credentials_get_secret_access_key(credentials), secret_key, secret_key_cap, secret_key_len) ||
-        s_copy_field(aws_credentials_get_session_token(credentials), token, token_cap, token_len)) {
+        s_copy_field(aws_credentials_get_session_token(credentials), token, token_cap, token_len) ||
+        /* The account the source of the credentials names, empty when it names none. */
+        s_copy_field(aws_credentials_get_account_id(credentials), account, account_cap, account_len)) {
         s_set_err(err_buf, err_cap, err_len, "a credential is longer than its buffer");
         code = BA_ERR_INTERNAL;
     }

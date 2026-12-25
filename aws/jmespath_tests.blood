@@ -153,6 +153,19 @@ test "a list of expressions, and contains" {
     assert found("[a, b]", "{\"a\":1}") == "[1,null]"
 }
 
+test "keys gives the names of an object's members, and the paths of DynamoDB's operations their tables" {
+    assert found("keys(RequestItems)", "{\"RequestItems\":{\"orders\":{},\"arn:aws:dynamodb:eu-west-1:111122223333:table/users\":{}}}") == "[\"orders\",\"arn:aws:dynamodb:eu-west-1:111122223333:table/users\"]"
+    assert found("keys(RequestItems)", "{\"RequestItems\":{}}") == "[]"
+    assert found("keys(RequestItems)", "{}") == "null"
+    assert found("keys(a)", "{\"a\":[1]}") == "null"
+    // TransactGetItems and TransactWriteItems: an item names one table, under one of its members.
+    assert found("TransactItems[*].Get.TableName", "{\"TransactItems\":[{\"Get\":{\"TableName\":\"a\"}},{\"Get\":{\"TableName\":\"b\"}}]}") == "[\"a\",\"b\"]"
+    let written = "TransactItems[*].[ConditionCheck.TableName, Put.TableName, Delete.TableName, Update.TableName][]"
+    assert found(written, "{\"TransactItems\":[{\"Put\":{\"TableName\":\"a\"}},{\"ConditionCheck\":{\"TableName\":\"b\"}},{\"Update\":{\"TableName\":\"c\"},\"Delete\":{\"TableName\":\"d\"}}]}") == "[\"a\",\"b\",\"d\",\"c\"]"
+    assert found(written, "{\"TransactItems\":[]}") == "[]"
+    assert found("TableCreationParameters.TableName", "{\"TableCreationParameters\":{\"TableName\":\"a\"}}") == "\"a\""
+}
+
 test "literals" {
     assert found("`\"a\"`", "{}") == "\"a\""
     assert found("`[1, {\"a\": true}]`", "{}") == "[1,{\"a\":true}]"
@@ -166,7 +179,8 @@ test "what is not supported is refused by name, and so is what is no expression"
     assert refusal("a[:1]") == "2: a slice `[from:to]` is not supported"
     assert refusal("{a: b}") == "0: a hash `{name: expression}` is not supported"
     assert refusal("sort_by(a, &b)") == "11: an expression reference `&expression` is not supported"
-    assert refusal("keys(a)") == "0: the function `keys` is not supported: `length` and `contains` are"
+    assert refusal("values(a)") == "0: the function `values` is not supported: `length`, `contains` and `keys` are"
+    assert refusal("keys(a, b)") == "0: `keys` takes 1 arguments, not 2"
     assert refusal("length(a, b)") == "0: `length` takes 1 arguments, not 2"
     assert refusal("a.") == "2: expected a name, `*` or `[` after the dot"
     assert refusal("a b") == "2: the expression ends before this"

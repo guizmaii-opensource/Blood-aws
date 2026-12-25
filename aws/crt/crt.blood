@@ -62,6 +62,8 @@ priv const ERR_CAP: u64 = 512
 /// token; the ones it issues today are a few hundred bytes to a few thousand. A longer one fails
 /// the call as `CrtFailure` instead of coming back cut.
 priv const KEY_CAP: u64 = 8192
+/// Room for an account id, which is twelve digits.
+priv const ACCOUNT_CAP: u64 = 256
 
 /// The C symbols of `shim.c`. Provide it next to a layer of this package:
 /// `provide { aws.crt.Native, aws.crt.Live(options), .. }`.
@@ -197,6 +199,8 @@ pub shareable extern service Native {
         mut secret_key_len: std.ffi.CSize,
         mut token: [u8],
         mut token_len: std.ffi.CSize,
+        mut account: [u8],
+        mut account_len: std.ffi.CSize,
         mut err_buf: [u8],
         mut err_len: std.ffi.CSize,
     ) -> i32 = "blood_aws_credentials_get"
@@ -945,6 +949,9 @@ priv fn credentials_on(h: Handle, timeout_ms: u64) -> aws.Credentials needs { Na
     let access_key_len = std.ffi.CSize.from_u64(0)
     let secret_key_len = std.ffi.CSize.from_u64(0)
     let token_len = std.ffi.CSize.from_u64(0)
+    // No secret: the account the credentials belong to, where their source says it.
+    let account = std.Vec.zeroed_u8(ACCOUNT_CAP)
+    let account_len = std.ffi.CSize.from_u64(0)
     let err_buf = std.Vec.zeroed_u8(ERR_CAP)
     let err_len = std.ffi.CSize.from_u64(0)
     let code = Native.credentials_get(
@@ -956,6 +963,8 @@ priv fn credentials_on(h: Handle, timeout_ms: u64) -> aws.Credentials needs { Na
         mut secret_key_len,
         mut token.slice_mut(0, KEY_CAP),
         mut token_len,
+        mut account.slice_mut(0, ACCOUNT_CAP),
+        mut account_len,
         mut err_buf.slice_mut(0, ERR_CAP),
         mut err_len,
     )
@@ -966,6 +975,7 @@ priv fn credentials_on(h: Handle, timeout_ms: u64) -> aws.Credentials needs { Na
         access_key_id: std.text.from_utf8_lossy(access_key[0..access_key_len.to_u64()]),
         secret_access_key: std.text.from_utf8_lossy(secret_key[0..secret_key_len.to_u64()]),
         session_token: std.text.from_utf8_lossy(token[0..token_len.to_u64()]),
+        account_id: std.text.from_utf8_lossy(account[0..account_len.to_u64()]),
     }
 }
 
@@ -1028,6 +1038,10 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         sign_with_chain_on(handle, req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
+    }
+
+    fn account_id() -> str fails { aws.Error } {
+        credentials_on(handle, options.credentials_timeout_ms)?.account_id
     }
 
     // The events of a stream are signed in Blood, with the credentials the chain resolves:
@@ -1093,6 +1107,10 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?
         sign_with(handle, req, signing_region, signing_name, std.sys.Clock.wall(), creds)?
+    }
+
+    fn account_id() -> str fails { aws.Error } {
+        aws.CredentialsProvider.credentials()?.account_id
     }
 
     fn sign_event(prior: str, message: Vec<u8>, signing_region: str, signing_name: str, key_id: str) -> aws.EventSigned fails { aws.Error } {

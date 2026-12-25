@@ -2,10 +2,10 @@
 namespace aws.dynamodb
 
 /// Where DynamoDB is reached: the endpoint rule set of the model (`smithy.rules#endpointRuleSet`)
-/// without its documentation, a JSON document. `aws.Call.Live` evaluates it with
-/// `aws.rules.resolve` for every call: the region, FIPS, dual stack and a custom endpoint of
-/// `aws.Config` are its parameters. Under `operationParams` are the parameters the model fixes for
-/// single operations.
+/// without its documentation, a JSON document. `aws.Call.Live` reads it once and evaluates it for
+/// every call (`aws.rules`): the region, FIPS, dual stack and a custom endpoint of `aws.Config` are
+/// its parameters. Under `operationParams` are the parameters the model fixes for single
+/// operations.
 pub fn endpoint_rules() -> str {
     r#"{"version":"1.0",
 "parameters":{
@@ -28,6 +28,46 @@ pub fn endpoint_rules() -> str {
 }
 
 namespace aws.dynamodb.endpoint
+
+/// What `BatchGetItem` gives the endpoint rules: what the model's paths find in its input
+/// (`smithy.rules#operationContextParams`).
+pub fn batch_get_item(input: aws.dynamodb.BatchGetItemInput) -> Vec<aws.rules.Param> {
+    let out: Vec<aws.rules.Param> = []
+    let o0 = aws.jmespath.Members {}
+    let o1 = aws.jmespath.Members {}
+    for k1 in input.request_items.keys_view() {
+        if input.request_items.get_view(k1) is .Some(v1) {
+            let o2 = aws.jmespath.Members {}
+            o1.put(k1, o2.done())
+        }
+    }
+    o0.put("RequestItems", o1.done())
+    let seen = o0.done()
+    aws.internal.endpoint_param_at(mut out, "ResourceArnList", "keys(RequestItems)", seen)
+    out
+}
+
+/// What `BatchWriteItem` gives the endpoint rules: what the model's paths find in its input
+/// (`smithy.rules#operationContextParams`).
+pub fn batch_write_item(input: aws.dynamodb.BatchWriteItemInput) -> Vec<aws.rules.Param> {
+    let out: Vec<aws.rules.Param> = []
+    let o0 = aws.jmespath.Members {}
+    let o1 = aws.jmespath.Members {}
+    for k1 in input.request_items.keys_view() {
+        if input.request_items.get_view(k1) is .Some(v1) {
+            let l2: Vec<aws.jmespath.Value> = []
+            for v2 in v1.view_of() {
+                let o3 = aws.jmespath.Members {}
+                l2.push(o3.done())
+            }
+            o1.put(k1, .List(l2))
+        }
+    }
+    o0.put("RequestItems", o1.done())
+    let seen = o0.done()
+    aws.internal.endpoint_param_at(mut out, "ResourceArnList", "keys(RequestItems)", seen)
+    out
+}
 
 /// What `CancelBulkOperation` gives the endpoint rules: the members of its input the model binds to
 /// their parameters.
@@ -229,6 +269,19 @@ pub fn get_resource_policy(input: aws.dynamodb.GetResourcePolicyInput) -> Vec<aw
     out
 }
 
+/// What `ImportTable` gives the endpoint rules: what the model's paths find in its input
+/// (`smithy.rules#operationContextParams`).
+pub fn import_table(input: aws.dynamodb.ImportTableInput) -> Vec<aws.rules.Param> {
+    let out: Vec<aws.rules.Param> = []
+    let o0 = aws.jmespath.Members {}
+    let o1 = aws.jmespath.Members {}
+    o1.put("TableName", .Text(input.table_creation_parameters.table_name.clone()))
+    o0.put("TableCreationParameters", o1.done())
+    let seen = o0.done()
+    aws.internal.endpoint_param_at(mut out, "ResourceArn", "TableCreationParameters.TableName", seen)
+    out
+}
+
 /// What `ListBackups` gives the endpoint rules: the members of its input the model binds to their
 /// parameters.
 pub fn list_backups(input: aws.dynamodb.ListBackupsInput) -> Vec<aws.rules.Param> {
@@ -338,6 +391,61 @@ pub fn start_bulk_put_items(input: aws.dynamodb.StartBulkPutItemsInput) -> Vec<a
 pub fn tag_resource(input: aws.dynamodb.TagResourceInput) -> Vec<aws.rules.Param> {
     let out: Vec<aws.rules.Param> = []
     aws.internal.endpoint_param(mut out, "ResourceArn", input.resource_arn)
+    out
+}
+
+/// What `TransactGetItems` gives the endpoint rules: what the model's paths find in its input
+/// (`smithy.rules#operationContextParams`).
+pub fn transact_get_items(input: aws.dynamodb.TransactGetItemsInput) -> Vec<aws.rules.Param> {
+    let out: Vec<aws.rules.Param> = []
+    let o0 = aws.jmespath.Members {}
+    let l1: Vec<aws.jmespath.Value> = []
+    for v1 in input.transact_items {
+        let o2 = aws.jmespath.Members {}
+        let o3 = aws.jmespath.Members {}
+        o3.put("TableName", .Text(v1.get.table_name.clone()))
+        o2.put("Get", o3.done())
+        l1.push(o2.done())
+    }
+    o0.put("TransactItems", .List(l1))
+    let seen = o0.done()
+    aws.internal.endpoint_param_at(mut out, "ResourceArnList", "TransactItems[*].Get.TableName", seen)
+    out
+}
+
+/// What `TransactWriteItems` gives the endpoint rules: what the model's paths find in its input
+/// (`smithy.rules#operationContextParams`).
+pub fn transact_write_items(input: aws.dynamodb.TransactWriteItemsInput) -> Vec<aws.rules.Param> {
+    let out: Vec<aws.rules.Param> = []
+    let o0 = aws.jmespath.Members {}
+    let l1: Vec<aws.jmespath.Value> = []
+    for v1 in input.transact_items {
+        let o2 = aws.jmespath.Members {}
+        if v1.condition_check is .Some(m3) {
+            let o4 = aws.jmespath.Members {}
+            o4.put("TableName", .Text(m3.table_name.clone()))
+            o2.put("ConditionCheck", o4.done())
+        }
+        if v1.put is .Some(m5) {
+            let o6 = aws.jmespath.Members {}
+            o6.put("TableName", .Text(m5.table_name.clone()))
+            o2.put("Put", o6.done())
+        }
+        if v1.delete is .Some(m7) {
+            let o8 = aws.jmespath.Members {}
+            o8.put("TableName", .Text(m7.table_name.clone()))
+            o2.put("Delete", o8.done())
+        }
+        if v1.update is .Some(m9) {
+            let o10 = aws.jmespath.Members {}
+            o10.put("TableName", .Text(m9.table_name.clone()))
+            o2.put("Update", o10.done())
+        }
+        l1.push(o2.done())
+    }
+    o0.put("TransactItems", .List(l1))
+    let seen = o0.done()
+    aws.internal.endpoint_param_at(mut out, "ResourceArnList", "TransactItems[*].[ConditionCheck.TableName, Put.TableName, Delete.TableName, Update.TableName][]", seen)
     out
 }
 

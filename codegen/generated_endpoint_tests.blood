@@ -343,13 +343,145 @@ priv fn dynamodb_describe(config: aws.Config, table: str) -> str needs { std.sys
     went(net_sent(w), failure)
 }
 
-test "DynamoDB hands its rules the table, and stays regional while nobody asks for account endpoints" {
+test "DynamoDB hands its rules the table, and goes to the account its ARN names unless that is turned off" {
     provide { std.sys.Random.Fixed } {
-        // The model binds the table's name to the rules' `ResourceArn`. The rules send a call
-        // to the endpoint of the table's account only in an account endpoint mode, which this
-        // client does not set.
+        // The model binds the table's name to the rules' `ResourceArn`. A name is no account:
+        // the call stays regional. An ARN names one, and the call goes to its endpoint, as the
+        // SDKs send it, unless the endpoints of an account are turned off.
         assert aws.dynamodb.endpoint.describe_table(aws.dynamodb.DescribeTableInput { table_name: "jobs" }).len() == 1
         assert dynamodb_describe(in_region("us-east-1"), "jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
-        assert dynamodb_describe(in_region("us-east-1"), "arn:aws:dynamodb:us-east-1:222222222222:table/jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        let by_arn = "arn:aws:dynamodb:us-east-1:222222222222:table/jobs"
+        assert dynamodb_describe(in_region("us-east-1"), by_arn) == "POST https://222222222222.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        let regional = in_region("us-east-1")
+        regional.account_id_endpoint_mode = .Disabled
+        assert dynamodb_describe(regional, by_arn) == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        // An emulator is addressed as given, whoever the table belongs to.
+        assert dynamodb_describe(aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566" }, by_arn) == "POST http://127.0.0.1:4566/ for us-east-1/dynamodb"
+        // With no account anywhere, a call that must go to the endpoint of one is refused.
+        let required = in_region("us-east-1")
+        required.account_id_endpoint_mode = .Required
+        assert dynamodb_describe(required, "jobs") == "NoEndpoint: AccountIdEndpointMode is required but no AccountID was provided or able to be loaded"
+        assert dynamodb_describe(required, by_arn) == "POST https://222222222222.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+    }
+}
+
+/// `NetFake` with a signer whose credentials name an account, or fail to be had.
+priv layer OwnedNetFake(w: std.sync.Shared<std.sync.Mutex<Vec<str>>>, account: str): aws.Transport, aws.Signer {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        let line = "${req.method} ${req.url} for ${req.header("x-signed-for") ?? "nobody"}"
+        std.sync.Shared.with_mutex<Vec<str>, bool>(w, |mut lines: Vec<str>| -> bool {
+            lines.push(line)
+            true
+        })
+        aws.HttpResponse { status: 200 }
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let headers = req.headers.clone()
+        headers.push(aws.Header { name: "x-signed-for", value: "${signing_region}/${signing_name}" })
+        aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+
+    fn account_id() -> str fails { aws.Error } {
+        if account == "nobody" { fail aws.Error { kind: .Credentials, code: "NoCredentials", message: "no credentials were found" } }
+        account.clone()
+    }
+}
+
+priv fn dynamodb_owned(config: aws.Config, account: str, table: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { OwnedNetFake(w, account), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
+        failure_of<aws.dynamodb.DescribeTableOutput>(try aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: table.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+test "DynamoDB goes to the endpoint of the account its credentials name, as the mode says" {
+    provide { std.sys.Random.Fixed } {
+        let preferred = in_region("us-east-1")
+        assert dynamodb_owned(preferred, "111111111111", "jobs") == "POST https://111111111111.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        // A table named by its ARN is reached in the account of the ARN, not the caller's.
+        assert dynamodb_owned(preferred, "111111111111", "arn:aws:dynamodb:us-east-1:222222222222:table/jobs") == "POST https://222222222222.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        // Credentials that name no account, or cannot be had here: the regional endpoint.
+        assert dynamodb_owned(preferred, "", "jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        assert dynamodb_owned(preferred, "nobody", "jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        // An account that cannot be part of a host name is refused by the rules.
+        assert dynamodb_owned(preferred, "not an account", "jobs") == "NoEndpoint: Credentials-sourced account ID parameter is invalid"
+
+        let disabled = in_region("us-east-1")
+        disabled.account_id_endpoint_mode = .Disabled
+        assert dynamodb_owned(disabled, "111111111111", "jobs") == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+
+        let required = in_region("us-east-1")
+        required.account_id_endpoint_mode = .Required
+        assert dynamodb_owned(required, "111111111111", "jobs") == "POST https://111111111111.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        assert dynamodb_owned(required, "", "jobs") == "NoEndpoint: AccountIdEndpointMode is required but no AccountID was provided or able to be loaded"
+        assert dynamodb_owned(required, "nobody", "jobs") == "NoCredentials: no credentials were found"
+
+        // In another partition, with FIPS, dual stack and an emulator, as the model's tests expect.
+        assert dynamodb_owned(in_region("cn-north-1"), "111111111111", "jobs") == "POST https://111111111111.ddb.cn-north-1.amazonaws.com.cn/ for cn-north-1/dynamodb"
+        assert dynamodb_owned(aws.Config { region_name: "us-east-1", use_fips: true }, "111111111111", "jobs") == "POST https://dynamodb-fips.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        assert dynamodb_owned(aws.Config { region_name: "us-east-1", use_dual_stack: true }, "111111111111", "jobs") == "POST https://111111111111.ddb.us-east-1.api.aws/ for us-east-1/dynamodb"
+        assert dynamodb_owned(aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566" }, "111111111111", "jobs") == "POST http://127.0.0.1:4566/ for us-east-1/dynamodb"
+    }
+}
+
+priv const USERS_TABLE: str = "arn:aws:dynamodb:us-east-1:333333333333:table/users"
+
+priv fn dynamodb_batch(config: aws.Config, account: str, tables: Vec<str>) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let items: Map<str, aws.dynamodb.KeysAndAttributes> = Map.new()
+    for table in tables {
+        items.insert(table.clone(), aws.dynamodb.KeysAndAttributes { keys: [] })
+    }
+    let failure = provide { OwnedNetFake(w, account), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
+        failure_of<aws.dynamodb.BatchGetItemOutput>(try aws.dynamodb.DynamoDb.batch_get_item(aws.dynamodb.BatchGetItemInput { request_items: items }))
+    }
+    went(net_sent(w), failure)
+}
+
+priv fn shown_params(params: Vec<aws.rules.Param>) -> str {
+    let out = ""
+    for p in params {
+        out.push("${p.name}=")
+        match p.value {
+            aws.rules.Value.Text { value } => out.push(value),
+            aws.rules.Value.List { items } => {
+                out.push("[")
+                for i in 0..items.len() {
+                    if i > 0 { out.push(", ") }
+                    out.push(items[i].as_text() ?? "?")
+                }
+                out.push("]")
+            },
+            _ => out.push("?"),
+        }
+        out.push(";")
+    }
+    out
+}
+
+test "DynamoDB's batch and transaction operations hand their rules the tables they name" {
+    let get = aws.dynamodb.Get { key: Map.new(), table_name: "orders" }
+    let got = aws.dynamodb.endpoint.transact_get_items(aws.dynamodb.TransactGetItemsInput { transact_items: [aws.dynamodb.TransactGetItem { get }] })
+    assert shown_params(got) == "ResourceArnList=[orders];"
+    let put = aws.dynamodb.TransactWriteItem { put: .Some(aws.dynamodb.Put { item: Map.new(), table_name: USERS_TABLE }) }
+    let check = aws.dynamodb.TransactWriteItem { condition_check: .Some(aws.dynamodb.ConditionCheck { key: Map.new(), table_name: "orders", condition_expression: "attribute_exists(id)" }) }
+    let written = aws.dynamodb.endpoint.transact_write_items(aws.dynamodb.TransactWriteItemsInput { transact_items: [put, check] })
+    assert shown_params(written) == "ResourceArnList=[${USERS_TABLE}, orders];"
+    assert shown_params(aws.dynamodb.endpoint.transact_write_items(aws.dynamodb.TransactWriteItemsInput { transact_items: [] })) == "ResourceArnList=[];"
+
+    provide { std.sys.Random.Fixed } {
+        let preferred = in_region("us-east-1")
+        // The first table decides: named by its ARN, the call goes to the account of the ARN.
+        assert dynamodb_batch(preferred, "", [USERS_TABLE, "orders"]) == "POST https://333333333333.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        assert dynamodb_batch(preferred, "111111111111", [USERS_TABLE]) == "POST https://333333333333.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        assert dynamodb_batch(preferred, "111111111111", ["orders", USERS_TABLE]) == "POST https://111111111111.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        assert dynamodb_batch(preferred, "", ["orders"]) == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+        let disabled = in_region("us-east-1")
+        disabled.account_id_endpoint_mode = .Disabled
+        assert dynamodb_batch(disabled, "111111111111", [USERS_TABLE]) == "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
     }
 }

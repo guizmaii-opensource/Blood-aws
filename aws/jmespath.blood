@@ -1,13 +1,14 @@
-/// JMESPath, as far as the waiters of AWS's models use it: the language a waiter's acceptor
-/// names a part of an answer in (`Table.TableStatus`, `Reservations[].Instances[].State.Name`,
-/// `length(services[?!(runningCount == desiredCount)]) == `0``).
+/// JMESPath, as far as the models of AWS use it: the language a waiter's acceptor names a part
+/// of an answer in (`Table.TableStatus`, `Reservations[].Instances[].State.Name`,
+/// `length(services[?!(runningCount == desiredCount)]) == `0``), and an operation names the
+/// part of its input that its endpoint rules ask for (`keys(RequestItems)`).
 ///
 /// What is read: identifiers, quoted or not; `a.b`; `a | b`; `[]`; `[*]`; `.*`; filters
 /// `[?cond]`; lists `[a, b]`; `@`; the literals `` `json` `` and `'text'`; the comparisons
 /// `==`, `!=`, `<`, `<=`, `>` and `>=`; `&&`, `||`, `!` and parentheses; and the functions
-/// `length` and `contains`. `parse` refuses the rest of the language by name: an index or a
-/// slice (`[0]`, `[1:3]`), a hash `{a: b}`, an expression reference `&a` and every other
-/// function. No waiter of the 459 models uses any of them.
+/// `length`, `contains` and `keys`. `parse` refuses the rest of the language by name: an index
+/// or a slice (`[0]`, `[1:3]`), a hash `{a: b}`, an expression reference `&a` and every other
+/// function. No waiter and no operation of the 459 models uses any of them.
 namespace aws.jmespath
 
 /// A value an expression is searched in, and what a search gives: what JSON can say.
@@ -406,8 +407,8 @@ priv fn Parser.first(mut p: Parser) -> Expr fails { Bad } {
                 }
             }
             p.expect(.RParen, "`)`")?
-            let wanted: u64 = if token.text == "length" { 1 } else if token.text == "contains" { 2 } else { 0 }
-            if wanted == 0 { fail bad(token.at, "the function `${token.text}` is not supported: `length` and `contains` are") }
+            let wanted: u64 = if token.text == "length" || token.text == "keys" { 1 } else if token.text == "contains" { 2 } else { 0 }
+            if wanted == 0 { fail bad(token.at, "the function `${token.text}` is not supported: `length`, `contains` and `keys` are") }
             if args.len() != wanted { fail bad(token.at, "`${token.text}` takes ${wanted} arguments, not ${args.len()}") }
             .Call { name: token.text, args }
         }
@@ -560,6 +561,16 @@ priv fn called(name: str, args: Vec<Value>) -> Value {
             }
             _ => return .Null,
         }
+    }
+    if name == "keys" && args.len() == 1 {
+        // The names of an object's members, in the order it has them. Of anything else
+        // JMESPath calls it an error.
+        let .Object { keys, .. } = args[0] else { return .Null }
+        let out: Vec<Value> = []
+        for key in keys {
+            out.push(.Text(key.clone()))
+        }
+        return .List(out)
     }
     .Null
 }

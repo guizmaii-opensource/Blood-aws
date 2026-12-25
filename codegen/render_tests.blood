@@ -555,7 +555,20 @@ test "an operation that wants a discovered endpoint says so, and which operation
         return
     }
     assert the_op(named, "Ping").discovery == "list_things"
-    assert std.text.contains(render_op(the_op(named, "Ping")), "address that `list_things` returns. The client")
+    // The client can ask that operation, so `aws.Call.Discovery` does, and the service's
+    // description tells it what to ask and for which operations.
+    assert the_op(named, "Ping").discovery_handled && !the_op(unnamed, "Ping").discovery_handled
+    assert named.discovery == "ListThings" && named.discovered == "Ping"
+    assert unnamed.discovery == "" && unnamed.discovered == ""
+    assert std.text.contains(render_op(the_op(named, "Ping")), r#"    /// The model says the regional endpoint does not handle this operation: it goes to an address
+    /// that `list_things` returns. `aws.Call.Discovery` looks it up and keeps it for as long as the
+    /// answer allows; without that layer the call is refused as `NoEndpointDiscovery`, unless
+    /// `aws.Config.endpoint_url` is set.
+    @aws.op(name: "Ping")
+"#)
+    assert std.text.contains(render_service_as(named, true), ", discovery: \"ListThings\", discovered: \"Ping\"")
+    assert std.text.contains(render_service_as(named, false), ", discovery: \"ListThings\", discovered: \"Ping\" }")
+    assert !std.text.contains(render_service_as(unnamed, true), "discover")
     // An operation that may be discovered, but need not, goes to the regional endpoint.
     let .Ok(optional) = plan_text(std.text.replace(marked, "{\"required\": true}", "{\"required\": false}")) else {
         assert false
@@ -937,4 +950,104 @@ test "rules_use finds a parameter in a reference and in a template" {
     assert !rules_use(rules, "Key")
     assert !rules_use(rules, "Buck")
     assert !rules_use(rules, "region")
+}
+
+priv const PATHS_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#Depot": {
+            "type": "service",
+            "version": "1",
+            "operations": [{"target": "com.example#MoveThings"}],
+            "traits": {
+                "aws.api#service": {"sdkId": "depot"},
+                "aws.auth#sigv4": {"name": "depot"},
+                "aws.protocols#awsJson1_0": {},
+                "smithy.rules#endpointRuleSet": {
+                    "version": "1.0",
+                    "parameters": {
+                        "Region": {"builtIn": "AWS::Region", "required": true, "type": "string"},
+                        "Shelves": {"required": false, "type": "stringArray"},
+                        "Owner": {"required": false, "type": "string"},
+                        "Lost": {"required": false, "type": "string"},
+                        "Unused": {"required": false, "type": "stringArray"}
+                    },
+                    "rules": [
+                        {"conditions": [{"fn": "isSet", "argv": [{"ref": "Shelves"}]}, {"fn": "isSet", "argv": [{"ref": "Owner"}]}, {"fn": "isSet", "argv": [{"ref": "Lost"}]}], "endpoint": {"url": "https://{Owner}.depot.{Region}.example.com"}, "type": "endpoint"},
+                        {"conditions": [], "endpoint": {"url": "https://depot.{Region}.example.com"}, "type": "endpoint"}
+                    ]
+                }
+            }
+        },
+        "com.example#MoveThings": {
+            "type": "operation",
+            "input": {"target": "com.example#MoveThingsInput"},
+            "traits": {"smithy.rules#operationContextParams": {
+                "Shelves": {"path": "keys(Items)"},
+                "Owner": {"path": "Sender.Name"},
+                "Lost": {"path": "Sender.Nowhere"},
+                "Unused": {"path": "Moves[*].Shelf"}
+            }}
+        },
+        "com.example#MoveThingsInput": {
+            "type": "structure",
+            "members": {
+                "Items": {"target": "com.example#Items", "traits": {"smithy.api#required": {}}},
+                "Sender": {"target": "com.example#Sender"},
+                "Moves": {"target": "com.example#Moves"}
+            }
+        },
+        "com.example#Items": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "com.example#Moves"}},
+        "com.example#Moves": {"type": "list", "member": {"target": "com.example#Move"}},
+        "com.example#Move": {"type": "structure", "members": {"Shelf": {"target": "smithy.api#String"}}},
+        "com.example#Sender": {"type": "structure", "members": {"Name": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}}}}
+    }
+}"#
+
+test "an operation hands the rules what the model's paths find in its input" {
+    let p = planned(PATHS_MODEL)
+    let moved = the_op(p, "MoveThings")
+    // `Unused` is a parameter no rule looks at, and `Sender.Nowhere` names no member.
+    assert moved.rule_paths.len() == 2
+    assert moved.rule_paths[0].name == "Shelves" && moved.rule_paths[0].path == "keys(Items)"
+    assert moved.rule_paths[1].name == "Owner" && moved.rule_paths[1].path == "Sender.Name"
+    assert moved.rule_paths_skipped.len() == 1
+    assert moved.rule_params.is_empty()
+    assert moved.params_fn == "aws.depot.endpoint.move_things"
+
+    let files = render(p)
+    assert std.text.contains(files[1].text, "    @aws.op(name: \"MoveThings\", endpoint_params: aws.depot.endpoint.move_things)\n")
+    assert files[5].text.ends_with(r#"
+namespace aws.depot.endpoint
+
+/// What `MoveThings` gives the endpoint rules: what the model's paths find in its input
+/// (`smithy.rules#operationContextParams`).
+pub fn move_things(input: aws.depot.MoveThingsInput) -> Vec<aws.rules.Param> {
+    let out: Vec<aws.rules.Param> = []
+    let o0 = aws.jmespath.Members {}
+    let o1 = aws.jmespath.Members {}
+    for k1 in input.items.keys_view() {
+        if input.items.get_view(k1) is .Some(v1) {
+            let l2: Vec<aws.jmespath.Value> = []
+            for v2 in v1.view_of() {
+                let o3 = aws.jmespath.Members {}
+                l2.push(o3.done())
+            }
+            o1.put(k1, .List(l2))
+        }
+    }
+    o0.put("Items", o1.done())
+    if input.sender is .Some(m4) {
+        let o5 = aws.jmespath.Members {}
+        o5.put("Name", .Text(m4.name.clone()))
+        o0.put("Sender", o5.done())
+    }
+    let seen = o0.done()
+    aws.internal.endpoint_param_at(mut out, "Shelves", "keys(Items)", seen)
+    aws.internal.endpoint_param_at(mut out, "Owner", "Sender.Name", seen)
+    out
+}
+
+// not written: MoveThings: `Lost` from the path `Sender.Nowhere`: it cannot be followed: `Sender` has no member `Nowhere`
+"#)
 }

@@ -263,6 +263,12 @@ priv struct OpDef {
     /// What the endpoint rules take from the input, and the function that reads it there:
     /// `aws.s3control.endpoint.get_access_point`. Empty when they take nothing.
     priv rule_params: Vec<RuleParam> = []
+    /// What the endpoint rules take from the input by a path
+    /// (`smithy.rules#operationContextParams`), the members of the input those paths name,
+    /// and for each path that cannot be written why not.
+    priv rule_paths: Vec<ContextPath> = []
+    priv rule_view: Vec<ViewDef> = []
+    priv rule_paths_skipped: Vec<str> = []
     priv params_fn: str = ""
     /// How the operation authenticates where that is not the service's way: `none` for one
     /// sent without a signature. Empty for the service's way.
@@ -271,6 +277,9 @@ priv struct OpDef {
     /// gives (`aws.api#clientDiscoveredEndpoint`, required). The client does not look that
     /// address up, and the operation's doc says so.
     priv discovered: bool = false
+    /// `aws.Call.Discovery` looks the address up: the service says which operation gives it,
+    /// and the client can call that one.
+    priv discovery_handled: bool = false
     /// The operation that gives that address, as the client calls it: `describe_endpoints`.
     priv discovery: str = ""
     /// How the answer is read when it does not come whole: `events` for an operation that
@@ -360,6 +369,12 @@ priv struct Plan {
     /// marks as throttling, as `aws.Api.retryable` and `aws.Api.throttling` take them.
     priv retryable: str = ""
     priv throttling: str = ""
+    /// The operation that says where the operations with a discovered endpoint go, by its
+    /// name in the model, and those operations, as `aws.Api.discovery` and
+    /// `aws.Api.discovered` take them. Empty when the service has none, or when the client
+    /// cannot ask: the operation is not generated, or the service speaks no awsJson.
+    priv discovery: str = ""
+    priv discovered: str = ""
     /// The endpoint rule set of the model, a JSON document, with the parameters the model
     /// fixes for single operations added under `operationParams`. Empty when the model has
     /// no rule set.
@@ -1916,6 +1931,43 @@ priv fn plan_waiters(model: Model, structs: Vec<StructDef>, names: Vec<str>, sha
     if viewed is .Ok(whole) { op.view = whole.inner.clone() }
 }
 
+/// Decides what the paths of the operation `shape` give its endpoint rules `rules`
+/// (`smithy.rules#operationContextParams`): the paths the runtime can follow through the
+/// input, for the parameters the rules look at, and the members of the input they name.
+priv fn plan_rule_paths(model: Model, structs: Vec<StructDef>, names: Vec<str>, shape: Shape, rules: str, mut op: OpDef) {
+    if rules.is_empty() || op.input.is_empty() { return }
+    let all: Set<str> = []
+    for c in shape.context_paths {
+        if !rules_use(rules, c.name) { continue }
+        let paths: Set<str> = []
+        let why = ""
+        let read = try aws.jmespath.parse(c.path)
+        match read {
+            .Ok(e) => {
+                let walked = try walk_path(model, e, Reached { shape: shape.input.clone(), path: "" }, mut paths)
+                if walked is .Err(e) { why = "it cannot be followed: ${e.message}" }
+            },
+            .Err(b) => { why = "it is not read: ${b.reason}" },
+        }
+        if why.is_empty() {
+            let viewed = try view_of(model, structs, names, shape.input, "", paths, "", "", true)
+            if viewed is .Err(e) { why = e.message.clone() }
+        }
+        if !why.is_empty() {
+            op.rule_paths_skipped.push("`${c.name}` from the path `${c.path}`: ${why}")
+            continue
+        }
+        op.rule_paths.push(c.clone())
+        for path in paths.items_view() {
+            let _ = all.insert(path.clone())
+        }
+    }
+    if op.rule_paths.is_empty() { return }
+    // Every path was written down once already, on its own.
+    let viewed = try view_of(model, structs, names, shape.input, "", all, "", "", true)
+    if viewed is .Ok(whole) { op.rule_view = whole.inner.clone() }
+}
+
 /// `op` for a variant of it: the pages and the waiters belong to the operation itself.
 priv fn without_helpers(op: OpDef) -> OpDef {
     let variant = op.clone()
@@ -2252,6 +2304,10 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         if op.paging.present {
             plan_pages(model, structs, names, protocol, op, paging, mut planned)
         }
+        if reasons[k].is_empty() && !op.context_paths.is_empty() {
+            plan_rule_paths(model, structs, names, op, traits.endpoint_rules, mut planned)
+            if !planned.rule_paths.is_empty() { planned.params_fn = "${package_name(traits.sdk_id)}.endpoint.${planned.name}" }
+        }
         ops.push(planned)
     }
     // The waiters are named once every operation is: the function that writes an answer down
@@ -2271,8 +2327,16 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             if o.wire == wire && o.skipped.is_empty() { finder = o.name.clone() }
         }
     }
+    // What `aws.Call.Discovery` asks is an awsJson call, as the three services that have
+    // endpoint discovery speak it.
+    let finder_wire = if finder.is_empty() || !(protocol == "awsJson1_0" || protocol == "awsJson1_1") { "" } else { shape_name(traits.discovery_operation) }
+    let discovered: Vec<str> = []
     for k in 0..ops.len() {
-        if ops[k].discovered { ops[k].discovery = finder.clone() }
+        if !ops[k].discovered { continue }
+        ops[k].discovery = finder.clone()
+        if finder_wire.is_empty() { continue }
+        ops[k].discovery_handled = true
+        discovered.push(ops[k].wire.clone())
     }
 
     // An operation of a REST service whose answer has a stream of bytes for its payload is
@@ -2385,6 +2449,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         headers: fixed_headers(traits.sdk_id, traits.version),
         retryable: std.text.join(retryable, " "),
         throttling: std.text.join(throttling, " "),
+        discovery: if discovered.is_empty() { "" } else { finder_wire },
+        discovered: std.text.join(discovered, " "),
         protocol,
         target_prefix: if rest || query { "" } else { service_shape.name.clone() },
         version: traits.version.clone(),

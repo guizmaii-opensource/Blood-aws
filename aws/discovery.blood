@@ -1,0 +1,158 @@
+namespace aws
+
+// Endpoint discovery: a few services, the two of Amazon Timestream, do not handle their
+// operations at the regional endpoint. Each call goes to an address the service's
+// `DescribeEndpoints` returns, which holds for as many minutes as the answer says.
+
+/// The code of the error of a discovery that found no address.
+pub const DISCOVERY_FAILED: str = "EndpointDiscoveryFailed"
+
+/// The code a service refuses a call with at an address that is no longer the one to call.
+priv const INVALID_ENDPOINT: str = "InvalidEndpointException"
+
+/// The longest an address is kept, whatever the service says: a week.
+priv const KEPT_AT_MOST_MIN: u64 = 10_080
+
+/// The address of one service, and the reading of the clock up to which it holds.
+priv struct Discovered {
+    service: str
+    address: str
+    until_ns: u64
+}
+
+priv struct DiscoveryState {
+    found: Vec<Discovered> = []
+}
+
+priv fn new_discovery() -> std.sync.Mutex<DiscoveryState> {
+    std.sync.Mutex.new(DiscoveryState {})
+}
+
+priv fn DiscoveryState.address(s: DiscoveryState, service: str, now_ns: u64) -> Option<str> {
+    for one in s.found {
+        if one.service == service && now_ns < one.until_ns { return .Some(one.address.clone()) }
+    }
+    .None
+}
+
+priv fn DiscoveryState.forget(mut s: DiscoveryState, service: str) {
+    let kept: Vec<Discovered> = []
+    for one in s.found {
+        if one.service != service { kept.push(one.clone()) }
+    }
+    s.found = kept
+}
+
+priv fn DiscoveryState.keep(mut s: DiscoveryState, service: str, address: str, until_ns: u64) {
+    s.forget(service)
+    s.found.push(Discovered { service: service.clone(), address: address.clone(), until_ns })
+}
+
+priv fn discovery_failed(req: Request, why: str) -> Error {
+    Error { kind: .Serialization, code: DISCOVERY_FAILED, message: "${req.api.sdk_id} ${req.api.discovery} ${why}, and ${req.operation} has nowhere else to go" }
+}
+
+/// Asks the service of `req` where its calls go: the first endpoint of the answer, as a URL,
+/// and the minutes it holds for.
+priv fn discover(req: Request) -> (str, u64) needs { Call } fails { Error } {
+    if req.api.protocol != "awsJson1_0" && req.api.protocol != "awsJson1_1" {
+        fail Error { kind: .Config, code: NO_DISCOVERY, message: "${req.api.sdk_id} speaks ${req.api.protocol}, and endpoint discovery is written for the awsJson protocols" }
+    }
+    // The operation itself is one the regional endpoint handles, and takes nothing.
+    let api = req.api.clone()
+    api.endpoint_params = []
+    let version = if api.protocol == "awsJson1_0" { "1.0" } else { "1.1" }
+    let asked = Request {
+        api,
+        operation: req.api.discovery.clone(),
+        method: "POST",
+        path: "/",
+        headers: [
+            Header { name: "content-type", value: "application/x-amz-json-${version}" },
+            Header { name: "x-amz-target", value: "${req.api.target_prefix}.${req.api.discovery}" },
+        ],
+        body: std.bytes.of_str("{}"),
+    }
+    let resp = Call.send(asked)?
+    let doc = try { std.json.Doc.parse_bytes(resp.body)? } catch {
+        std.json.Bad { .. } => fail discovery_failed(req, "answered with what is not JSON"),
+    }
+    let .Some(endpoints) = doc.root().get("Endpoints") else { fail discovery_failed(req, "named no endpoint") }
+    let .Some(first) = endpoints.at(0) else { fail discovery_failed(req, "named no endpoint") }
+    let address = match first.get("Address") {
+        .Some(written) => written.as_str() ?? "",
+        .None => "",
+    }
+    if address.is_empty() { fail discovery_failed(req, "named an endpoint without an address") }
+    let minutes = match first.get("CachePeriodInMinutes") {
+        .Some(written) => written.as_u64() ?? 0,
+        .None => 0,
+    }
+    let url = if std.text.contains(address, "://") { address } else { "https://${address}" }
+    (url, minutes)
+}
+
+/// `req` with the address it goes to, when it is a call with a discovered endpoint: the one
+/// `state` holds, or a new one when it holds none or the one it held is past its time.
+priv fn located(state: std.sync.Mutex<DiscoveryState>, config: Config, req: Request) -> Request needs { Call, std.sys.Clock } fails { Error } {
+    // An address of your own is where every call goes: there is nothing to find out.
+    if !config.endpoint_url.is_empty() || !req.address.is_empty() || !req.discovered() { return req.clone() }
+    let now = std.sys.Clock.now()
+    let known = state.with { mut s => s.address(req.api.sdk_id, now) }
+    let out = req.clone()
+    if known is .Some(address) {
+        out.address = address
+        return out
+    }
+    // Not while the state is held: two tasks that both find nothing both ask, and the later
+    // answer stays.
+    let (address, minutes) = discover(req)?
+    let kept = if minutes > KEPT_AT_MOST_MIN { KEPT_AT_MOST_MIN } else { minutes }
+    let until = std.sys.Clock.now() + kept * 60_000_000_000
+    state.with { mut s => s.keep(req.api.sdk_id, address, until) }
+    out.address = address
+    out
+}
+
+/// Sends the calls of a service with endpoint discovery where the service says they go.
+///
+/// An operation the regional endpoint does not handle (`Api.discovered`: the operations of
+/// Amazon Timestream Write and Query) is sent to the address the service's
+/// `DescribeEndpoints` returns. The layer asks once and keeps the address for the minutes
+/// the answer names (`CachePeriodInMinutes`), for every task that calls through it; then it
+/// asks again. A discovery that fails fails the call, with the error of `DescribeEndpoints`
+/// or as `EndpointDiscoveryFailed`. A call the service refuses as `InvalidEndpointException`
+/// is sent once more, to an address asked for anew. Every other call passes untouched, and
+/// so does every call when `config.endpoint_url` is set. Provide it after `Call.Live`, and
+/// before a retry layer:
+///
+/// ```blood
+/// provide { ..., aws.Call.Live(config), aws.Call.Discovery(config), aws.timestreamwrite.TimestreamWrite.Live } { ... }
+/// ```
+///
+/// Without it `Call.Live` refuses such an operation as `NoEndpointDiscovery`.
+pub layer Call.Discovery(config: Config): Call needs { Call, std.sys.Clock } {
+    let state: std.sync.Mutex<DiscoveryState> = new_discovery()
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        let first = try Call.send(located(state, config, req)?)
+        match first {
+            .Ok(resp) => resp,
+            .Err(e) => {
+                if e.code != INVALID_ENDPOINT || !req.discovered() || !req.address.is_empty() || !config.endpoint_url.is_empty() { fail e }
+                // The address is no longer the one: the service did nothing with the call.
+                state.with { mut s => s.forget(req.api.sdk_id) }
+                Call.send(located(state, config, req)?)?
+            },
+        }
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        Call.begin(located(state, config, req)?)?
+    }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        Call.begin_events(located(state, config, req)?)?
+    }
+    ..
+}

@@ -430,3 +430,83 @@ test "rules that cannot be evaluated say so" {
     let braces = r#"{"parameters": {"Region": {"type": "string"}}, "rules": [{"conditions": [], "error": "{{Region}} is {Region}", "type": "error"}]}"#
     assert outcome(braces, one("Region", "eu-west-1")) == "error: {Region} is eu-west-1"
 }
+
+priv fn host_rules(host: str) -> str {
+    let out = r#"{"parameters": {"Region": {"type": "string", "builtIn": "AWS::Region"}}, "rules": [{"conditions": [], "endpoint": {"url": "https://{Region}."#
+    out.push(host)
+    out.push(r#""}, "type": "endpoint"}]}"#)
+    out
+}
+
+test "a parsed rule set answers any number of calls" {
+    let set = aws.rules.RuleSet.parse(host_rules("example.com"))?
+    assert set.resolve("", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
+    assert set.resolve("", [], one("AWS::Region", "us-east-2"))?.url == "https://us-east-2.example.com"
+    // What one call bound is gone for the next.
+    let none = try set.resolve("", [], [])
+    assert none is .Err(e) && e.code == aws.rules.INVALID_RULES
+}
+
+test "a cache parses a rule set once, and tells rule sets of one name apart by their text" {
+    let cache = aws.rules.Cache.new()
+    for i in 0..3 {
+        assert cache.resolve("Ledger", host_rules("example.com"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
+    }
+    assert cache.parsed == 1
+    assert cache.resolve("Ledger", host_rules("example.org"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.org"
+    assert cache.resolve("Other", host_rules("example.org"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.org"
+    assert cache.parsed == 3
+    assert cache.resolve("Ledger", host_rules("example.com"), "", one("Region", "eu-west-2"), [])?.url == "https://eu-west-2.example.com"
+    assert cache.parsed == 3
+    // Rules that are not JSON are not kept, and fail every time.
+    for i in 0..2 {
+        let bad = try cache.resolve("Broken", "not json", "", [], [])
+        assert bad is .Err(e) && e.code == aws.rules.INVALID_RULES
+    }
+    assert cache.parsed == 3
+}
+
+test "a full cache starts over and still answers" {
+    let cache = aws.rules.Cache.new()
+    let n = aws.rules.CACHE_MOST + 2
+    for i in 0..n {
+        assert cache.resolve("Service ${i}", host_rules("example.com"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
+    }
+    assert cache.parsed == n
+    // The last two are in the cache that started over; the first is parsed again.
+    assert cache.resolve("Service ${n - 1}", host_rules("example.com"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
+    assert cache.parsed == n
+    assert cache.resolve("Service 0", host_rules("example.com"), "", one("Region", "eu-west-1"), [])?.url == "https://eu-west-1.example.com"
+    assert cache.parsed == n + 1
+}
+
+test "the account endpoint mode and the account of the credentials come from the environment" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+        assert Config.from_env()?.account_id_endpoint_mode == .Preferred
+        assert Config { region_name: "eu-west-1" }.account_id_endpoint_mode == .Preferred
+        std.sys.Env.Test.set("AWS_ACCOUNT_ID_ENDPOINT_MODE", "Disabled")
+        assert Config.from_env()?.account_id_endpoint_mode == .Disabled
+        std.sys.Env.Test.set("AWS_ACCOUNT_ID_ENDPOINT_MODE", "required")
+        assert Config.from_env()?.account_id_endpoint_mode == .Required
+        std.sys.Env.Test.set("AWS_ACCOUNT_ID_ENDPOINT_MODE", "sometimes")
+        let odd = try Config.from_env()
+        assert odd is .Err(e) && e.kind == .Config && e.code == "InvalidAccountIdEndpointMode"
+
+        std.sys.Env.Test.set("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+        std.sys.Env.Test.set("AWS_SECRET_ACCESS_KEY", "secret")
+        assert Credentials.from_env()?.account_id == ""
+        std.sys.Env.Test.set("AWS_ACCOUNT_ID", "111122223333")
+        assert Credentials.from_env()?.account_id == "111122223333"
+    }
+}
+
+test "a signer says the account of its credentials, and one that knows none says nothing" {
+    let creds = Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "secret", account_id: "111122223333" }
+    provide { std.sys.Clock.Test, CredentialsProvider.Static(creds), Signer.SigV4 } {
+        assert Signer.account_id()? == "111122223333"
+    }
+    provide { std.sys.Clock.Test, CredentialsProvider.Static(Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "secret" }), Signer.SigV4 } {
+        assert Signer.account_id()? == ""
+    }
+}

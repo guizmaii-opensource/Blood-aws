@@ -23,7 +23,7 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`.
-    @aws.op(name: "BatchGetItem")
+    @aws.op(name: "BatchGetItem", endpoint_params: aws.dynamodb.endpoint.batch_get_item)
     fn batch_get_item(input: BatchGetItemInput) -> BatchGetItemOutput fails { aws.Error }
 
     /// The BatchWriteItem operation puts or deletes multiple items in one or more tables. A single
@@ -37,7 +37,7 @@ pub shareable service DynamoDb {
     /// `ItemCollectionSizeLimitExceededException`, `ProvisionedThroughputExceededException`,
     /// `ReplicatedWriteConflictException`, `RequestLimitExceeded`, `ResourceNotFoundException`,
     /// `ThrottlingException`.
-    @aws.op(name: "BatchWriteItem")
+    @aws.op(name: "BatchWriteItem", endpoint_params: aws.dynamodb.endpoint.batch_write_item)
     fn batch_write_item(input: BatchWriteItemInput) -> BatchWriteItemOutput fails { aws.Error }
 
     /// Cancels an in-progress bulk operation asynchronously. Cancellation doesn't remove items that
@@ -266,7 +266,7 @@ pub shareable service DynamoDb {
     /// Imports table data from an S3 bucket.
     ///
     /// Errors: `ImportConflictException`, `LimitExceededException`, `ResourceInUseException`.
-    @aws.op(name: "ImportTable", token: "ClientToken")
+    @aws.op(name: "ImportTable", token: "ClientToken", endpoint_params: aws.dynamodb.endpoint.import_table)
     fn import_table(input: ImportTableInput) -> ImportTableOutput fails { aws.Error }
 
     /// List DynamoDB backups that are associated with an Amazon Web Services account and weren't
@@ -426,7 +426,7 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`, `TransactionCanceledException`.
-    @aws.op(name: "TransactGetItems")
+    @aws.op(name: "TransactGetItems", endpoint_params: aws.dynamodb.endpoint.transact_get_items)
     fn transact_get_items(input: TransactGetItemsInput) -> TransactGetItemsOutput fails { aws.Error }
 
     /// TransactWriteItems is a synchronous write operation that groups up to 100 action requests.
@@ -439,7 +439,7 @@ pub shareable service DynamoDb {
     /// `InvalidEndpointException`, `ProvisionedThroughputExceededException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionCanceledException`, `TransactionInProgressException`.
-    @aws.op(name: "TransactWriteItems", token: "ClientRequestToken")
+    @aws.op(name: "TransactWriteItems", token: "ClientRequestToken", endpoint_params: aws.dynamodb.endpoint.transact_write_items)
     fn transact_write_items(input: TransactWriteItemsInput) -> TransactWriteItemsOutput fails { aws.Error }
 
     /// Removes the association of tags from an Amazon DynamoDB resource. You can call UntagResource

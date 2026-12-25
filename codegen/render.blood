@@ -54,9 +54,12 @@ priv fn errors_line(names: Vec<str>) -> str {
     out
 }
 
-/// What the doc of an operation with a discovered endpoint says about it: the client sends
-/// the operation to the regional endpoint like any other.
+/// What the doc of an operation with a discovered endpoint says about it: who looks the
+/// address up, or that the client sends the operation to the regional endpoint like any other.
 priv fn discovery_line(op: OpDef) -> str {
+    if op.discovery_handled {
+        return "The model says the regional endpoint does not handle this operation: it goes to an address that `${op.discovery}` returns. `aws.Call.Discovery` looks it up and keeps it for as long as the answer allows; without that layer the call is refused as `NoEndpointDiscovery`, unless `aws.Config.endpoint_url` is set."
+    }
     let how = if op.discovery.is_empty() { "the service gives" } else { "`${op.discovery}` returns" }
     "The model says the regional endpoint does not handle this operation: it has to go to an address that ${how}. The client does not look it up; give it as `aws.Config.endpoint_url`."
 }
@@ -237,6 +240,7 @@ priv fn render_client(p: Plan) -> str {
     if !p.headers.is_empty() { rules.push(", headers: ${string_literal(p.headers)}") }
     if !p.retryable.is_empty() { rules.push(", retryable: ${string_literal(p.retryable)}") }
     if !p.throttling.is_empty() { rules.push(", throttling: ${string_literal(p.throttling)}") }
+    if !p.discovery.is_empty() { rules.push(", discovery: ${string_literal(p.discovery)}, discovered: ${string_literal(p.discovered)}") }
     out.push("    aws.Api { sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}, version: ${string_literal(p.version)}, target_prefix: ${string_literal(p.target_prefix)}, xml_namespace: ${string_literal(p.xml_namespace)}${rules} }\n")
     out.push("}\n\n")
     out.push(doc_lines("Each operation encodes its input for ${p.protocol}, sends it through `aws.Call` and decodes the answer.", ""))
@@ -276,6 +280,7 @@ priv fn render_service_as(p: Plan, derived: bool) -> str {
         if !p.headers.is_empty() { api.push(", headers: ${string_literal(p.headers)}") }
         if !p.retryable.is_empty() { api.push(", retryable: ${string_literal(p.retryable)}") }
         if !p.throttling.is_empty() { api.push(", throttling: ${string_literal(p.throttling)}") }
+        if !p.discovery.is_empty() { api.push(", discovery: ${string_literal(p.discovery)}, discovered: ${string_literal(p.discovered)}") }
         if !p.endpoint_rules.is_empty() { api.push(", endpoint_rules: ${p.package}.endpoint_rules") }
         if p.auth != "sigv4" { api.push(", auth: ${string_literal(p.auth)}") }
         out.push("@aws.api(${api})\n")
@@ -950,7 +955,7 @@ priv fn raw_literal(text: str) -> str {
 priv fn render_endpoint_rules(p: Plan) -> str {
     let out = header(p)
     out.push("namespace ${p.package}\n\n")
-    out.push(doc_lines("Where ${one_line(p.sdk_id)} is reached: the endpoint rule set of the model (`smithy.rules#endpointRuleSet`) without its documentation, a JSON document. `aws.Call.Live` evaluates it with `aws.rules.resolve` for every call: the region, FIPS, dual stack and a custom endpoint of `aws.Config` are its parameters. Under `operationParams` are the parameters the model fixes for single operations.", ""))
+    out.push(doc_lines("Where ${one_line(p.sdk_id)} is reached: the endpoint rule set of the model (`smithy.rules#endpointRuleSet`) without its documentation, a JSON document. `aws.Call.Live` reads it once and evaluates it for every call (`aws.rules`): the region, FIPS, dual stack and a custom endpoint of `aws.Config` are its parameters. Under `operationParams` are the parameters the model fixes for single operations.", ""))
     out.push("pub fn endpoint_rules() -> str {\n")
     out.push("    ${raw_literal(p.endpoint_rules)}\n")
     out.push("}\n")
@@ -964,15 +969,35 @@ priv fn render_endpoint_rules(p: Plan) -> str {
         if first { out.push("\nnamespace ${p.package}.endpoint\n") }
         first = false
         out.push("\n")
-        out.push(doc_lines("What `${op.wire}` gives the endpoint rules: the members of its input the model binds to their parameters.", ""))
+        let by_path = if op.rule_paths.is_empty() { "" } else if op.rule_params.is_empty() { "what the model's paths find in its input (`smithy.rules#operationContextParams`)" } else { ", and what the model's paths find in it (`smithy.rules#operationContextParams`)" }
+        let by_name = if op.rule_params.is_empty() { "" } else { "the members of its input the model binds to their parameters" }
+        out.push(doc_lines("What `${op.wire}` gives the endpoint rules: ${by_name}${by_path}.", ""))
         out.push("pub fn ${op.name}(input: ${p.package}.${op.input}) -> Vec<aws.rules.Param> {\n")
         out.push("    let out: Vec<aws.rules.Param> = []\n")
         for param in op.rule_params {
             let put = if param.required { "endpoint_param" } else { "endpoint_param_opt" }
             out.push("    aws.internal.${put}(mut out, ${string_literal(param.name)}, input.${param.field})\n")
         }
+        if !op.rule_paths.is_empty() {
+            // The input as the paths see it: the members they name, under their names in the model.
+            let n: u64 = 0
+            let whole = ViewDef { key: "", field: "", required: true, kind: "object", inner: op.rule_view.clone() }
+            let body = ""
+            let value = render_view(whole, "input", "    ", mut n, mut body)
+            out.push(body)
+            out.push("    let seen = ${value}\n")
+            for found in op.rule_paths {
+                out.push("    aws.internal.endpoint_param_at(mut out, ${string_literal(found.name)}, ${string_literal(found.path)}, seen)\n")
+            }
+        }
         out.push("    out\n")
         out.push("}\n")
+    }
+    for op in p.ops {
+        if op.answer == "bytes" { continue }
+        for why in op.rule_paths_skipped {
+            out.push("\n// not written: ${op.wire}: ${why}\n")
+        }
     }
     out
 }
@@ -1030,7 +1055,9 @@ priv fn render_view(v: ViewDef, from: str, indent: str, mut n: u64, mut out: str
     if v.kind == "map" {
         out.push("${indent}for k${id} in ${from}.keys_view() {\n")
         out.push("${indent}    if ${from}.get_view(k${id}) is .Some(v${id}) {\n")
-        let value = render_view(v.inner[0], "v${id}", "${indent}        ", mut n, mut out)
+        // A value of a map is a view, and a `for` walks the slice of a list seen that way.
+        let seen = if v.inner[0].kind == "list" { "v${id}.view_of()" } else { "v${id}" }
+        let value = render_view(v.inner[0], seen, "${indent}        ", mut n, mut out)
         out.push("${indent}        o${id}.put(k${id}, ${value})\n")
         out.push("${indent}    }\n")
         out.push("${indent}}\n")

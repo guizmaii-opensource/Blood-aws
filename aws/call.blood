@@ -28,8 +28,8 @@ pub struct Api {
     pub headers: str = ""
     /// The endpoint rule set of the service, a JSON document: the model's
     /// `smithy.rules#endpointRuleSet`, to which the generator adds the parameters the model
-    /// fixes for single operations. `Call.Live` evaluates it with `aws.rules.resolve` to learn
-    /// where a call goes and what it is signed for. Without one the service is taken to live
+    /// fixes for single operations. `Call.Live` parses it once (`aws.rules.RuleSet`) and
+    /// evaluates it for every call to learn where the call goes and what it is signed for. Without one the service is taken to live
     /// at `https://{endpoint_prefix}.{region}.{partition suffix}`.
     pub endpoint_rules: str = ""
     /// What one call adds to the parameters of the endpoint rules: the members of its input
@@ -54,6 +54,15 @@ pub struct Api {
     /// Those of them the model marks as throttling (`throttling: true`), written the same
     /// way: `aws.Call.Retry.Adaptive` slows down for them.
     pub throttling: str = ""
+    /// The operation of the service that says where the operations in `discovered` go:
+    /// `DescribeEndpoints` (`aws.api#clientEndpointDiscovery`). Empty for a service without
+    /// endpoint discovery, which is almost every one.
+    pub discovery: str = ""
+    /// The operations the regional endpoint does not handle, with a space between them:
+    /// each goes to an address that the operation `discovery` returns
+    /// (`aws.api#clientDiscoveredEndpoint`, required). `aws.Call.Discovery` looks the address
+    /// up; without it `Call.Live` refuses such a call, unless `Config.endpoint_url` is set.
+    pub discovered: str = ""
 }
 
 pub const AUTH_SIGV4: str = "sigv4"
@@ -91,6 +100,10 @@ pub struct Request {
     /// the answer before it is read: it looks for such a document in a whole answer to a call
     /// that says this, and sends the call again as it would after any other error.
     pub late_errors: bool = false
+    /// Where the call goes instead of the endpoint its rules give, as a URL without a path:
+    /// the address endpoint discovery found for it. `aws.Call.Discovery` sets it. Not used
+    /// with `Config.endpoint_url`.
+    pub address: str = ""
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -275,8 +288,8 @@ priv fn patterned(config: Config, req: Request) -> str fails { Error } {
     if config.use_fips || config.use_dual_stack {
         fail Error { kind: .Config, code: aws.rules.NO_ENDPOINT, message: "${req.api.sdk_id} has no endpoint rules, so its FIPS and dual-stack endpoints are not known" }
     }
-    let base = config.endpoint(req.api.endpoint_prefix)?
     let custom = !config.endpoint_url.is_empty()
+    let base = if custom || req.address.is_empty() { config.endpoint(req.api.endpoint_prefix)? } else { std.text.trim_matches(req.address, "/") }
     let path = req.path.clone()
     let in_front = if custom { "" } else { req.host_prefix.clone() }
     if !req.bucket.is_empty() {
@@ -310,10 +323,16 @@ priv fn flag_param(name: str, value: bool) -> aws.rules.Param {
     aws.rules.Param { name: name.clone(), value: aws.rules.Value.Flag { value } }
 }
 
-/// What the endpoint rules of the service give this call, with the settings of `config` as
-/// the built-ins the SDKs supply.
-priv fn ruled(config: Config, req: Request) -> aws.rules.Endpoint fails { Error } {
+/// The built-in of the endpoint rules that takes the account of the credentials.
+priv const ACCOUNT_BUILT_IN: str = "AWS::Auth::AccountId"
+
+/// The built-ins the SDKs supply to the endpoint rules, from the settings of `config`, and
+/// the account of the caller where it is known: `account` is empty where it is not.
+priv fn built_ins_of(config: Config, account: str) -> Vec<aws.rules.Param> {
     let built_ins: Vec<aws.rules.Param> = []
+    built_ins.push(text_param("AWS::Auth::AccountIdEndpointMode", config.account_id_endpoint_mode.text()))
+    // The rules take an account that is there for a real one: one that is not known is left out.
+    if !account.is_empty() { built_ins.push(text_param(ACCOUNT_BUILT_IN, account)) }
     if !config.region_name.is_empty() { built_ins.push(text_param("AWS::Region", config.region_name)) }
     built_ins.push(flag_param("AWS::UseFIPS", config.use_fips))
     built_ins.push(flag_param("AWS::UseDualStack", config.use_dual_stack))
@@ -323,9 +342,74 @@ priv fn ruled(config: Config, req: Request) -> aws.rules.Endpoint fails { Error 
         // the bucket in the path.
         built_ins.push(flag_param("AWS::S3::ForcePathStyle", true))
     }
+    built_ins
+}
+
+/// The parameters this call gives the endpoint rules by name.
+priv fn rule_params_of(req: Request) -> Vec<aws.rules.Param> {
     let params = req.api.endpoint_params.clone()
     if !req.bucket.is_empty() { params.push(text_param("Bucket", req.bucket)) }
-    aws.rules.resolve(req.api.endpoint_rules, req.operation, params, built_ins)?
+    params
+}
+
+/// Refuses a region name that cannot be one, before the rules put it in a host name.
+priv fn region_checked(config: Config) fails { Error } {
+    if config.endpoint_url.is_empty() && !config.region_name.is_empty() && !region_ok(config.region_name) {
+        fail Error { kind: .Config, code: "InvalidRegion", message: "`${config.region_name}` is not a region name" }
+    }
+}
+
+/// The code of the error of a call that has to go to a discovered endpoint and was given none.
+pub const NO_DISCOVERY: str = "NoEndpointDiscovery"
+
+/// Whether the call `req` has to go to an address its service's discovery operation returns.
+pub fn Request.discovered(req: Request) -> bool {
+    !req.api.discovery.is_empty() && aws.internal.marked(req.api.discovered, req.operation)
+}
+
+/// Refuses a call the regional endpoint does not handle when nobody found out where it goes.
+priv fn discovery_checked(config: Config, req: Request) fails { Error } {
+    if !config.endpoint_url.is_empty() || !req.address.is_empty() || !req.discovered() { return }
+    fail Error {
+        kind: .Config,
+        code: NO_DISCOVERY,
+        message: "${req.api.sdk_id} ${req.operation} goes to an address that ${req.api.discovery} returns, and nobody asked for it: provide `aws.Call.Discovery(config)` after `aws.Call.Live`",
+    }
+}
+
+/// The rule sets one `Call.Live` has parsed.
+priv fn new_rule_cache() -> std.sync.Mutex<aws.rules.Cache> {
+    std.sync.Mutex.new(aws.rules.Cache.new())
+}
+
+/// `Config.target` with the rule set of the service taken from `cache`, where it is parsed
+/// once. The rules are evaluated while the cache is held: that takes microseconds, and a
+/// parsed rule set is too large to copy out for every call.
+///
+/// A rule set that asks for the account of the caller (`AWS::Auth::AccountId`, as DynamoDB's
+/// does) is given the one the signer's credentials name, unless `config` turns the endpoints
+/// of an account off.
+priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, req: Request) -> Target needs { Signer } fails { Error } {
+    if req.api.endpoint_rules.is_empty() { return config.target(req)? }
+    region_checked(config)?
+    discovery_checked(config, req)?
+    let account = ""
+    let mode = config.account_id_endpoint_mode
+    if mode != .Disabled && req.api.auth == AUTH_SIGV4 {
+        let asks = cache.with { mut c => try c.binds(req.api.sdk_id, req.api.endpoint_rules, ACCOUNT_BUILT_IN) }
+        if asks.ok() ?? false {
+            // Credentials that cannot be had fail the call where it is signed, with their own
+            // error. Here they only fail a call that must go to the endpoint of its account.
+            account = if mode == .Required { Signer.account_id()? } else { (try Signer.account_id()).ok() ?? "" }
+        }
+    }
+    let built_ins = built_ins_of(config, account)
+    let params = rule_params_of(req)
+    let found = cache.with { mut c => try c.resolve(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, built_ins) }
+    match found {
+        .Ok(endpoint) => config.aimed(req, endpoint)?,
+        .Err(e) => fail e,
+    }
 }
 
 /// Whether `url` has a path of its own behind the host name.
@@ -338,20 +422,26 @@ priv fn has_path(url: str) -> bool {
 ///
 /// With endpoint rules (`Api.endpoint_rules`) they decide: the URL, the region and the name
 /// to sign for when the endpoint names them, the headers it wants. `Config.region_name`,
-/// `endpoint_url`, `use_fips` and `use_dual_stack` are their built-in parameters, the bucket
+/// `endpoint_url`, `use_fips`, `use_dual_stack` and `account_id_endpoint_mode` are their
+/// built-in parameters (the account of the credentials is known to `Call.Live` only), the bucket
 /// of an S3 call is their `Bucket`, and `Api.endpoint_params` are the parameters the call
 /// takes from its input. Without rules it is the regional pattern of `Config.endpoint`. A
 /// host prefix goes in front of the host either way, except with `endpoint_url`.
 pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
+    discovery_checked(config, req)?
     if req.api.endpoint_rules.is_empty() {
         return Target { url: patterned(config, req)?, signing_region: config.region_name.clone(), signing_name: req.api.signing_name.clone() }
     }
+    region_checked(config)?
+    let endpoint = aws.rules.resolve(req.api.endpoint_rules, req.operation, rule_params_of(req), built_ins_of(config, ""))?
+    config.aimed(req, endpoint)?
+}
+
+/// The target of the call `req` at the endpoint its rules resolved to.
+priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint) -> Target fails { Error } {
     let custom = !config.endpoint_url.is_empty()
-    if !custom && !config.region_name.is_empty() && !region_ok(config.region_name) {
-        fail Error { kind: .Config, code: "InvalidRegion", message: "`${config.region_name}` is not a region name" }
-    }
-    let endpoint = ruled(config, req)?
-    let base = std.text.trim_matches(endpoint.url, "/")
+    // A discovered address stands in for the URL of the rules; what they say of signing stays.
+    let base = std.text.trim_matches(if custom || req.address.is_empty() { endpoint.url } else { req.address }, "/")
     // S3 in path style: the rules end the URL with the bucket, and an operation on the bucket
     // itself adds no slash to it.
     let on_bucket = !req.bucket.is_empty() && has_path(base)
@@ -425,8 +515,7 @@ priv fn bearer_checked(api: Api, http: HttpRequest) fails { Error } {
 
 /// The HTTP request of the call `req`: where it goes, with the headers every request carries,
 /// and authenticated as `Api.auth` says.
-priv fn authenticated(config: Config, req: Request, streamed: bool) -> HttpRequest needs { Signer } fails { Error } {
-    let target = config.target(req)?
+priv fn authenticated(config: Config, target: Target, req: Request, streamed: bool) -> HttpRequest needs { Signer } fails { Error } {
     let headers = req.headers.clone()
     add_fixed_headers(req.api, mut headers)
     for wanted in target.headers {
@@ -458,12 +547,15 @@ priv fn authenticated(config: Config, req: Request, streamed: bool) -> HttpReque
 /// What `Api.auth` says decides the signing: a `sigv4` request goes through `aws.Signer`, a
 /// `bearer` one is sent with the token `Call.Bearer` gave it, and a `none` one as it is.
 pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Random } {
+    // The endpoint rule sets of the services called, parsed once each.
+    let rule_sets: std.sync.Mutex<aws.rules.Cache> = new_rule_cache()
+
     fn send(req: Request) -> HttpResponse fails { Error } {
         // A response is asked for as it arrives only of a transport that reads and closes one.
         let streamed = req.streamed && Transport.streams()
         let whole = req.clone()
         whole.payload = ""
-        let signed = authenticated(config, whole, streamed)?
+        let signed = authenticated(config, target_cached(rule_sets, config, whole)?, whole, streamed)?
         let resp = Transport.send(signed)?
         if resp.status >= 200 && resp.status < 300 { return resp }
         // An error comes whole. A transport that hands one over open all the same is not left
@@ -504,7 +596,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
             }
         }
         let streamed = req.streamed && Transport.streams()
-        let signed = authenticated(config, req, streamed)?
+        let signed = authenticated(config, target_cached(rule_sets, config, req)?, req, streamed)?
         signed.body = []
         Transport.begin(signed)?
     }
@@ -529,11 +621,11 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let streamed = req.streamed && Transport.streams()
         let asked = req.clone()
         asked.payload = if req.api.auth == AUTH_SIGV4 { STREAMING_EVENTS } else { "" }
-        let signed = authenticated(config, asked, streamed)?
+        let target = target_cached(rule_sets, config, asked)?
+        let signed = authenticated(config, target, asked, streamed)?
         signed.body = []
         let chain = EventChain {}
         if req.api.auth == AUTH_SIGV4 {
-            let target = config.target(req)?
             chain = EventChain { prior: aws.sigv4.signature_of(signed), signing_region: target.signing_region.clone(), signing_name: target.signing_name.clone(), key_id: aws.sigv4.key_id_of(signed) }
             if chain.prior.is_empty() {
                 fail Error { kind: .Signing, code: "SigningFailed", message: "${req.api.sdk_id} ${req.operation}: the signer left no signature in the request, and the events of the call are signed after it" }
@@ -731,4 +823,24 @@ pub fn endpoint_param(mut params: Vec<aws.rules.Param>, name: str, value: str) {
 /// `endpoint_param` for an optional member: one the caller left unset is no parameter.
 pub fn endpoint_param_opt(mut params: Vec<aws.rules.Param>, name: str, value: Option<str>) {
     if value is .Some(text) { endpoint_param(mut params, name, text) }
+}
+
+/// Adds as the parameter `name` what the JMESPath expression `path` finds in `input`, an
+/// operation's input written down for it (`smithy.rules#operationContextParams`): a string,
+/// or the strings of a list, such as the tables a DynamoDB batch names. What the path does
+/// not find is no parameter.
+pub fn endpoint_param_at(mut params: Vec<aws.rules.Param>, name: str, path: str, input: aws.jmespath.Value) {
+    // The generator wrote the path only after reading it with the same parser.
+    let .Some(e) = (try aws.jmespath.parse(path)).ok() else { return }
+    match aws.jmespath.search(e, input) {
+        .Text { value } => endpoint_param(mut params, name, value),
+        .List { items } => {
+            let texts: Vec<aws.rules.Value> = []
+            for item in items {
+                if item is .Text(value) { texts.push(aws.rules.Value.Text { value: value.clone() }) }
+            }
+            params.push(aws.rules.Param { name: name.clone(), value: aws.rules.Value.List { items: texts } })
+        },
+        _ => {},
+    }
 }

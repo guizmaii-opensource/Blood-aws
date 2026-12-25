@@ -144,7 +144,7 @@ void *blood_aws_sign(
     const uint8_t *, size_t, uint64_t, int32_t *, uint8_t *, size_t, size_t *);
 int32_t blood_aws_credentials_get(
     uint64_t, uint64_t, uint8_t *, size_t, size_t *, uint8_t *, size_t, size_t *, uint8_t *, size_t, size_t *, uint8_t *,
-    size_t, size_t *);
+    size_t, size_t *, uint8_t *, size_t, size_t *);
 uint32_t blood_aws_result_status(const void *);
 size_t blood_aws_result_headers_len(const void *);
 size_t blood_aws_result_body_len(const void *);
@@ -2564,6 +2564,8 @@ static void s_check_credential_chain(struct server *server) {
     size_t err_len = 0;
     uint8_t ak[128], sk[128], tok[128];
     size_t ak_len = 0, sk_len = 0, tok_len = 0;
+    uint8_t acct[64];
+    size_t acct_len = 0;
     int32_t code = 1;
 
     setenv("AWS_EC2_METADATA_DISABLED", "true", 1);
@@ -2578,20 +2580,22 @@ static void s_check_credential_chain(struct server *server) {
     setenv("AWS_ACCESS_KEY_ID", SUITE_KEY, 1);
     setenv("AWS_SECRET_ACCESS_KEY", SUITE_SECRET, 1);
     unsetenv("AWS_SESSION_TOKEN");
+    unsetenv("AWS_ACCOUNT_ID");
 
     uint64_t rt = s_runtime();
     code = blood_aws_credentials_get(
-        rt, 5000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, err, sizeof(err),
-        &err_len);
+        rt, 5000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, acct, sizeof(acct),
+        &acct_len, err, sizeof(err), &err_len);
     CHECK(code == 0, "chain: code %d: %.*s", code, (int)err_len, err);
     CHECK(ak_len == 11 && memcmp(ak, "AKIDEXAMPLE", 11) == 0 && sk_len == 40 && tok_len == 0, "chain credentials");
+    CHECK(acct_len == 0, "an account nobody named: %zu bytes", acct_len);
 
     /* A buffer too small for a key is an error, not a truncated key. */
     uint8_t small[4];
     size_t small_len = 0;
     code = blood_aws_credentials_get(
-        rt, 5000, small, sizeof(small), &small_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, err,
-        sizeof(err), &err_len);
+        rt, 5000, small, sizeof(small), &small_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, acct,
+        sizeof(acct), &acct_len, err, sizeof(err), &err_len);
     CHECK(code == -6, "small key buffer: code %d", code);
 
     /* An empty access key makes the signer take the chain's credentials: same signature as explicit keys. */
@@ -2607,13 +2611,25 @@ static void s_check_credential_chain(struct server *server) {
     blood_aws_runtime_free(rt);
     CHECK(s_crt_threads_settled() == 0, "threads left after the chain: %d", s_crt_threads());
 
+    /* The account the environment names beside the keys comes out with them. */
+    setenv("AWS_ACCOUNT_ID", "111122223333", 1);
+    rt = s_runtime();
+    code = blood_aws_credentials_get(
+        rt, 5000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, acct, sizeof(acct),
+        &acct_len, err, sizeof(err), &err_len);
+    CHECK(code == 0, "chain with an account: code %d: %.*s", code, (int)err_len, err);
+    CHECK(acct_len == 12 && memcmp(acct, "111122223333", 12) == 0, "the account of the chain: %zu bytes", acct_len);
+    blood_aws_runtime_free(rt);
+    unsetenv("AWS_ACCOUNT_ID");
+    CHECK(s_crt_threads_settled() == 0, "threads left after the chain with an account: %d", s_crt_threads());
+
     /* Nothing anywhere: the chain fails as a credentials error, for a lookup and for signing alike. */
     unsetenv("AWS_ACCESS_KEY_ID");
     unsetenv("AWS_SECRET_ACCESS_KEY");
     rt = s_runtime();
     code = blood_aws_credentials_get(
-        rt, 5000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, err, sizeof(err),
-        &err_len);
+        rt, 5000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, acct, sizeof(acct),
+        &acct_len, err, sizeof(err), &err_len);
     CHECK(code == -4 && err_len > 0, "empty chain: code %d: %.*s", code, (int)err_len, err);
     signed_req = blood_aws_sign(
         rt, B("GET"), B("https://example.amazonaws.com/"), NULL, 0, NULL, 0, B("us-east-1"), B("service"), SUITE_TIME,
@@ -2634,8 +2650,8 @@ static void s_check_credential_chain(struct server *server) {
     setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://169.254.170.2/creds", 1);
     rt = s_runtime_with(1, 2000, 8);
     code = blood_aws_credentials_get(
-        rt, 10000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, err, sizeof(err),
-        &err_len);
+        rt, 10000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, acct, sizeof(acct),
+        &acct_len, err, sizeof(err), &err_len);
     CHECK(code == 0, "the chain through a proxy: code %d: %.*s", code, (int)err_len, err);
     CHECK(
         code == 0 && ak_len == 13 && memcmp(ak, "AKIDCONTAINER", 13) == 0 && sk_len == 16 &&
@@ -2661,8 +2677,8 @@ static void s_check_credential_chain(struct server *server) {
     setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", endpoint, 1);
     rt = s_runtime();
     code = blood_aws_credentials_get(
-        rt, 50, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, err, sizeof(err) - 1,
-        &err_len);
+        rt, 50, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, acct,
+        sizeof(acct), &acct_len, err, sizeof(err) - 1, &err_len);
     err[err_len] = '\0';
     CHECK(code == -2 && strstr((char *)err, "timed out resolving credentials") != NULL, "an abandoned lookup: code %d: %s", code, err);
     signed_req = blood_aws_sign(
@@ -3018,6 +3034,8 @@ static void s_check_refused_as_closed(uint64_t rt, const char *what) {
     int32_t fd = -2;
     uint8_t ak[128], sk[128], tok[128];
     size_t ak_len = 0, sk_len = 0, tok_len = 0;
+    uint8_t acct[64];
+    size_t acct_len = 0;
 
     void *call = blood_aws_http_start(
         rt, B("GET"), B("http://127.0.0.1:1/"), NULL, 0, NULL, 0, 1000, 1, 0, &fd, &code, err, sizeof(err) - 1,
@@ -3037,8 +3055,8 @@ static void s_check_refused_as_closed(uint64_t rt, const char *what) {
         "%s: a signature: code %d: %s", what, code, err);
 
     code = blood_aws_credentials_get(
-        rt, 1000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, err, sizeof(err) - 1,
-        &err_len);
+        rt, 1000, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len, acct,
+        sizeof(acct), &acct_len, err, sizeof(err) - 1, &err_len);
     err[err_len] = '\0';
     CHECK(code == -9 && strstr((char *)err, "this runtime is closed") != NULL, "%s: credentials: code %d: %s", what, code, err);
 
@@ -3059,9 +3077,11 @@ static void *s_lookup(void *arg) {
     size_t err_len = 0;
     uint8_t ak[128], sk[128], tok[128];
     size_t ak_len = 0, sk_len = 0, tok_len = 0;
+    uint8_t acct[64];
+    size_t acct_len = 0;
     lookup->code = blood_aws_credentials_get(
         lookup->rt, lookup->timeout_ms, ak, sizeof(ak), &ak_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok), &tok_len,
-        err, sizeof(err), &err_len);
+        acct, sizeof(acct), &acct_len, err, sizeof(err), &err_len);
     lookup->ended_ms = s_now_ms();
     return NULL;
 }
