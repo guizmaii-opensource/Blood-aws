@@ -1,0 +1,341 @@
+namespace aws
+
+// `aws.Upload` against a transport this file plays: what goes to `begin`, `write` and `finish`,
+// what a transport that takes a body whole is sent instead, and what a caller may not do.
+
+priv struct Taken {
+    begun: Vec<HttpRequest>
+    sent: Vec<HttpRequest>
+    body: Vec<u8>
+    pieces: Vec<u64>
+    finished: u64
+    closed: Vec<u64>
+}
+
+priv shareable service TakerCtl {
+    fn begun() -> Vec<HttpRequest>
+    fn sent() -> Vec<HttpRequest>
+    fn body() -> Vec<u8>
+    fn pieces() -> Vec<u64>
+    fn finished() -> u64
+    fn closed() -> Vec<u64>
+}
+
+/// The number the taker gives the request that is begun on it.
+priv const TAKEN: u64 = 9
+
+priv fn new_taken() -> std.sync.Mutex<Taken> {
+    std.sync.Mutex.new(Taken { begun: [], sent: [], body: [], pieces: [], finished: 0, closed: [] })
+}
+
+/// Takes `piece`, unless the body would then pass `cut_after` bytes, where that is not 0.
+priv fn take_piece(mut t: Taken, piece: Vec<u8>, cut_after: u64) -> bool {
+    if cut_after != 0 && t.body.len() + piece.len() > cut_after { return false }
+    t.body.push_bytes(piece)
+    t.pieces.push(piece.len())
+    true
+}
+
+/// A transport that takes the body of a request piece by piece when `piecewise` says so, and
+/// answers `status` with `answer` at the end, or as soon as the body passes `cut_after` bytes.
+/// Its signer writes what it was told of the body into a header.
+priv layer Taker(piecewise: bool, status: u16, answer: str, cut_after: u64): Transport, Signer, TakerCtl {
+    let state: std.sync.Mutex<Taken> = new_taken()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        state.with { mut t => t.sent.push(req.clone()) }
+        HttpResponse { status, headers: [Header { name: "x-amzn-RequestId", value: "taker-1" }], body: std.bytes.of_str(answer) }
+    }
+
+    fn uploads() -> bool {
+        piecewise
+    }
+
+    fn begin(req: HttpRequest) -> u64 fails { Error } {
+        state.with { mut t => t.begun.push(req.clone()) }
+        TAKEN
+    }
+
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
+        if upload != TAKEN { fail Error { kind: .Config, code: "UploadClosed", message: "no request ${upload} is being written" } }
+        state.with { mut t => take_piece(mut t, piece, cut_after) }
+    }
+
+    fn finish(upload: u64) -> HttpResponse fails { Error } {
+        state.with { mut t => { t.finished += 1 } }
+        HttpResponse { status, headers: [Header { name: "x-amzn-RequestId", value: "taker-1" }, Header { name: "x-stored", value: "yes" }], body: std.bytes.of_str(answer) }
+    }
+
+    fn close(stream: u64) {
+        state.with { mut t => t.closed.push(stream) }
+    }
+
+    fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
+        let headers = req.headers.clone()
+        headers.push(Header { name: "x-said-of-body", value: if req.payload.is_empty() { "hash of ${req.body.len()} bytes" } else { req.payload.clone() } })
+        HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+
+    fn begun() -> Vec<HttpRequest> {
+        state.with { mut t => t.begun.clone() }
+    }
+
+    fn sent() -> Vec<HttpRequest> {
+        state.with { mut t => t.sent.clone() }
+    }
+
+    fn body() -> Vec<u8> {
+        state.with { mut t => t.body.clone() }
+    }
+
+    fn pieces() -> Vec<u64> {
+        state.with { mut t => t.pieces.clone() }
+    }
+
+    fn finished() -> u64 {
+        state.with { mut t => t.finished }
+    }
+
+    fn closed() -> Vec<u64> {
+        state.with { mut t => t.closed.clone() }
+    }
+}
+
+@derive(aws.RestInput, Default)
+priv struct StoreAsk {
+    @aws.Http(label: "Bucket")
+    bucket: str
+    @aws.Http(label: "Key")
+    key: str
+    @aws.Http(header: "Content-Length")
+    content_length: Option<i64> = .None
+    @aws.Http(header: "x-amz-meta-kind")
+    kind: Option<str> = .None
+    @aws.Http(payload: "blob")
+    body: Option<Blob> = .None
+}
+
+@derive(aws.RestOutput, Default)
+priv struct Stored {
+    @aws.Http(header: "x-stored")
+    stored: Option<str> = .None
+}
+
+priv fn store_api(signing_name: str) -> Api {
+    Api { sdk_id: "Store", endpoint_prefix: "store", signing_name: signing_name.clone(), protocol: "restXml", version: "2020-01-01" }
+}
+
+priv fn store_op(unsigned_payload: bool) -> RestOp {
+    RestOp { name: "Store", method: "PUT", uri: "/{Bucket}/{Key}", checksum: true, unsigned_payload }
+}
+
+priv fn here() -> Config {
+    Config { region_name: "eu-west-1" }
+}
+
+priv fn begin_store(signing_name: str, unsigned_payload: bool, ask: StoreAsk, options: UploadOptions) -> Upload<Stored> needs { Call } fails { Error } {
+    aws.internal.call_rest_upload<StoreAsk, Stored>(store_api(signing_name), store_op(unsigned_payload), ask, options)?
+}
+
+/// Uploads `pieces` and says what the service answered.
+priv fn store(signing_name: str, unsigned_payload: bool, ask: StoreAsk, options: UploadOptions, pieces: Vec<str>) -> str needs { Call } fails { Error } {
+    let upload = begin_store(signing_name, unsigned_payload, ask, options)?
+    defer upload.close()
+    for piece in pieces {
+        upload.write(std.bytes.of_str(piece))?
+    }
+    let written = upload.written()
+    let stored = upload.finish()?
+    "${stored.stored ?? "?"} after ${written} bytes"
+}
+
+test "an upload begins the request, hands its pieces over and ends with the output" {
+    provide { std.sys.Random.Fixed, Taker(true, 200, "", 0), Call.Live(here()) } {
+        let ask = StoreAsk { bucket: "logs", key: "a.txt", kind: .Some("text") }
+        assert store("s3", false, ask, UploadOptions { length: .Some(10) }, ["hello", "", "world"])? == "yes after 10 bytes"
+        let begun = TakerCtl.begun()
+        assert begun.len() == 1 && TakerCtl.sent().is_empty()
+        assert begun[0].method == "PUT" && std.text.ends_with(begun[0].url, "/a.txt")
+        assert begun[0].body.is_empty()
+        assert (begun[0].header("content-length") ?? "") == "10"
+        assert (begun[0].header("x-amz-meta-kind") ?? "") == "text"
+        // Amazon S3 takes a body its signature does not cover, and no checksum is made up of
+        // a body that is not there yet.
+        assert (begun[0].header("x-said-of-body") ?? "") == "UNSIGNED-PAYLOAD"
+        assert begun[0].header("content-md5") is .None
+        assert std.text.from_utf8_lossy(TakerCtl.body()) == "helloworld"
+        // A piece of no bytes is nothing to hand over.
+        assert TakerCtl.pieces() == [5, 5]
+        assert TakerCtl.finished() == 1
+        // Once by `finish`'s caller, the `defer`: a request that is over is closed all the same.
+        assert TakerCtl.closed() == [TAKEN]
+    }
+}
+
+test "an upload says its length in the options, in the input, or not at all" {
+    provide { std.sys.Random.Fixed, Taker(true, 200, "", 0), Call.Live(here()) } {
+        let said_by_input = StoreAsk { bucket: "logs", key: "a", content_length: .Some(3) }
+        assert store("s3", false, said_by_input, UploadOptions {}, ["abc"])? == "yes after 3 bytes"
+        assert store("s3", false, said_by_input, UploadOptions { length: .Some(3) }, ["abc"])? == "yes after 3 bytes"
+        assert store("s3", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abcd"])? == "yes after 4 bytes"
+        let begun = TakerCtl.begun()
+        assert (begun[0].header("content-length") ?? "") == "3"
+        assert (begun[1].header("content-length") ?? "") == "3"
+        assert begun[2].header("content-length") is .None
+
+        let differing = try store("s3", false, said_by_input, UploadOptions { length: .Some(4) }, ["abcd"])
+        assert differing is .Err(e) && e.code == "InvalidRequest" && std.text.contains(e.message, "a length of 3 bytes and the options one of 4")
+        assert TakerCtl.begun().len() == 3
+    }
+}
+
+test "an upload to a service that signs the body says its hash first" {
+    provide { std.sys.Random.Fixed, Taker(true, 200, "", 0), Call.Live(here()) } {
+        let ask = StoreAsk { bucket: "vault", key: "a" }
+        let unsaid = try store("glacier", false, ask, UploadOptions {}, ["abc"])
+        assert unsaid is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && std.text.contains(e.message, "aws.UploadOptions.sha256")
+        assert TakerCtl.begun().is_empty()
+
+        let hash = std.enc.hex_str(std.crypto.sha256("abc"))
+        assert store("glacier", false, ask, UploadOptions { sha256: hash.clone() }, ["abc"])? == "yes after 3 bytes"
+        // An operation whose model says that its body is not signed needs none.
+        assert store("ebs", true, ask, UploadOptions {}, ["abc"])? == "yes after 3 bytes"
+        // And a hash that is given is what the signature says, wherever it goes.
+        assert store("s3", false, ask, UploadOptions { sha256: hash.clone() }, ["abc"])? == "yes after 3 bytes"
+        let begun = TakerCtl.begun()
+        assert (begun[0].header("x-said-of-body") ?? "") == hash
+        assert (begun[1].header("x-said-of-body") ?? "") == "UNSIGNED-PAYLOAD"
+        assert (begun[2].header("x-said-of-body") ?? "") == hash
+    }
+}
+
+test "a transport that takes a body whole is sent the pieces at the end, in one request" {
+    provide { std.sys.Random.Fixed, Taker(false, 200, "", 0), Call.Live(here()) } {
+        let ask = StoreAsk { bucket: "logs", key: "a.txt" }
+        // `send` answers without the header `finish` adds: the output says so.
+        assert store("s3", false, ask, UploadOptions { length: .Some(10) }, ["hello", "world"])? == "? after 10 bytes"
+        assert TakerCtl.begun().is_empty()
+        let sent = TakerCtl.sent()
+        assert sent.len() == 1
+        assert std.text.from_utf8_lossy(sent[0].body) == "helloworld"
+        // The body is there, so the signer hashes it, whatever the service would have taken.
+        assert (sent[0].header("x-said-of-body") ?? "") == "hash of 10 bytes"
+        assert TakerCtl.closed().is_empty()
+
+        // A service that signs the body needs no hash from the caller this way.
+        assert store("glacier", false, ask, UploadOptions {}, ["abc"])? == "? after 3 bytes"
+    }
+}
+
+test "what an upload may not be asked" {
+    provide { std.sys.Random.Fixed, Taker(true, 200, "", 0), Call.Live(here()) } {
+        let ask = StoreAsk { bucket: "logs", key: "a" }
+
+        let with_body = try store("s3", false, StoreAsk { bucket: "logs", key: "a", body: .Some(Blob.from_text("abc")) }, UploadOptions {}, [])
+        assert with_body is .Err(e) && e.code == "InvalidRequest" && std.text.contains(e.message, "leave that member unset")
+
+        let too_long = try store("s3", false, ask, UploadOptions { length: .Some(3) }, ["ab", "cd"])
+        assert too_long is .Err(e) && std.text.contains(e.message, "longer than the 3 bytes")
+        let too_short = try store("s3", false, ask, UploadOptions { length: .Some(5) }, ["ab"])
+        assert too_short is .Err(e) && std.text.contains(e.message, "ends after 2 bytes, and it said 5")
+        // Neither was finished on the transport: each was closed, and that gives it up.
+        assert TakerCtl.finished() == 0
+        assert TakerCtl.closed() == [TAKEN, TAKEN]
+
+        let upload = begin_store("s3", false, ask, UploadOptions {})?
+        defer upload.close()
+        upload.write("abc")?
+        let stored = upload.finish()?
+        assert stored.stored == .Some("yes")
+        let again = try upload.finish()
+        assert again is .Err(e) && std.text.contains(e.message, "an upload answers once")
+        let late = try upload.write("d")
+        assert late is .Err(e) && std.text.contains(e.message, "nothing is written behind the end")
+    }
+}
+
+test "an upload that the service refuses fails with what the service said" {
+    let denied = "<Error><Code>AccessDenied</Code><Message>not yours</Message></Error>"
+    // At the end.
+    provide { std.sys.Random.Fixed, Taker(true, 403, denied, 0), Call.Live(here()) } {
+        let out = try store("s3", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abc"])
+        assert out is .Err(e) && e.kind == .Service && e.code == "AccessDenied" && e.status == 403 && e.request_id == "taker-1"
+        assert TakerCtl.closed() == [TAKEN]
+    }
+    // Before the end of the body: the write that finds out is the one that fails.
+    provide { std.sys.Random.Fixed, Taker(true, 403, denied, 4), Call.Live(here()) } {
+        let out = try store("s3", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abc", "def", "ghi"])
+        assert out is .Err(e) && e.kind == .Service && e.code == "AccessDenied" && e.status == 403
+        assert std.text.from_utf8_lossy(TakerCtl.body()) == "abc"
+        assert TakerCtl.closed() == [TAKEN]
+    }
+    // A success before the body was whole is no success.
+    provide { std.sys.Random.Fixed, Taker(true, 200, "", 4), Call.Live(here()) } {
+        let out = try store("s3", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abc", "def"])
+        assert out is .Err(e) && e.kind == .Transport && e.code == "UploadCut"
+    }
+}
+
+test "the layers around a Call hand an upload through, and none sends it twice" {
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Fixed,
+        Taker(true, 503, "", 0),
+        Call.Live(here()),
+        Call.Retry(RetryPolicy {}),
+        Call.Bearer("other", "secret"),
+    } {
+        let out = try store("s3", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abc"])
+        assert out is .Err(e) && e.kind == .Service && e.status == 503 && e.retryable
+        assert TakerCtl.begun().len() == 1 && TakerCtl.finished() == 1
+    }
+}
+
+test "a bearer token goes with an upload of the service it is for" {
+    provide { std.sys.Random.Fixed, Taker(true, 200, "", 0), Call.Live(Config { region_name: "eu-west-1", endpoint_url: "https://store.example" }), Call.Bearer("store", "secret") } {
+        assert store("store", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abc"])? == "yes after 3 bytes"
+        let begun = TakerCtl.begun()
+        assert (begun[0].header("authorization") ?? "") == "Bearer secret"
+        // No signer saw it.
+        assert begun[0].header("x-said-of-body") is .None
+    }
+}
+
+test "a Call that only sends takes an upload whole, and has none to write to" {
+    provide { Canned("") } {
+        assert !Call.uploads()
+        let begun = try Call.begin(fetch(false))
+        assert begun is .Err(e) && e.code == "NoUploads"
+        let written = try Call.write(3, [])
+        assert written is .Err(e) && e.code == "NoUploads"
+        let finished = try Call.finish(3)
+        assert finished is .Err(e) && e.code == "NoUploads"
+        // And an upload through it keeps its pieces and sends them.
+        assert store("s3", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abc"])? == "? after 3 bytes"
+    }
+}
+
+test "both signers take what a request says of its body" {
+    let creds = Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+    let now = std.time.Timestamp { ns: 1_440_938_160_000_000_000 }
+    let body = "hello"
+    let hash = std.enc.hex_str(std.crypto.sha256(body))
+    let whole = HttpRequest { method: "PUT", url: "https://example.amazonaws.com/a", body: std.bytes.of_str(body) }
+    let said = HttpRequest { method: "PUT", url: "https://example.amazonaws.com/a", payload: hash.clone() }
+    let unsigned = HttpRequest { method: "PUT", url: "https://example.amazonaws.com/a", payload: UNSIGNED_PAYLOAD }
+
+    // A hash that is said signs as the body it is the hash of.
+    let a = aws.sigv4.sign(whole, creds, "us-east-1", "service", now)?
+    let b = aws.sigv4.sign(said, creds, "us-east-1", "service", now)?
+    assert (a.header("authorization") ?? "a") == (b.header("authorization") ?? "b")
+    assert b.header("x-amz-content-sha256") is .None
+
+    // A body that is not signed is said to the service, and signs as something else.
+    let c = aws.sigv4.sign(unsigned, creds, "us-east-1", "service", now)?
+    assert (c.header("x-amz-content-sha256") ?? "") == "UNSIGNED-PAYLOAD"
+    assert (c.header("authorization") ?? "c") != (a.header("authorization") ?? "a")
+    assert std.text.contains(c.header("authorization") ?? "", "SignedHeaders=host;x-amz-content-sha256;x-amz-date")
+
+    let bad = try aws.sigv4.sign(HttpRequest { method: "PUT", url: "https://example.amazonaws.com/a", payload: "ABC" }, creds, "us-east-1", "service", now)
+    assert bad is .Err(e) && e.kind == .Signing
+}

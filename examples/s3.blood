@@ -17,6 +17,10 @@ priv const BIG: str = "big/two parts.bin"
 /// Every part of a multipart upload but the last is at least 5 MiB.
 priv const PART_SIZE: u64 = 5 * 1024 * 1024
 priv const LAST_PART: str = "the end"
+priv const WRITTEN: str = "big/written as it came.bin"
+/// What `write_as_it_comes` uploads, and the size of the pieces it writes.
+priv const WRITTEN_SIZE: u64 = 3 * 1024 * 1024 + 17
+priv const WRITTEN_PIECE: u64 = 64 * 1024
 
 priv fn text_of(body: Option<aws.Blob>) -> str {
     let .Some(blob) = body else { return "" }
@@ -165,6 +169,49 @@ priv fn read_as_it_arrives(bucket: str, sent: str) needs { aws.s3.S3, aws.Call, 
     examples.say("and its first ${start.len()} bytes alone: ${std.text.from_utf8_lossy(start)}")
 }
 
+/// An object written as it comes: the request goes out with its headers, the body follows a
+/// piece at a time, and the answer comes when the last piece is through. What is in memory is
+/// the piece in hand, whatever the size of the object. Amazon S3 wants to know the size of a
+/// body before it starts, so the upload says it.
+priv fn write_as_it_comes(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let sent = std.crypto.Sha256.new()
+    let upload = aws.s3.S3.put_object_upload(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: WRITTEN, content_type: .Some("application/octet-stream") },
+        aws.UploadOptions { length: .Some(WRITTEN_SIZE) },
+    )?
+    defer upload.close()
+    let pieces: u64 = 0
+    let left = WRITTEN_SIZE
+    while left > 0 {
+        let size = if left > WRITTEN_PIECE { WRITTEN_PIECE } else { left }
+        // In a program this is what a file or another service just gave.
+        let piece = std.Vec.filled<u8>(size, (97 + pieces % 26).to_u8())
+        sent.update(piece)
+        upload.write(piece)?
+        pieces += 1
+        left -= size
+    }
+    let put = upload.finish()?
+    examples.say("wrote `${WRITTEN}` as it came: ${WRITTEN_SIZE} bytes in ${pieces} pieces, ETag ${put.e_tag ?? "?"}")
+
+    // Read back the same way, it is what was written.
+    let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: WRITTEN })?
+    defer object.close()
+    let read = std.crypto.Sha256.new()
+    let bytes: u64 = 0
+    loop {
+        let .Some(piece) = object.next()? else { break }
+        read.update(piece)
+        bytes += piece.len()
+    }
+    let was = std.enc.hex_32(sent.finish())
+    let is = std.enc.hex_32(read.finish())
+    if bytes != WRITTEN_SIZE || was != is {
+        fail examples.unexpected("`${WRITTEN}` was written as ${WRITTEN_SIZE} bytes with the SHA-256 ${was} and read as ${bytes} bytes with ${is}")
+    }
+    examples.say("and read back: ${bytes} bytes with the SHA-256 they were written with, ${is}")
+}
+
 /// Every key of the bucket: follows `NextContinuationToken` until the last page.
 priv fn keys(bucket: str) -> Vec<str> needs { aws.s3.S3 } fails { aws.Error } {
     let all: Vec<str> = []
@@ -202,6 +249,7 @@ priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aw
     tag_and_copy(bucket)?
     let sent = upload_in_parts(bucket)?
     read_as_it_arrives(bucket, sent)?
+    write_as_it_comes(bucket)?
     empty(bucket)?
 
     // A failure is a value: match it by the error codes the generator took from the model.

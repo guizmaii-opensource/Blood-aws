@@ -451,6 +451,8 @@ pub shareable service Lambda {
 
     /// Invokes a function asynchronously.
     ///
+    /// The body goes whole, from memory. `invoke_async_upload` takes it piece by piece.
+    ///
     /// Errors: `EC2AccessDeniedException`, `EC2ThrottledException`, `EC2UnexpectedException`,
     /// `EFSIOException`, `EFSMountConnectivityException`, `EFSMountFailureException`,
     /// `EFSMountTimeoutException`, `ENILimitReachedException`, `InvalidRequestContentException`,
@@ -464,6 +466,28 @@ pub shareable service Lambda {
     /// `SubnetIPAddressLimitReachedException`.
     @aws.op(name: "InvokeAsync", method: "POST", uri: "/2014-11-13/functions/{FunctionName}/invoke-async")
     fn invoke_async(input: InvokeAsyncRequest) -> InvokeAsyncResponse fails { aws.Error }
+
+    /// Invokes a function asynchronously.
+    ///
+    /// `invoke_async` with its body as it comes, an `aws.Upload`: the request goes out with what
+    /// the input says, the bytes are written to the upload piece by piece and are not kept in
+    /// memory, and `finish` gives the answer. `invoke_args` stays out of the input, and the upload
+    /// has to be closed. The service checks the body against the signature of the request, so
+    /// `aws.UploadOptions.sha256` says the SHA-256 of the whole body before the first byte.
+    ///
+    /// Errors: `EC2AccessDeniedException`, `EC2ThrottledException`, `EC2UnexpectedException`,
+    /// `EFSIOException`, `EFSMountConnectivityException`, `EFSMountFailureException`,
+    /// `EFSMountTimeoutException`, `ENILimitReachedException`, `InvalidRequestContentException`,
+    /// `InvalidRuntimeException`, `InvalidSecurityGroupIDException`, `InvalidSubnetIDException`,
+    /// `KMSAccessDeniedException`, `KMSDisabledException`, `KMSInvalidStateException`,
+    /// `KMSNotFoundException`, `ModeNotSupportedException`, `ResourceConflictException`,
+    /// `ResourceNotFoundException`, `S3FilesMountConnectivityException`,
+    /// `S3FilesMountFailureException`, `S3FilesMountTimeoutException`, `ServiceException`,
+    /// `ServiceQuotaExceededException`, `SnapStartException`, `SnapStartNotReadyException`,
+    /// `SnapStartRegenerationFailureException`, `SnapStartTimeoutException`,
+    /// `SubnetIPAddressLimitReachedException`.
+    @aws.op(name: "InvokeAsync", method: "POST", uri: "/2014-11-13/functions/{FunctionName}/invoke-async")
+    fn invoke_async_upload(input: InvokeAsyncRequest, options: aws.UploadOptions) -> aws.Upload<InvokeAsyncResponse> fails { aws.Error }
 
     /// Configure your Lambda Event Functions to stream response payloads back to clients. For more
     /// information, see Configuring a Lambda function to stream responses.

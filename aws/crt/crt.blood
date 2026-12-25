@@ -43,8 +43,10 @@ priv const ERR_CANCELLED: i32 = -8
 priv const ERR_CLOSED: i32 = -9
 /// `Native.http_open`: the call has no stream to open, and `Native.http_take` says what it has.
 priv const NOT_A_STREAM: i32 = 1
-/// `Native.stream_read`: nothing came since the last piece.
+/// `Native.stream_read`: nothing came since the last piece. `Native.exchange_write`: not now.
 priv const PENDING: i32 = 2
+/// `Native.exchange_write`: the exchange is over before its body.
+priv const ANSWERED: i32 = 3
 
 /// The most `shim.c` keeps of a streamed body, and so the most one read can hand over.
 priv const STREAM_WINDOW: u64 = 262_144
@@ -129,6 +131,40 @@ pub shareable extern service Native {
 
     priv fn stream_close(runtime: u64, stream: u64) = "blood_aws_stream_close"
 
+    priv fn exchange_begin(
+        runtime: u64,
+        method: [u8],
+        url: [u8],
+        headers: [u8],
+        timeout_ms: u64,
+        streamed: u32,
+        mut code: i32,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> u64 = "blood_aws_exchange_begin"
+
+    priv fn exchange_write(
+        entered: std.ffi.MutPtr<u8>,
+        piece: [u8],
+        end: u32,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> i32 = "blood_aws_exchange_write"
+
+    priv fn exchange_wait(entered: std.ffi.MutPtr<u8>, for_answer: u32, slice_ms: u64) -> u32 = "blood_aws_exchange_wait"
+
+    priv fn exchange_ready(entered: std.ffi.MutPtr<u8>, for_answer: u32) -> u32 = "blood_aws_exchange_ready"
+
+    priv fn exchange_left_ns(entered: std.ffi.MutPtr<u8>) -> u64 = "blood_aws_exchange_left_ns"
+
+    priv fn exchange_answer(
+        entered: std.ffi.MutPtr<u8>,
+        mut open: u32,
+        mut code: i32,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_exchange_answer"
+
     priv fn clock_ns() -> u64 = "blood_aws_clock_ns"
 
     priv fn sign(
@@ -137,6 +173,7 @@ pub shareable extern service Native {
         url: [u8],
         headers: [u8],
         body: [u8],
+        payload: [u8],
         signing_region: [u8],
         signing_name: [u8],
         epoch_ms: u64,
@@ -147,7 +184,7 @@ pub shareable extern service Native {
         mut code: i32,
         mut err_buf: [u8],
         mut err_len: std.ffi.CSize,
-    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_sign"
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_aws_sign_as"
 
     priv fn credentials_get(
         runtime: u64,
@@ -595,6 +632,164 @@ pub fn Runtime.close_response(rt: Runtime, stream: u64) needs { Native } {
     Native.stream_close(rt.handle.id, stream)
 }
 
+/// What a write to, or the end of, a request that is no longer there fails as.
+priv fn upload_closed(upload: u64) -> aws.Error {
+    aws.Error {
+        kind: .Config,
+        code: "UploadClosed",
+        message: "no request ${upload} is being written: it was closed, the transport it was begun on was closed, or this transport never began one under that number",
+    }
+}
+
+/// `aws.Transport.begin`: the request goes out with its headers, and its body is what
+/// `write_on` hands over afterwards.
+priv fn begin_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64) -> u64 needs { Native } fails { aws.Error } {
+    let headers = pack_headers(req.headers)?
+    if std.tasks.scope_cancelled() {
+        fail failure(ERR_CANCELLED, "cancelled before the request was sent", false)
+    }
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let code: i32 = 0
+    let id = Native.exchange_begin(
+        h.id,
+        req.method,
+        req.url,
+        headers,
+        timeout_ms,
+        if req.streamed { 1u32 } else { 0u32 },
+        mut code,
+        mut err_buf.slice_mut(0, ERR_CAP),
+        mut err_len,
+    )
+    if id == 0 {
+        fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
+    }
+    id
+}
+
+/// Waits on `fd` until the exchange behind `entered` takes a piece (`for_answer` 0) or has an
+/// answer (1), its time is up, or the task is cancelled. As in `poll_until_over`, only what the
+/// shim says ends the wait.
+priv fn poll_exchange(entered: std.ffi.MutPtr<u8>, fd: i32, for_answer: u32) needs { Native, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        if Native.exchange_ready(entered, for_answer) != 0 || std.tasks.scope_cancelled() { break }
+        let left = Native.exchange_left_ns(entered)
+        if left == 0 { break }
+        let asked = if left > 3_600_000_000_000 { 3_600_000_000_000 } else { left }
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(asked))?
+    }
+}
+
+/// The same wait inside C, which holds the worker.
+priv fn wait_exchange_in_c(entered: std.ffi.MutPtr<u8>, for_answer: u32) needs { Native } {
+    loop {
+        if Native.exchange_wait(entered, for_answer, WAIT_SLICE_MS) != 0 { break }
+        if Native.exchange_left_ns(entered) == 0 || std.tasks.scope_cancelled() { break }
+    }
+}
+
+priv fn wait_exchange(entered: std.ffi.MutPtr<u8>, fd: i32, for_answer: u32, how: Waiting) needs { Native, std.sys.Poll } {
+    let polled = if fd >= 0 && how is .OnDescriptor { (try poll_exchange(entered, fd, for_answer)) is .Ok(_) } else { false }
+    if !polled { wait_exchange_in_c(entered, for_answer) }
+}
+
+/// How `hand_over` ended.
+priv enum Handed {
+    /// The shim has the piece, or the end.
+    Taken,
+    /// The exchange is over before its body: its answer says how.
+    Answered,
+    /// The shim took nothing for as long as the exchange waits.
+    TimeUp,
+}
+
+/// Hands `piece` to the exchange behind `entered`, or with `end` the end of its body, waiting
+/// while the shim takes nothing.
+priv fn hand_over(entered: std.ffi.MutPtr<u8>, fd: i32, piece: [u8], end: bool, how: Waiting) -> Handed needs { Native, std.sys.Poll } fails { aws.Error } {
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    loop {
+        let code = Native.exchange_write(entered, piece, if end { 1u32 } else { 0u32 }, mut err_buf.slice_mut(0, ERR_CAP), mut err_len)
+        if code == 0 { return .Taken }
+        if code == ANSWERED { return .Answered }
+        if code != PENDING {
+            fail failure(code, err_text(err_buf, err_len.to_u64(), "the body was not written"), false)
+        }
+        if std.tasks.scope_cancelled() {
+            fail failure(ERR_CANCELLED, "cancelled while writing the body of the request", false)
+        }
+        if Native.exchange_left_ns(entered) == 0 { return .TimeUp }
+        wait_exchange(entered, fd, 0, how)
+    }
+}
+
+/// `aws.Transport.write`: the next bytes of the body of the request `upload`.
+priv fn write_on(h: Handle, upload: u64, piece: [u8], how: Waiting) -> bool needs { Native, std.sys.Poll } fails { aws.Error } {
+    let fd: i32 = -1
+    let .Some(entered) = Native.stream_enter(h.id, upload, mut fd) else {
+        fail upload_closed(upload)
+    }
+    defer Native.stream_leave(entered)
+    let at: u64 = 0
+    while at < piece.len() {
+        let end = if piece.len() - at > STREAM_WINDOW { at + STREAM_WINDOW } else { piece.len() }
+        match hand_over(entered, fd, piece[at..end], false, how)? {
+            .Taken => {}
+            .Answered => { return false }
+            .TimeUp => {
+                // The request ends here, unfinished: a body in chunks that was ended now would
+                // pass for whole.
+                Native.stream_close(h.id, upload)
+                fail failure(ERR_TIMEOUT, "timed out writing the body of the request: the service took nothing for as long as this transport waits", false)
+            }
+        }
+        at = end
+    }
+    true
+}
+
+/// `aws.Transport.finish`: the end of the body of the request `upload`, and the response.
+priv fn finish_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse needs { Native, std.sys.Poll } fails { aws.Error } {
+    let fd: i32 = -1
+    let .Some(entered) = Native.stream_enter(h.id, upload, mut fd) else {
+        fail upload_closed(upload)
+    }
+    defer Native.stream_leave(entered)
+    // An exchange that is over before its body has its answer already.
+    let none: Vec<u8> = []
+    let _ = hand_over(entered, fd, none, true, how)?
+    loop {
+        if Native.exchange_ready(entered, 1) != 0 || Native.exchange_left_ns(entered) == 0 { break }
+        if std.tasks.scope_cancelled() { break }
+        wait_exchange(entered, fd, 1, how)
+    }
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let code: i32 = 0
+    let open: u32 = 0
+    let .Some(result) = Native.exchange_answer(entered, mut open, mut code, mut err_buf.slice_mut(0, ERR_CAP), mut err_len) else {
+        // What ended without an answer holds nothing more: its number goes now.
+        Native.stream_close(h.id, upload)
+        fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
+    }
+    defer Native.result_free(result)
+    if open != 0 {
+        // The response is open under the number the request had: the caller's to read and close.
+        return aws.HttpResponse { status: Native.result_status(result).to_u16(), headers: result_headers(result), stream: upload }
+    }
+    Native.stream_close(h.id, upload)
+    aws.HttpResponse {
+        status: Native.result_status(result).to_u16(),
+        headers: result_headers(result),
+        body: result_body(result),
+    }
+}
+
 priv fn sign_request(
     h: Handle,
     req: aws.HttpRequest,
@@ -617,6 +812,7 @@ priv fn sign_request(
         req.url,
         headers,
         req.body,
+        req.payload,
         signing_region,
         signing_name,
         (now.ns / 1_000_000).to_u64(),
@@ -637,6 +833,7 @@ priv fn sign_request(
         headers: result_headers(result),
         body: req.body.clone(),
         streamed: req.streamed,
+        payload: req.payload.clone(),
     }
 }
 
@@ -777,6 +974,22 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
         Native.stream_close(handle.id, stream)
     }
 
+    fn uploads() -> bool {
+        true
+    }
+
+    fn begin(req: aws.HttpRequest) -> u64 fails { aws.Error } {
+        begin_on(handle, req, options.request_timeout_ms)?
+    }
+
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { aws.Error } {
+        write_on(handle, upload, piece, .OnDescriptor)?
+    }
+
+    fn finish(upload: u64) -> aws.HttpResponse fails { aws.Error } {
+        finish_on(handle, upload, .OnDescriptor)?
+    }
+
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         sign_with_chain_on(handle, req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
     }
@@ -806,6 +1019,22 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
 
     fn close(stream: u64) {
         Native.stream_close(handle.id, stream)
+    }
+
+    fn uploads() -> bool {
+        true
+    }
+
+    fn begin(req: aws.HttpRequest) -> u64 fails { aws.Error } {
+        begin_on(handle, req, options.request_timeout_ms)?
+    }
+
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { aws.Error } {
+        write_on(handle, upload, piece, .OnDescriptor)?
+    }
+
+    fn finish(upload: u64) -> aws.HttpResponse fails { aws.Error } {
+        finish_on(handle, upload, .OnDescriptor)?
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {

@@ -593,7 +593,7 @@ test "the variant of an operation takes no name an operation has" {
 
 test "only an answer has a variant, and only one with an input and a payload of bytes" {
     let p = xml_plan()
-    // `PutCrate` sends a stream: it is held in memory, and the operation is one function.
+    // `PutCrate` sends a stream: that is another variant, `put_crate_upload`, and no `_stream`.
     assert the_op(p, "PutCrate").name == "put_crate" && the_op(p, "PutCrate").skipped == "" && op_named(p, "put_crate_stream").name == "missing put_crate_stream"
     // And the operation that has a variant says which.
     assert the_op(p, "GetCrate").streamed == "get_crate_stream"

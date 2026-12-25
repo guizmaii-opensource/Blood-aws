@@ -15,7 +15,16 @@ pub struct HttpRequest {
     /// Asks for the body of a successful response as it arrives, instead of whole: see
     /// `HttpResponse.stream`. A transport is free not to: it then answers as it always does.
     pub streamed: bool = false
+    /// What a signature says of the body in place of the hash of `body`, for a body that is not
+    /// at hand when the request is signed (`Transport.begin`): its SHA-256 in 64 lowercase hex
+    /// digits, or `aws.UNSIGNED_PAYLOAD` for a service that takes a body its signature does not
+    /// cover. Empty for every request whose body is `body`: a signer then hashes that.
+    pub payload: str = ""
 }
+
+/// What a signature says of a body it does not cover. Amazon S3 takes such a request, and so
+/// do the operations whose model says `aws.auth#unsignedPayload`.
+pub const UNSIGNED_PAYLOAD: str = "UNSIGNED-PAYLOAD"
 
 pub struct HttpResponse {
     pub status: u16
@@ -97,4 +106,48 @@ pub shareable service Transport {
     /// Whoever takes an open response from `send` closes it, on every path: an open response
     /// holds a connection, and what the transport keeps of its body.
     fn close(stream: u64) {}
+
+    /// Whether a request may be begun here: whether this transport takes the body of a request
+    /// piece by piece (`begin`, `write`, `finish`). Whoever wants to send one that way asks this
+    /// first, and on a no sends the body whole, with `send`, as `aws.Upload` does.
+    ///
+    /// The answer here is no, for the reasons `streams` gives.
+    fn uploads() -> bool { false }
+
+    /// Starts a request whose body comes afterwards, and returns the number its exchange has
+    /// until it is closed. `req.body` is not sent. The headers say how the body travels: with a
+    /// `content-length`, exactly that many bytes are written; without one, the body goes out in
+    /// chunks, which not every service takes.
+    ///
+    /// The request is on its way when this returns, or about to be: a failure to connect shows
+    /// in `write` or in `finish`. Whoever begins a request closes it with `close`, on every
+    /// path, after `finish` as well: before the answer that ends the exchange and costs its
+    /// connection, after it nothing is lost.
+    fn begin(req: HttpRequest) -> u64 fails { Error } {
+        fail Error {
+            kind: .Config,
+            code: "NoUploads",
+            message: "this transport takes the body of a request whole (${req.method} ${req.url}): `uploads` says so, and a layer that wraps a transport passes `begin`, `write` and `finish` on, which ending in `..` does",
+        }
+    }
+
+    /// Writes the next bytes of the body of the request `upload`, and returns when the
+    /// transport has taken them: it keeps a bounded amount, so a service that reads slowly
+    /// slows the writer down. `false` says that the exchange is over before its body: the
+    /// service answered early, as one that refuses an upload does, or the exchange failed.
+    /// `finish` then says which, and nothing more is written.
+    ///
+    /// It fails as `Timeout` when the transport waited as long as it waits and the service took
+    /// nothing, and as `InvalidRequest` for more bytes than the `content-length` said.
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this transport has no request ${upload} to write ${piece.len()} bytes to: it takes the body of a request whole" }
+    }
+
+    /// Ends the body of the request `upload` and returns the response, as `send` does: whole,
+    /// or open under the number of the upload when the request was `streamed` and the response
+    /// is a success. An end before the bytes the `content-length` said fails as
+    /// `InvalidRequest`.
+    fn finish(upload: u64) -> HttpResponse fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this transport has no request ${upload} to finish: it takes the body of a request whole" }
+    }
 }

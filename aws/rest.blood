@@ -21,6 +21,9 @@ pub struct RestOp {
     pub bucket: str = ""
     /// The service refuses the request without a checksum of its body.
     pub checksum: bool = false
+    /// The service takes a body that the signature of the request does not cover
+    /// (`aws.auth#unsignedPayload`): what lets an upload start without the hash of its body.
+    pub unsigned_payload: bool = false
 }
 
 /// The pieces of the HTTP request an input is bound to.
@@ -147,6 +150,23 @@ pub trait RestInput {
 )
 pub trait RestOutput {
     fn unbind(resp: HttpResponse) -> Self fails { Error }
+}
+
+/// The output of an operation that has none: what `aws.Upload` gives for one.
+@derive(Default)
+pub struct NoOutput {}
+
+impl RestOutput for NoOutput {
+    fn unbind(resp: HttpResponse) -> NoOutput fails { Error } {
+        NoOutput {}
+    }
+}
+
+/// Ends the body and returns the output of the operation. An error response is the failure, as
+/// it is of every call; so is an end before the length that was said. An upload answers once.
+pub fn Upload.finish<O: RestOutput>(mut u: Upload<O>) -> O needs { Call } fails { Error } {
+    let resp = u.finish_response()?
+    aws.internal.rest_output<O>(resp)?
 }
 
 /// A map whose entries travel as query parameters or as headers.
@@ -691,6 +711,25 @@ pub fn call_rest_empty<O: aws.RestOutput>(api: aws.Api, op: aws.RestOp) -> O nee
 /// An operation with neither input nor output.
 pub fn call_rest_bare(api: aws.Api, op: aws.RestOp) needs { aws.Call } fails { aws.Error } {
     let _ = aws.Call.send(rest_request(api, op, new_parts(api, ""))?)?
+}
+
+/// The output the response of a REST call carries: `aws.Upload.finish` reads it with this.
+pub fn rest_output<O: aws.RestOutput>(resp: aws.HttpResponse) -> O fails { aws.Error } {
+    decoded<O>(resp)?
+}
+
+/// An operation whose body is written piece by piece: the request goes out with what `input`
+/// says, and the upload that comes back takes the bytes. The service gets no checksum that
+/// would need the whole body (`RestOp.checksum`): one that wants it is given it in a header of
+/// the input.
+pub fn call_rest_upload<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I, options: aws.UploadOptions) -> aws.Upload<O> needs { aws.Call } fails { aws.Error } {
+    let unhashed = aws.RestOp { name: op.name.clone(), method: op.method.clone(), uri: op.uri.clone(), host_prefix: op.host_prefix.clone(), bucket: op.bucket.clone(), checksum: false, unsigned_payload: op.unsigned_payload }
+    let parts = bound<I>(api, input)?
+    // `rest_request` leaves the length to the transport: an upload says it itself.
+    let length = aws.find_header(parts.headers, "content-length")
+    let req = rest_request(api, unhashed, parts)?
+    if length is .Some(n) { req.headers.push(aws.Header { name: "content-length", value: n }) }
+    aws.Upload.begin<O>(req, options, op.unsigned_payload)?
 }
 
 /// What `HttpResponse.stream` says in the head `streamed` reads an output from: the body is

@@ -1,0 +1,298 @@
+namespace aws.crt
+
+// Requests whose body is written piece by piece, against servers that this file plays on the
+// loopback address: what `shim_check.c` checks from C, seen from Blood, through the layers a
+// program uses.
+
+/// Whether `text`, a request so far, holds its whole body: the bytes its length says, or chunks
+/// to the last one.
+priv fn upload_whole(text: str) -> bool {
+    let head_end = try std.text.find(text, "\r\n\r\n")
+    let .Ok(end) = head_end else { return false }
+    let head = text[0..end].clone()
+    if std.text.contains(std.text.ascii_lower_str(head), "\r\ntransfer-encoding: chunked") {
+        return std.text.ends_with(text, "\r\n0\r\n\r\n")
+    }
+    text.len() >= end + 4 + content_length(head)
+}
+
+/// Reads one request off `conn`, to the end of its body however that is framed, and answers
+/// 200 with the raw request as the body, and its size in a header. Each answer ends its
+/// connection and says so, so that no request of these tests goes out on a connection that
+/// its server has left.
+priv fn echo_upload(conn: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let seen = std.bytes.Bytes.new()
+    loop {
+        if upload_whole(std.text.from_utf8_lossy(seen.view_of())) { break }
+        if std.sys.Net.recv_upto(conn, mut seen, 65_536)? == 0 { break }
+    }
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\nconnection: close\r\nx-stored: ${seen.len()}\r\nx-amzn-requestid: echo-1\r\ncontent-length: ${seen.len()}\r\n\r\n")?
+    std.sys.Net.send(conn, seen.view_of())?
+}
+
+/// Reads the head of one request and refuses it at once, without its body.
+priv fn refuse_upload(conn: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let seen = std.bytes.Bytes.new()
+    loop {
+        if (try std.text.find(std.text.from_utf8_lossy(seen.view_of()), "\r\n\r\n")) is .Ok(_) { break }
+        if std.sys.Net.recv_upto(conn, mut seen, 4096)? == 0 { break }
+    }
+    let said = "<Error><Code>AccessDenied</Code><Message>not yours</Message></Error>"
+    std.sys.Net.send(conn, "HTTP/1.1 403 Forbidden\r\nconnection: close\r\nx-amzn-requestid: refused-1\r\ncontent-length: ${said.len()}\r\n\r\n${said}")?
+    // What still comes is read and dropped until the client leaves: closing with megabytes
+    // unread would reset the connection, and the answer could be lost with it.
+    loop {
+        seen = std.bytes.Bytes.new()
+        let more = try std.sys.Net.recv_upto(conn, mut seen, 65_536)
+        if !(more is .Ok(n) && n > 0) { break }
+    }
+}
+
+priv fn serve_upload(listener: std.os.Fd, refusing: bool) -> bool needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let served = if refusing { try refuse_upload(conn) } else { try echo_upload(conn) }
+            std.sys.Net.close(move conn) ?? ()
+            served is .Ok(_)
+        },
+        .Err(_) => false,
+    }
+}
+
+/// Begins `req` on the transport in scope, writes `pieces` and says what came back: the status
+/// and the body.
+priv fn written_in_pieces(req: aws.HttpRequest, pieces: Vec<str>) -> str needs { aws.Transport } fails { aws.Error } {
+    let upload = aws.Transport.begin(req)?
+    defer aws.Transport.close(upload)
+    for piece in pieces {
+        if !aws.Transport.write(upload, std.bytes.of_str(piece))? { break }
+    }
+    let resp = aws.Transport.finish(upload)?
+    "${resp.status} ${resp.text()}"
+}
+
+test "a body that is written piece by piece arrives whole, with a length and in chunks" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        assert aws.Transport.uploads()
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+
+        let with_length = aws.HttpRequest {
+            method: "PUT",
+            url: "http://127.0.0.1:${port}/a",
+            headers: [aws.Header { name: "content-length", value: "10" }, aws.Header { name: "x-test", value: "yes" }],
+        }
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { written_in_pieces(with_length, ["hel", "lo", "world"])? }
+            assert serve_upload(listener, false)
+            std.tasks.Task.join(move client)
+        }
+        let seen = outcome?
+        assert std.text.starts_with(seen, "200 PUT /a HTTP/1.1\r\n")
+        assert std.text.contains(std.text.ascii_lower_str(seen), "\r\ncontent-length: 10\r\n")
+        assert std.text.contains(seen, "\r\nx-test: yes\r\n")
+        assert !std.text.contains(std.text.ascii_lower_str(seen), "transfer-encoding")
+        assert std.text.ends_with(seen, "\r\n\r\nhelloworld")
+
+        let in_chunks = aws.HttpRequest { method: "PUT", url: "http://127.0.0.1:${port}/b" }
+        let outcome = scope {
+            let client: std.tasks.Task<str, aws.Error> = fork { written_in_pieces(in_chunks, ["hello", "world!"])? }
+            assert serve_upload(listener, false)
+            std.tasks.Task.join(move client)
+        }
+        let seen = outcome?
+        assert std.text.starts_with(seen, "200 PUT /b HTTP/1.1\r\n")
+        assert std.text.contains(std.text.ascii_lower_str(seen), "\r\ntransfer-encoding: chunked\r\n")
+        assert std.text.ends_with(seen, "\r\n\r\n5\r\nhello\r\n6\r\nworld!\r\n0\r\n\r\n")
+    }
+}
+
+// A whole client over a real connection: a service declared the way the generator declares
+// one, whose operation takes its body as it comes, through `aws.Call.Live` and the CRT.
+
+@derive(aws.RestInput, Default)
+priv struct KeepAsk {
+    @aws.Http(label: "Shelf")
+    shelf: str
+    @aws.Http(label: "Name")
+    name: str
+    @aws.Http(header: "Content-Length")
+    content_length: Option<i64> = .None
+    @aws.Http(header: "x-amz-meta-kind")
+    kind: Option<str> = .None
+    @aws.Http(payload: "blob")
+    body: Option<aws.Blob> = .None
+}
+
+@derive(aws.RestOutput, Default)
+priv struct Kept {
+    @aws.Http(header: "x-stored")
+    stored: Option<str> = .None
+    @aws.Http(payload: "blob")
+    echo: Option<aws.Blob> = .None
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Keep", endpoint_prefix: "keep", signing_name: "keep", protocol: "restXml", version: "2020-01-01")
+priv shareable service KeepDemo {
+    @aws.op(name: "Keep", method: "PUT", uri: "/{Shelf}/{Name}")
+    fn keep(input: KeepAsk) -> Kept fails { aws.Error }
+
+    @aws.op(name: "Keep", method: "PUT", uri: "/{Shelf}/{Name}", unsigned_payload: true)
+    fn keep_upload(input: KeepAsk, options: aws.UploadOptions) -> aws.Upload<Kept> fails { aws.Error }
+
+    @aws.op(name: "Drop", method: "PUT", uri: "/{Shelf}/{Name}?drop", unsigned_payload: true)
+    fn drop_upload(input: KeepAsk, options: aws.UploadOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error }
+}
+
+/// `size` bytes that say where they are: a byte that went missing or came twice shows.
+priv fn filler(size: u64) -> Vec<u8> {
+    let out = std.Vec.zeroed_u8(size)
+    for i in 0..size {
+        out[i] = (97 + i % 23).to_u8()
+    }
+    out
+}
+
+/// Uploads `size` bytes in pieces of `piece` and says what the service stored and echoed.
+priv fn keep_in_pieces(size: u64, piece: u64, options: aws.UploadOptions) -> (str, Vec<u8>) needs { KeepDemo, aws.Call } fails { aws.Error } {
+    let upload = KeepDemo.keep_upload(KeepAsk { shelf: "logs", name: "a.txt", kind: .Some("text") }, options)?
+    defer upload.close()
+    let bytes = filler(size)
+    let at: u64 = 0
+    while at < size {
+        let end = if size - at > piece { at + piece } else { size }
+        upload.write(bytes[at..end])?
+        at = end
+    }
+    let kept = upload.finish()?
+    (kept.stored ?? "?", (kept.echo ?? aws.Blob { bytes: [] }).bytes)
+}
+
+test "a client uploads megabytes through aws.Call and the CRT, a piece at a time" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        std.sys.Random.Fixed,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 20_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let config = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:${port}" }
+        let size: u64 = 3_000_000
+        provide { aws.Call.Live(config), KeepDemo.Live } {
+            let outcome = scope {
+                let client: std.tasks.Task<(str, Vec<u8>), aws.Error> = fork { keep_in_pieces(size, 100_000, aws.UploadOptions { length: .Some(size) })? }
+                assert serve_upload(listener, false)
+                std.tasks.Task.join(move client)
+            }
+            let (stored, echo) = outcome?
+            // The request as the server read it: the head, and then every byte once.
+            let found: Option<u64> = try std.text.find(std.text.from_utf8_lossy(echo[0..2000]), "\r\n\r\n")
+            let head_end = found ?? 0
+            let head = std.text.ascii_lower_str(std.text.from_utf8_lossy(echo[0..head_end]))
+            assert std.text.starts_with(head, "put /logs/a.txt http/1.1\r\n")
+            assert std.text.contains(head, "\r\ncontent-length: ${size}")
+            assert std.text.contains(head, "\r\nx-amz-meta-kind: text")
+            assert std.text.contains(head, "\r\nx-amz-content-sha256: unsigned-payload")
+            assert std.text.contains(head, "\r\nauthorization: aws4-hmac-sha256 credential=akidexample/")
+            assert std.text.contains(head, "signedheaders=") && std.text.contains(head, ";x-amz-content-sha256;x-amz-date;x-amz-meta-kind")
+            assert stored == "${echo.len()}"
+            assert echo.len() == head_end + 4 + size
+            assert echo[head_end + 4..echo.len()].to_vec() == filler(size)
+        }
+    }
+}
+
+priv fn refused_upload(size: u64) -> str needs { KeepDemo, aws.Call } fails { aws.Error } {
+    let upload = KeepDemo.drop_upload(KeepAsk { shelf: "logs", name: "a.txt" }, aws.UploadOptions { length: .Some(size) })?
+    defer upload.close()
+    let piece = filler(100_000)
+    loop {
+        if upload.written() >= size { break }
+        let wrote = try upload.write(piece)
+        if wrote is .Err(e) { return "write: ${e.code} ${e.status} ${e.request_id} after ${upload.written() / 1_000_000} MB" }
+    }
+    let done = try upload.finish()
+    match done {
+        .Ok(_) => "stored",
+        .Err(e) => "finish: ${e.code} ${e.status} ${e.request_id}",
+    }
+}
+
+test "an upload the service refuses at once fails with its answer, long before the body is through" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        std.sys.Random.Fixed,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 20_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let config = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:${port}" }
+        provide { aws.Call.Live(config), KeepDemo.Live } {
+            let outcome = scope {
+                let client: std.tasks.Task<str, aws.Error> = fork { refused_upload(200_000_000)? }
+                assert serve_upload(listener, true)
+                std.tasks.Task.join(move client)
+            }
+            let said = outcome?
+            assert std.text.starts_with(said, "write: AccessDenied 403 refused-1 after ")
+            // Of 200 MB, what went out before the answer was heard fits the buffers of a socket.
+            assert !std.text.ends_with(said, " after 200 MB")
+        }
+    }
+}
+
+test "an upload nobody answers ends at the transport's timeout, and one that is closed is gone" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 300 }),
+    } {
+        let listener = quiet_listener()?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "PUT", url: "http://127.0.0.1:${port}/a", headers: [aws.Header { name: "content-length", value: "3" }] }
+        let out = try written_in_pieces(req, ["abc"])
+        assert out is .Err(e) && e.code == "Timeout" && e.retryable
+
+        let upload = aws.Transport.begin(req)?
+        aws.Transport.close(upload)
+        aws.Transport.close(upload)
+        let late = try aws.Transport.write(upload, std.bytes.of_str("abc"))
+        assert late is .Err(e) && e.code == "UploadClosed"
+        let never = try aws.Transport.finish(77)
+        assert never is .Err(e) && e.code == "UploadClosed"
+
+        // Past the length that was said: the caller's mistake.
+        let upload = aws.Transport.begin(req)?
+        defer aws.Transport.close(upload)
+        let over = try aws.Transport.write(upload, std.bytes.of_str("abcd"))
+        assert over is .Err(e) && e.code == "InvalidRequest"
+    }
+}

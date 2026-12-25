@@ -153,6 +153,9 @@ priv struct Shape {
     /// The service refuses the operation's request without a checksum of its body:
     /// `smithy.api#httpChecksumRequired`, or `aws.protocols#httpChecksum` saying so.
     priv checksum_required: bool = false
+    /// `aws.auth#unsignedPayload`: the service takes the body of the request without a
+    /// signature over it.
+    priv unsigned_payload: bool = false
     /// `aws.customizations#s3UnwrappedXmlOutput`: the output's members are the response
     /// body's root element, not its children.
     priv unwrapped_output: bool = false
@@ -520,6 +523,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.http_uri = trait_field(traits, "smithy.api#http", "uri")
         shape.host_prefix = trait_field(traits, "smithy.api#endpoint", "hostPrefix")
         shape.checksum_required = has_trait(traits, "smithy.api#httpChecksumRequired") || trait_flag(traits, "aws.protocols#httpChecksum", "requestChecksumRequired")
+        shape.unsigned_payload = has_trait(traits, "aws.auth#unsignedPayload")
         shape.unwrapped_output = has_trait(traits, "aws.customizations#s3UnwrappedXmlOutput")
         shape.static_params = static_params_text(traits)
         shape.discovered = trait_flag(traits, "aws.api#clientDiscoveredEndpoint", "required")

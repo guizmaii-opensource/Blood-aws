@@ -69,6 +69,7 @@
 #include <aws/io/tls_channel_handler.h>
 
 #include <stdarg.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -96,6 +97,7 @@
 /* Two answers that are neither a success nor a failure. */
 #define BA_NOT_A_STREAM 1 /* blood_aws_http_open: there is no stream to open; blood_aws_http_take says what there is */
 #define BA_PENDING 2      /* blood_aws_stream_read: nothing came since the last piece; wait, and ask again */
+#define BA_ANSWERED 3     /* blood_aws_exchange_write: the exchange is over before its body; ask for the answer */
 
 /*
  * Five limits. scripts/check-shim.sh builds the shim and its check program with smaller ones, so
@@ -1479,8 +1481,11 @@ struct ba_http_call {
     uint64_t deadline; /* a reading of s_now_ns */
     uint64_t runtime;  /* the number of the runtime it was started under */
     bool streamed;     /* a response that is a success is wanted as a stream */
+    bool manual;       /* the body of the request is written piece by piece (blood_aws_exchange_write) */
+    uint64_t idle_ns;  /* of such a call: how long it waits for a piece to be written, and then for the answer */
 
     /* Written by the response callbacks only, which all run on one event loop thread. */
+    bool answered;      /* the response was whole before its request was written, and the connection closed for it */
     int too_large;      /* BA_TOO_LARGE_*: the limit the response went past, if any */
     bool chunked;       /* the response says its body comes in chunks, which may end in trailers */
     bool head_done;     /* the headers of the response are all here */
@@ -1517,6 +1522,15 @@ struct ba_http_call {
     size_t err_len;
     struct ba_result *result;
     struct ba_wake wake;
+    /* Of a call whose body is written piece by piece. */
+    bool writable;    /* the CRT has the request, and takes pieces of its body */
+    bool write_busy;  /* a piece is with the CRT, and not written yet */
+    bool end_asked;   /* the end of the body was handed over */
+    bool end_written; /* ...and written: the request is whole */
+    int write_error;  /* what the CRT said of a piece it could not write */
+    bool fixed;       /* the request says the length of its body (written once, before the exchange starts) */
+    uint64_t fixed_len;
+    uint64_t written; /* the bytes of the body handed over so far */
 
     /* A connection on which this call sent nothing, on its way back to the pool (s_hand_back). */
     struct aws_channel_task hand_back;
@@ -1763,6 +1777,33 @@ static int s_on_response_headers(
 }
 
 /*
+ * A response that is whole while the body of its request is still being written: a service that
+ * refuses an upload says so at once and does not read on. The CRT ends an exchange when both
+ * halves are over, and keeps the response of one whose request was cut short: an exchange that
+ * fails after its response was whole ends as a success. So the connection is closed here, the
+ * exchange ends at once with the answer it has, and what is left of the request, which has
+ * nowhere to go, is never asked for.
+ *
+ * Only a response that says its length shows here that it is whole. One in chunks, or one that
+ * ends with its connection, is over when the CRT says so: the writer goes on until the peer has
+ * taken the body or closed, and gets the same answer then.
+ */
+static void s_note_early_answer(struct ba_http_call *call) {
+    if (!call->manual || call->streaming || call->answered || !call->head_done || call->chunked ||
+        !call->length_known || call->body_seen < call->length) {
+        return;
+    }
+    aws_mutex_lock(&call->lock);
+    bool cut = !call->end_written && !call->given_up && !call->over && call->connection != NULL;
+    struct aws_http_connection *connection = call->connection;
+    aws_mutex_unlock(&call->lock);
+    if (cut) {
+        call->answered = true;
+        aws_http_connection_close(connection); /* on its own thread: it is this call's until the exchange ends */
+    }
+}
+
+/*
  * The end of the headers of the response: the CRT says it once for an exchange. Over HTTP/1.1 it
  * says so as it hands over the first piece of the body, or as a response without a body ends, and
  * not as it reads the empty line behind the headers: a response that stops right there is, to
@@ -1788,6 +1829,7 @@ static int s_on_response_head_done(struct aws_http_stream *stream, enum aws_http
             }
             aws_mutex_unlock(&call->lock);
         }
+        s_note_early_answer(call);
     }
     return AWS_OP_SUCCESS;
 }
@@ -1902,6 +1944,7 @@ static int s_on_response_body(struct aws_http_stream *stream, const struct aws_b
          * window is open: this piece is taken here and now, and the window opens by as much. */
         aws_http_stream_update_window(stream, data->len);
     }
+    s_note_early_answer(call);
     return AWS_OP_SUCCESS;
 }
 
@@ -2110,6 +2153,8 @@ static bool s_colon_then_slash(struct aws_byte_cursor text) {
  * event loop thread; without one it can run on the thread that asked, inside
  * aws_http_connection_manager_acquire_connection.
  */
+static void s_end_empty_body(struct ba_http_call *call);
+
 static void s_on_connection(struct aws_http_connection *connection, int error_code, void *user_data) {
     struct ba_http_call *call = user_data;
 
@@ -2181,6 +2226,7 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
     options.on_response_body = s_on_response_body;
     options.on_metrics = s_on_stream_metrics;
     options.on_complete = s_on_stream_complete;
+    options.use_manual_data_writes = call->manual;
 
     aws_atomic_fetch_add(&call->refs, 1); /* the completion callback's */
     struct aws_http_stream *stream = aws_http_connection_make_request(connection, &options);
@@ -2194,6 +2240,21 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
         aws_mutex_unlock(&call->lock);
         if (aws_http_stream_activate(stream) != AWS_OP_SUCCESS) {
             request_error = aws_last_error();
+        } else if (call->manual) {
+            /* A body of no bytes is whole as the request goes out: said here, before the peer can
+             * answer a request that the CRT would still take for unfinished. */
+            if (call->fixed && call->fixed_len == 0) {
+                s_end_empty_body(call);
+            }
+            /* The CRT takes the body from here on. Whoever waits to write is told. */
+            aws_mutex_lock(&call->lock);
+            if (!call->over && !call->given_up) {
+                call->writable = true;
+                call->deadline = s_now_ns() + call->idle_ns;
+                aws_condition_variable_notify_all(&call->cv);
+                s_wake_signal(&call->wake);
+            }
+            aws_mutex_unlock(&call->lock);
         }
     }
     if (request_error != 0) {
@@ -2278,6 +2339,7 @@ static void *s_http_start(
     uint64_t timeout_ms,
     uint32_t with_descriptor,
     uint32_t streamed,
+    bool manual,
     int32_t *out_fd,
     int32_t *out_code,
     uint8_t *err_buf,
@@ -2295,6 +2357,8 @@ static void *s_http_start(
     call->deadline = s_now_ns() + s_timeout_ns(timeout_ms, 60000);
     call->runtime = runtime;
     call->streamed = streamed != 0;
+    call->manual = manual;
+    call->idle_ns = s_timeout_ns(timeout_ms, 60000);
     s_wake_none(&call->wake);
     aws_mutex_init(&call->lock);
     aws_condition_variable_init(&call->cv);
@@ -2320,7 +2384,7 @@ static void *s_http_start(
      * differ, with part of the request on the wire, and that would read as a connection that
      * broke: one to try again, and to break again.
      */
-    if (!s_lengths_agree(call->req.message, body_len)) {
+    if (!manual && !s_lengths_agree(call->req.message, body_len)) {
         s_set_err(err_buf, err_cap, err_len, "a content-length header does not say the %zu bytes of the body", body_len);
         code = BA_ERR_INVALID_ARG;
         goto fail;
@@ -2358,8 +2422,36 @@ static void *s_http_start(
         host.value = aws_byte_cursor_from_c_str(call->host_text);
         aws_http_message_add_header(call->req.message, host);
     }
+    if (manual) {
+        /* The CRT takes no body with the request when the body is written to it afterwards. With
+         * a content-length it counts what is written; without one it sends chunks, and says so in
+         * a header of its own. */
+        aws_http_message_set_body_stream(call->req.message, NULL);
+        size_t count = aws_http_message_get_header_count(call->req.message);
+        for (size_t i = 0; i < count; ++i) {
+            struct aws_http_header header;
+            if (aws_http_message_get_header(call->req.message, &header, i) != AWS_OP_SUCCESS ||
+                !aws_byte_cursor_eq_c_str_ignore_case(&header.name, "content-length")) {
+                continue;
+            }
+            uint64_t said = 0;
+            if (aws_byte_cursor_utf8_parse_u64(header.value, &said) != AWS_OP_SUCCESS ||
+                (call->fixed && said != call->fixed_len)) {
+                s_set_err(err_buf, err_cap, err_len, "a content-length header is no number, or two of them differ");
+                code = BA_ERR_INVALID_ARG;
+                goto fail;
+            }
+            call->fixed = true;
+            call->fixed_len = said;
+        }
+        if (call->fixed && s_header_named(call->req.message, "transfer-encoding")) {
+            s_set_err(err_buf, err_cap, err_len, "a request says the length of its body or sends it in chunks, not both");
+            code = BA_ERR_INVALID_ARG;
+            goto fail;
+        }
+    }
     char length_text[32];
-    if (!s_header_named(call->req.message, "content-length") &&
+    if (!manual && !s_header_named(call->req.message, "content-length") &&
         !s_header_named(call->req.message, "transfer-encoding")) {
         snprintf(length_text, sizeof(length_text), "%zu", body_len);
         struct aws_http_header length;
@@ -2443,6 +2535,7 @@ void *blood_aws_http_start(
         timeout_ms,
         with_descriptor,
         streamed,
+        false,
         out_fd,
         out_code,
         err_buf,
@@ -2909,6 +3002,448 @@ void blood_aws_stream_close(uint64_t runtime, uint64_t stream) {
     s_stream_end(call);
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Exchanges whose request body is written piece by piece                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+/*
+ * Such an exchange has a number from its first moment, out of the same row as the streams and
+ * for the same reasons: what the caller holds is a plain value. The number names the exchange
+ * until it is closed (blood_aws_stream_close), through the writing of the body, the wait for the
+ * answer and, where the answer is a stream, the reading of it.
+ *
+ * The request goes out with its headers when a connection is there. With a content-length the
+ * body is that many bytes, written as they are; without one the CRT sends chunks. Either way a
+ * piece is copied here, handed to the CRT, and the next is taken when that one is on the wire:
+ * one piece of at most BA_STREAM_WINDOW bytes is held at a time, so a peer that reads slowly
+ * slows the writer down instead of filling memory.
+ */
+struct ba_piece {
+    struct ba_http_call *call; /* a reference */
+    struct aws_input_stream *stream;
+    struct aws_byte_cursor cursor;
+    size_t len;
+    bool end;
+    uint8_t data[];
+};
+
+static void s_piece_destroy(struct ba_piece *piece) {
+    if (piece == NULL) {
+        return;
+    }
+    if (piece->stream != NULL) {
+        aws_input_stream_release(piece->stream);
+    }
+    aws_secure_zero(piece->data, piece->len); /* a body can be a secret, like any other */
+    aws_mem_release(piece->call->alloc, piece);
+}
+
+/* The CRT is through with a piece: written, or dropped because the exchange ended. On the event
+ * loop thread of the connection. */
+static void s_on_piece_written(struct aws_http_stream *stream, int error_code, void *user_data) {
+    (void)stream;
+    struct ba_piece *piece = user_data;
+    struct ba_http_call *call = piece->call;
+    aws_mutex_lock(&call->lock);
+    call->write_busy = false;
+    if (error_code == 0) {
+        if (piece->end) {
+            call->end_written = true;
+        }
+        /* Each piece that goes out gives the exchange its time anew: an upload may take as long
+         * as it likes, as long as it keeps going. */
+        call->deadline = s_now_ns() + call->idle_ns;
+    } else if (call->write_error == 0) {
+        call->write_error = error_code;
+    }
+    aws_condition_variable_notify_all(&call->cv);
+    s_wake_signal(&call->wake);
+    aws_mutex_unlock(&call->lock);
+    s_piece_destroy(piece);
+    s_http_call_release(call);
+}
+
+/* The end of a body that has no bytes, said by the shim itself as the request goes out. */
+static void s_end_empty_body(struct ba_http_call *call) {
+    struct ba_piece *piece = aws_mem_calloc(call->alloc, 1, sizeof(struct ba_piece));
+    if (piece == NULL) {
+        return; /* the caller's own end says it then */
+    }
+    piece->call = call;
+    piece->end = true;
+    struct aws_http_stream_write_data_options options;
+    AWS_ZERO_STRUCT(options);
+    options.end_stream = true;
+    options.on_complete = s_on_piece_written;
+    options.user_data = piece;
+    aws_mutex_lock(&call->lock);
+    aws_atomic_fetch_add(&call->refs, 1); /* the piece's */
+    if (call->crt_stream != NULL && aws_http_stream_write_data(call->crt_stream, &options) == AWS_OP_SUCCESS) {
+        call->write_busy = true;
+        call->end_asked = true;
+        piece = NULL;
+    } else {
+        aws_atomic_fetch_sub(&call->refs, 1);
+    }
+    aws_mutex_unlock(&call->lock);
+    s_piece_destroy(piece);
+}
+
+/*
+ * Starts an exchange whose body is written afterwards and returns its number, or 0 with
+ * *out_code set. The headers say how the body is framed: a content-length, and exactly that many
+ * bytes are written; none, and the body goes out in chunks. `timeout_ms` bounds each wait of the
+ * exchange: for a connection, for a piece to be written, and for the answer once the body is
+ * whole; 0 means 60 seconds. `streamed` is what it is for blood_aws_http_start.
+ */
+uint64_t blood_aws_exchange_begin(
+    uint64_t runtime,
+    const uint8_t *method,
+    size_t method_len,
+    const uint8_t *url,
+    size_t url_len,
+    const uint8_t *headers,
+    size_t headers_len,
+    uint64_t timeout_ms,
+    uint32_t streamed,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (out_code == NULL) {
+        return 0;
+    }
+    /* The runtime is held until the exchange has its number, as in blood_aws_http_open. */
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_CLOSED_TEXT);
+        *out_code = BA_ERR_CLOSED;
+        return 0;
+    }
+    struct ba_stream *entry = aws_mem_calloc(open->rt->alloc, 1, sizeof(struct ba_stream));
+    if (entry == NULL) {
+        s_leave(open);
+        s_set_err(err_buf, err_cap, err_len, "out of memory");
+        *out_code = BA_ERR_INTERNAL;
+        return 0;
+    }
+    int32_t fd = -1;
+    struct ba_http_call *call = s_http_start(
+        open->rt,
+        runtime,
+        method,
+        method_len,
+        url,
+        url_len,
+        headers,
+        headers_len,
+        NULL,
+        0,
+        timeout_ms,
+        1,
+        streamed,
+        true,
+        &fd,
+        out_code,
+        err_buf,
+        err_cap,
+        err_len);
+    if (call == NULL) {
+        aws_mem_release(open->rt->alloc, entry);
+        s_leave(open);
+        return 0;
+    }
+    /* The reference s_http_start gave its caller is the entry's from here. */
+    entry->runtime = runtime;
+    entry->call = call;
+    aws_mutex_lock(&s_streams_lock);
+    entry->id = ++s_last_stream;
+    entry->next = s_streams;
+    s_streams = entry;
+    uint64_t id = entry->id;
+    aws_mutex_unlock(&s_streams_lock);
+    s_leave(open);
+    *out_code = BA_OK;
+    return id;
+}
+
+/*
+ * Hands the next piece of the body to the exchange `entered` names (blood_aws_stream_enter), or,
+ * with `end`, says that the body is over; a call does one or the other.
+ *   BA_OK: taken. A piece is on its way; the next one is taken when it is on the wire.
+ *   BA_PENDING: not now. There is no connection yet, or the piece before is not written. The
+ *     descriptor is quiet from this moment until that changes: the caller waits on it, or in
+ *     blood_aws_exchange_wait, and asks again.
+ *   BA_ANSWERED: the exchange is over before its body: the peer answered early, or the exchange
+ *     failed. blood_aws_exchange_answer says which.
+ *   BA_ERR_CLOSED: the exchange was closed.
+ *   BA_ERR_INVALID_ARG: a piece after the end, more bytes than the content-length said, an end
+ *     before that many, or a piece larger than BA_STREAM_WINDOW.
+ * It never waits.
+ */
+int32_t blood_aws_exchange_write(
+    void *entered,
+    const uint8_t *data,
+    size_t len,
+    uint32_t end,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    struct ba_http_call *call = entered;
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (call == NULL || !call->manual || (len > 0 && data == NULL)) {
+        s_set_err(err_buf, err_cap, err_len, "a write needs an exchange whose body is written piece by piece");
+        return BA_ERR_INVALID_ARG;
+    }
+    if (len > BA_STREAM_WINDOW) {
+        s_set_err(err_buf, err_cap, err_len, "a piece is at most %zu bytes", BA_STREAM_WINDOW);
+        return BA_ERR_INVALID_ARG;
+    }
+    if (end != 0 && len != 0) {
+        s_set_err(err_buf, err_cap, err_len, "the end of a body is said without a piece");
+        return BA_ERR_INVALID_ARG;
+    }
+    if (end == 0 && len == 0) {
+        return BA_OK; /* nothing to write: to the CRT an empty chunk would be the last one */
+    }
+
+    struct ba_piece *piece = aws_mem_calloc(call->alloc, 1, sizeof(struct ba_piece) + len);
+    if (piece == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "out of memory");
+        return BA_ERR_INTERNAL;
+    }
+    piece->call = call;
+    piece->len = len;
+    if (len > 0) {
+        memcpy(piece->data, data, len);
+        piece->cursor = aws_byte_cursor_from_array(piece->data, len);
+        piece->stream = aws_input_stream_new_from_cursor(call->alloc, &piece->cursor);
+        if (piece->stream == NULL) {
+            s_piece_destroy(piece);
+            s_set_crt_err(err_buf, err_cap, err_len, "piece", aws_last_error());
+            return BA_ERR_INTERNAL;
+        }
+    }
+
+    int32_t code = BA_OK;
+    aws_mutex_lock(&call->lock);
+    if (call->shut) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_STREAM_CLOSED_TEXT);
+        code = BA_ERR_CLOSED;
+    } else if (call->over) {
+        code = BA_ANSWERED;
+    } else if (call->write_error != 0) {
+        /* A piece that was not written: the exchange is ending under the writer, and says how in
+         * a moment. A peer that answered and closed is heard that way. */
+        s_wake_drain(&call->wake);
+        code = BA_PENDING;
+    } else if (end != 0 && call->end_asked) {
+        /* The piece that filled the content-length ended the body with it. */
+        code = BA_OK;
+    } else if (call->end_asked) {
+        s_set_err(err_buf, err_cap, err_len, "the body of this request is over: nothing is written behind its end");
+        code = BA_ERR_INVALID_ARG;
+    } else if (call->fixed && len > call->fixed_len - call->written) {
+        s_set_err(
+            err_buf,
+            err_cap,
+            err_len,
+            "the body is longer than the %" PRIu64 " bytes its content-length says",
+            call->fixed_len);
+        code = BA_ERR_INVALID_ARG;
+    } else if (end != 0 && call->fixed && call->written != call->fixed_len) {
+        s_set_err(
+            err_buf,
+            err_cap,
+            err_len,
+            "the body ends after %" PRIu64 " bytes, and its content-length says %" PRIu64,
+            call->written,
+            call->fixed_len);
+        code = BA_ERR_INVALID_ARG;
+    } else if (!call->writable || call->write_busy || call->crt_stream == NULL) {
+        if (!call->settled) {
+            s_wake_drain(&call->wake);
+        }
+        code = BA_PENDING;
+    } else {
+        /* A body with a length is over with the piece that fills it: said with that piece, the
+         * peer can answer without waiting for a word more. A body in chunks ends in a chunk of
+         * its own, which a piece never is. */
+        piece->end = end != 0 || (call->fixed && call->written + len == call->fixed_len);
+        struct aws_http_stream_write_data_options options;
+        AWS_ZERO_STRUCT(options);
+        options.data = piece->stream;
+        options.end_stream = piece->end;
+        options.on_complete = s_on_piece_written;
+        options.user_data = piece;
+        aws_atomic_fetch_add(&call->refs, 1); /* the piece's */
+        if (aws_http_stream_write_data(call->crt_stream, &options) == AWS_OP_SUCCESS) {
+            call->write_busy = true;
+            call->deadline = s_now_ns() + call->idle_ns; /* what the caller took to bring it does not count */
+            call->written += len;
+            call->end_asked = piece->end;
+            piece = NULL; /* the callback's from here */
+        } else {
+            int error = aws_last_error();
+            aws_atomic_fetch_sub(&call->refs, 1); /* the lock is held by a holder of its own */
+            if (error == AWS_ERROR_HTTP_STREAM_HAS_COMPLETED) {
+                /* The exchange is ending under this write: its outcome is a moment away. */
+                call->write_error = error;
+                s_wake_drain(&call->wake);
+                code = BA_PENDING;
+            } else {
+                s_set_err(err_buf, err_cap, err_len, "body: %s: %s", aws_error_name(error), aws_error_str(error));
+                code = BA_ERR_IO;
+            }
+        }
+    }
+    aws_mutex_unlock(&call->lock);
+    s_piece_destroy(piece);
+    return code;
+}
+
+/* What ends the wait of a writer: a piece can be handed over, or the exchange has something to
+ * say first. */
+static bool s_exchange_can_write(void *user_data) {
+    struct ba_http_call *call = user_data;
+    return call->shut || call->over || (call->writable && !call->write_busy && call->write_error == 0);
+}
+
+/* What ends the wait for an answer: the exchange is over, or the head of a stream is there. */
+static bool s_exchange_has_answer(void *user_data) {
+    struct ba_http_call *call = user_data;
+    return call->shut || call->over || call->head_ready;
+}
+
+/*
+ * The wait of a caller that has no descriptor to wait on. With `for_answer` it blocks until the
+ * exchange has an answer (blood_aws_exchange_answer); without, until a piece can be handed over
+ * or the exchange has something to say first. It returns 1 then, and 0 when `slice_ms` has gone
+ * by, of which 0 is a day.
+ */
+uint32_t blood_aws_exchange_wait(void *entered, uint32_t for_answer, uint64_t slice_ms) {
+    struct ba_http_call *call = entered;
+    if (call == NULL) {
+        return 1;
+    }
+    uint64_t until = s_now_ns() + s_timeout_ns(slice_ms, BA_MAX_TIMEOUT_MS);
+    aws_mutex_lock(&call->lock);
+    bool news =
+        s_wait_until(&call->cv, &call->lock, until, for_answer != 0 ? s_exchange_has_answer : s_exchange_can_write, call);
+    aws_mutex_unlock(&call->lock);
+    return news ? 1 : 0;
+}
+
+/* Whether a wait of the kind blood_aws_exchange_wait names would end at once: what a caller that
+ * waits on the descriptor asks when the descriptor has spoken. */
+uint32_t blood_aws_exchange_ready(void *entered, uint32_t for_answer) {
+    struct ba_http_call *call = entered;
+    if (call == NULL) {
+        return 1;
+    }
+    aws_mutex_lock(&call->lock);
+    bool ready = for_answer != 0 ? s_exchange_has_answer(call) : s_exchange_can_write(call);
+    if (!ready && !call->settled) {
+        s_wake_drain(&call->wake);
+    }
+    aws_mutex_unlock(&call->lock);
+    return ready ? 1 : 0;
+}
+
+/* Nanoseconds until the exchange has waited as long as it waits: for a connection, since the
+ * last piece went out, or for the answer. 0 once that time has passed. */
+uint64_t blood_aws_exchange_left_ns(void *entered) {
+    struct ba_http_call *call = entered;
+    if (call == NULL) {
+        return 0;
+    }
+    aws_mutex_lock(&call->lock);
+    int64_t left = s_left_ns(call->deadline);
+    aws_mutex_unlock(&call->lock);
+    return left <= 0 ? 0 : (uint64_t)left;
+}
+
+/*
+ * The answer of an exchange whose body was written: a result for blood_aws_result_free to
+ * release, or NULL with *out_code set.
+ *   *out_open == 0: the response is whole, and the exchange is over. Its number still names it,
+ *     and is closed as every number is.
+ *   *out_open == 1: the response is a stream. What is returned is its head; its body is read
+ *     under the number of the exchange (blood_aws_stream_read), which is closed when it is read.
+ * Asked before there is an answer, this ends the exchange: as BA_ERR_TIMEOUT when its time is up,
+ * and as BA_ERR_CANCELLED when it is not, as blood_aws_http_take does.
+ */
+void *blood_aws_exchange_answer(
+    void *entered,
+    uint32_t *out_open,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    struct ba_http_call *call = entered;
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (out_open != NULL) {
+        *out_open = 0;
+    }
+    if (call == NULL || out_open == NULL || out_code == NULL) {
+        if (out_code != NULL) {
+            *out_code = BA_ERR_INVALID_ARG;
+        }
+        return NULL;
+    }
+
+    struct ba_result *out = NULL;
+    aws_mutex_lock(&call->lock);
+    if (call->shut) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_STREAM_CLOSED_TEXT);
+        *out_code = BA_ERR_CLOSED;
+    } else if (call->opened || call->taken) {
+        s_set_err(err_buf, err_cap, err_len, "the answer of this exchange was taken before");
+        *out_code = BA_ERR_INVALID_ARG;
+    } else if (call->head_ready) {
+        out = call->result;
+        call->result = NULL;
+        call->opened = true;
+        *out_open = 1;
+        *out_code = BA_OK;
+    } else if (!call->over) {
+        bool connecting = call->connection == NULL;
+        bool late = s_left_ns(call->deadline) <= 0;
+        bool sent = call->end_written;
+        s_call_give_up_locked(call);
+        *out_code = BA_ERR_TIMEOUT;
+        if (!late) {
+            s_set_err(err_buf, err_cap, err_len, "cancelled before the response came");
+            *out_code = BA_ERR_CANCELLED;
+        } else if (connecting) {
+            s_set_err(
+                err_buf,
+                err_cap,
+                err_len,
+                "timed out waiting for a connection to %s (connecting, the TLS handshake, or every pooled connection busy)",
+                call->host_text);
+        } else if (!sent) {
+            s_set_err(err_buf, err_cap, err_len, "timed out writing the body of the request");
+        } else {
+            s_set_err(err_buf, err_cap, err_len, "timed out waiting for the response");
+        }
+    } else if (call->code != BA_OK) {
+        s_set_err(err_buf, err_cap, err_len, "%.*s", (int)call->err_len, call->err);
+        *out_code = call->code;
+    } else {
+        out = call->result;
+        call->result = NULL;
+        call->taken = true;
+        *out_code = BA_OK;
+    }
+    aws_mutex_unlock(&call->lock);
+    return out;
+}
+
 /* The clock every deadline in this file is read from, in nanoseconds: for a caller that bounds
  * its own wait between two pieces of a stream. It never goes back. */
 uint64_t blood_aws_clock_ns(void) {
@@ -3202,6 +3737,12 @@ static bool s_should_sign(const struct aws_byte_cursor *name, void *user_data) {
  * 30 seconds.
  *
  * A request to Amazon S3 (s_signs_like_s3) also gets the header x-amz-content-sha256.
+ *
+ * `payload` is what the signature says of the body in place of the hash of `body`, for a body
+ * that is not at hand when the request is signed: the SHA-256 of it in 64 lowercase hex digits,
+ * or UNSIGNED-PAYLOAD for a service that takes a body the signature does not cover. The second
+ * is said to the service in x-amz-content-sha256, whichever service it is. Empty, the body given
+ * is hashed.
  */
 static void *s_sign(
     struct ba_runtime *rt,
@@ -3213,6 +3754,8 @@ static void *s_sign(
     size_t headers_len,
     const uint8_t *body,
     size_t body_len,
+    const uint8_t *payload,
+    size_t payload_len,
     const uint8_t *signing_region,
     size_t signing_region_len,
     const uint8_t *signing_name,
@@ -3234,6 +3777,23 @@ static void *s_sign(
         s_set_err(err_buf, err_cap, err_len, "the signing region and name must not be empty");
         *out_code = BA_ERR_INVALID_ARG;
         return NULL;
+    }
+    struct aws_byte_cursor said = s_cur(payload, payload_len);
+    const bool unsigned_body = aws_byte_cursor_eq_c_str(&said, "UNSIGNED-PAYLOAD");
+    if (payload_len > 0 && !unsigned_body) {
+        bool hex = payload_len == 64;
+        for (size_t i = 0; hex && i < payload_len; ++i) {
+            hex = (payload[i] >= '0' && payload[i] <= '9') || (payload[i] >= 'a' && payload[i] <= 'f');
+        }
+        if (!hex) {
+            s_set_err(
+                err_buf,
+                err_cap,
+                err_len,
+                "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, or UNSIGNED-PAYLOAD");
+            *out_code = BA_ERR_INVALID_ARG;
+            return NULL;
+        }
     }
     uint64_t deadline = s_now_ns() + s_timeout_ns(timeout_ms, 30000);
 
@@ -3295,7 +3855,8 @@ static void *s_sign(
     const bool like_s3 = s_signs_like_s3(signing_name, signing_name_len);
     config.flags.use_double_uri_encode = like_s3 ? 0 : 1;
     config.flags.should_normalize_uri_path = like_s3 ? 0 : 1;
-    config.signed_body_header = like_s3 ? AWS_SBHT_X_AMZ_CONTENT_SHA256 : AWS_SBHT_NONE;
+    config.signed_body_header = like_s3 || unsigned_body ? AWS_SBHT_X_AMZ_CONTENT_SHA256 : AWS_SBHT_NONE;
+    config.signed_body_value = said; /* empty: the CRT hashes the body */
     config.should_sign_header = s_should_sign;
 
     if (access_key_len > 0) {
@@ -3381,7 +3942,7 @@ done:
     return out;
 }
 
-void *blood_aws_sign(
+void *blood_aws_sign_as(
     uint64_t runtime,
     const uint8_t *method,
     size_t method_len,
@@ -3391,6 +3952,8 @@ void *blood_aws_sign(
     size_t headers_len,
     const uint8_t *body,
     size_t body_len,
+    const uint8_t *payload,
+    size_t payload_len,
     const uint8_t *signing_region,
     size_t signing_region_len,
     const uint8_t *signing_name,
@@ -3428,6 +3991,8 @@ void *blood_aws_sign(
         headers_len,
         body,
         body_len,
+        payload,
+        payload_len,
         signing_region,
         signing_region_len,
         signing_name,
@@ -3446,6 +4011,64 @@ void *blood_aws_sign(
         err_len);
     s_leave(open);
     return result;
+}
+
+/* blood_aws_sign_as with the body at hand: its hash is what the signature says of it. */
+void *blood_aws_sign(
+    uint64_t runtime,
+    const uint8_t *method,
+    size_t method_len,
+    const uint8_t *url,
+    size_t url_len,
+    const uint8_t *headers,
+    size_t headers_len,
+    const uint8_t *body,
+    size_t body_len,
+    const uint8_t *signing_region,
+    size_t signing_region_len,
+    const uint8_t *signing_name,
+    size_t signing_name_len,
+    uint64_t epoch_ms,
+    const uint8_t *access_key,
+    size_t access_key_len,
+    const uint8_t *secret_key,
+    size_t secret_key_len,
+    const uint8_t *token,
+    size_t token_len,
+    uint64_t timeout_ms,
+    int32_t *out_code,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    return blood_aws_sign_as(
+        runtime,
+        method,
+        method_len,
+        url,
+        url_len,
+        headers,
+        headers_len,
+        body,
+        body_len,
+        NULL,
+        0,
+        signing_region,
+        signing_region_len,
+        signing_name,
+        signing_name_len,
+        epoch_ms,
+        access_key,
+        access_key_len,
+        secret_key,
+        secret_key_len,
+        token,
+        token_len,
+        timeout_ms,
+        out_code,
+        err_buf,
+        err_cap,
+        err_len);
 }
 
 /* ------------------------------------------------------------------------------------------ */

@@ -159,6 +159,23 @@ priv fn canonical_query(query: str) -> str fails { aws.Error } {
     out
 }
 
+/// What `HttpRequest.payload` may say of a body: its SHA-256 in 64 lowercase hex digits, or
+/// `aws.UNSIGNED_PAYLOAD`. Anything else is refused, as the CRT layer refuses it.
+priv fn said_of_body(payload: str) -> str fails { aws.Error } {
+    if payload == aws.UNSIGNED_PAYLOAD { return payload.clone() }
+    let hex = payload.len() == 64
+    if hex {
+        for i in 0..payload.len() {
+            let c = payload.byte(i)
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { hex = false }
+        }
+    }
+    if !hex {
+        fail aws.Error { kind: .Signing, code: "SigningFailed", message: "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, or UNSIGNED-PAYLOAD" }
+    }
+    payload.clone()
+}
+
 priv fn hmac(key: [u8], data: str) -> [u8; 32] {
     std.crypto.hmac_sha256(key, data)
 }
@@ -195,8 +212,9 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
         headers.push(aws.Header { name: "host", value: host })
     }
     let s3 = signs_like_s3(signing_name)
-    let payload_hash = std.enc.hex_str(std.crypto.sha256(req.body))
-    if s3 { headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() }) }
+    let payload_hash = if req.payload.is_empty() { std.enc.hex_str(std.crypto.sha256(req.body)) } else { said_of_body(req.payload)? }
+    // A service is told of a body its signature does not cover, whichever service it is.
+    if s3 || payload_hash == aws.UNSIGNED_PAYLOAD { headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() }) }
     headers.push(aws.Header { name: "x-amz-date", value: amz_date.clone() })
     if !creds.session_token.is_empty() {
         headers.push(aws.Header { name: "x-amz-security-token", value: creds.session_token.clone() })
@@ -240,7 +258,7 @@ pub fn sign_traced(req: aws.HttpRequest, creds: aws.Credentials, signing_region:
     let authorization = "AWS4-HMAC-SHA256 Credential=${creds.access_key_id}/${credential_scope}, SignedHeaders=${signed_headers}, Signature=${signature}"
 
     headers.push(aws.Header { name: "authorization", value: authorization.clone() })
-    let signed = aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone(), streamed: req.streamed }
+    let signed = aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone(), streamed: req.streamed, payload: req.payload.clone() }
     (signed, Trace { canonical_request, string_to_sign, signature, authorization, amz_date })
 }
 

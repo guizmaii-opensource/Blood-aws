@@ -76,6 +76,17 @@ priv fn whole_line(op: OpDef) -> str {
     "The answer comes whole, its payload in memory. `${op.streamed}` hands the payload over as it arrives."
 }
 
+/// What the doc of an operation says of a body that is written as it comes.
+priv fn upload_line(op: OpDef) -> str {
+    let signed = if op.unhashed { "" } else { " The service checks the body against the signature of the request, so `aws.UploadOptions.sha256` says the SHA-256 of the whole body before the first byte." }
+    "`${op.sends_whole}` with its body as it comes, an `aws.Upload`: the request goes out with what the input says, the bytes are written to the upload piece by piece and are not kept in memory, and `finish` gives the answer. `${op.body_field}` stays out of the input, and the upload has to be closed.${signed}"
+}
+
+/// What the doc of an operation says of a body that goes whole when it need not.
+priv fn sends_whole_line(op: OpDef) -> str {
+    "The body goes whole, from memory. `${op.uploaded}` takes it piece by piece."
+}
+
 /// The operation's documentation, with the errors it can fail with.
 priv fn op_doc(op: OpDef) -> str {
     let out = doc_comment(op.doc, "    ")
@@ -86,6 +97,14 @@ priv fn op_doc(op: OpDef) -> str {
     if !op.streamed.is_empty() {
         if !out.is_empty() { out.push("    ///\n") }
         out.push(doc_lines(whole_line(op), "    "))
+    }
+    if !op.sends_whole.is_empty() {
+        if !out.is_empty() { out.push("    ///\n") }
+        out.push(doc_lines(upload_line(op), "    "))
+    }
+    if !op.uploaded.is_empty() {
+        if !out.is_empty() { out.push("    ///\n") }
+        out.push(doc_lines(sends_whole_line(op), "    "))
     }
     if !op.errors.is_empty() {
         if !out.is_empty() { out.push("    ///\n") }
@@ -104,6 +123,10 @@ priv fn op_doc(op: OpDef) -> str {
 /// `-> aws.Events<ConverseStreamResponse, ConverseStreamOutput>`,
 /// `-> aws.Streamed<GetObjectOutput>`.
 priv fn op_signature(op: OpDef) -> str {
+    if !op.sends_whole.is_empty() {
+        let stored = if op.output.is_empty() { "aws.NoOutput" } else { op.output.clone() }
+        return "fn ${op.name}(input: ${op.input}, options: aws.UploadOptions) -> aws.Upload<${stored}> fails { aws.Error }"
+    }
     let input = if op.input.is_empty() { "" } else { "input: ${op.input}" }
     let output = if op.answer == "events" {
         " -> aws.Events<${op.output}, ${op.events}>"
@@ -130,6 +153,7 @@ priv fn render_op(op: OpDef, derived: bool = true) -> str {
         if !op.host_prefix.is_empty() { how.push(", host_prefix: ${string_literal(op.host_prefix)}") }
         if !op.bucket.is_empty() { how.push(", bucket: ${string_literal(op.bucket)}") }
         if op.checksum { how.push(", checksum: true") }
+        if op.unsigned_payload { how.push(", unsigned_payload: true") }
         if !op.token.is_empty() { how.push(", token: ${string_literal(op.token)}") }
         if !op.params_fn.is_empty() { how.push(", endpoint_params: ${op.params_fn}") }
         if !op.auth.is_empty() { how.push(", auth: ${string_literal(op.auth)}") }
@@ -172,7 +196,12 @@ priv fn op_call(p: Plan, op: OpDef) -> str {
     // An answer that is read as it arrives: such an operation has an input and an output.
     let events = "<${op.input}, ${op.output}, ${op.events}>"
     if is_rest(p.protocol) {
-        let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum} }"
+        let unsigned = if op.unsigned_payload { ", unsigned_payload: true" } else { "" }
+        let how = "aws.RestOp { name: ${string_literal(op.wire)}, method: ${string_literal(op.method)}, uri: ${string_literal(op.uri)}, host_prefix: ${string_literal(op.host_prefix)}, bucket: ${string_literal(op.bucket)}, checksum: ${op.checksum}${unsigned} }"
+        if !op.sends_whole.is_empty() {
+            let stored = if op.output.is_empty() { "aws.NoOutput" } else { op.output.clone() }
+            return "aws.internal.call_rest_upload<${op.input}, ${stored}>(${api}, ${how}, input, options)?"
+        }
         if op.answer == "events" { return "aws.internal.call_rest_events${events}(${api}, ${how}, input)?" }
         if op.answer == "bytes" { return "aws.internal.call_rest_stream${types}(${api}, ${how}, input)?" }
         return "aws.internal.call_rest${shape}${types}(${api}, ${how}${input})?"

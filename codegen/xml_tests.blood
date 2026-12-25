@@ -418,8 +418,17 @@ pub shareable service Depot {
     @aws.op(name: "GetRules", method: "GET", uri: "/{Depot}?rules")
     fn get_rules(input: DepotRef) -> GetRulesOutput fails { aws.Error }
 
+    /// The body goes whole, from memory. `put_crate_upload` takes it piece by piece.
     @aws.op(name: "PutCrate", method: "PUT", uri: "/{Depot}/{Key+}")
     fn put_crate(input: PutCrateRequest) fails { aws.Error }
+
+    /// `put_crate` with its body as it comes, an `aws.Upload`: the request goes out with what the
+    /// input says, the bytes are written to the upload piece by piece and are not kept in memory,
+    /// and `finish` gives the answer. `body` stays out of the input, and the upload has to be
+    /// closed. The service checks the body against the signature of the request, so
+    /// `aws.UploadOptions.sha256` says the SHA-256 of the whole body before the first byte.
+    @aws.op(name: "PutCrate", method: "PUT", uri: "/{Depot}/{Key+}")
+    fn put_crate_upload(input: PutCrateRequest, options: aws.UploadOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error }
 
     // skipped: PutIndex: its input member `Index` is a map in the body's root element whose entries have names of their own
 

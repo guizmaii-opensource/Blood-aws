@@ -73,6 +73,9 @@ pub struct Request {
     /// transport. The operations whose answer is a stream of bytes or of events set it, when
     /// `Call.streams` says that the layers beneath hand such a response over.
     pub streamed: bool = false
+    /// Of a call that is begun (`Call.begin`): what its signature says of the body that comes
+    /// afterwards, as `HttpRequest.payload` says it.
+    pub payload: str = ""
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -113,8 +116,41 @@ pub shareable service Call {
         }
     }
 
-    /// Closes the open response `stream`, as `Transport.close` does.
+    /// Closes the open response `stream`, as `Transport.close` does, or the call `begin` began
+    /// under that number.
     fn close(stream: u64) {}
+
+    /// Whether a call may be begun here: whether the body of a request can be written piece by
+    /// piece, with `begin`, `write` and `finish`. `aws.Upload` asks this first, and on a no
+    /// keeps the pieces and sends them whole, with `send`. The answer here is no, for the
+    /// reasons `streams` gives.
+    fn uploads() -> bool { false }
+
+    /// Starts the call `req`, whose body comes afterwards, and returns the number it has until
+    /// it is closed: `Transport.begin`, after the endpoint is resolved and the request signed.
+    /// `req.body` is not sent; `req.payload` is what the signature says of the body, and a
+    /// `content-length` among `req.headers` how long it is.
+    ///
+    /// A call that is begun is sent once. No layer sends it again: the bytes that went out are
+    /// not kept.
+    fn begin(req: Request) -> u64 fails { Error } {
+        fail Error {
+            kind: .Config,
+            code: "NoUploads",
+            message: "this `aws.Call` takes the body of a call whole (${req.api.sdk_id} ${req.operation}): `uploads` says so, and a layer that wraps `aws.Call` passes `begin`, `write` and `finish` on, which ending in `..` does",
+        }
+    }
+
+    /// Writes the next bytes of the body of the call `upload`, as `Transport.write` does.
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this `aws.Call` has no call ${upload} to write ${piece.len()} bytes to: it takes the body of a call whole" }
+    }
+
+    /// Ends the body of the call `upload` and returns the response, whatever its status: an
+    /// error response is a response here, and `aws.Upload` is what reads the error in it.
+    fn finish(upload: u64) -> HttpResponse fails { Error } {
+        fail Error { kind: .Config, code: "NoUploads", message: "this `aws.Call` has no call ${upload} to finish: it takes the body of a call whole" }
+    }
 }
 
 priv fn host_of(url: str) -> str fails { Error } {
@@ -320,6 +356,34 @@ priv fn bearer_checked(api: Api, http: HttpRequest) fails { Error } {
     }
 }
 
+/// The HTTP request of the call `req`: where it goes, with the headers every request carries,
+/// and authenticated as `Api.auth` says.
+priv fn authenticated(config: Config, req: Request, streamed: bool) -> HttpRequest needs { Signer } fails { Error } {
+    let target = config.target(req)?
+    let headers = req.headers.clone()
+    add_fixed_headers(req.api, mut headers)
+    for wanted in target.headers {
+        headers.push(Header { name: wanted.name.clone(), value: wanted.value.clone() })
+    }
+    headers.push(Header { name: "host", value: host_of(target.url)? })
+    headers.push(Header { name: "user-agent", value: user_agent(config) })
+    let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone(), streamed, payload: req.payload.clone() }
+    let signed = if req.api.auth == AUTH_NONE {
+        http
+    } else if req.api.auth == AUTH_BEARER {
+        bearer_checked(req.api, http)?
+        http
+    } else if req.api.auth == AUTH_SIGV4 {
+        Signer.sign(http, target.signing_region, target.signing_name)?
+    } else {
+        fail Error { kind: .Config, code: "UnsupportedAuth", message: "`${req.api.auth}` is no way this client authenticates a request" }
+    }
+    // What a signer hands back is a request of its own making: whether the answer is wanted as
+    // it arrives is not its to keep.
+    signed.streamed = streamed
+    signed
+}
+
 /// Resolves the endpoint, signs and sends. Its idempotency tokens are version 4 UUIDs made
 /// from `std.sys.Random`.
 ///
@@ -327,30 +391,11 @@ priv fn bearer_checked(api: Api, http: HttpRequest) fails { Error } {
 /// `bearer` one is sent with the token `Call.Bearer` gave it, and a `none` one as it is.
 pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Random } {
     fn send(req: Request) -> HttpResponse fails { Error } {
-        let target = config.target(req)?
-        let headers = req.headers.clone()
-        add_fixed_headers(req.api, mut headers)
-        for wanted in target.headers {
-            headers.push(Header { name: wanted.name.clone(), value: wanted.value.clone() })
-        }
-        headers.push(Header { name: "host", value: host_of(target.url)? })
-        headers.push(Header { name: "user-agent", value: user_agent(config) })
         // A response is asked for as it arrives only of a transport that reads and closes one.
         let streamed = req.streamed && Transport.streams()
-        let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone(), streamed }
-        let signed = if req.api.auth == AUTH_NONE {
-            http
-        } else if req.api.auth == AUTH_BEARER {
-            bearer_checked(req.api, http)?
-            http
-        } else if req.api.auth == AUTH_SIGV4 {
-            Signer.sign(http, target.signing_region, target.signing_name)?
-        } else {
-            fail Error { kind: .Config, code: "UnsupportedAuth", message: "`${req.api.auth}` is no way this client authenticates a request" }
-        }
-        // What a signer hands back is a request of its own making: whether the answer is wanted
-        // as it arrives is not its to keep.
-        signed.streamed = streamed
+        let whole = req.clone()
+        whole.payload = ""
+        let signed = authenticated(config, whole, streamed)?
         let resp = Transport.send(signed)?
         if resp.status >= 200 && resp.status < 300 { return resp }
         // An error comes whole. A transport that hands one over open all the same is not left
@@ -376,6 +421,32 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
 
     fn close(stream: u64) {
         Transport.close(stream)
+    }
+
+    fn uploads() -> bool {
+        Transport.uploads()
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        if req.api.auth == AUTH_SIGV4 && req.payload.is_empty() {
+            fail Error {
+                kind: .Config,
+                code: "InvalidRequest",
+                message: "${req.api.sdk_id} ${req.operation}: this service checks the body of a request against its signature, so an upload says the SHA-256 of the whole body before it starts, in `aws.UploadOptions.sha256`",
+            }
+        }
+        let streamed = req.streamed && Transport.streams()
+        let signed = authenticated(config, req, streamed)?
+        signed.body = []
+        Transport.begin(signed)?
+    }
+
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
+        Transport.write(upload, piece)?
+    }
+
+    fn finish(upload: u64) -> HttpResponse fails { Error } {
+        Transport.finish(upload)?
     }
 }
 
@@ -444,6 +515,14 @@ pub layer Call.Bearer(signing_name: str, token: str): Call needs { Call } {
         authorized.api.auth = AUTH_BEARER
         authorized.headers.push(Header { name: "authorization", value: "Bearer ${token}" })
         Call.send(authorized)?
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        if req.api.signing_name != signing_name || req.api.auth == AUTH_NONE { return Call.begin(req)? }
+        let authorized = req.clone()
+        authorized.api.auth = AUTH_BEARER
+        authorized.headers.push(Header { name: "authorization", value: "Bearer ${token}" })
+        Call.begin(authorized)?
     }
     ..
 }

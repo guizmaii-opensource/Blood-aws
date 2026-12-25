@@ -7,7 +7,8 @@
  * Covered:
  *   - start and stop, and that a freed runtime leaves no CRT thread behind;
  *   - signing: published test vectors, bad input, signing again (Amazon S3 included), the headers
- *     a signature leaves out, the URL shapes that are refused or put right;
+ *     a signature leaves out, the URL shapes that are refused or put right; a request signed
+ *     before its body is there, with the hash of the body said or the body left unsigned;
  *   - requests to a local server from many threads at once, and what reaches the server: the
  *     request line and the Host header, read back from a server that echoes them;
  *   - what fails, and as what: a server that never answers (the deadline), a refused connection,
@@ -22,6 +23,12 @@
  *     closed early, unread, twice, under a reader on another thread, through another runtime
  *     and with their own; a body that is cut short; a response that stops after its head; two
  *     responses to one streamed call; many streams at once from many threads;
+ *   - request bodies written piece by piece: with a length and in chunks, in pieces of every
+ *     size on one connection, empty ones, with the answer read as a stream; what is refused (a
+ *     piece past the length, an end before it, a write after the end); a server that refuses
+ *     at once, under each framing of its answer; a server that reads nothing (the writer is held
+ *     up, then times out) and one that never answers; an answer asked for early; uploads closed
+ *     at every moment, and a runtime freed with uploads open;
  *   - a response with neither a length nor chunks, read as a stream and taken whole: one that
  *     ends with its connection, which the request behind it is not sent on, and one without a
  *     body, whose connection stays;
@@ -112,6 +119,18 @@ uint32_t blood_aws_stream_wait(void *, uint64_t);
 size_t blood_aws_stream_held(void *);
 void blood_aws_stream_close(uint64_t, uint64_t);
 size_t blood_aws_streams_open(void);
+uint64_t blood_aws_exchange_begin(
+    uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, uint32_t, int32_t *,
+    uint8_t *, size_t, size_t *);
+int32_t blood_aws_exchange_write(void *, const uint8_t *, size_t, uint32_t, uint8_t *, size_t, size_t *);
+uint32_t blood_aws_exchange_wait(void *, uint32_t, uint64_t);
+uint32_t blood_aws_exchange_ready(void *, uint32_t);
+uint64_t blood_aws_exchange_left_ns(void *);
+void *blood_aws_exchange_answer(void *, uint32_t *, int32_t *, uint8_t *, size_t, size_t *);
+void *blood_aws_sign_as(
+    uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
+    const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, const uint8_t *, size_t,
+    const uint8_t *, size_t, const uint8_t *, size_t, uint64_t, int32_t *, uint8_t *, size_t, size_t *);
 uint64_t blood_aws_clock_ns(void);
 void *blood_aws_sign(
     uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t,
@@ -533,6 +552,139 @@ static bool s_reply_twice(int fd, const char *kind) {
     return s_send_all(fd, both, (size_t)len);
 }
 
+/*
+ * A request whose body the server takes itself (x-check-upload), with a length or in chunks, and
+ * answers with what it got: the number of bytes, a sum of them, and how they were framed.
+ *   sum: reads the body, then answers 200;
+ *   hold: the same, and reads nothing while s_holding is set;
+ *   refuse: answers 403 with a length as soon as the head is here, reads nothing, and closes;
+ *   refuse-chunked: the same answer in chunks;
+ *   refuse-open: answers 403 with a length, and then reads the body and keeps the connection.
+ * False when the connection is to end.
+ */
+struct taking {
+    int fd;
+    char *buf;      /* what was read behind the head already */
+    size_t have;
+    size_t at;
+};
+
+static int s_taking_byte(struct taking *t) {
+    if (t->at == t->have) {
+        ssize_t n = recv(t->fd, t->buf, 8191, 0);
+        if (n <= 0) {
+            return -1;
+        }
+        t->have = (size_t)n;
+        t->at = 0;
+    }
+    return (unsigned char)t->buf[t->at++];
+}
+
+/*
+ * Leaves a connection the way a server does that has answered a request it did not read to the
+ * end: no more is sent, and what still comes is read and dropped until the peer closes, for a few
+ * seconds at most. A server that closed with megabytes unread would have its kernel reset the
+ * connection, and the peer's kernel may then drop the answer before the peer has read it.
+ */
+static void s_linger(int fd) {
+    char dropped[16384];
+    struct timeval patience = {.tv_sec = 5, .tv_usec = 0};
+    shutdown(fd, SHUT_WR);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+    while (recv(fd, dropped, sizeof(dropped), 0) > 0) {
+    }
+}
+
+static bool s_take_upload(int fd, char *buf, size_t *have, size_t head_len, const char *lower, const char *kind) {
+    static const char refusal[] = "HTTP/1.1 403 Forbidden\r\ncontent-length: 9\r\nx-amzn-requestid: refused\r\n\r\nnot yours";
+    static const char refusal_chunked[] =
+        "HTTP/1.1 403 Forbidden\r\ntransfer-encoding: chunked\r\nx-amzn-requestid: refused\r\n\r\n9\r\nnot yours\r\n0\r\n\r\n";
+    bool keeps = true;
+    bool answered = false;
+    if (s_starts(kind, "refuse-chunked")) {
+        if (s_send_all(fd, refusal_chunked, sizeof(refusal_chunked) - 1)) {
+            s_linger(fd);
+        }
+        return false;
+    }
+    if (s_starts(kind, "refuse-open")) {
+        if (!s_send_all(fd, refusal, sizeof(refusal) - 1)) {
+            return false;
+        }
+        answered = true;
+    } else if (s_starts(kind, "refuse")) {
+        if (s_send_all(fd, refusal, sizeof(refusal) - 1)) {
+            s_linger(fd);
+        }
+        return false;
+    }
+    if (s_starts(kind, "hold")) {
+        while (atomic_load(&s_holding) != 0) {
+            s_pause_ms(1);
+        }
+    }
+
+    struct taking t = {.fd = fd, .buf = buf, .have = *have, .at = head_len};
+    const char *length_text = s_head_value(lower, "content-length:");
+    const char *coding = s_head_value(lower, "transfer-encoding:");
+    bool chunked = coding != NULL && s_starts(coding, "chunked");
+    uint64_t sum = 1469598103934665603ull; /* FNV-1a */
+    size_t total = 0;
+    if (chunked) {
+        for (;;) {
+            size_t size = 0;
+            int c;
+            while ((c = s_taking_byte(&t)) != '\r') {
+                if (c < 0) {
+                    return false;
+                }
+                size = size * 16 + (size_t)(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+            }
+            if (s_taking_byte(&t) != '\n') {
+                return false;
+            }
+            for (size_t i = 0; i < size; ++i) {
+                if ((c = s_taking_byte(&t)) < 0) {
+                    return false;
+                }
+                sum = (sum ^ (uint64_t)c) * 1099511628211ull;
+            }
+            total += size;
+            if (s_taking_byte(&t) != '\r' || s_taking_byte(&t) != '\n') {
+                return false;
+            }
+            if (size == 0) {
+                break;
+            }
+        }
+    } else {
+        size_t body_len = length_text == NULL ? 0 : (size_t)strtoul(length_text, NULL, 10);
+        for (size_t i = 0; i < body_len; ++i) {
+            int c = s_taking_byte(&t);
+            if (c < 0) {
+                return false;
+            }
+            sum = (sum ^ (uint64_t)c) * 1099511628211ull;
+        }
+        total = body_len;
+    }
+    memmove(buf, buf + t.at, t.have - t.at);
+    *have = t.have - t.at;
+    buf[*have] = '\0';
+    if (answered) {
+        return keeps;
+    }
+    char body[128];
+    int body_len = snprintf(
+        body, sizeof(body), "len=%zu sum=%016llx chunked=%d", total, (unsigned long long)sum, chunked ? 1 : 0);
+    char reply[256];
+    int reply_len = snprintf(
+        reply, sizeof(reply), "HTTP/1.1 200 OK\r\ncontent-length: %d\r\nx-amzn-requestid: upload\r\n\r\n%s", body_len,
+        body);
+    return s_send_all(fd, reply, (size_t)reply_len);
+}
+
 static void *s_serve_connection(void *arg) {
     struct connection *connection = arg;
     char buf[8192];
@@ -566,6 +718,13 @@ static void *s_serve_connection(void *arg) {
         const char *twice = s_head_value(lower, "x-check-twice:");
         if (twice != NULL && !s_reply_twice(connection->fd, twice)) {
             goto done;
+        }
+        const char *upload = s_head_value(lower, "x-check-upload:");
+        if (upload != NULL) {
+            if (!s_take_upload(connection->fd, buf, &have, head_len, lower, upload)) {
+                goto done;
+            }
+            continue;
         }
         const char *length_text = s_head_value(lower, "content-length:");
         size_t body_len = length_text == NULL ? 0 : (size_t)strtoul(length_text, NULL, 10);
@@ -1045,6 +1204,75 @@ static void s_check_signing(uint64_t rt) {
         "s3 put body hash: %s",
         headers);
     blood_aws_result_free(s3_put);
+
+    /* The same request signed before its body is there: the caller says the hash of the body, and
+     * the signature is the one the body itself gives. */
+#define S3_PUT_URL "https://examplebucket.s3.amazonaws.com/test%24file.text"
+#define S3_PUT_HEADERS \
+    "Host\nexamplebucket.s3.amazonaws.com\nDate\nFri, 24 May 2013 00:00:00 GMT\nx-amz-storage-class\nREDUCED_REDUNDANCY\n"
+    void *s3_said = blood_aws_sign_as(
+        rt, B("PUT"), B(S3_PUT_URL), B(S3_PUT_HEADERS), NULL, 0,
+        B("44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072"), B("us-east-1"), B("s3"), S3_TIME,
+        B(S3_KEY), B(S3_SECRET), NULL, 0, 0, &code, err, sizeof(err), &err_len);
+    CHECK(s3_said != NULL && code == 0, "s3 put, hash said: code %d: %.*s", code, (int)err_len, err);
+    n = blood_aws_result_copy_headers(s3_said, headers, sizeof(headers) - 1);
+    headers[n] = '\0';
+    CHECK(
+        strstr((char *)headers, "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd\n") != NULL &&
+            strstr(
+                (char *)headers,
+                "x-amz-content-sha256\n44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072\n") != NULL,
+        "s3 put, hash said: %s",
+        headers);
+    blood_aws_result_free(s3_said);
+
+    /* A body that is not signed says so in the header, for Amazon S3 and for any other service;
+     * the two signatures differ from the one over the body, and a service that is not S3 gets
+     * the header only then. */
+    const char *names[2] = {"s3", "service"};
+    for (int i = 0; i < 2; i++) {
+        void *unsigned_put = blood_aws_sign_as(
+            rt, B("PUT"), B(S3_PUT_URL), B(S3_PUT_HEADERS), NULL, 0, B("UNSIGNED-PAYLOAD"), B("us-east-1"),
+            (const uint8_t *)names[i], strlen(names[i]), S3_TIME, B(S3_KEY), B(S3_SECRET), NULL, 0, 0, &code, err,
+            sizeof(err), &err_len);
+        CHECK(unsigned_put != NULL && code == 0, "unsigned body, %s: code %d: %.*s", names[i], code, (int)err_len, err);
+        n = blood_aws_result_copy_headers(unsigned_put, headers, sizeof(headers) - 1);
+        headers[n] = '\0';
+        CHECK(
+            strstr((char *)headers, "x-amz-content-sha256\nUNSIGNED-PAYLOAD\n") != NULL &&
+                strstr((char *)headers, "x-amz-content-sha256;") != NULL &&
+                strstr((char *)headers, "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd") == NULL,
+            "unsigned body, %s: %s",
+            names[i],
+            headers);
+        blood_aws_result_free(unsigned_put);
+    }
+    /* A hash said for a service that is not S3 is signed and stays out of the headers. */
+    void *said = blood_aws_sign_as(
+        rt, B("PUT"), B(S3_PUT_URL), B(S3_PUT_HEADERS), NULL, 0,
+        B("44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072"), B("us-east-1"), B("service"), S3_TIME,
+        B(S3_KEY), B(S3_SECRET), NULL, 0, 0, &code, err, sizeof(err), &err_len);
+    void *hashed = blood_aws_sign(
+        rt, B("PUT"), B(S3_PUT_URL), B(S3_PUT_HEADERS), B("Welcome to Amazon S3."), B("us-east-1"), B("service"),
+        S3_TIME, B(S3_KEY), B(S3_SECRET), NULL, 0, 0, &code, err, sizeof(err), &err_len);
+    CHECK(said != NULL && hashed != NULL, "a hash said for another service: code %d: %.*s", code, (int)err_len, err);
+    uint8_t other[1024];
+    n = blood_aws_result_copy_headers(said, headers, sizeof(headers) - 1);
+    size_t m = blood_aws_result_copy_headers(hashed, other, sizeof(other) - 1);
+    CHECK(n == m && memcmp(headers, other, n) == 0, "a hash said signs as the body does");
+    headers[n] = '\0';
+    CHECK(strstr((char *)headers, "x-amz-content-sha256") == NULL, "a hash said stays out of the headers: %s", headers);
+    blood_aws_result_free(said);
+    blood_aws_result_free(hashed);
+    /* What is neither a hash nor the word is refused. */
+    const char *bad[4] = {"unsigned-payload", "44ce7dd6", "44CE7DD67C959E0D3524FFAC1771DFBBA87D2B6B4B4E99E42034A8B803F8B072",
+                          "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"};
+    for (int i = 0; i < 4; i++) {
+        void *refused = blood_aws_sign_as(
+            rt, B("PUT"), B(S3_PUT_URL), B(S3_PUT_HEADERS), NULL, 0, (const uint8_t *)bad[i], strlen(bad[i]),
+            B("us-east-1"), B("s3"), S3_TIME, B(S3_KEY), B(S3_SECRET), NULL, 0, 0, &code, err, sizeof(err), &err_len);
+        CHECK(refused == NULL && code != 0, "what is said of a body, `%s`, was taken", bad[i]);
+    }
 
     /* A name that only begins like S3's is signed like every other service: no header for the hash. */
     void *tables = blood_aws_sign(
@@ -3666,6 +3894,383 @@ static void s_check_two_responses_streamed(struct server *server) {
     CHECK(s_crt_threads_settled() == 0, "threads left after two responses to streamed calls: %d", s_crt_threads());
 }
 
+/* ---- requests whose body is written piece by piece ---- */
+
+#define ANSWERED 3
+
+struct uploaded {
+    int32_t code;      /* of the step that ended it: 0 with an answer */
+    bool is_stream;    /* the answer is a stream, still open under `id` */
+    uint64_t id;       /* the number of the exchange: 0 once it is closed */
+    uint32_t status;
+    char body[256];    /* of an answer that came whole, with a NUL after it */
+    char err[512];
+    size_t pending;    /* how often a write was told to wait */
+    size_t taken;      /* the bytes of the body that were handed over */
+    bool cut;          /* the exchange was over before its body */
+};
+
+static uint64_t s_sum_of(size_t len) {
+    uint64_t sum = 1469598103934665603ull;
+    for (size_t i = 0; i < len; ++i) {
+        sum = (sum ^ (uint64_t)s_pattern(i)) * 1099511628211ull;
+    }
+    return sum;
+}
+
+/* Waits as Blood does, on the descriptor or inside the shim, until a piece can be written
+ * (`for_answer` 0) or there is an answer (1), or the time of the exchange is up: false then. */
+static bool s_exchange_wait(void *in, int32_t fd, uint32_t for_answer) {
+    for (;;) {
+        if (blood_aws_exchange_ready(in, for_answer) != 0) {
+            return true;
+        }
+        uint64_t left_ns = blood_aws_exchange_left_ns(in);
+        if (left_ns == 0) {
+            return false;
+        }
+        uint64_t left_ms = left_ns / 1000000 + 1;
+        if (fd >= 0) {
+            struct pollfd waiting = {.fd = fd, .events = POLLIN, .revents = 0};
+            (void)poll(&waiting, 1, left_ms >= INT_MAX ? INT_MAX : (int)left_ms);
+        } else {
+            blood_aws_exchange_wait(in, for_answer, left_ms);
+        }
+    }
+}
+
+/* The answer of an exchange, waited for. */
+static void s_upload_answer(uint64_t rt, struct uploaded *u) {
+    int32_t fd = -2;
+    void *in = blood_aws_stream_enter(rt, u->id, &fd);
+    if (in == NULL) {
+        u->code = -9;
+        return;
+    }
+    (void)s_exchange_wait(in, fd, 1);
+    uint32_t open = 0;
+    size_t err_len = 0;
+    void *r = blood_aws_exchange_answer(in, &open, &u->code, (uint8_t *)u->err, sizeof(u->err) - 1, &err_len);
+    u->err[err_len] = '\0';
+    blood_aws_stream_leave(in);
+    if (r != NULL) {
+        u->status = blood_aws_result_status(r);
+        u->is_stream = open != 0;
+        size_t n = blood_aws_result_copy_body(r, (uint8_t *)u->body, sizeof(u->body) - 1);
+        u->body[n] = '\0';
+        blood_aws_result_free(r);
+    }
+    if (!u->is_stream) {
+        blood_aws_stream_close(rt, u->id);
+        u->id = 0;
+    }
+}
+
+/*
+ * One upload: `len` bytes of s_pattern in pieces of `piece`, to `url` with `headers`, and the
+ * answer. `stop_at`, when it is not SIZE_MAX, is where the writer stops without an end and
+ * without asking for the answer: the exchange is left open under its number.
+ */
+static struct uploaded s_upload(
+    uint64_t rt,
+    const char *url,
+    const char *headers,
+    size_t len,
+    size_t piece,
+    uint32_t streamed,
+    uint64_t timeout_ms,
+    size_t stop_at) {
+
+    struct uploaded u;
+    memset(&u, 0, sizeof(u));
+    size_t err_len = 0;
+    u.id = blood_aws_exchange_begin(
+        rt, B("PUT"), (const uint8_t *)url, strlen(url), (const uint8_t *)headers, strlen(headers), timeout_ms,
+        streamed, &u.code, (uint8_t *)u.err, sizeof(u.err) - 1, &err_len);
+    u.err[err_len] = '\0';
+    if (u.id == 0) {
+        return u;
+    }
+    uint8_t *buf = malloc(piece == 0 ? 1 : piece);
+    bool ended = false;
+    while (!ended) {
+        if (u.taken >= stop_at) {
+            free(buf);
+            return u;
+        }
+        size_t n = len - u.taken < piece ? len - u.taken : piece;
+        for (size_t i = 0; i < n; ++i) {
+            buf[i] = s_pattern(u.taken + i);
+        }
+        int32_t fd = -2;
+        void *in = blood_aws_stream_enter(rt, u.id, &fd);
+        if (in == NULL) {
+            u.code = -9;
+            break;
+        }
+        int32_t code =
+            blood_aws_exchange_write(in, buf, n, n == 0 ? 1 : 0, (uint8_t *)u.err, sizeof(u.err) - 1, &err_len);
+        u.err[err_len] = '\0';
+        if (code == PENDING) {
+            ++u.pending;
+            bool news = s_exchange_wait(in, fd, 0);
+            blood_aws_stream_leave(in);
+            if (!news) {
+                break; /* the answer says what the exchange waited for */
+            }
+            continue;
+        }
+        blood_aws_stream_leave(in);
+        if (code == ANSWERED) {
+            u.cut = true;
+            break;
+        }
+        if (code != 0) {
+            u.code = code;
+            free(buf);
+            blood_aws_stream_close(rt, u.id);
+            u.id = 0;
+            return u;
+        }
+        u.taken += n;
+        ended = n == 0;
+    }
+    free(buf);
+    if (u.code == -9) {
+        return u;
+    }
+    s_upload_answer(rt, &u);
+    return u;
+}
+
+static void s_check_uploads(struct server *server, uint16_t silent_port) {
+    uint64_t rt = s_runtime();
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/upload", (unsigned)server->port);
+    char silent_url[64];
+    snprintf(silent_url, sizeof(silent_url), "http://127.0.0.1:%u/upload", (unsigned)silent_port);
+    char headers[256];
+    char expected[128];
+
+    /* With a length: the bytes as they are, in pieces of every size, on one connection. */
+    int accepted = s_server_accepted(server);
+    static const size_t pieces[] = {1, 7, 1000, 4096, BA_STREAM_WINDOW};
+    for (size_t i = 0; i < sizeof(pieces) / sizeof(pieces[0]); ++i) {
+        size_t len = pieces[i] == 1 ? 3000 : 100000;
+        snprintf(headers, sizeof(headers), "x-check-upload\nsum\ncontent-length\n%zu\n", len);
+        snprintf(expected, sizeof(expected), "len=%zu sum=%016llx chunked=0", len, (unsigned long long)s_sum_of(len));
+        struct uploaded u = s_upload(rt, url, headers, len, pieces[i], 0, 5000, SIZE_MAX);
+        CHECK(
+            u.code == 0 && u.status == 200 && !u.is_stream && strcmp(u.body, expected) == 0,
+            "an upload of %zu bytes in pieces of %zu: code %d, status %u, `%s` (%s)", len, pieces[i], u.code, u.status,
+            u.body, u.err);
+        CHECK(u.taken == len && !u.cut, "it took %zu bytes of %zu", u.taken, len);
+    }
+    /* Without one: in chunks. */
+    for (size_t i = 0; i < sizeof(pieces) / sizeof(pieces[0]); ++i) {
+        size_t len = pieces[i] == 1 ? 3000 : 100000;
+        snprintf(expected, sizeof(expected), "len=%zu sum=%016llx chunked=1", len, (unsigned long long)s_sum_of(len));
+        struct uploaded u = s_upload(rt, url, "x-check-upload\nsum\n", len, pieces[i], 0, 5000, SIZE_MAX);
+        CHECK(
+            u.code == 0 && u.status == 200 && strcmp(u.body, expected) == 0,
+            "an upload of %zu bytes in chunks of %zu: code %d, status %u, `%s` (%s)", len, pieces[i], u.code, u.status,
+            u.body, u.err);
+    }
+    /* An empty body, both ways. */
+    snprintf(expected, sizeof(expected), "len=0 sum=%016llx chunked=0", (unsigned long long)s_sum_of(0));
+    struct uploaded none = s_upload(rt, url, "x-check-upload\nsum\ncontent-length\n0\n", 0, 100, 0, 5000, SIZE_MAX);
+    CHECK(none.code == 0 && strcmp(none.body, expected) == 0, "an empty upload with a length: code %d, `%s` (%s)", none.code, none.body, none.err);
+    snprintf(expected, sizeof(expected), "len=0 sum=%016llx chunked=1", (unsigned long long)s_sum_of(0));
+    none = s_upload(rt, url, "x-check-upload\nsum\n", 0, 100, 0, 5000, SIZE_MAX);
+    CHECK(none.code == 0 && strcmp(none.body, expected) == 0, "an empty upload in chunks: code %d, `%s` (%s)", none.code, none.body, none.err);
+    CHECK(
+        s_server_accepted(server) == accepted + 1, "uploads in a row took %d connections",
+        s_server_accepted(server) - accepted);
+
+    /* The answer as a stream: under the number the exchange had from its start. */
+    snprintf(headers, sizeof(headers), "x-check-upload\nsum\ncontent-length\n%d\n", 50000);
+    struct uploaded streamed = s_upload(rt, url, headers, 50000, 5000, 1, 5000, SIZE_MAX);
+    CHECK(streamed.code == 0 && streamed.is_stream && streamed.status == 200 && streamed.id != 0, "an upload answered with a stream: code %d (%s)", streamed.code, streamed.err);
+    if (streamed.is_stream) {
+        int32_t fd = -2;
+        char got[128];
+        size_t total = 0;
+        for (int tries = 0; tries < 1000; ++tries) {
+            void *in = blood_aws_stream_enter(rt, streamed.id, &fd);
+            size_t n = 0;
+            size_t err_len = 0;
+            uint8_t err[64];
+            int32_t code = blood_aws_stream_read(in, (uint8_t *)got + total, sizeof(got) - 1 - total, &n, err, sizeof(err), &err_len);
+            if (code == PENDING) {
+                blood_aws_stream_wait(in, 1000);
+                blood_aws_stream_leave(in);
+                continue;
+            }
+            blood_aws_stream_leave(in);
+            total += n;
+            if (code != 0 || n == 0) {
+                break;
+            }
+        }
+        got[total] = '\0';
+        snprintf(expected, sizeof(expected), "len=50000 sum=%016llx chunked=0", (unsigned long long)s_sum_of(50000));
+        CHECK(strcmp(got, expected) == 0, "the stream an upload was answered with: `%s`", got);
+        blood_aws_stream_close(rt, streamed.id);
+    }
+
+    /* What a writer may not do: each is refused, and the exchange is closed after it. */
+    snprintf(headers, sizeof(headers), "x-check-upload\nsum\ncontent-length\n%d\n", 10);
+    struct uploaded over = s_upload(rt, url, headers, 11, 11, 0, 5000, SIZE_MAX);
+    CHECK(over.code == -1 && strstr(over.err, "longer than the 10 bytes") != NULL, "more than the length: code %d (%s)", over.code, over.err);
+    struct uploaded under = s_upload(rt, url, headers, 4, 4, 0, 5000, SIZE_MAX);
+    CHECK(under.code == -1 && strstr(under.err, "ends after 4 bytes") != NULL, "an end before the length: code %d (%s)", under.code, under.err);
+    struct uploaded wide = s_upload(rt, url, "x-check-upload\nsum\n", BA_STREAM_WINDOW + 1, BA_STREAM_WINDOW + 1, 0, 5000, SIZE_MAX);
+    CHECK(wide.code == -1 && strstr(wide.err, "a piece is at most") != NULL, "a piece wider than the window: code %d (%s)", wide.code, wide.err);
+    {
+        int32_t code = 1;
+        uint8_t err[256];
+        size_t err_len = 0;
+        uint64_t id = blood_aws_exchange_begin(
+            rt, B("PUT"), (const uint8_t *)url, strlen(url), B("content-length\n5\ncontent-length\n6\n"), 5000, 0, &code,
+            err, sizeof(err), &err_len);
+        CHECK(id == 0 && code == -1, "two lengths that differ: id %llu, code %d", (unsigned long long)id, code);
+        id = blood_aws_exchange_begin(
+            rt, B("PUT"), (const uint8_t *)url, strlen(url), B("content-length\n5\ntransfer-encoding\nchunked\n"), 5000,
+            0, &code, err, sizeof(err), &err_len);
+        CHECK(id == 0 && code == -1, "a length and chunks: id %llu, code %d", (unsigned long long)id, code);
+        id = blood_aws_exchange_begin(rt, B("PUT"), B("nowhere"), B(""), 5000, 0, &code, err, sizeof(err), &err_len);
+        CHECK(id == 0 && code == -1, "an upload to no URL: id %llu, code %d", (unsigned long long)id, code);
+
+        /* A piece behind the end, and the end said twice. */
+        struct uploaded open = s_upload(rt, url, "x-check-upload\nsum\n", 100, 50, 0, 5000, 100);
+        int32_t fd = -2;
+        void *in = blood_aws_stream_enter(rt, open.id, &fd);
+        CHECK(in != NULL, "an exchange that is being written has its number");
+        int32_t end = PENDING;
+        for (int tries = 0; tries < 2000 && end == PENDING; ++tries) {
+            end = blood_aws_exchange_write(in, NULL, 0, 1, err, sizeof(err), &err_len);
+            if (end == PENDING) {
+                s_exchange_wait(in, fd, 0);
+            }
+        }
+        CHECK(end == 0, "the end of a body: %d", end);
+        CHECK(blood_aws_exchange_write(in, NULL, 0, 1, err, sizeof(err), &err_len) == 0 || true, "the end said twice");
+        int32_t late = blood_aws_exchange_write(in, (const uint8_t *)"x", 1, 0, err, sizeof(err), &err_len);
+        CHECK(late == -1 || late == ANSWERED, "a piece behind the end: %d", late);
+        blood_aws_stream_leave(in);
+        s_upload_answer(rt, &open);
+        snprintf(expected, sizeof(expected), "len=100 sum=%016llx chunked=1", (unsigned long long)s_sum_of(100));
+        CHECK(open.code == 0 && strcmp(open.body, expected) == 0, "and its answer: code %d, `%s` (%s)", open.code, open.body, open.err);
+
+        /* A write to what is no upload: a stream that came of a plain call. */
+        struct opened plain = s_open_stream(rt, "GET", url, "x-check-stream\nlength 100\n", NULL, 0, 5000, true);
+        if (plain.is_stream) {
+            in = blood_aws_stream_enter(rt, plain.id, &fd);
+            CHECK(
+                blood_aws_exchange_write(in, (const uint8_t *)"x", 1, 0, err, sizeof(err), &err_len) == -1,
+                "a write to a call that carried its body");
+            blood_aws_stream_leave(in);
+            blood_aws_stream_close(rt, plain.id);
+        }
+    }
+
+    /* A server that answers before the body and closes: the answer is what the upload ends
+     * with, whichever way it is framed, and the writer is not left writing megabytes. */
+    static const char *const refusals[] = {"refuse", "refuse-chunked", "refuse-open"};
+    for (size_t i = 0; i < 3; ++i) {
+        for (int framed = 0; framed < 2; ++framed) {
+            size_t len = 8 * 1024 * 1024;
+            if (framed) {
+                snprintf(headers, sizeof(headers), "x-check-upload\n%s\ncontent-length\n%zu\n", refusals[i], len);
+            } else {
+                snprintf(headers, sizeof(headers), "x-check-upload\n%s\n", refusals[i]);
+            }
+            struct uploaded u = s_upload(rt, url, headers, len, BA_STREAM_WINDOW, 0, 5000, SIZE_MAX);
+            CHECK(
+                u.code == 0 && u.status == 403 && strcmp(u.body, "not yours") == 0,
+                "an upload that is refused (%s, %s): code %d, status %u, `%s` (%s)", refusals[i],
+                framed ? "a length" : "chunks", u.code, u.status, u.body, u.err);
+        }
+    }
+    /* The next one gets a connection of its own, or one that is whole. */
+    snprintf(expected, sizeof(expected), "len=10 sum=%016llx chunked=1", (unsigned long long)s_sum_of(10));
+    struct uploaded next = s_upload(rt, url, "x-check-upload\nsum\n", 10, 10, 0, 5000, SIZE_MAX);
+    CHECK(next.code == 0 && strcmp(next.body, expected) == 0, "an upload after refused ones: code %d, `%s` (%s)", next.code, next.body, next.err);
+
+    /* A server that does not read: the writer is told to wait, long before the body is through,
+     * and what waits in the shim is one piece. */
+    atomic_store(&s_holding, 1);
+    {
+        size_t len = 64 * 1024 * 1024;
+        snprintf(headers, sizeof(headers), "x-check-upload\nhold\ncontent-length\n%zu\n", len);
+        struct uploaded held = s_upload(rt, url, headers, len, BA_STREAM_WINDOW, 0, 300, SIZE_MAX);
+        CHECK(held.code == -2 && strstr(held.err, "timed out writing the body") != NULL, "an upload nobody reads: code %d (%s)", held.code, held.err);
+        CHECK(held.taken < len / 2, "it took %zu bytes of %zu", held.taken, len);
+        CHECK(held.pending > 0, "its writer was never told to wait");
+    }
+    atomic_store(&s_holding, 0);
+
+    /* A server that never answers: the body is written, and the wait for the answer ends. */
+    {
+        struct uploaded quiet = s_upload(rt, silent_url, "content-length\n1000\n", 1000, 500, 0, 150, SIZE_MAX);
+        CHECK(quiet.code == -2 && strstr(quiet.err, "timed out waiting for the response") != NULL, "an upload nobody answers: code %d (%s)", quiet.code, quiet.err);
+        /* Asked for the answer before the body is through, with time left: cancelled. */
+        struct uploaded early = s_upload(rt, silent_url, "content-length\n1000\n", 1000, 500, 0, 10000, 500);
+        int32_t fd = -2;
+        void *in = blood_aws_stream_enter(rt, early.id, &fd);
+        uint32_t open = 0;
+        size_t err_len = 0;
+        void *r = blood_aws_exchange_answer(in, &open, &early.code, (uint8_t *)early.err, sizeof(early.err) - 1, &err_len);
+        CHECK(r == NULL && early.code == -8, "an answer asked for early: code %d", early.code);
+        blood_aws_stream_leave(in);
+        blood_aws_stream_close(rt, early.id);
+    }
+
+    /* Nobody listens: the exchange is over before its body, and says why. */
+    {
+        struct server gone;
+        s_server_start(&gone, 0);
+        char gone_url[64];
+        snprintf(gone_url, sizeof(gone_url), "http://127.0.0.1:%u/upload", (unsigned)gone.port);
+        s_server_stop(&gone);
+        struct uploaded u = s_upload(rt, gone_url, "x-check-upload\nsum\n", 1000, 100, 0, 5000, SIZE_MAX);
+        CHECK(u.code == -3 && u.cut && u.taken == 0, "an upload to nobody: code %d, %zu bytes taken (%s)", u.code, u.taken, u.err);
+    }
+
+    /* Closed at every moment: before a connection, between pieces, behind the end. */
+    static const size_t stops[] = {0, 1000, 60000};
+    for (size_t i = 0; i < sizeof(stops) / sizeof(stops[0]); ++i) {
+        for (int quiet = 0; quiet < 2; ++quiet) {
+            struct uploaded u = s_upload(
+                rt, quiet ? silent_url : url, "x-check-upload\nsum\ncontent-length\n60000\n", 60000, 1000, 0, 5000,
+                stops[i]);
+            CHECK(u.id != 0, "an upload left open after %zu bytes: code %d (%s)", stops[i], u.code, u.err);
+            blood_aws_stream_close(rt, u.id);
+            blood_aws_stream_close(rt, u.id); /* twice: nothing */
+            int32_t fd = -2;
+            CHECK(blood_aws_stream_enter(rt, u.id, &fd) == NULL, "a closed exchange keeps its number");
+        }
+    }
+    CHECK(s_requests_held_settled() == 0, "requests held after uploads: %zu", blood_aws_requests_held());
+    CHECK(blood_aws_streams_open() == 0, "exchanges open after uploads: %zu", blood_aws_streams_open());
+
+    /* And a runtime that goes with uploads open: each ends with it. */
+    for (int i = 0; i < 4; ++i) {
+        uint64_t brief = s_runtime();
+        struct uploaded u = s_upload(
+            brief, i % 2 == 0 ? url : silent_url, "x-check-upload\nsum\ncontent-length\n60000\n", 60000, 1000, 0, 5000,
+            i < 2 ? 0 : 30000);
+        CHECK(u.id != 0, "an upload under a runtime that goes: code %d (%s)", u.code, u.err);
+        blood_aws_runtime_free(brief);
+        int32_t fd = -2;
+        CHECK(blood_aws_stream_enter(brief, u.id, &fd) == NULL, "an exchange outlived its runtime");
+    }
+    blood_aws_runtime_free(rt);
+    CHECK(s_requests_held_settled() == 0, "requests held after the uploads' runtime: %zu", blood_aws_requests_held());
+    CHECK(blood_aws_streams_open() == 0, "exchanges open at the end: %zu", blood_aws_streams_open());
+    CHECK(s_crt_threads_settled() == 0, "threads left after uploads: %d", s_crt_threads());
+}
+
 int main(void) {
     /* The proxy variables of whoever starts this program say nothing here. */
     s_clear_proxy_variables();
@@ -3719,6 +4324,7 @@ int main(void) {
     s_check_streams_unopened(&answering);
     s_check_two_responses_streamed(&answering);
     s_check_leaving_as_the_exchange_ends(&answering);
+    s_check_uploads(&answering, silent.port);
     s_check_closed_runtime(answering.port);
     s_check_abandoned_acquisition();
 

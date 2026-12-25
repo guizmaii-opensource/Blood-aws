@@ -636,9 +636,22 @@ pub shareable service S3 {
 
     /// Adds an object to a bucket.
     ///
+    /// The body goes whole, from memory. `put_object_upload` takes it piece by piece.
+    ///
     /// Errors: `EncryptionTypeMismatch`, `InvalidRequest`, `InvalidWriteOffset`, `TooManyParts`.
     @aws.op(name: "PutObject", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=PutObject", bucket: "Bucket")
     fn put_object(input: PutObjectRequest) -> PutObjectOutput fails { aws.Error }
+
+    /// Adds an object to a bucket.
+    ///
+    /// `put_object` with its body as it comes, an `aws.Upload`: the request goes out with what the
+    /// input says, the bytes are written to the upload piece by piece and are not kept in memory,
+    /// and `finish` gives the answer. `body` stays out of the input, and the upload has to be
+    /// closed.
+    ///
+    /// Errors: `EncryptionTypeMismatch`, `InvalidRequest`, `InvalidWriteOffset`, `TooManyParts`.
+    @aws.op(name: "PutObject", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=PutObject", bucket: "Bucket")
+    fn put_object_upload(input: PutObjectRequest, options: aws.UploadOptions) -> aws.Upload<PutObjectOutput> fails { aws.Error }
 
     /// Uses the acl subresource to set the access control list (ACL) permissions for a new or
     /// existing object in an S3 bucket. You must have the WRITE_ACP permission to set the ACL of an
@@ -652,10 +665,26 @@ pub shareable service S3 {
     /// 1 MiB that you can associate with a specific object or object version. Each object can have
     /// up to 1,000 annotations.
     ///
+    /// The body goes whole, from memory. `put_object_annotation_upload` takes it piece by piece.
+    ///
     /// Errors: `AnnotationLimitExceeded`, `AnnotationNameTooLong`, `InvalidAnnotationName`,
     /// `InvalidRequest`, `NoSuchBucket`, `NoSuchKey`, `UnsupportedMediaType`.
     @aws.op(name: "PutObjectAnnotation", method: "PUT", uri: "/{Bucket}/{Key+}?annotation", bucket: "Bucket")
     fn put_object_annotation(input: PutObjectAnnotationRequest) -> PutObjectAnnotationOutput fails { aws.Error }
+
+    /// Attaches an annotation to an Amazon S3 object. An annotation is a named payload of 1 byte to
+    /// 1 MiB that you can associate with a specific object or object version. Each object can have
+    /// up to 1,000 annotations.
+    ///
+    /// `put_object_annotation` with its body as it comes, an `aws.Upload`: the request goes out
+    /// with what the input says, the bytes are written to the upload piece by piece and are not
+    /// kept in memory, and `finish` gives the answer. `annotation_payload` stays out of the input,
+    /// and the upload has to be closed.
+    ///
+    /// Errors: `AnnotationLimitExceeded`, `AnnotationNameTooLong`, `InvalidAnnotationName`,
+    /// `InvalidRequest`, `NoSuchBucket`, `NoSuchKey`, `UnsupportedMediaType`.
+    @aws.op(name: "PutObjectAnnotation", method: "PUT", uri: "/{Bucket}/{Key+}?annotation", bucket: "Bucket")
+    fn put_object_annotation_upload(input: PutObjectAnnotationRequest, options: aws.UploadOptions) -> aws.Upload<PutObjectAnnotationOutput> fails { aws.Error }
 
     /// Applies a legal hold configuration to the specified object. For more information, see
     /// Locking Objects.
@@ -742,8 +771,19 @@ pub shareable service S3 {
     fn update_object_encryption(input: UpdateObjectEncryptionRequest) -> UpdateObjectEncryptionResponse fails { aws.Error }
 
     /// Uploads a part in a multipart upload.
+    ///
+    /// The body goes whole, from memory. `upload_part_upload` takes it piece by piece.
     @aws.op(name: "UploadPart", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPart", bucket: "Bucket")
     fn upload_part(input: UploadPartRequest) -> UploadPartOutput fails { aws.Error }
+
+    /// Uploads a part in a multipart upload.
+    ///
+    /// `upload_part` with its body as it comes, an `aws.Upload`: the request goes out with what the
+    /// input says, the bytes are written to the upload piece by piece and are not kept in memory,
+    /// and `finish` gives the answer. `body` stays out of the input, and the upload has to be
+    /// closed.
+    @aws.op(name: "UploadPart", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPart", bucket: "Bucket")
+    fn upload_part_upload(input: UploadPartRequest, options: aws.UploadOptions) -> aws.Upload<UploadPartOutput> fails { aws.Error }
 
     /// Uploads a part by copying data from an existing object as data source. To specify the data
     /// source, you add the request header x-amz-copy-source in your request. To specify a byte
@@ -754,6 +794,20 @@ pub shareable service S3 {
     /// Passes transformed objects to a GetObject operation when using Object Lambda access points.
     /// For information about Object Lambda access points, see Transforming objects with Object
     /// Lambda access points in the Amazon S3 User Guide.
-    @aws.op(name: "WriteGetObjectResponse", method: "POST", uri: "/WriteGetObjectResponse", host_prefix: "{RequestRoute}.")
+    ///
+    /// The body goes whole, from memory. `write_get_object_response_upload` takes it piece by
+    /// piece.
+    @aws.op(name: "WriteGetObjectResponse", method: "POST", uri: "/WriteGetObjectResponse", host_prefix: "{RequestRoute}.", unsigned_payload: true)
     fn write_get_object_response(input: WriteGetObjectResponseRequest) fails { aws.Error }
+
+    /// Passes transformed objects to a GetObject operation when using Object Lambda access points.
+    /// For information about Object Lambda access points, see Transforming objects with Object
+    /// Lambda access points in the Amazon S3 User Guide.
+    ///
+    /// `write_get_object_response` with its body as it comes, an `aws.Upload`: the request goes out
+    /// with what the input says, the bytes are written to the upload piece by piece and are not
+    /// kept in memory, and `finish` gives the answer. `body` stays out of the input, and the upload
+    /// has to be closed.
+    @aws.op(name: "WriteGetObjectResponse", method: "POST", uri: "/WriteGetObjectResponse", host_prefix: "{RequestRoute}.", unsigned_payload: true)
+    fn write_get_object_response_upload(input: WriteGetObjectResponseRequest, options: aws.UploadOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error }
 }

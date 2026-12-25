@@ -1,0 +1,209 @@
+namespace aws
+
+/// What an upload says of the body it is about to write.
+pub struct UploadOptions {
+    /// How many bytes the body has. With it the request says its length, which Amazon S3 and
+    /// most services want; without it the body goes out in chunks, which few take. An input
+    /// that has a member for the `Content-Length` header says it there as well: either is
+    /// enough, and the two may not differ.
+    pub length: Option<u64> = .None
+    /// The SHA-256 of the whole body, in 64 lowercase hex digits, for the signature of the
+    /// request. Amazon S3 does without, and so do the operations whose model says that their
+    /// body is not signed: their requests are signed without the body, over TLS. Every other
+    /// service checks the body against its signature, so an upload there says the hash before
+    /// the first byte.
+    pub sha256: str = ""
+}
+
+/// The most `Upload.write` hands the transport in one piece.
+priv const WRITE_PIECE: u64 = 262_144
+
+/// The most an upload keeps of a body that it sends whole, in bytes: what a transport takes of
+/// one (`aws.MOST_AT_ONCE`).
+priv const MOST_KEPT: u64 = MOST_AT_ONCE
+
+/// A call whose body is written piece by piece.
+///
+/// An operation whose input holds a stream of bytes has a second form that ends in `_upload`.
+/// It sends the request with everything the input says, takes the bytes as they come, and
+/// answers at the end:
+///
+/// ```blood
+/// let upload = aws.s3.S3.put_object_upload(
+///     aws.s3.PutObjectRequest { bucket: "logs", key: "2026.gz" },
+///     aws.UploadOptions { length: .Some(size) },
+/// )?
+/// defer upload.close()
+/// loop {
+///     let piece = std.sys.Fs.read(file, 65_536)?
+///     if piece.is_empty() { break }
+///     upload.write(piece)?
+/// }
+/// let stored = upload.finish()?
+/// ```
+///
+/// The transport keeps a bounded amount of what is written, as `aws.crt` does (256 KiB): a
+/// service that reads slowly slows `write` down, and a body of any size passes through a
+/// program that holds a piece at a time. A transport that takes a body whole only, as a fake
+/// in a test may, is given it whole: the upload then keeps the pieces until `finish`.
+///
+/// A request that was begun is sent once. Nothing sends it again, `aws.Call.Retry` included:
+/// the bytes that went out are not kept. A failure of `write` or `finish` says whether another
+/// upload can get past it (`Error.retryable`), and starting that one is the caller's.
+///
+/// It is linear: a request under way holds a connection, so it is closed on every path, which
+/// `defer upload.close()` does. Closing before `finish` gives the upload up: the service gets
+/// no end of the body, and stores nothing. Writing needs `aws.Call`, as reading an `aws.Body`
+/// does, and an upload stays with the task that has it.
+pub linear struct Upload<O> {
+    /// The output `finish` gives, before it is read: nothing is in it.
+    priv output: Option<O>
+    priv request: Request
+    /// Not 0: the request is under way, under this number.
+    priv id: u64
+    /// The body so far, where the transport takes it whole.
+    priv kept: Vec<u8>
+    priv length: Option<u64>
+    priv written: u64
+    /// `finish` was called: nothing more is written.
+    priv finished: bool
+}
+
+priv fn upload_misuse(request: Request, message: str) -> Error {
+    Error { kind: .Config, code: "InvalidRequest", message: "${request.api.sdk_id} ${request.operation}: ${message}" }
+}
+
+/// Begins the call `request`, whose body is what is written to the upload afterwards. The
+/// generated clients call it, through the protocol of their service; `options` is the caller's.
+///
+/// `unsigned` says that the service takes a body its signature does not cover.
+pub fn Upload.begin<O>(request: Request, options: UploadOptions, unsigned: bool) -> Upload<O> needs { Call } fails { Error } {
+    let req = request.clone()
+    if !req.body.is_empty() {
+        fail upload_misuse(req, "the input holds ${req.body.len()} bytes of body, and the body of an upload is what is written to it: leave that member unset")
+    }
+    // How long the body is: said in the options, by a header of the input, or not at all.
+    let length = options.length
+    let headers: Vec<Header> = []
+    for h in req.headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "content-length") {
+            headers.push(h.clone())
+            continue
+        }
+        let said: Option<u64> = try std.text.parse_u64(h.value)
+        let .Some(n) = said else { fail upload_misuse(req, "its `content-length` is `${h.value}`, which is no number") }
+        if length is .Some(other) && other != n {
+            fail upload_misuse(req, "the input says a length of ${n} bytes and the options one of ${other}")
+        }
+        length = .Some(n)
+    }
+    req.headers = headers
+    if !Call.uploads() {
+        // The body goes whole, at the end: a signer hashes it then.
+        return Upload { output: .None, request: req, id: 0, kept: [], length, written: 0, finished: false }
+    }
+    // What the signature says of a body that is still to come. Where nothing can be said, the
+    // layer that signs refuses the call; one that sends a token instead has no use for it.
+    if !options.sha256.is_empty() {
+        req.payload = options.sha256.clone()
+    } else if unsigned || aws.sigv4.signs_like_s3(req.api.signing_name) {
+        req.payload = UNSIGNED_PAYLOAD
+    }
+    let begun = req.clone()
+    if length is .Some(n) { begun.headers.push(Header { name: "content-length", value: "${n}" }) }
+    let id = Call.begin(begun)?
+    Upload { output: .None, request: req, id, kept: [], length, written: 0, finished: false }
+}
+
+/// What an upload fails as when its exchange ended before its body: the error the service
+/// answered with, or what broke.
+priv fn ended_early(request: Request, id: u64) -> Error needs { Call } {
+    let answer = try Call.finish(id)
+    match answer {
+        .Err(e) => e,
+        .Ok(resp) => {
+            if resp.stream != 0 { Call.close(resp.stream) }
+            if resp.status >= 200 && resp.status < 300 {
+                return Error {
+                    kind: .Transport,
+                    code: "UploadCut",
+                    message: "${request.api.sdk_id} ${request.operation} was answered with ${resp.status} before its body was written",
+                    status: resp.status,
+                    request_id: aws.internal.request_id(resp),
+                }
+            }
+            aws.internal.error_of(request.api.protocol, resp)
+        }
+    }
+}
+
+/// Writes the next bytes of the body. It returns when the transport has taken them, which is
+/// when the service has read what was written before.
+///
+/// It fails with the error of the service when the service answered before the end of the
+/// body, as one that refuses the upload does; as `Timeout` when the service took nothing for as
+/// long as the transport waits; and as `InvalidRequest` for bytes past the length that was
+/// said, or after `finish`. After a failure the upload is over: `close` is what is left.
+pub fn Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Error } {
+    if u.finished { fail upload_misuse(u.request, "its body was finished: nothing is written behind the end") }
+    if u.length is .Some(n) && u.written + piece.len() > n {
+        fail upload_misuse(u.request, "its body is longer than the ${n} bytes it said")
+    }
+    if u.id == 0 {
+        if u.kept.len() + piece.len() > MOST_KEPT {
+            fail upload_misuse(u.request, "its body is more than the ${MOST_KEPT} bytes that are kept in memory at once, and the transport in scope takes a body whole")
+        }
+        u.kept.push_bytes(piece)
+        u.written += piece.len()
+        return
+    }
+    let at: u64 = 0
+    while at < piece.len() {
+        let end = if piece.len() - at > WRITE_PIECE { at + WRITE_PIECE } else { piece.len() }
+        if !Call.write(u.id, piece[at..end].to_vec())? {
+            u.finished = true
+            fail ended_early(u.request, u.id)
+        }
+        u.written += end - at
+        at = end
+    }
+}
+
+/// The response of a finished upload: of the exchange, or of the whole request that takes its
+/// place where the transport takes a body whole. An error response is the failure.
+priv fn upload_answer<O>(mut u: Upload<O>) -> HttpResponse needs { Call } fails { Error } {
+    if u.finished { fail upload_misuse(u.request, "its body was finished before: an upload answers once") }
+    let said = u.length ?? u.written
+    if u.written != said {
+        fail upload_misuse(u.request, "its body ends after ${u.written} bytes, and it said ${said}")
+    }
+    u.finished = true
+    if u.id == 0 {
+        let whole = u.request.clone()
+        whole.body = std.mem.take(mut u.kept)
+        return Call.send(whole)?
+    }
+    let resp = Call.finish(u.id)?
+    if resp.status >= 200 && resp.status < 300 { return resp }
+    if resp.stream != 0 { Call.close(resp.stream) }
+    fail aws.internal.error_of(u.request.api.protocol, resp)
+}
+
+/// Ends the body and returns the response of the service, for the protocol of the operation to
+/// read: the generated clients' side of `finish`. An error response is the failure, as it is of
+/// every call.
+pub fn Upload.finish_response<O>(mut u: Upload<O>) -> HttpResponse needs { Call } fails { Error } {
+    upload_answer<O>(mut u)?
+}
+
+/// How many bytes were written so far.
+pub fn Upload.written<O>(u: Upload<O>) -> u64 {
+    u.written
+}
+
+/// Closes the upload. Before `finish` the request is given up, and its connection with it;
+/// after it, nothing is lost.
+pub fn Upload.close<O>(move u: Upload<O>) needs { Call } {
+    let Upload { id, .. } = u
+    if id != 0 { Call.close(id) }
+}

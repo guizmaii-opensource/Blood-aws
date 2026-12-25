@@ -66,6 +66,12 @@ pub trait op {}
 ///   without its event stream, and the events of the stream, each an `E`, which implements
 ///   `aws.EventUnion`.
 ///
+/// And an operation of a REST service can take its body as it comes. It then has a second
+/// parameter, an `aws.UploadOptions`, and returns `aws.Upload<O>`: the request goes out with
+/// what the input says, the bytes are written to the upload, and `finish` gives the output
+/// `O`, or `aws.NoOutput` for an operation that has none. `@aws.op(unsigned_payload: true)`
+/// says that the service takes such a body without a signature over it.
+///
 /// Declare the service `pub shareable service`: `Live` needs only `aws.Call`, which is
 /// shareable, and only a shareable service can be called from `std.tasks.par_map` and other
 /// parallel closures.
@@ -84,6 +90,7 @@ pub trait op {}
         aws.internal.call_cbor_empty, aws.internal.call_cbor_bare,
         aws.internal.call_rest_stream, aws.internal.call_rest_events,
         aws.internal.call_json_events, aws.internal.call_cbor_events,
+        aws.internal.call_rest_upload,
     ],
 )
 pub trait Client {}
@@ -193,6 +200,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let call_rest_events = std.meta.declared_use(s, "aws.internal.call_rest_events")?
     let call_json_events = std.meta.declared_use(s, "aws.internal.call_json_events")?
     let call_cbor_events = std.meta.declared_use(s, "aws.internal.call_cbor_events")?
+    let call_rest_upload = std.meta.declared_use(s, "aws.internal.call_rest_upload")?
 
     // The service description, from `@aws.api(...)`.
     let values: Map<str, str> = []
@@ -258,6 +266,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         let op_name = op.sig.name.clone()
         let texts: Map<str, str> = []
         let checksum = false
+        let unsigned_payload = false
         let token = ""
         let op_auth = ""
         let params_fn: Option<std.meta.Def> = .None
@@ -273,6 +282,8 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                     op_auth = attr_auth(op_name, arg)?
                 } else if arg.key == "checksum" {
                     checksum = attr_flag(op_name, arg)?
+                } else if arg.key == "unsigned_payload" {
+                    unsigned_payload = attr_flag(op_name, arg)?
                 } else if arg.key == "token" {
                     token = attr_text(op_name, arg)?
                 } else if is_op_key(arg.key) {
@@ -284,11 +295,22 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         }
         let wire = texts.get_cloned("name") ?? ""
         if wire.is_empty() { fail refused(op_name, "the operation needs `@aws.op(name: \"...\")`") }
-        if op.sig.params.len() > 1 { fail refused(op_name, "an operation takes one input structure or nothing") }
+        let out_ty = op.sig.return_type
+        // A body that is written as it comes: the operation takes its options as well.
+        let upload_of = std.meta.instance_item(s, out_ty, "aws.Upload")
+        if upload_of is .Some(_) {
+            if op.sig.params.len() != 2 {
+                fail refused(op_name, "an operation whose body is written as it comes takes its input structure and an `aws.UploadOptions`")
+            }
+            if !rest { fail refused(op_name, "`aws.Upload` is the payload of a REST request: an ${protocol} service has none") }
+        } else if op.sig.params.len() > 1 {
+            fail refused(op_name, "an operation takes one input structure or nothing")
+        }
+        if unsigned_payload && !rest { fail refused(op_name, "`unsigned_payload` has no meaning in an ${protocol} service") }
 
         let api_call = std.meta.fn_call(mut b, api_fn, [])
         if params_fn is .Some(written) {
-            if op.sig.params.len() != 1 {
+            if op.sig.params.len() == 0 {
                 fail refused(op_name, "`endpoint_params` reads the input, and the operation has none")
             }
             let read = std.meta.param(mut b, 0)
@@ -299,7 +321,6 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
             let how = std.meta.str_lit(mut b, op_auth)
             api_call = quote { $with_auth($api_call, $how) }
         }
-        let out_ty = op.sig.return_type
         let returns_unit = std.meta.ty_node(s, out_ty) is std.meta.TyNode.Unit
         // An answer that is read as it arrives: its bytes, or its events.
         let bytes_of = std.meta.instance_item(s, out_ty, "aws.Streamed")
@@ -325,8 +346,14 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 op_inits.push(std.meta.FieldInit { name: key.clone(), value: std.meta.str_lit(mut b, texts.get_cloned(key) ?? "") })
             }
             op_inits.push(std.meta.FieldInit { name: "checksum", value: std.meta.bool_lit(mut b, checksum) })
+            op_inits.push(std.meta.FieldInit { name: "unsigned_payload", value: std.meta.bool_lit(mut b, unsigned_payload) })
             let how: std.meta.Expr = quote { $rest_op { ..$op_inits } }
-            if op.sig.params.len() == 1 {
+            if upload_of is .Some(stored) {
+                let in_ty = op.sig.params[0].ty
+                let input = std.meta.param(mut b, 0)
+                let options = std.meta.param(mut b, 1)
+                quote { $call_rest_upload::<$(in_ty), $(stored)>($api_call, $how, $input, $options)? }
+            } else if op.sig.params.len() == 1 {
                 let in_ty = op.sig.params[0].ty
                 let input = std.meta.param(mut b, 0)
                 if bytes_of is .Some(whole) {

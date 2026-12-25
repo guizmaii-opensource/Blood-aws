@@ -207,6 +207,19 @@ priv struct OpDef {
     /// The variant of this operation that hands its payload over as it arrives, as the client
     /// calls it (`get_object_stream`). Empty for an operation that has none.
     priv streamed: str = ""
+    /// Of the variant of an operation that takes its body as it comes (`aws.Upload`): the
+    /// operation it is a variant of, as the client calls it (`put_object`), and the field of
+    /// the input that is its body (`body`). Empty for every other operation.
+    priv sends_whole: str = ""
+    priv body_field: str = ""
+    /// The variant of this operation that takes its body as it comes, as the client calls it
+    /// (`put_object_upload`). Empty for an operation that has none.
+    priv uploaded: str = ""
+    /// The service takes the body of the request without a signature over it.
+    priv unsigned_payload: bool = false
+    /// Of the variant that takes its body as it comes: the request is signed without the hash of
+    /// its body, because the operation or the service (Amazon S3) takes it so.
+    priv unhashed: bool = false
 }
 
 priv struct Plan {
@@ -251,11 +264,12 @@ priv struct Plan {
 }
 
 /// How many operations of the model `p` generates, not skipped. The variant of an operation
-/// that hands its payload over as it arrives is the same operation a second time.
+/// that hands its payload over as it arrives, or takes its body as it comes, is the same
+/// operation another time.
 priv fn generated_ops(p: Plan) -> u64 {
     let n: u64 = 0
     for op in p.ops {
-        if op.skipped.is_empty() && op.answer != "bytes" { n += 1 }
+        if op.skipped.is_empty() && op.answer != "bytes" && op.sends_whole.is_empty() { n += 1 }
     }
     n
 }
@@ -1507,6 +1521,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             rule_params,
             params_fn,
             checksum: rest && op.checksum_required,
+            unsigned_payload: rest && op.unsigned_payload,
             token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
             auth: if op_auth == service_auth { "" } else { op_auth },
             discovered: reasons[k].is_empty() && op.discovered,
@@ -1546,23 +1561,45 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
                 payload_required = f.required
             }
         }
-        if payload_field.is_empty() {
-            ops.push(whole)
-            continue
+        // And one whose input has such a payload is there once more, to take it as it comes.
+        let body_field = ""
+        if rest && whole.skipped.is_empty() && answers_bytes(model, model.shapes[op_ats[k]].input) && find_struct(structs, whole.input) is .Some(def) {
+            for f in structs[def].fields {
+                if f.place == "payload" { body_field = f.name.clone() }
+            }
         }
         let base: str = if whole.name.starts_with("r#") { whole.name[2..].clone() } else { whole.name.clone() }
-        let name = unique_snake("${base}_stream", fn_names)
-        let _ = fn_names.insert(name.clone())
-        let variant = whole.clone()
-        variant.name = name.clone()
-        variant.answer = "bytes"
-        variant.whole = whole.name.clone()
-        variant.payload_field = payload_field
-        variant.payload_required = payload_required
-        // The operation says where its other form is.
-        whole.streamed = name
+        let variants: Vec<OpDef> = []
+        if !payload_field.is_empty() {
+            let name = unique_snake("${base}_stream", fn_names)
+            let _ = fn_names.insert(name.clone())
+            let variant = whole.clone()
+            variant.name = name.clone()
+            variant.answer = "bytes"
+            variant.whole = whole.name.clone()
+            variant.payload_field = payload_field
+            variant.payload_required = payload_required
+            // The operation says where its other form is.
+            whole.streamed = name
+            variants.push(variant)
+        }
+        if !body_field.is_empty() {
+            let name = unique_snake("${base}_upload", fn_names)
+            let _ = fn_names.insert(name.clone())
+            let variant = whole.clone()
+            variant.name = name.clone()
+            variant.streamed = ""
+            variant.sends_whole = whole.name.clone()
+            variant.body_field = body_field
+            // The services `aws.sigv4.signs_like_s3` names.
+            variant.unhashed = whole.unsigned_payload || signing_name == "s3" || signing_name == "s3express" || signing_name == "s3-outposts" || signing_name == "s3-object-lambda"
+            whole.uploaded = name
+            variants.push(variant)
+        }
         ops.push(whole)
-        ops.push(variant)
+        for variant in variants {
+            ops.push(variant.clone())
+        }
     }
 
     error_ats = sorted_by_name(model, move error_ats)
