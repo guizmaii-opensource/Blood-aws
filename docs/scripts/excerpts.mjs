@@ -208,6 +208,31 @@ export const SOURCES = {
     () => testSource(read('examples/s3_tests.blood'), 'an error S3 sends after answering 200 is sent again by a retry layer'),
   ],
   'test-retry-adaptive.blood': [test('aws/retry_tests.blood', 'Call.Retry.Adaptive makes tries wait once a service throttles')],
+  // The pages and the waiters, on the branch of 0.6.0.
+  'pages.blood': [decl('aws/pages.blood', 'struct', 'Pages'), decl('aws/pages.blood', 'fn', 'Pages.of')],
+  'pages-example.blood': [comment('examples/list.blood'), decl('examples/list.blood', 'fn', 'queue_urls'), decl('examples/list.blood', 'fn', 'table_names')],
+  'test-pages-s3.blood': [test('codegen/generated_pages_tests.blood', 'S3 list_objects_v2 pages follow the continuation token, whatever IsTruncated says')],
+  'test-pages-again.blood': [test('aws/waiter_tests.blood', 'a page that fails can be asked for again, and the pages can be left early')],
+  'wait-options.blood': [decl('aws/waiter.blood', 'struct', 'WaitOptions')],
+  'waiter.blood': [
+    decl('aws/waiter.blood', 'enum', 'WaitState'),
+    decl('aws/waiter.blood', 'enum', 'Comparator'),
+    decl('aws/waiter.blood', 'enum', 'Matcher'),
+    decl('aws/waiter.blood', 'struct', 'Acceptor'),
+    decl('aws/waiter.blood', 'struct', 'Waiter'),
+  ],
+  'test-waiter.blood': [test('codegen/generated_pages_tests.blood', 'the DynamoDB waiter table_exists asks until the table is active')],
+  'test-waiter-ends.blood': [test('codegen/generated_pages_tests.blood', 'the DynamoDB waiter table_exists fails with an error it has no acceptor for, and when its time is up')],
+  'generated-pages.blood': [
+    comment('aws/dynamodb/pages.blood'),
+    decl('aws/dynamodb/pages.blood', 'fn', 'list_tables'),
+    decl('aws/dynamodb/pages.blood', 'fn', 'scan'),
+  ],
+  'generated-waiters.blood': [
+    comment('aws/dynamodb/waiters.blood'),
+    decl('aws/dynamodb/waiters.blood', 'fn', 'answer_of_describe_table'),
+    decl('aws/dynamodb/waiters.blood', 'fn', 'table_exists'),
+  ],
   'config.blood': [decl('aws/config.blood', 'struct', 'Config'), decl('aws/config.blood', 'fn', 'Config.from_env')],
   'credentials.blood': [
     decl('aws/credentials.blood', 'struct', 'Credentials'),

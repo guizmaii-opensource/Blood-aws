@@ -13,7 +13,7 @@ Each version has an issue in the repository that lists what it holds. None has a
 | 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, done |
 | 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, done but for what is said [below](#streaming) |
 | 0.5.0 | Typed errors, real unions, the models' defaults | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a>, four parts done on its branch, in no release: see [below](#typed-errors-unions-and-defaults) |
-| 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a>, two parts done on its branch, in no release: see [below](#retries-pagination-and-waiters) |
+| 0.6.0 | Retries like the SDKs', pagination helpers and waiters | <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a>, its four parts done on its branch, in no release: see [below](#retries-pagination-and-waiters) |
 | 0.7.0 | The rest of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
 | 0.8.0 | Credentials and endpoints, the remaining gaps | <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a> |
 | 0.9.0 | Every client one command away, and Windows | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a> |
@@ -100,8 +100,15 @@ generated from the marks in the models: {{ $n($t.paginated_operations) }} pagina
 {{ $n($t.waitable_operations) }} to wait for. In 0.4.0 there is one retry policy and none of the
 helpers. Limits says what a caller sees today, under [retries](/project/limits#retries).
 
-Two parts are done on the branch of 0.6.0, and are in no release. The helpers for pagination and
-the waiters are not.
+The four parts are done on the branch of 0.6.0, and are in no release. What is left before a
+release can say that they work:
+
+- nothing of 0.6.0 has met AWS, and the pages and the waiters have not met the emulator either;
+- the generator does not read the `@retryable` trait of the models, so whether an error is sent
+  again still comes from the tables of the runtime;
+- an independent review of the branch is under way, and its outcome is not known.
+
+The parts:
 
 - **Done:** [the retry strategies of the SDKs](/guide/retries-logging#sdk-strategies).
   `aws.Call.Retry.Standard` has a pause with full jitter, honours `Retry-After`, and draws on a
@@ -110,7 +117,20 @@ the waiters are not.
   adaptive limiter were written from memory, not checked against the source of an SDK;
 - **Done:** [an error S3 sends after answering 200](/guide/retries-logging#late-errors) is sent
   again by every retry layer, `aws.Call.Retry` included, when its code is a retryable one. Left:
-  no test has seen S3 itself answer so.
+  no test has seen S3 itself answer so;
+- **Done:** [the pages of a paginated operation](/guide/pagination-concurrency#pages). Each
+  generated package has a function for each paginated operation of its model, which gives the
+  next page or nothing after the last: {{ $n($t.generated_pages) }} of
+  {{ $n($t.paginated_operations) }} operations, in {{ $t.services_with_pages }} packages. Left:
+  no function gives the items of all pages one at a time, and only the functions of six
+  operations are called by a test, against a fake. The others are type-checked;
+- **Done:** [waiters](/guide/pagination-concurrency#waiters). Each generated package has a
+  function for each waiter of its model, which calls the operation until an acceptor of the model
+  says success or failure, pausing as Smithy has it: {{ $n($t.generated_waiters) }} of
+  {{ $n($t.waiters) }} waiters, on {{ $n($t.generated_waited_operations) }} operations, in
+  {{ $t.services_with_waiters }} packages. Their paths are JMESPath, read by an evaluator in
+  Blood of the forms the models use. Left: ten waiters are called by a test, against a fake, and
+  the others are type-checked. [Limits](/project/limits#pagination) has the rest.
 
 ### The rest of Amazon S3 and of signing
 

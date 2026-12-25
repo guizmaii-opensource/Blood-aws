@@ -121,6 +121,11 @@ function readModel(path) {
     endpointRules: 'smithy.rules#endpointRuleSet' in traits,
     paginated: withTrait('smithy.api#paginated'),
     waitable: withTrait('smithy.waiters#waitable'),
+    // An operation to wait for may have several waiters: `TableExists` and `TableNotExists`.
+    waiters: operations.reduce((sum, id) => {
+      const trait = shapes[id] && shapes[id].traits && shapes[id].traits['smithy.waiters#waitable']
+      return sum + (trait ? Object.keys(trait).length : 0)
+    }, 0),
     // The operations the regional endpoint does not handle: they go to an address the
     // service's discovery operation gives, which the client does not look up.
     discovered: operations.filter((id) => {
@@ -233,12 +238,15 @@ function refusal(reason) {
 
 /**
  * `aws.sqs: service Sqs (SQS 2012-11-05), protocol awsJson1_0, 23 operations, ...`. The line
- * may end with the defaults of the model that the generator did not write, which no model
- * of AWS has today: that part is read past. The name of an operation holds no parenthesis.
+ * says the pages and the waiters where the model has some, `, 7 paginated, 8 waiters`, and
+ * those that are not written with the reason, `, 4 paginated and 2 not (...)`, which no model
+ * of AWS has today. It may end with the defaults of the model that the generator did not
+ * write, which no model of AWS has today either: that part is read past. The name of an
+ * operation holds no parenthesis.
  */
 function parseSummary(line, where) {
   const m =
-    /^(\S+): service (\S+) \((.*) (\S+)\), protocol (\S+), (\d+) operations?, (\d+) structures?, (\d+) enums?, (\d+) errors?, (\d+) skipped(?: \(([^)]*)\))?(?:, \d+ defaults? not written \(.*\))?$/.exec(
+    /^(\S+): service (\S+) \((.*) (\S+)\), protocol (\S+), (\d+) operations?, (\d+) structures?, (\d+) enums?, (\d+) errors?, (\d+) skipped(?: \(([^)]*)\))?(?:, (\d+) paginated(?: and (\d+) not \(.*?\))?)?(?:, (\d+) waiters?(?: and (\d+) not \(.*?\))?)?(?:, \d+ defaults? not written \(.*\))?$/.exec(
       line,
     )
   if (!m) fail(`${where}: cannot read the generator's summary line: ${line}`)
@@ -254,6 +262,10 @@ function parseSummary(line, where) {
     errors: Number(m[9]),
     skippedCount: Number(m[10]),
     skipped: m[11] ? m[11].split(', ') : [],
+    pages: Number(m[12] ?? 0),
+    pagesNotWritten: Number(m[13] ?? 0),
+    waiters: Number(m[14] ?? 0),
+    waitersNotWritten: Number(m[15] ?? 0),
   }
 }
 
@@ -266,7 +278,7 @@ function measurePackage(root, name) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
   }
-  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, unions: 0, modeled: 0, wideJson: 0, floatJson: 0, floatMembers: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
+  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, unions: 0, modeled: 0, pages: 0, waiters: 0, waited: 0, wideJson: 0, floatJson: 0, floatMembers: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
   for (const file of readdirSync(dir).sort()) {
     // The sources alone: `.blood` is also the name of the directory Blood kept its cache in, up to 0.0.22.
     if (!file.endsWith('.blood') || statSync(join(dir, file)).isDirectory()) continue
@@ -287,6 +299,13 @@ function measurePackage(root, name) {
     // among the structures.
     // `error.Modeled` has a variant with a structure for each error of the model that `error.of`
     // tells, and `Unknown`, which carries nothing.
+    // pages.blood has one function for each paginated operation. waiters.blood has one for each
+    // waiter, and one that is not public for each operation a waiter calls.
+    if (file === 'pages.blood') out.pages += (text.toString('utf8').match(/^pub fn /gm) ?? []).length
+    if (file === 'waiters.blood') {
+      out.waiters += (text.toString('utf8').match(/^pub fn /gm) ?? []).length
+      out.waited += new Set(text.toString('utf8').match(/\{ => try [\w.]+\(/g) ?? []).size
+    }
     if (file === 'errors.blood') out.modeled += modeledOf(text.toString('utf8')).length
     if (file === 'types.blood') out.unions += (text.toString('utf8').match(/^pub enum \w+ \{$/gm) ?? []).length
     // A structure too wide for `@derive(std.Json)` has its `impl std.Json` written out, under
@@ -367,7 +386,7 @@ function main() {
 
   const services = []
   const workspace = dirname(reportPath)
-  const modelStats = { shapes: 0, paginated: 0, waitable: 0, bytes: 0, endpointTests: 0, endpointRules: 0, discovered: 0, discoveredServices: [], nonZeroDefaults: 0, servicesWithDefaults: 0 }
+  const modelStats = { shapes: 0, paginated: 0, waitable: 0, waiters: 0, bytes: 0, endpointTests: 0, endpointRules: 0, discovered: 0, discoveredServices: [], nonZeroDefaults: 0, servicesWithDefaults: 0 }
   const written = { lines: 0, bytes: 0, rules: 0, endpointTests: 0 }
   // Byte order, as `LC_ALL=C sort` gives it: the same on every machine.
   const dirs = readdirSync(modelsDir)
@@ -383,6 +402,7 @@ function main() {
     modelStats.shapes += Object.keys(model.shapes).length
     modelStats.paginated += model.paginated
     modelStats.waitable += model.waitable
+    modelStats.waiters += model.waiters
     modelStats.discovered += model.discovered
     if (model.discovered > 0) modelStats.discoveredServices.push(model.title || model.sdkId || dir)
     modelStats.nonZeroDefaults += model.nonZeroDefaults
@@ -418,6 +438,17 @@ function main() {
       if (measured.writtenOut) entry.written_out = true
       if (measured.unions > 0) entry.unions = measured.unions
       if (measured.modeled > 0) entry.modeled_errors = measured.modeled
+      // The pages and the waiters: what the files hold has to be what the report says, and
+      // with what the report says is not written, what the model marks.
+      if (measured.pages !== s.pages || measured.waiters !== s.waiters) {
+        fail(`${dir}: the report has ${s.pages} paginated operations and ${s.waiters} waiters, the package has ${measured.pages} and ${measured.waiters}`)
+      }
+      if (s.pages + s.pagesNotWritten !== model.paginated || s.waiters + s.waitersNotWritten !== model.waiters) {
+        fail(`${dir}: the report has ${s.pages + s.pagesNotWritten} paginated operations and ${s.waiters + s.waitersNotWritten} waiters, the model has ${model.paginated} and ${model.waiters}`)
+      }
+      if (measured.pages > 0) entry.pages = measured.pages
+      if (measured.waiters > 0) entry.waiters = measured.waiters
+      if (measured.waited > 0) entry.waited_operations = measured.waited
       if (measured.wideJson > 0) entry.wide_json = measured.wideJson
       if (measured.floatJson > 0) entry.float_json = measured.floatJson
       if (measured.floatMembers > 0) entry.float_members = measured.floatMembers
@@ -475,6 +506,15 @@ function main() {
     shapes: modelStats.shapes,
     paginated_operations: modelStats.paginated,
     waitable_operations: modelStats.waitable,
+    // The waiters of those operations, and what the generator wrote from the marks: a
+    // function for a paginated operation in pages.blood, one for a waiter in waiters.blood,
+    // and the operations those waiters call.
+    waiters: modelStats.waiters,
+    generated_pages: 0,
+    services_with_pages: 0,
+    generated_waiters: 0,
+    services_with_waiters: 0,
+    generated_waited_operations: 0,
     // What the limits page counts: operations that want a discovered endpoint, and required
     // members whose default is not the zero value.
     discovered_operations: modelStats.discovered,
@@ -549,6 +589,15 @@ function main() {
         auth.bearer.push({ model: s.model, title: s.title })
       } else if (s.auth) {
         fail(`${s.model}: the generated client says auth: "${s.auth}", which this script does not know`)
+      }
+      if (s.pages) {
+        totals.generated_pages += s.pages
+        totals.services_with_pages += 1
+      }
+      if (s.waiters) {
+        totals.generated_waiters += s.waiters
+        totals.services_with_waiters += 1
+        totals.generated_waited_operations += s.waited_operations
       }
       if (s.unsigned) {
         totals.unsigned_operations += s.unsigned

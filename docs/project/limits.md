@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, calls that go both ways and HTTP/2 that have met no service, S3 features, the gaps in endpoint resolution, pagination, an error type for each operation, platforms.
+description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, calls that go both ways and HTTP/2 that have met no service, S3 features, the gaps in endpoint resolution, pagination and waiters, which are generated on the branch of 0.6.0 only, an error type for each operation, platforms.
 ---
 
 # Limits
@@ -295,12 +295,41 @@ Neither has been sent to AWS. The rest of what the SDK for Python adds by hand i
 - **Machine Learning `Predict`.** The call goes to the address the model's `PredictEndpoint` names:
   give it as `aws.Config.endpoint_url`.
 
-## No pagination helpers or waiters {#pagination}
+## Pagination and waiters {#pagination}
 
-An operation that answers in pages is called in a loop, and waiting for a resource is a loop too:
+In 0.4.0 there are no pagination helpers and no waiters. An operation that answers in pages is
+called in a loop, and waiting for a resource is a loop too:
 [Pagination and parallel calls](/guide/pagination-concurrency). The models mark
 {{ $n($t.paginated_operations) }} operations as paginated and {{ $n($t.waitable_operations) }} as
-something to wait for.
+something to wait for, with {{ $n($t.waiters) }} waiters.
+
+On the branch of 0.6.0, in no release, both are generated from those marks:
+[a function that gives the next page](/guide/pagination-concurrency#pages) for each of the
+{{ $n($t.generated_pages) }} paginated operations, in {{ $t.services_with_pages }} packages, and
+[a function for each waiter](/guide/pagination-concurrency#waiters),
+{{ $n($t.generated_waiters) }} in {{ $t.services_with_waiters }} packages. They take the
+generated lines from 1,833,222 to {{ $n($t.generated_lines) }}. What is left:
+
+- **Nothing of it has met AWS or the emulator.** The tests call the pages of six operations and
+  ten waiters, of DynamoDB, S3, IAM and EC2, against a fake `aws.Call`. Every other function
+  is type-checked and nothing more.
+- **A page is a whole answer.** No function gives the items of all pages one at a time.
+- **Only the token ends the pages.** A member such as S3's `IsTruncated` is not read. A service
+  that says there is no more and hands a token over all the same is asked again.
+- **The waiters pause as the model says**, 20 seconds at least for DynamoDB `TableExists`.
+  `aws.WaitOptions` takes other delays. Against an emulator a loop by hand is quicker, and two
+  of the examples keep theirs.
+- **The pause of a waiter is not random.** Where it falls between the shortest delay and the
+  doubled one is taken from the reading of the clock.
+- **JMESPath in part.** The evaluator reads the forms the waiters of the models use: members,
+  `[]`, `[*]`, `.*`, filters, a list of expressions, literals, comparisons, `&&`, `||`, `!`,
+  `length` and `contains`. It refuses an index, a slice, a hash, an expression reference and
+  every other function. The generator writes no waiter for a model that uses one of those, and
+  says so in its summary; no model does today. It is not a JMESPath library for other uses.
+- **A waiter the generator cannot write is left out**, with the reason in the generator's
+  summary line: an acceptor that matches on the input as well as the output, a comparator
+  other than the four of Smithy's strings and booleans, a path that leads to a timestamp. So is
+  a paginated operation whose token it cannot follow. Neither happens with today's models.
 
 ## Dates from 1677 to 2262 {#dates}
 

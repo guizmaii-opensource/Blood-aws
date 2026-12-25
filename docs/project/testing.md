@@ -30,6 +30,14 @@ With the other checks:
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace adds the runtime, the binding and a client with `blood pkg add`, is refused until it grants their capabilities, then type-checks, builds against an installed CRT and sends a signed request. CI runs it twice on every push: from a tag of a repository made out of the checkout, and from the pushed commit as GitHub serves it. For a pushed tag it runs a third time, by the tag's name |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
 
+On the branch of 0.6.0, in no release, two of those checks cover the
+[pages and the waiters](/guide/pagination-concurrency#pages). `blood test aws` runs the pages and a
+waiter of a service written by hand, on a clock that sleeps for no time, and the JMESPath evaluator
+on expressions of the waiters of the models. `blood test codegen` reads the marks of a model, and
+calls the pages of six operations and ten waiters of the generated DynamoDB, S3, IAM and EC2
+clients against a fake `aws.Call`. No other generated page or waiter is called by a test, and none
+has met AWS or the emulator.
+
 CI runs all of it on every push: see [Contributing and CI](/project/contributing#ci).
 
 ## End to end

@@ -10,7 +10,7 @@ wiring. CI builds all of them and runs them against AWS Emulator on every push.
 
 | Program | What it shows | Does it write? |
 |---|---|---|
-| [`examples.list.main`](#list) | Two services behind one runtime, pagination by hand | No |
+| [`examples.list.main`](#list) | Two services behind one runtime, pagination | No |
 | [`examples.handwritten.main`](#handwritten) | A service declared by hand: KMS | No |
 | [`examples.sqs.main`](#sqs) | A queue's life, parallel sends, an error matched by its code | Creates and deletes the queue `blood-aws-example` |
 | [`examples.dynamodb.main`](#dynamodb) | A table's life, a conditional put that is refused | Creates and deletes the table `blood-aws-example` |
@@ -79,8 +79,12 @@ what an emulator does not do:
 
 ## list
 
-Lists the SQS queues and the DynamoDB tables of a region, following pagination by hand. It only reads,
-so it is the one to try first against a real account. <SourceLink path="examples/list.blood" />
+Lists the SQS queues and the DynamoDB tables of a region, a page at a time. It only reads, so it is
+the one to try first against a real account. <SourceLink path="examples/list.blood" />
+
+The source below is that of the branch of 0.6.0, which is in no release: it asks for each page with
+[`aws.sqs.pages.list_queues` and `aws.dynamodb.pages.list_tables`](/guide/pagination-concurrency#pages).
+In 0.4.0 the same two functions hand the token on [by hand](/guide/pagination-concurrency#pagination).
 
 ::: details Source
 <<< @/../examples/list.blood{blood}

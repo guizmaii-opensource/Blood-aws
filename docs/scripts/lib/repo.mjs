@@ -76,8 +76,8 @@ const isManifest = (name) => name === 'package.blood'
 /** The source files of the runtime that hold its public surface, in reading order. */
 export function runtimeSources() {
   const order = [
-    'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'http.blood',
-    'stream.blood', 'upload.blood', 'duplex.blood', 'events.blood', 'eventstream.blood',
+    'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'retry.blood', 'http.blood',
+    'pages.blood', 'waiter.blood', 'jmespath.blood', 'stream.blood', 'upload.blood', 'duplex.blood', 'events.blood', 'eventstream.blood',
     'types.blood', 'boxed.blood', 'client.blood', 'json_protocol.blood', 'rest.blood', 'http_value.blood',
     'rest_derive.blood', 'xml.blood', 'xml_value.blood', 'xml_derive.blood', 'xml_protocol.blood', 'sigv4.blood',
   ]
@@ -124,6 +124,10 @@ export function clients() {
       errors: count(`aws/${dir}/errors.blood`, /^pub const /gm),
       // The variants of `error.Modeled` that carry the structure of an error: all but `Unknown`.
       modeled: count(`aws/${dir}/errors.blood`, /^ {4}[\w#]+\(aws\.[\w.#]+\),$/gm),
+      // A function for each paginated operation, and one for each waiter: the files are there
+      // only when the model has some.
+      pages: count(`aws/${dir}/pages.blood`, /^pub fn /gm),
+      waiters: count(`aws/${dir}/waiters.blood`, /^pub fn /gm),
       lines: linesOf(sources),
       rules: rulesOf(`aws/${dir}/endpoint_rules.blood`),
     })
@@ -232,8 +236,12 @@ export function repoFacts() {
     },
     // The machines CI spreads the type-check of every generated client over.
     ci: { shards: ciShards() },
-    // The files of a generated package, as the smallest checked-in one has them.
-    package_files: files('aws/sqs', isBlood).map((path) => path.slice('aws/sqs/'.length)),
+    // The files every generated package has, as the smallest checked-in one has them.
+    // pages.blood and waiters.blood are left out: a package has them only when its model has
+    // paginated operations or waiters.
+    package_files: files('aws/sqs', isBlood)
+      .map((path) => path.slice('aws/sqs/'.length))
+      .filter((name) => name !== 'pages.blood' && name !== 'waiters.blood'),
     clients: generated.map((c) => ({
       dir: c.dir,
       package: c.package,
@@ -255,6 +263,8 @@ export function repoFacts() {
       unions: c.unions,
       enums: c.enums,
       errors: c.errors,
+      pages: c.pages,
+      waiters: c.waiters,
       lines: c.lines,
     })),
     examples: examples().map((e) => ({ name: e.name, entry: e.entry, lines: e.lines })),

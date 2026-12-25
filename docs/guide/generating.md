@@ -60,12 +60,14 @@ The generator is an ordinary Blood program:
 blood run aws.codegen.main -- <model.json> <out-dir>
 ```
 
-It prints one line that sums up the package, or the reason it refuses the model.
+It prints one line that sums up the package, or the reason it refuses the model. On the branch of
+0.6.0, in no release, the line also counts the paginated operations and the waiters, and names
+those it could not write with the reason.
 
 ## What it writes
 
-<span class="capitalize">{{ $word($facts.package_files.length) }}</span> files. This is the whole
-`package.blood` of `aws.sqs`:
+<span class="capitalize">{{ $word($facts.package_files.length) }}</span> files, and on the branch of
+0.6.0, in no release, up to two more. This is the whole `package.blood` of `aws.sqs`:
 
 <<< @/.vitepress/excerpts/generated-package.blood
 
@@ -77,9 +79,12 @@ It prints one line that sums up the package, or the reason it refuses the model.
 | `enums.blood` | Every enum, as a structure with one `value`, a constant for each value, and the traits it travels by |
 | `errors.blood` | A constant for each error code the model names. On the branch of 0.5.0, in no release, also the enum `Modeled` of those errors and `of`, which [reads the members of an error](/guide/errors#members) |
 | `endpoint_rules.blood` | The endpoint rule set of the model, which says [where a call goes](/guide/endpoints), and the functions with which operations hand it members of their input |
+| `pages.blood` | On the branch of 0.6.0, in no release, and only where the model has paginated operations: a function for each, which [gives the next page](/guide/pagination-concurrency#pages) |
+| `waiters.blood` | On the branch of 0.6.0, in no release, and only where the model has waiters: a function for each, which [calls its operation until the answer is the one waited for](/guide/pagination-concurrency#waiters) |
 
-There is no implementation in them: nothing that encodes, sends or decodes. That is written by
-derivers when the package is compiled. The service of `aws.sqs` starts like this:
+There is no implementation in the first six: nothing that encodes, sends or decodes. That is written
+by derivers when the package is compiled. The functions of `pages.blood` and `waiters.blood` are
+written out, a few lines each, and call the service. The service of `aws.sqs` starts like this:
 
 <<< @/.vitepress/excerpts/generated-service-json.blood
 

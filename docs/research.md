@@ -826,7 +826,11 @@ arrive. What remains, in rough order of value:
    not what Blood 0.0.23 takes: `try` wraps one failure, a function cannot fail with a type
    it is given as a parameter, and `?` converts nothing between error types.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
-   and 262 operations.
+   and 262 operations. 0.4.0 has neither. On the branch of 0.6.0, in no release, each
+   generated package has a function that gives the next page for each paginated operation, and
+   one for each of the 443 waiters those 262 operations have, whose JMESPath is read by an
+   evaluator in Blood: 1,882,007 generated lines where there were 1,833,222. None has met AWS
+   or the emulator.
 6. **The rest of the waiting.** A request waits for its response on a descriptor. Signing
    and resolving credentials still wait inside a C call, a request on Windows does too, and
    a task that waits is a parked thread: the CRT's callbacks should complete a Blood task

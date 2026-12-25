@@ -207,8 +207,9 @@ packages of that run are removed first, so that none stays from a service that i
 generated; a directory with anything else in it is refused.
 
 The script builds the generator from a copy of its sources in a workspace of its own, so that it builds
-whatever state the generated packages are in. That workspace and the one at `OUT_DIR` pin the Blood
-that `workspace.blood` pins.
+whatever state the generated packages are in. On the branch of 0.6.0, in no release, the sources of
+the runtime are copied with them, because the generator reads the paths of the waiters with the
+runtime's JMESPath. That workspace and the one at `OUT_DIR` pin the Blood that `workspace.blood` pins.
 
 ## `check-clients.sh` {#check-clients}
 

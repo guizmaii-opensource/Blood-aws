@@ -11,6 +11,12 @@ The generator turns the Smithy model of one service into one Blood package of
 service; the code that encodes, sends and decodes is written by [derivers](/reference/attributes) when
 the package is compiled.
 
+On the branch of 0.6.0, in no release, a package has up to two more files:
+[`pages.blood`](#pages-blood) where its model has paginated operations, and
+[`waiters.blood`](#waiters-blood) where it has waiters. On today's models
+{{ $t.services_with_pages }} of {{ $n($t.generated_services) }} packages have the first and
+{{ $t.services_with_waiters }} the second.
+
 Every generated file starts with the same line, naming the model it came from:
 
 ```text
@@ -329,6 +335,58 @@ file, in the namespace `endpoint` of the package, and `@aws.op(..., endpoint_par
 at its operation:
 
 <<< @/.vitepress/excerpts/endpoint-params.blood
+
+## `pages.blood` {#pages-blood}
+
+*On the branch of 0.6.0, in no release.* One function for each operation the model marks as
+paginated (`smithy.api#paginated`), in the namespace `pages` of the package. The file is written
+only where the model has such an operation. These are two of the seven functions of DynamoDB:
+
+<<< @/.vitepress/excerpts/generated-pages.blood
+
+A function calls its operation through the service, with the request `aws.Pages` holds. It then
+hands the token of the answer to `aws.internal.last_page`, which puts it into the request and says
+whether the page was the last. The comment names the two members in the words of the model. Which
+members they are comes from the trait of the operation, or else from that of the service. A token
+that is no string, as the key of `Scan` is, goes to `aws.internal.last_page_of`, which tells two
+tokens apart by their JSON.
+
+The generator does not write the function of an operation whose token it cannot follow: one that
+is a string in the request and something else in the answer, one that names a member the answer
+does not have, one that is no string in a service that does not speak JSON. It says so in its
+summary line. On today's models it writes all {{ $n($t.generated_pages) }}.
+
+[Pagination](/guide/pagination-concurrency#pages) shows how the functions are called.
+
+## `waiters.blood` {#waiters-blood}
+
+*On the branch of 0.6.0, in no release.* One function for each waiter of the model
+(`smithy.waiters#waitable`), in the namespace `waiters` of the package. The file is written only
+where the model has a waiter. This is one of the seven waiters of DynamoDB, with the function that
+serves it:
+
+<<< @/.vitepress/excerpts/generated-waiters.blood
+
+A waiter is an `aws.Waiter` with the delays and the acceptors of the model, and a call of its
+`wait`, which is given the operation as a closure. The acceptors keep their paths as text, in
+JMESPath, and the runtime reads them when the waiter runs.
+
+`answer_of_...` is not public, and there is one for each operation that has waiters. It writes
+down the part of an answer the paths of those waiters name, as a value JMESPath can be searched
+in, under the names of the model: `Table.TableStatus` here, and not the rest of the table. The
+generator follows each path through the shapes of the model to find those members.
+
+An acceptor that goes by an error names the code as `aws.Error.code` holds it. For an awsQuery
+service that is the code of the error's `awsQueryError` trait where it has one.
+
+The generator does not write a waiter it cannot serve, and says so in its summary line: a path
+the runtime's evaluator refuses or that does not lead through the shapes, a matcher on the input
+and the output together, a comparator other than `stringEquals`, `booleanEquals`,
+`allStringEquals` and `anyStringEquals`, a state other than success, failure and retry. On
+today's models it writes all {{ $n($t.generated_waiters) }}.
+
+[Waiting for a resource](/guide/pagination-concurrency#waiters) shows how a waiter is called, and
+what it does with each answer.
 
 ## Clients that are written out {#written-out}
 

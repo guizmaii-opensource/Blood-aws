@@ -1,6 +1,6 @@
 ---
 title: Errors
-description: aws.Error - its kinds, codes, the constants generated from the model, the members of an error read with error.of on the branch of 0.5.0, and what makes an error retryable.
+description: aws.Error - its kinds, codes, the constants generated from the model, the members of an error read with error.of on the branch of 0.5.0, the kind of a wait that fails on the branch of 0.6.0, and what makes an error retryable.
 ---
 
 # Errors
@@ -12,7 +12,8 @@ Every operation of every service fails with one type, `aws.Error`. It is an ordi
 <!--@include: @/.vitepress/excerpts/error.md-->
 
 `headers` and `body` are on the branch of 0.5.0, in no release. In 0.4.0 the structure ends at
-`retryable`, and nothing of the error response is kept beside what the other fields say.
+`retryable`, and nothing of the error response is kept beside what the other fields say. The kind
+`Wait` is on the branch of 0.6.0, in no release: in 0.4.0 the kinds end at `Config`.
 
 ## Matching an error of the service
 
@@ -92,6 +93,7 @@ The kind says which stage failed, and so who has to act:
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
 | `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors), a task that calls after [its layer has ended](/guide/pagination-concurrency#tasks-and-layers) |
+| `Wait` | On the branch of 0.6.0, in no release: a [waiter](/guide/pagination-concurrency#waiters) ended without what was waited for. An answer said it will not come (`WaiterFailed`), or the time ran out (`WaiterTimeout`). 0.4.0 has no such kind |
 
 ### Codes made on this side
 
@@ -99,6 +101,8 @@ An error whose kind is not `Service` was made by the runtime or the binding. The
 read from the sources when this site is built:
 
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
+
+The three codes made in `aws/waiter.blood` are on the branch of 0.6.0, in no release.
 
 ## How a service's answer becomes an error
 

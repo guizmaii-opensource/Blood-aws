@@ -216,7 +216,7 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 
 | Example | What it does | Writes to the account |
 |---|---|---|
-| `examples.list.main` | Lists SQS queues and DynamoDB tables, following pagination by hand | No |
+| `examples.list.main` | Lists SQS queues and DynamoDB tables, a page at a time: by hand in 0.4.0, with the generated `pages` functions on the branch of 0.6.0 | No |
 | `examples.handwritten.main` | KMS `GenerateRandom` and `ListKeys`, from a service declared by hand | No |
 | `examples.sqs.main` | Sends, sends three more in parallel, receives, deletes, matches an error by its code | Creates and deletes the queue `blood-aws-example` |
 | `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused and reads the item that was there from the error | Creates and deletes the table `blood-aws-example` |
@@ -424,8 +424,13 @@ only reads, with real credentials would close that gap.
 - **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points,
   and no presigned URLs.
 - **S3 is the plain path**: no flexible checksums, no directory buckets, no transfer manager.
-- **No pagination helpers or waiters.** A union is a structure of optional members in 0.4.0;
-  on the branch of 0.5.0, in no release, it is an `enum` with a variant for each member.
+- **No pagination helpers or waiters in 0.4.0.** On the branch of 0.6.0, in no release, each
+  generated package has a function that gives the next page for each paginated operation of
+  its model, and a function for each waiter: 4,088 and 443 on today's models. Ten waiters and
+  the pages of six operations are called by tests, against a fake; none has met AWS or the
+  emulator.
+- **Unions.** A union is a structure of optional members in 0.4.0; on the branch of 0.5.0, in
+  no release, it is an `enum` with a variant for each member.
 - **One error type.** Every operation fails with one `aws.Error`, and no signature says which
   errors an operation has. In 0.4.0 an error of a model is a code to match. On the branch of
   0.5.0, in no release, `error.of(e)` of each generated package also gives the structure of

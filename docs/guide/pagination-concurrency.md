@@ -1,14 +1,14 @@
 ---
 title: Pagination and parallel calls
-description: Following pages by hand, making calls at once with std.tasks, and what blocks.
+description: Following pages by hand, the pages and the waiters generated from the models on the branch of 0.6.0, making calls at once with std.tasks, and what blocks.
 ---
 
 # Pagination and parallel calls
 
 ## Pagination
 
-There are no pagination helpers: an operation that answers in pages is called once for each page, in a
-loop that hands the token of one answer to the next request.
+An operation that answers in pages is called once for each page, and the token of one answer goes
+into the next request. In 0.4.0 there are no pagination helpers: the loop is written by hand.
 
 <<< @/../examples/guide.blood#paginate{blood}
 
@@ -26,18 +26,117 @@ with a flag as well as a token:
 | S3 `ListObjectsV2` | `continuation_token` | `next_continuation_token` | `is_truncated` is true |
 | DynamoDB `ListTables` | `exclusive_start_table_name` | `last_evaluated_table_name` | the answer has a name |
 
-<SourceLink path="examples/list.blood" /> follows the first and the third against a real account or the
-emulator.
+### Pages from the model {#pages}
 
-AWS's models mark {{ $n($t.paginated_operations) }} operations as paginated and
-{{ $n($t.waitable_operations) }} as something to wait for. Generating helpers from those marks is on
-the [roadmap](/project/roadmap).
+*On the branch of 0.6.0, in no release.* AWS's models mark
+{{ $n($t.paginated_operations) }} operations as paginated, and say which members hold the token.
+The generator writes one function for each of them, in the namespace `pages` of the service's
+package: {{ $n($t.generated_pages) }} functions in {{ $t.services_with_pages }} packages. A
+function takes an `aws.Pages` of the request, and each call gives the next page, or `.None` after
+the last:
+
+<<< @/.vitepress/excerpts/pages-example.blood
+
+<SourceLink path="examples/list.blood" /> is the program around these two functions. It runs
+against a real account or the emulator.
+
+<<< @/.vitepress/excerpts/pages.blood
+
+- **A page is the answer of the operation**, whole: `ListQueuesResult`, `ScanOutput`. There is no
+  variant that gives the items one at a time. The loop over the items of a page is yours.
+- **The size of a page** is a member of the request, where the operation has one:
+  `max_results`, `limit`, `max_keys`.
+- **The pages end** with an answer that has no token, with one whose token is empty, and with one
+  that hands back the token it was asked with, which would be the same page for ever.
+- **Only the token is read.** Where a service also says in another member that more follows, as
+  S3 does with `IsTruncated`, the model names the token all the same, and the function follows
+  the token.
+- **To stop early, leave the loop.** Nothing is held open, and nothing has to be closed.
+- **A call that fails leaves the value as it was.** The next call asks for the same page again.
+  `pages.input` is the request of the next page, and can be kept to go on from later.
+- **A token is not always a string.** DynamoDB's `LastEvaluatedKey` is a map. Two such tokens are
+  the same when their JSON is.
+- **The call goes through the service**, so the layers under it apply as they do to any call,
+  the retry layer among them, and a [fake of the service](/guide/testing) answers it.
+
+This test follows S3's continuation token through three answers, the second of which says
+`IsTruncated` is false and hands over a token:
+
+::: details The test
+<<< @/.vitepress/excerpts/test-pages-s3.blood
+:::
+
+No function was called against AWS or the emulator. The tests call the functions of DynamoDB
+`ListTables`, `Scan` and `Query`, S3 `ListObjectsV2`, IAM `ListUsers` and EC2 `DescribeInstances`
+against a fake `aws.Call`. The others are type-checked and nothing more.
 
 ## Waiting for a resource
 
-There are no waiters either. Waiting for a table to become active or a bucket to exist is a loop that
-asks, looks at the answer, and sleeps on `std.sys.Clock` before it asks again. Give the loop an end:
-a number of tries or a deadline.
+In 0.4.0 there are no waiters. Waiting for a table to become active or a bucket to exist is a loop
+that asks, looks at the answer, and sleeps on `std.sys.Clock` before it asks again. Give the loop an
+end: a number of tries or a deadline.
+
+### Waiters from the model {#waiters}
+
+*On the branch of 0.6.0, in no release.* The models name {{ $n($t.waiters) }} waiters on
+{{ $n($t.waitable_operations) }} operations: which operation to call, and what in its answer says
+that the wait is over. The generator writes one function for each, in the namespace `waiters` of
+the service's package: {{ $n($t.generated_waiters) }} functions in
+{{ $t.services_with_waiters }} packages.
+
+```blood
+aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: "jobs" }, max_wait_s: 300)?
+```
+
+A waiter takes the request of its operation and an `aws.WaitOptions`, and returns nothing. It
+`needs` the service and `std.sys.Clock`, and `fails { aws.Error }`.
+
+<<< @/.vitepress/excerpts/wait-options.blood
+
+`max_wait_s` has no default: the caller says how long the wait may take.
+
+A waiter has a list of acceptors, each with a state: success, failure or retry. After each call
+the first acceptor that matches decides.
+
+| What came back | What the waiter does |
+|---|---|
+| An answer or an error that an acceptor takes for success | Returns |
+| An answer that an acceptor takes for failure | Fails with kind `Wait` and code `aws.WAITER_FAILED` (`WaiterFailed`) |
+| An error that an acceptor takes for failure | Fails with that error |
+| An answer or an error that an acceptor takes for retry | Pauses, and calls again |
+| An answer no acceptor matches | Pauses, and calls again |
+| An error no acceptor matches | Fails with that error, at once |
+| No time left for another try | Fails with kind `Wait` and code `aws.WAITER_TIMEOUT` (`WaiterTimeout`) |
+
+The pause is Smithy's. It starts at the shortest delay of the waiter and doubles with each try, up
+to the longest. The waiter then pauses for a time between the shortest delay and that, taken from
+the reading of the clock. The delays are the model's, or 2 and 120 seconds where the model gives
+none, or those of the options. The last pause is cut so that the last try comes one shortest delay
+before `max_wait_s` is over. No call is cut short for the deadline.
+
+The model's delays are long: 20 seconds at least for DynamoDB `TableExists`, 5 for S3
+`BucketExists`. The client pages say them for each waiter. That is why
+<SourceLink path="examples/dynamodb.blood" /> and <SourceLink path="examples/eventbridgev2.blood" />
+still wait with a loop of their own, which looks twice a second and suits an emulator.
+
+This test has DynamoDB answer that there is no such table, then `CREATING`, then `ACTIVE`, on a
+clock that sleeps for no time:
+
+<<< @/.vitepress/excerpts/test-waiter.blood
+
+::: details An error no acceptor names, and a wait that runs out of time
+<<< @/.vitepress/excerpts/test-waiter-ends.blood
+:::
+
+What an acceptor looks at in an answer is named by a [JMESPath](https://jmespath.org) expression:
+`Table.TableStatus`, `Reservations[].Instances[].State.Name`. The runtime has an evaluator for
+the forms the waiters of the models use, in <SourceLink path="aws/jmespath.blood" />. The
+generator follows each expression through the shapes of the model, and writes no waiter whose
+expression the runtime cannot read. On today's models it writes all {{ $n($t.waiters) }}.
+[Generated packages](/reference/generated-packages#waiters-blood) shows what a waiter looks like.
+
+No waiter was called against AWS or the emulator. The tests call waiters of DynamoDB, S3, IAM and
+EC2 against a fake `aws.Call`. The others are type-checked and nothing more.
 
 ## Calls at once
 

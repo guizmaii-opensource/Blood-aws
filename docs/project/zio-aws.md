@@ -27,7 +27,7 @@ The shape carried over almost one to one, because Blood's services and layers ar
 | `ZStream` for the bytes and the events of an answer | `aws.Streamed<O>` and `aws.Events<O, E>`, read with `next()` in a loop: see [Streams](/guide/streams) |
 | `ZStream` for the bytes of a request | `aws.Upload<O>`, written with `write(piece)`: see [Streams](/guide/streams#uploads) |
 | `ZStream` for the events of a request | `aws.Duplex<V, O, E>`, sent with `send(event)` while `answer()` gives the events of the service: see [Streams](/guide/streams#duplex) |
-| `ZStream` for pagination | Not there: see below |
+| `ZStream` for pagination | A loop by hand in 0.4.0. On the branch of 0.6.0, in no release, `aws.Pages<I>` and a function for each paginated operation that gives the next page: see below |
 
 ## The same idea, in Blood's words
 
@@ -78,7 +78,10 @@ stream of bytes is a linear value too, an `aws.Upload` with a `write(piece)`, wh
 `ZStream` of bytes. An operation that sends events while it is answered returns an `aws.Duplex`,
 with a `send(event)` and an `answer()` that gives the events of the service, where zio-aws takes one
 `ZStream` and returns another; such calls have met no service yet. A paginated operation is called
-in a loop. See [Streams](/guide/streams) and [Limits](/project/limits#streaming).
+in a loop, with the token handed on by the caller in 0.4.0. On the branch of 0.6.0, in no release,
+a generated function [gives the next page](/guide/pagination-concurrency#pages) at each call of
+the loop, where zio-aws gives a `ZStream` of the items: the pages are not flattened into their
+items. See [Streams](/guide/streams) and [Limits](/project/limits#streaming).
 
 **One error type.** `aws.Error` plays the part of `AwsError`. The generated constants
 (`aws.sqs.error.QUEUE_DOES_NOT_EXIST`) name the codes of each service, and an error is matched by
