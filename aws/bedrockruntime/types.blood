@@ -1138,26 +1138,61 @@ pub struct GuardrailAutomatedReasoningTooComplexFinding {}
 
 /// Contains the logical translation of natural language input into formal logical statements,
 /// including premises, claims, and confidence scores.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct GuardrailAutomatedReasoningTranslation {
     /// The logical statements that serve as the foundation or assumptions for the claims.
-    @std.Json(rename: "premises", omit_empty: true)
     pub premises: Option<Vec<GuardrailAutomatedReasoningStatement>> = .None
     /// The logical statements that are being validated against the premises and policy rules.
-    @std.Json(rename: "claims", omit_empty: true)
     pub claims: Option<Vec<GuardrailAutomatedReasoningStatement>> = .None
     /// References to portions of the original input text that correspond to the premises but could
     /// not be fully translated.
-    @std.Json(rename: "untranslatedPremises", omit_empty: true)
     pub untranslated_premises: Option<Vec<GuardrailAutomatedReasoningInputTextReference>> = .None
     /// References to portions of the original input text that correspond to the claims but could
     /// not be fully translated.
-    @std.Json(rename: "untranslatedClaims", omit_empty: true)
     pub untranslated_claims: Option<Vec<GuardrailAutomatedReasoningInputTextReference>> = .None
     /// A confidence score between 0 and 1 indicating how certain the system is about the logical
     /// translation.
-    @std.Json(rename: "confidence", omit_empty: true)
     pub confidence: Option<f64> = .None
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for GuardrailAutomatedReasoningTranslation {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<Vec<GuardrailAutomatedReasoningStatement>>(mut out, mut at, mut more, "premises", x.premises)
+        aws.internal.json_member_opt<Vec<GuardrailAutomatedReasoningStatement>>(mut out, mut at, mut more, "claims", x.claims)
+        aws.internal.json_member_opt<Vec<GuardrailAutomatedReasoningInputTextReference>>(mut out, mut at, mut more, "untranslatedPremises", x.untranslated_premises)
+        aws.internal.json_member_opt<Vec<GuardrailAutomatedReasoningInputTextReference>>(mut out, mut at, mut more, "untranslatedClaims", x.untranslated_claims)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "confidence", x.confidence)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailAutomatedReasoningTranslation fails { std.json.Bad } {
+        GuardrailAutomatedReasoningTranslation.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailAutomatedReasoningTranslation fails { std.json.Bad } {
+        let out: GuardrailAutomatedReasoningTranslation = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "premises" => out.premises = aws.internal.json_value<Option<Vec<GuardrailAutomatedReasoningStatement>>>(bytes, mut at, depth, key)?,
+                "claims" => out.claims = aws.internal.json_value<Option<Vec<GuardrailAutomatedReasoningStatement>>>(bytes, mut at, depth, key)?,
+                "untranslatedPremises" => out.untranslated_premises = aws.internal.json_value<Option<Vec<GuardrailAutomatedReasoningInputTextReference>>>(bytes, mut at, depth, key)?,
+                "untranslatedClaims" => out.untranslated_claims = aws.internal.json_value<Option<Vec<GuardrailAutomatedReasoningInputTextReference>>>(bytes, mut at, depth, key)?,
+                "confidence" => out.confidence = aws.internal.json_float_value<Option<f64>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailAutomatedReasoningTranslation fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailAutomatedReasoningTranslation", found: .Missing }
+    }
 }
 
 /// Indicates that the input has multiple valid logical interpretations, requiring additional
@@ -1249,15 +1284,47 @@ pub struct GuardrailChecksContentFilterResult {
 }
 
 /// The evaluation result for a single content filter category.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct GuardrailChecksContentFilterResultEntry {
     /// The content filter category that was evaluated.
-    @std.Json(rename: "category", default: true)
     pub category: GuardrailChecksContentFilterCategory
     /// The severity score for the category, ranging from 0.0 to 1.0. Higher values indicate greater
     /// severity.
-    @std.Json(rename: "severityScore", default: true)
     pub severity_score: f64
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for GuardrailChecksContentFilterResultEntry {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<GuardrailChecksContentFilterCategory>(mut out, mut at, mut more, "category", x.category)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "severityScore", x.severity_score)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailChecksContentFilterResultEntry fails { std.json.Bad } {
+        GuardrailChecksContentFilterResultEntry.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailChecksContentFilterResultEntry fails { std.json.Bad } {
+        let out: GuardrailChecksContentFilterResultEntry = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "category" => out.category = aws.internal.json_value<GuardrailChecksContentFilterCategory>(bytes, mut at, depth, key)?,
+                "severityScore" => out.severity_score = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailChecksContentFilterResultEntry fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailChecksContentFilterResultEntry", found: .Missing }
+    }
 }
 
 /// The text unit usage for the content filter check.
@@ -1304,15 +1371,47 @@ pub struct GuardrailChecksPromptAttackResult {
 }
 
 /// The evaluation result for a single prompt attack category.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct GuardrailChecksPromptAttackResultEntry {
     /// The prompt attack category that was evaluated.
-    @std.Json(rename: "category", default: true)
     pub category: GuardrailChecksPromptAttackCategory
     /// The severity score for the category, ranging from 0.0 to 1.0. Higher values indicate greater
     /// severity.
-    @std.Json(rename: "severityScore", default: true)
     pub severity_score: f64
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for GuardrailChecksPromptAttackResultEntry {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<GuardrailChecksPromptAttackCategory>(mut out, mut at, mut more, "category", x.category)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "severityScore", x.severity_score)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailChecksPromptAttackResultEntry fails { std.json.Bad } {
+        GuardrailChecksPromptAttackResultEntry.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailChecksPromptAttackResultEntry fails { std.json.Bad } {
+        let out: GuardrailChecksPromptAttackResultEntry = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "category" => out.category = aws.internal.json_value<GuardrailChecksPromptAttackCategory>(bytes, mut at, depth, key)?,
+                "severityScore" => out.severity_score = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailChecksPromptAttackResultEntry fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailChecksPromptAttackResultEntry", found: .Missing }
+    }
 }
 
 /// The text unit usage for the prompt attack check.
@@ -1366,28 +1465,64 @@ pub struct GuardrailChecksSensitiveInformationResult {
 }
 
 /// The detection result for a single sensitive information entity found in the evaluated messages.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct GuardrailChecksSensitiveInformationResultEntry {
     /// The PII entity type that was detected.
-    @std.Json(rename: "type", default: true)
     pub r#type: GuardrailChecksSensitiveInformationEntityType
     /// The confidence score for the detection, ranging from 0.0 to 1.0. Higher values indicate
     /// greater confidence.
-    @std.Json(rename: "confidenceScore", default: true)
     pub confidence_score: f64
     /// The start character offset of the detected entity within the content block.
-    @std.Json(rename: "beginOffset", default: true)
     pub begin_offset: i32
     /// The end character offset of the detected entity within the content block.
-    @std.Json(rename: "endOffset", default: true)
     pub end_offset: i32
     /// The zero-based index of the message in the input messages array where the entity was
     /// detected.
-    @std.Json(rename: "messageIndex", default: true)
     pub message_index: i32
     /// The zero-based index of the content block within the message where the entity was detected.
-    @std.Json(rename: "contentIndex", default: true)
     pub content_index: i32
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for GuardrailChecksSensitiveInformationResultEntry {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<GuardrailChecksSensitiveInformationEntityType>(mut out, mut at, mut more, "type", x.r#type)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "confidenceScore", x.confidence_score)
+        aws.internal.json_member<i32>(mut out, mut at, mut more, "beginOffset", x.begin_offset)
+        aws.internal.json_member<i32>(mut out, mut at, mut more, "endOffset", x.end_offset)
+        aws.internal.json_member<i32>(mut out, mut at, mut more, "messageIndex", x.message_index)
+        aws.internal.json_member<i32>(mut out, mut at, mut more, "contentIndex", x.content_index)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailChecksSensitiveInformationResultEntry fails { std.json.Bad } {
+        GuardrailChecksSensitiveInformationResultEntry.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailChecksSensitiveInformationResultEntry fails { std.json.Bad } {
+        let out: GuardrailChecksSensitiveInformationResultEntry = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "type" => out.r#type = aws.internal.json_value<GuardrailChecksSensitiveInformationEntityType>(bytes, mut at, depth, key)?,
+                "confidenceScore" => out.confidence_score = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                "beginOffset" => out.begin_offset = aws.internal.json_value<i32>(bytes, mut at, depth, key)?,
+                "endOffset" => out.end_offset = aws.internal.json_value<i32>(bytes, mut at, depth, key)?,
+                "messageIndex" => out.message_index = aws.internal.json_value<i32>(bytes, mut at, depth, key)?,
+                "contentIndex" => out.content_index = aws.internal.json_value<i32>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailChecksSensitiveInformationResultEntry fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailChecksSensitiveInformationResultEntry", found: .Missing }
+    }
 }
 
 /// The text unit usage for the sensitive information check.
@@ -1468,25 +1603,60 @@ pub struct GuardrailContentPolicyAssessment {
 }
 
 /// The details for the guardrails contextual grounding filter.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct GuardrailContextualGroundingFilter {
     /// The contextual grounding filter type.
-    @std.Json(rename: "type", default: true)
     pub r#type: GuardrailContextualGroundingFilterType
     /// The threshold used by contextual grounding filter to determine whether the content is
     /// grounded or not.
-    @std.Json(rename: "threshold", default: true)
     pub threshold: f64
     /// The score generated by contextual grounding filter.
-    @std.Json(rename: "score", default: true)
     pub score: f64
     /// The action performed by the guardrails contextual grounding filter.
-    @std.Json(rename: "action", default: true)
     pub action: GuardrailContextualGroundingPolicyAction
     /// Indicates whether content that fails the contextual grounding evaluation (grounding or
     /// relevance score less than the corresponding threshold) was detected.
-    @std.Json(rename: "detected", omit_empty: true)
     pub detected: Option<bool> = .None
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for GuardrailContextualGroundingFilter {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<GuardrailContextualGroundingFilterType>(mut out, mut at, mut more, "type", x.r#type)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "threshold", x.threshold)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "score", x.score)
+        aws.internal.json_member<GuardrailContextualGroundingPolicyAction>(mut out, mut at, mut more, "action", x.action)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "detected", x.detected)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GuardrailContextualGroundingFilter fails { std.json.Bad } {
+        GuardrailContextualGroundingFilter.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GuardrailContextualGroundingFilter fails { std.json.Bad } {
+        let out: GuardrailContextualGroundingFilter = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "type" => out.r#type = aws.internal.json_value<GuardrailContextualGroundingFilterType>(bytes, mut at, depth, key)?,
+                "threshold" => out.threshold = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                "score" => out.score = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                "action" => out.action = aws.internal.json_value<GuardrailContextualGroundingPolicyAction>(bytes, mut at, depth, key)?,
+                "detected" => out.detected = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> GuardrailContextualGroundingFilter fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GuardrailContextualGroundingFilter", found: .Missing }
+    }
 }
 
 /// The policy assessment details for the guardrails contextual grounding filter.
@@ -1867,27 +2037,61 @@ pub struct ImageSource {
 
 /// Base inference parameters to pass to a model in a call to Converse or ConverseStream. For more
 /// information, see Inference parameters for foundation models.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct InferenceConfiguration {
     /// The maximum number of tokens to allow in the generated response. The default value is the
     /// maximum allowed value for the model that you are using. For more information, see Inference
     /// parameters for foundation models.
-    @std.Json(rename: "maxTokens", omit_empty: true)
     pub max_tokens: Option<i32> = .None
     /// The likelihood of the model selecting higher-probability options while generating a
     /// response. A lower value makes the model more likely to choose higher-probability options,
     /// while a higher value makes the model more likely to choose lower-probability options.
-    @std.Json(rename: "temperature", omit_empty: true)
     pub temperature: Option<f32> = .None
     /// The percentage of most-likely candidates that the model considers for the next token. For
     /// example, if you choose a value of 0.8 for topP, the model selects from the top 80% of the
     /// probability distribution of tokens that could be next in the sequence.
-    @std.Json(rename: "topP", omit_empty: true)
     pub top_p: Option<f32> = .None
     /// A list of stop sequences. A stop sequence is a sequence of characters that causes the model
     /// to stop generating the response.
-    @std.Json(rename: "stopSequences", omit_empty: true)
     pub stop_sequences: Option<Vec<str>> = .None
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for InferenceConfiguration {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "maxTokens", x.max_tokens)
+        aws.internal.json_float_member_opt<f32>(mut out, mut at, mut more, "temperature", x.temperature)
+        aws.internal.json_float_member_opt<f32>(mut out, mut at, mut more, "topP", x.top_p)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "stopSequences", x.stop_sequences)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> InferenceConfiguration fails { std.json.Bad } {
+        InferenceConfiguration.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> InferenceConfiguration fails { std.json.Bad } {
+        let out: InferenceConfiguration = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "maxTokens" => out.max_tokens = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "temperature" => out.temperature = aws.internal.json_float_value<Option<f32>>(bytes, mut at, depth, key)?,
+                "topP" => out.top_p = aws.internal.json_float_value<Option<f32>>(bytes, mut at, depth, key)?,
+                "stopSequences" => out.stop_sequences = aws.internal.json_value<Option<Vec<str>>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> InferenceConfiguration fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "InferenceConfiguration", found: .Missing }
+    }
 }
 
 @derive(aws.RestInput, Default)

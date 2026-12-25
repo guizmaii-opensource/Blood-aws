@@ -1,0 +1,372 @@
+/// The floats that are no numbers, in every place a protocol puts a float: Smithy's protocol
+/// tests `SupportsNaNFloatInputs`, `SupportsInfinityFloatInputs`,
+/// `SupportsNegativeInfinityFloatInputs` and their `Outputs`, for awsJson1_1 (awsJson1_0 has
+/// the same body), restJson1 and restXml. The generated clients are tried in
+/// `codegen/generated_tests.blood`; awsQuery, ec2Query and rpcv2Cbor have theirs in
+/// `query_tests.blood` and `cbor_protocol_tests.blood`.
+namespace aws
+
+priv fn float_text<T: JsonFloat>(value: T) -> str {
+    T.to_float_json(value)
+}
+
+priv fn float_read<T: JsonFloat>(text: str) -> T fails { std.json.Bad } {
+    let at: u64 = 0
+    T.from_float_json(std.bytes.of_str(text), mut at, 0)?
+}
+
+/// Where and why `text` is refused as a `T`.
+priv fn float_refused<T: JsonFloat>(text: str) -> str {
+    let read: Result<T, std.json.Bad> = try float_read<T>(text)
+    match read {
+        .Ok(_) => "read",
+        .Err(bad) => "${bad.expected} at ${bad.at}",
+    }
+}
+
+test "a float that is no number is a string in JSON, and a number stays one" {
+    assert float_text<f64>(1.5) == "1.5"
+    assert float_text<f64>(std.f64.NAN) == "\"NaN\""
+    assert float_text<f64>(std.f64.INFINITY) == "\"Infinity\""
+    assert float_text<f64>(std.f64.NEG_INFINITY) == "\"-Infinity\""
+    assert float_text<f32>(0.25) == "0.25"
+    assert float_text<f32>(std.f32.NAN) == "\"NaN\""
+    assert float_text<f32>(std.f32.INFINITY) == "\"Infinity\""
+    assert float_text<f32>(std.f32.NEG_INFINITY) == "\"-Infinity\""
+
+    assert float_read<f64>(" 1.5")? == 1.5
+    assert float_read<f64>("-3")? == -3.0
+    assert std.f64.is_nan(float_read<f64>("\"NaN\"")?)
+    assert float_read<f64>(" \"Infinity\"")? == std.f64.INFINITY
+    assert float_read<f64>("\"-Infinity\"")? == std.f64.NEG_INFINITY
+    assert float_read<f32>("0.25")? == 0.25
+    assert std.f32.is_nan(float_read<f32>("\"NaN\"")?)
+    assert float_read<f32>("\"Infinity\"")? == std.f32.INFINITY
+    assert float_read<f32>("\"-Infinity\"")? == std.f32.NEG_INFINITY
+}
+
+test "lists and maps of floats carry them the same way, sparse ones too" {
+    let list: Vec<f64> = [1.0, std.f64.NAN, std.f64.NEG_INFINITY]
+    assert float_text<Vec<f64>>(list) == "[1.0,\"NaN\",\"-Infinity\"]"
+    let back = float_read<Vec<f64>>(" [ 1.0 , \"NaN\", \"-Infinity\" ] ")?
+    assert back.len() == 3 && back[0] == 1.0 && std.f64.is_nan(back[1]) && back[2] == std.f64.NEG_INFINITY
+    assert float_read<Vec<f64>>("[]")?.is_empty()
+
+    let sparse: Vec<Option<f32>> = [.Some(std.f32.INFINITY), .None]
+    assert float_text<Vec<Option<f32>>>(sparse) == "[\"Infinity\",null]"
+    let holes = float_read<Vec<Option<f32>>>("[null,\"Infinity\",2]")?
+    assert holes.len() == 3 && holes[0] == .None && holes[1] == .Some(std.f32.INFINITY) && holes[2] == .Some(2.0)
+
+    let map: Map<str, f64> = []
+    map.insert("a \"b\"", std.f64.INFINITY)
+    map.insert("c", 2.5)
+    assert float_text<Map<str, f64>>(map) == "{\"a \\\"b\\\"\":\"Infinity\",\"c\":2.5}"
+    let read = float_read<Map<str, Vec<f64>>>("{\"x\":[\"NaN\"],\"y\":[],\"z\":[1,2]}")?
+    assert read.len() == 3
+    assert std.f64.is_nan((read.get_cloned("x") ?? [])[0])
+    assert (read.get_cloned("y") ?? [1.0]).is_empty()
+    assert (read.get_cloned("z") ?? []).len() == 2
+    assert float_read<Map<str, f64>>("{}")?.is_empty()
+}
+
+test "a string that names no float, and anything else that is none, is refused where it is" {
+    assert float_refused<f64>("\"nan\"") == "a number, \"NaN\", \"Infinity\" or \"-Infinity\" at 0"
+    assert float_refused<Vec<f64>>("[1, \"1.5\"]") == "a number, \"NaN\", \"Infinity\" or \"-Infinity\" at 4"
+    assert float_refused<Vec<f64>>("{}") == "a list at 0"
+    assert float_refused<Vec<f64>>("[1 2]") == "`,` or `]` at 3"
+    assert float_refused<Vec<f64>>("[1,") != "read"
+    assert float_refused<Vec<f64>>("[null]") != "read"
+    assert float_refused<Map<str, f64>>("[]") == "an object at 0"
+    assert float_refused<f64>("true") != "read"
+}
+
+/// `SimpleScalarProperties` of Smithy's protocol tests, as the generator writes a structure
+/// with a float among its members: its JSON is written out.
+@derive(Default)
+priv struct FloatScalars {
+    priv string_value: Option<str> = .None
+    priv float_value: Option<f32> = .None
+    priv double_value: Option<f64> = .None
+    priv ratio: f64
+    priv samples: Vec<f64>
+}
+
+impl std.Json for FloatScalars {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "stringValue", x.string_value)
+        aws.internal.json_float_member_opt<f32>(mut out, mut at, mut more, "floatValue", x.float_value)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "doubleValue", x.double_value)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "ratio", x.ratio)
+        aws.internal.json_float_member<Vec<f64>>(mut out, mut at, mut more, "samples", x.samples)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> FloatScalars fails { std.json.Bad } {
+        FloatScalars.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FloatScalars fails { std.json.Bad } {
+        let out: FloatScalars = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "stringValue" => out.string_value = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "floatValue" => out.float_value = aws.internal.json_float_value<Option<f32>>(bytes, mut at, depth, key)?,
+                "doubleValue" => out.double_value = aws.internal.json_float_value<Option<f64>>(bytes, mut at, depth, key)?,
+                "ratio" => out.ratio = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                "samples" => out.samples = aws.internal.json_float_value<Vec<f64>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> FloatScalars fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "FloatScalars", found: .Missing }
+    }
+}
+
+/// The input and the output of a REST operation with a float in every place one can be.
+@derive(aws.RestInput, aws.RestOutput, Default)
+priv struct FloatPlaces {
+    @aws.Http(label: "Float")
+    priv label: f32
+    @aws.Http(query: "Double")
+    priv query: Option<f64> = .None
+    @aws.Http(header: "X-Float")
+    priv header: Option<f32> = .None
+    @aws.Http(header: "X-Doubles")
+    priv headers: Option<Vec<f64>> = .None
+    @aws.Http(body: "floatValue", float: true)
+    priv float_value: Option<f32> = .None
+    @aws.Http(body: "doubleValue", float: true)
+    priv double_value: f64
+    @aws.Http(body: "samples", float: true)
+    priv samples: Option<Vec<f64>> = .None
+    @aws.Http(body: "weights", float: true)
+    priv weights: Option<Map<str, f64>> = .None
+    @aws.Http(body: "nested")
+    priv nested: Option<FloatScalars> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct FloatElements {
+    @aws.Xml(name: "floatValue")
+    priv float_value: Option<f32> = .None
+    @aws.Xml(name: "DoubleDribble")
+    priv double_value: Option<f64> = .None
+    @aws.Xml(name: "samples", list: "member")
+    priv samples: Vec<f64>
+}
+
+@derive(aws.RestInput, aws.RestOutput, Default)
+@aws.Http(format: "xml", root: "SimpleScalarPropertiesRequest")
+priv struct FloatDocument {
+    @aws.Http(header: "X-Float")
+    priv header: Option<f32> = .None
+    @aws.Http(body: "floatValue")
+    priv float_value: Option<f32> = .None
+    @aws.Http(body: "DoubleDribble")
+    priv double_value: Option<f64> = .None
+    @aws.Http(body: "Nested")
+    priv nested: Option<FloatElements> = .None
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Json Protocol", endpoint_prefix: "jsonprotocol", signing_name: "jsonprotocol", protocol: "awsJson1_1", target_prefix: "JsonProtocol", version: "2018-01-01")
+priv shareable service FloatJson {
+    @aws.op(name: "SimpleScalarProperties")
+    fn simple_scalar_properties(input: FloatScalars) -> FloatScalars fails { Error }
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Rest Json Protocol", endpoint_prefix: "restjson", signing_name: "restjson", protocol: "restJson1", version: "2019-12-16")
+priv shareable service FloatRest {
+    @aws.op(name: "SimpleScalarProperties", method: "PUT", uri: "/SimpleScalarProperties/{Float}")
+    fn simple_scalar_properties(input: FloatPlaces) -> FloatPlaces fails { Error }
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Rest Xml Protocol", endpoint_prefix: "restxml", signing_name: "restxml", protocol: "restXml", version: "2019-12-16")
+priv shareable service FloatXml {
+    @aws.op(name: "SimpleScalarProperties", method: "PUT", uri: "/SimpleScalarProperties")
+    fn simple_scalar_properties(input: FloatDocument) -> FloatDocument fails { Error }
+}
+
+priv fn json_answer(body: str) -> HttpResponse {
+    HttpResponse { status: 200, body: std.bytes.of_str(body) }
+}
+
+test "awsJson sends the floats that are no numbers as strings" {
+    provide { Answering(ok()), FloatJson.Live } {
+        // AwsJson11SupportsNaNFloatInputs, and the two of the infinities.
+        let _ = FloatJson.simple_scalar_properties(FloatScalars { float_value: .Some(std.f32.NAN), double_value: .Some(std.f64.NAN), ratio: 0.5, samples: [] })?
+        assert sent_body() == "{\"floatValue\":\"NaN\",\"doubleValue\":\"NaN\",\"ratio\":0.5,\"samples\":[]}"
+        let _ = FloatJson.simple_scalar_properties(FloatScalars { float_value: .Some(std.f32.INFINITY), double_value: .Some(std.f64.INFINITY), ratio: std.f64.INFINITY, samples: [std.f64.NAN, 1.0] })?
+        assert sent_body() == "{\"floatValue\":\"Infinity\",\"doubleValue\":\"Infinity\",\"ratio\":\"Infinity\",\"samples\":[\"NaN\",1.0]}"
+        let _ = FloatJson.simple_scalar_properties(FloatScalars { float_value: .Some(std.f32.NEG_INFINITY), double_value: .Some(std.f64.NEG_INFINITY), ratio: 0.0, samples: [] })?
+        assert sent_body() == "{\"floatValue\":\"-Infinity\",\"doubleValue\":\"-Infinity\",\"ratio\":0.0,\"samples\":[]}"
+        // A member that is unset is still left out, and a number is still a number.
+        let _ = FloatJson.simple_scalar_properties(FloatScalars { string_value: .Some("x"), ratio: 1.5, samples: [2.0] })?
+        assert sent_body() == "{\"stringValue\":\"x\",\"ratio\":1.5,\"samples\":[2.0]}"
+    }
+}
+
+test "awsJson reads them back" {
+    // AwsJson11SupportsNaNFloatOutputs.
+    provide { Answering(json_answer("{\"floatValue\":\"NaN\",\"doubleValue\":\"NaN\"}")), FloatJson.Live } {
+        let out = FloatJson.simple_scalar_properties(FloatScalars { ratio: 0.0, samples: [] })?
+        assert std.f32.is_nan(out.float_value ?? 0.0) && std.f64.is_nan(out.double_value ?? 0.0)
+        assert out.ratio == 0.0 && out.samples.is_empty() && out.string_value == .None
+    }
+    // AwsJson11SupportsInfinityFloatOutputs.
+    provide { Answering(json_answer("{\"floatValue\":\"Infinity\",\"doubleValue\":\"Infinity\",\"samples\":[\"-Infinity\",3],\"ratio\":\"NaN\",\"more\":[1]}")), FloatJson.Live } {
+        let out = FloatJson.simple_scalar_properties(FloatScalars { ratio: 0.0, samples: [] })?
+        assert out.float_value == .Some(std.f32.INFINITY) && out.double_value == .Some(std.f64.INFINITY)
+        assert out.samples.len() == 2 && out.samples[0] == std.f64.NEG_INFINITY && out.samples[1] == 3.0
+        assert std.f64.is_nan(out.ratio)
+    }
+    // AwsJson11SupportsNegativeInfinityFloatOutputs; a member that is `null` is unset.
+    provide { Answering(json_answer("{\"floatValue\":\"-Infinity\",\"doubleValue\":null,\"stringValue\":\"s\",\"ratio\":2.5}")), FloatJson.Live } {
+        let out = FloatJson.simple_scalar_properties(FloatScalars { ratio: 0.0, samples: [] })?
+        assert out.float_value == .Some(std.f32.NEG_INFINITY) && out.double_value == .None
+        assert out.string_value == .Some("s") && out.ratio == 2.5
+    }
+    // Any other string is no float.
+    provide { Answering(json_answer("{\"doubleValue\":\"big\"}")), FloatJson.Live } {
+        let read = try FloatJson.simple_scalar_properties(FloatScalars { ratio: 0.0, samples: [] })
+        match read {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == "MalformedResponse" && std.text.contains(e.message, "expected a number, \"NaN\", \"Infinity\" or \"-Infinity\" at byte 15"),
+        }
+    }
+}
+
+test "restJson1 sends them as strings in the body and as their names everywhere else" {
+    provide { Answering(ok()), FloatRest.Live } {
+        // RestJsonSupportsNaNFloatInputs, ...FloatLabels, ...FloatQueryValues and
+        // ...FloatHeaderInputs.
+        let weights: Map<str, f64> = []
+        weights.insert("a", std.f64.NAN)
+        let _ = FloatRest.simple_scalar_properties(FloatPlaces {
+            label: std.f32.NAN,
+            query: .Some(std.f64.NAN),
+            header: .Some(std.f32.NAN),
+            headers: .Some([std.f64.NAN, 1.5]),
+            float_value: .Some(std.f32.NAN),
+            double_value: std.f64.NAN,
+            samples: .Some([std.f64.NAN, 1.0]),
+            weights: .Some(weights),
+            nested: .Some(FloatScalars { double_value: .Some(std.f64.NAN), ratio: 1.0, samples: [] }),
+        })?
+        let req = RestSeen.last()
+        assert req.path == "/SimpleScalarProperties/NaN?Double=NaN"
+        assert pairs(req.headers) == "X-Float: NaN | X-Doubles: NaN, 1.5 | content-type: application/json"
+        assert sent_body() == "{\"floatValue\":\"NaN\",\"doubleValue\":\"NaN\",\"samples\":[\"NaN\",1.0],\"weights\":{\"a\":\"NaN\"},\"nested\":{\"doubleValue\":\"NaN\",\"ratio\":1.0,\"samples\":[]}}"
+
+        // RestJsonSupportsInfinityFloatInputs and its like.
+        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: std.f32.INFINITY, query: .Some(std.f64.INFINITY), header: .Some(std.f32.INFINITY), float_value: .Some(std.f32.INFINITY), double_value: std.f64.INFINITY })?
+        let up = RestSeen.last()
+        assert up.path == "/SimpleScalarProperties/Infinity?Double=Infinity"
+        assert pairs(up.headers) == "X-Float: Infinity | content-type: application/json"
+        assert sent_body() == "{\"floatValue\":\"Infinity\",\"doubleValue\":\"Infinity\"}"
+
+        // RestJsonSupportsNegativeInfinityFloatInputs and its like.
+        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: std.f32.NEG_INFINITY, query: .Some(std.f64.NEG_INFINITY), header: .Some(std.f32.NEG_INFINITY), float_value: .Some(std.f32.NEG_INFINITY), double_value: std.f64.NEG_INFINITY })?
+        let down = RestSeen.last()
+        assert down.path == "/SimpleScalarProperties/-Infinity?Double=-Infinity"
+        assert pairs(down.headers) == "X-Float: -Infinity | content-type: application/json"
+        assert sent_body() == "{\"floatValue\":\"-Infinity\",\"doubleValue\":\"-Infinity\"}"
+
+        // A member that is unset is still left out, and a number is still a number.
+        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: 1.5, double_value: 2.5 })?
+        assert RestSeen.last().path == "/SimpleScalarProperties/1.5"
+        assert sent_body() == "{\"doubleValue\":2.5}"
+    }
+}
+
+test "restJson1 reads them back from the body and from the headers" {
+    // RestJsonSupportsNaNFloatOutputs and RestJsonSupportsNaNFloatHeaderOutputs.
+    let nan = HttpResponse {
+        status: 200,
+        headers: [Header { name: "X-Float", value: "NaN" }, Header { name: "X-Doubles", value: "NaN, -Infinity, 2" }],
+        body: std.bytes.of_str("{\"floatValue\":\"NaN\",\"doubleValue\":\"NaN\",\"samples\":[1,\"Infinity\"],\"weights\":{\"a\":\"-Infinity\"},\"nested\":{\"floatValue\":\"NaN\",\"samples\":[\"NaN\"]}}"),
+    }
+    provide { Answering(nan), FloatRest.Live } {
+        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })?
+        assert std.f32.is_nan(out.header ?? 0.0)
+        let headers = out.headers ?? []
+        assert headers.len() == 3 && std.f64.is_nan(headers[0]) && headers[1] == std.f64.NEG_INFINITY && headers[2] == 2.0
+        assert std.f32.is_nan(out.float_value ?? 0.0) && std.f64.is_nan(out.double_value)
+        let samples = out.samples ?? []
+        assert samples.len() == 2 && samples[0] == 1.0 && samples[1] == std.f64.INFINITY
+        assert (out.weights ?? []).get_cloned("a") == .Some(std.f64.NEG_INFINITY)
+        let nested = out.nested ?? FloatScalars { ratio: 0.0, samples: [] }
+        assert std.f32.is_nan(nested.float_value ?? 0.0) && std.f64.is_nan(nested.samples[0])
+    }
+    // RestJsonSupportsInfinityFloatOutputs and RestJsonSupportsNegativeInfinityFloatOutputs.
+    let ends = HttpResponse {
+        status: 200,
+        headers: [Header { name: "x-float", value: "Infinity" }],
+        body: std.bytes.of_str("{ \"doubleValue\" : \"-Infinity\", \"floatValue\": \"Infinity\", \"samples\": null }"),
+    }
+    provide { Answering(ends), FloatRest.Live } {
+        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })?
+        assert out.header == .Some(std.f32.INFINITY) && out.headers == .None
+        assert out.float_value == .Some(std.f32.INFINITY) && out.double_value == std.f64.NEG_INFINITY
+        assert out.samples == .None && out.weights == .None
+    }
+    // A body without the members, and no body: every float is unset, or zero.
+    provide { Answering(json_answer("{\"other\":1}")), FloatRest.Live } {
+        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })?
+        assert out.float_value == .None && out.double_value == 0.0 && out.samples == .None
+    }
+    provide { Answering(ok()), FloatRest.Live } {
+        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })?
+        assert out.float_value == .None && out.double_value == 0.0 && out.header == .None
+    }
+    // Any other string is no float.
+    provide { Answering(json_answer("{\"doubleValue\":\"big\"}")), FloatRest.Live } {
+        let read = try FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })
+        match read {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.code == "MalformedResponse" && std.text.contains(e.message, "member `doubleValue` of the response body"),
+        }
+    }
+}
+
+test "restXml writes and reads them as their names, in elements and in headers" {
+    provide { Answering(ok()), FloatXml.Live } {
+        // RestXmlSupportsNaNFloatInputs, and the two of the infinities.
+        let _ = FloatXml.simple_scalar_properties(FloatDocument {
+            header: .Some(std.f32.NAN),
+            float_value: .Some(std.f32.NAN),
+            double_value: .Some(std.f64.NAN),
+            nested: .Some(FloatElements { float_value: .Some(std.f32.INFINITY), double_value: .Some(std.f64.NEG_INFINITY), samples: [std.f64.NAN, 1.5] }),
+        })?
+        assert pairs(RestSeen.last().headers) == "X-Float: NaN | content-type: application/xml"
+        assert sent_body() == "<SimpleScalarPropertiesRequest><floatValue>NaN</floatValue><DoubleDribble>NaN</DoubleDribble><Nested><floatValue>Infinity</floatValue><DoubleDribble>-Infinity</DoubleDribble><samples><member>NaN</member><member>1.5</member></samples></Nested></SimpleScalarPropertiesRequest>"
+        let _ = FloatXml.simple_scalar_properties(FloatDocument { float_value: .Some(std.f32.INFINITY), double_value: .Some(std.f64.INFINITY) })?
+        assert sent_body() == "<SimpleScalarPropertiesRequest><floatValue>Infinity</floatValue><DoubleDribble>Infinity</DoubleDribble></SimpleScalarPropertiesRequest>"
+        let _ = FloatXml.simple_scalar_properties(FloatDocument { float_value: .Some(std.f32.NEG_INFINITY), double_value: .Some(std.f64.NEG_INFINITY) })?
+        assert sent_body() == "<SimpleScalarPropertiesRequest><floatValue>-Infinity</floatValue><DoubleDribble>-Infinity</DoubleDribble></SimpleScalarPropertiesRequest>"
+    }
+    // RestXmlSupportsNaNFloatOutputs, and the two of the infinities.
+    let answer = HttpResponse {
+        status: 200,
+        headers: [Header { name: "X-Float", value: "-Infinity" }],
+        body: std.bytes.of_str("<SimpleScalarPropertiesResponse><floatValue>NaN</floatValue><DoubleDribble>Infinity</DoubleDribble><Nested><DoubleDribble>-Infinity</DoubleDribble><samples><member>NaN</member><member>2</member></samples></Nested></SimpleScalarPropertiesResponse>"),
+    }
+    provide { Answering(answer), FloatXml.Live } {
+        let out = FloatXml.simple_scalar_properties(FloatDocument {})?
+        assert out.header == .Some(std.f32.NEG_INFINITY)
+        assert std.f32.is_nan(out.float_value ?? 0.0) && out.double_value == .Some(std.f64.INFINITY)
+        let nested = out.nested ?? FloatElements { samples: [] }
+        assert nested.double_value == .Some(std.f64.NEG_INFINITY)
+        assert nested.samples.len() == 2 && std.f64.is_nan(nested.samples[0]) && nested.samples[1] == 2.0
+    }
+}

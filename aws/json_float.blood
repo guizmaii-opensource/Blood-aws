@@ -1,0 +1,201 @@
+/// Floats in a JSON body.
+///
+/// Smithy writes a float that is no number as a string there: `"NaN"`, `"Infinity"` or
+/// `"-Infinity"`. Blood's `std.json` writes such a float as `null` and reads no string as a
+/// float, and its `impl std.Json` for `f32` and `f64` cannot be replaced from a package. So
+/// a member that is a float, or a list or a map of floats, is not handed to `std.Json`: the
+/// generator writes the JSON of its structure out and names the functions below, and the
+/// REST derivers do the same for a member marked `@aws.Http(float: true)`.
+namespace aws
+
+/// A float, or an optional, a list or a map of them, as it travels in JSON.
+pub trait JsonFloat {
+    /// `x` as JSON text.
+    fn to_float_json(x: Self) -> str
+    /// Reads a value at `at`, which `depth` containers enclose, and moves `at` past it.
+    fn from_float_json(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad }
+}
+
+impl JsonFloat for f32 {
+    fn to_float_json(x: Self) -> str {
+        aws.internal.json_float_text(x.to_f64(), std.json.encode(x))
+    }
+
+    fn from_float_json(bytes: [u8], mut at: u64, depth: u64) -> f32 fails { std.json.Bad } {
+        if aws.internal.json_float_named(bytes, mut at)? is .Some(named) { return named.to_f32() }
+        std.Json.from_json_at(bytes, mut at, depth)?
+    }
+}
+
+impl JsonFloat for f64 {
+    fn to_float_json(x: Self) -> str {
+        aws.internal.json_float_text(x, std.json.encode(x))
+    }
+
+    fn from_float_json(bytes: [u8], mut at: u64, depth: u64) -> f64 fails { std.json.Bad } {
+        if aws.internal.json_float_named(bytes, mut at)? is .Some(named) { return named }
+        std.Json.from_json_at(bytes, mut at, depth)?
+    }
+}
+
+/// `null` for `None`: an item of a sparse list, a value of a sparse map, or a member a
+/// service sent as `null`.
+impl<T: JsonFloat> JsonFloat for Option<T> {
+    fn to_float_json(x: Self) -> str {
+        match x {
+            .Some(present) => T.to_float_json(present),
+            .None => "null",
+        }
+    }
+
+    fn from_float_json(bytes: [u8], mut at: u64, depth: u64) -> Option<T> fails { std.json.Bad } {
+        let probe = at
+        if std.json.lex(bytes, mut probe) is .Null {
+            at = probe
+            return .None
+        }
+        .Some(T.from_float_json(bytes, mut at, depth)?)
+    }
+}
+
+impl<T: JsonFloat> JsonFloat for Vec<T> {
+    fn to_float_json(x: Self) -> str {
+        let out = "["
+        for i in 0..x.len() {
+            if i > 0 { out.push(",") }
+            out.push(T.to_float_json(x[i]))
+        }
+        out.push("]")
+        out
+    }
+
+    fn from_float_json(bytes: [u8], mut at: u64, depth: u64) -> Vec<T> fails { std.json.Bad } {
+        let out: Vec<T> = []
+        aws.internal.json_open_list(bytes, mut at, depth)?
+        loop {
+            if !aws.internal.json_item(bytes, mut at, out.is_empty())? { break }
+            out.push(T.from_float_json(bytes, mut at, depth + 1)?)
+        }
+        out
+    }
+}
+
+impl<T: JsonFloat> JsonFloat for Map<str, T> {
+    fn to_float_json(x: Self) -> str {
+        let keys = x.keys_view()
+        let values = x.values_view()
+        let out = "{"
+        for i in 0..keys.len() {
+            if i > 0 { out.push(",") }
+            out.push(std.json.encode(keys[i]))
+            out.push(":")
+            out.push(T.to_float_json(values[i]))
+        }
+        out.push("}")
+        out
+    }
+
+    fn from_float_json(bytes: [u8], mut at: u64, depth: u64) -> Map<str, T> fails { std.json.Bad } {
+        let out: Map<str, T> = []
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            out.insert(key, T.from_float_json(bytes, mut at, depth + 1)?)
+        }
+        out
+    }
+}
+
+namespace aws.internal
+
+/// `text` unless `x` is no number: then the string Smithy names it by.
+pub fn json_float_text(x: f64, text: str) -> str {
+    if std.f64.is_finite(x) { return text.clone() }
+    std.json.encode(number_text(x, text))
+}
+
+/// The float a string at `at` names, with `at` moved past it; nothing, and `at` where it was,
+/// before anything that is no string. A string that names none is refused.
+pub fn json_float_named(bytes: [u8], mut at: u64) -> Option<f64> fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start >= bytes.len() || bytes[start] != '"' { return .None }
+    let end = start
+    let name = std.json.get_str(bytes, mut end)?
+    let value = match name {
+        "NaN" => std.f64.NAN,
+        "Infinity" => std.f64.INFINITY,
+        "-Infinity" => std.f64.NEG_INFINITY,
+        _ => fail std.json.Bad {
+            at: start,
+            field: .None,
+            expected: "a number, \"NaN\", \"Infinity\" or \"-Infinity\"",
+            found: .Str,
+        },
+    }
+    at = end
+    .Some(value)
+}
+
+/// Moves `at` into the list it stands before, which `depth` containers enclose.
+pub fn json_open_list(bytes: [u8], mut at: u64, depth: u64) fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start >= bytes.len() || bytes[start] != '[' {
+        fail std.json.Bad { at: start, field: .None, expected: "a list", found: json_found(bytes, start) }
+    }
+    if depth >= std.json.MAX_DEPTH {
+        fail std.json.Bad {
+            at: start,
+            field: .None,
+            expected: "at most ${std.json.MAX_DEPTH} levels of nesting",
+            found: .OpenList,
+        }
+    }
+    at = start + 1
+}
+
+/// Whether the list `json_open_list` moved into has another item, with `at` moved to it, or past
+/// the list where it ends. `first` is whether no item was read yet.
+pub fn json_item(bytes: [u8], mut at: u64, first: bool) -> bool fails { std.json.Bad } {
+    let p = std.json.skip_ws(bytes, at)
+    if p < bytes.len() && bytes[p] == ']' {
+        at = p + 1
+        return false
+    }
+    if !first {
+        if p >= bytes.len() || bytes[p] != ',' {
+            fail std.json.Bad { at: p, field: .None, expected: "`,` or `]`", found: json_found(bytes, p) }
+        }
+        p = p + 1
+    }
+    at = p
+    true
+}
+
+/// `json_member` for a member that is a float, or a list or a map of floats.
+pub fn json_float_member<T: aws.JsonFloat>(mut out: [u8], mut at: u64, mut more: bool, key: str, value: T) {
+    if more { std.json.put(mut out, mut at, ",") }
+    more = true
+    std.json.put_str(mut out, mut at, key)
+    std.json.put(mut out, mut at, ":")
+    std.json.put(mut out, mut at, T.to_float_json(value))
+}
+
+/// `json_member_opt` for such a member.
+pub fn json_float_member_opt<T: aws.JsonFloat>(mut out: [u8], mut at: u64, mut more: bool, key: str, value: Option<T>) {
+    if value is .Some(set) { json_float_member<T>(mut out, mut at, mut more, key, set) }
+}
+
+/// `json_value` for such a member.
+pub fn json_float_value<T: aws.JsonFloat>(bytes: [u8], mut at: u64, depth: u64, key: str) -> T fails { std.json.Bad } {
+    let read: Result<T, std.json.Bad> = try T.from_float_json(bytes, mut at, depth + 1)
+    match read {
+        .Ok(value) => value,
+        .Err(bad) => fail std.json.Bad {
+            at: bad.at,
+            field: .Some(bad.field ?? key),
+            expected: bad.expected.clone(),
+            found: bad.found,
+        },
+    }
+}

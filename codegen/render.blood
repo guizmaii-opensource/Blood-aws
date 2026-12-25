@@ -320,6 +320,8 @@ priv fn http_attr(f: Field, xml: bool) -> str {
     if !f.media_type.is_empty() { what.push(", media_type: ${string_literal(f.media_type)}") }
     if !f.host_label.is_empty() { what.push(", host_label: ${string_literal(f.host_label)}") }
     if f.token { what.push(", token: true") }
+    // In the JSON body the members share, a float goes through `aws.JsonFloat`.
+    if !xml && f.place.is_empty() && f.float { what.push(", float: true") }
     "    @aws.Http(${what})\n"
 }
 
@@ -356,7 +358,7 @@ priv fn render_field(f: Field, d: StructDef) -> str {
     let key = string_literal(f.wire)
     if d.is_input || d.is_output { out.push(http_attr(f, d.xml)) }
     // A structure whose JSON is written out has nothing to tell the deriver.
-    let json = d.in_body && !d.xml && !d.wide && !d.cbor
+    let json = d.in_body && !d.xml && !d.wide && !d.floats && !d.cbor
     if d.query { out.push(query_attr(f, d.ec2)) }
     if d.in_body && d.xml { out.push(xml_attr(f)) }
     // In a CBOR map a member is called what its model calls it. One that is missing is read
@@ -369,6 +371,11 @@ priv fn render_field(f: Field, d: StructDef) -> str {
         // `std.json.Value` has no `std.Default`; `null` stands in for a missing document.
         if json { out.push("    @std.Json(rename: ${key})\n") }
         out.push("    pub ${f.name}: ${f.ty} = .Null\n")
+    } else if !f.init.is_empty() {
+        // The model's default. The JSON deriver takes it for a member that is missing, and
+        // refuses `default: true` next to it.
+        if json { out.push("    @std.Json(rename: ${key})\n") }
+        out.push("    pub ${f.name}: ${f.ty} = ${f.init}\n")
     } else {
         if json { out.push("    @std.Json(rename: ${key}, default: true)\n") }
         out.push("    pub ${f.name}: ${f.ty}\n")
@@ -505,7 +512,7 @@ priv fn render_struct(d: StructDef) -> str {
     if d.query { derives.push("aws.Query") }
     if d.in_body && d.xml { derives.push("aws.Xml") }
     if d.cbor { derives.push("aws.Cbor") }
-    if d.in_body && !d.xml && !d.wide && !d.cbor { derives.push("std.Json") }
+    if d.in_body && !d.xml && !d.wide && !d.floats && !d.cbor { derives.push("std.Json") }
     if d.is_input { derives.push("aws.RestInput") }
     if d.is_output { derives.push("aws.RestOutput") }
     derives.push("Default")
@@ -528,24 +535,30 @@ priv fn render_struct(d: StructDef) -> str {
         out.push(render_field(f, d))
     }
     out.push("}\n")
-    if d.wide { out.push(render_json(d)) }
+    if d.wide || d.floats { out.push(render_json(d)) }
     if d.is_events { out.push(render_events(d)) }
     if d.is_sent { out.push(render_sends(d)) }
     out
 }
 
-/// `impl std.Json` for a structure too wide for `@derive(std.Json)`, written out: a line for
-/// each member each way. It reads and writes the JSON the deriver's code would: an optional
-/// member that is unset is left out, a required one that is missing is the default of its
-/// type, a member the structure does not have is skipped.
+/// `impl std.Json` for a structure too wide for `@derive(std.Json)`, or with a float among
+/// its members, written out: a line for each member each way. It reads and writes the JSON
+/// the deriver's code would, but for a float that is no number: an optional member that is
+/// unset is left out, a required one that is missing is what a new structure has, a member
+/// the structure does not have is skipped.
 priv fn render_json(d: StructDef) -> str {
-    let out = "\n// ${d.fields.len()} members are more than `@derive(std.Json)` expands.\n"
+    let out = if d.wide {
+        "\n// ${d.fields.len()} members are more than `@derive(std.Json)` expands.\n"
+    } else {
+        "\n// Written out, not derived: `std.Json` cannot write a float that is no number.\n"
+    }
     out.push("impl std.Json for ${d.name} {\n")
     out.push("    fn to_json(x: Self, mut out: [u8], mut at: u64) {\n")
     out.push("        let more = false\n")
     out.push("        std.json.put(mut out, mut at, \"{\")\n")
     for f in d.fields {
-        let write = if f.required { "json_member" } else { "json_member_opt" }
+        let write = if f.float { "json_float_member" } else { "json_member" }
+        if !f.required { write = "${write}_opt" }
         out.push("        aws.internal.${write}<${f.ty}>(mut out, mut at, mut more, ${string_literal(f.wire)}, x.${f.name})\n")
     }
     out.push("        std.json.put(mut out, mut at, \"}\")\n")
@@ -562,7 +575,8 @@ priv fn render_json(d: StructDef) -> str {
     out.push("            match key {\n")
     for f in d.fields {
         let ty = if f.required { f.ty.clone() } else { "Option<${f.ty}>" }
-        out.push("                ${string_literal(f.wire)} => out.${f.name} = aws.internal.json_value<${ty}>(bytes, mut at, depth, key)?,\n")
+        let read = if f.float { "json_float_value" } else { "json_value" }
+        out.push("                ${string_literal(f.wire)} => out.${f.name} = aws.internal.${read}<${ty}>(bytes, mut at, depth, key)?,\n")
     }
     out.push("                _ => aws.internal.json_skip(bytes, mut at, depth)?,\n")
     out.push("            }\n")

@@ -171,6 +171,7 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
     let put_prefix_headers = std.meta.declared_use(s, "aws.internal.put_prefix_headers")?
     let begin_json = std.meta.declared_use(s, "aws.internal.begin_json")?
     let put_json = std.meta.declared_use(s, "aws.internal.put_json")?
+    let put_json_float = std.meta.declared_use(s, "aws.internal.put_json_float")?
     let end_json = std.meta.declared_use(s, "aws.internal.end_json")?
     let put_payload_raw = std.meta.declared_use(s, "aws.internal.put_payload_raw")?
     let put_payload_json = std.meta.declared_use(s, "aws.internal.put_payload_json")?
@@ -249,6 +250,9 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
         } else if xml {
             let w = std.meta.field_expr(mut b, parts, "xml")
             xml_put(s, mut b, xml_body_member(s, f, bound.name)?, w, value)?
+        } else if std.meta.attr_bool(f.attrs, "float")? {
+            // `std.Json` has no way to write a float that is no number.
+            quote { $put_json_float::<$(ty)>(mut $parts, $name, $value) }
         } else {
             quote { $put_json::<$(ty)>(mut $parts, $name, $value) }
         }
@@ -290,6 +294,7 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
     let get_prefix_headers = std.meta.declared_use(s, "aws.internal.get_prefix_headers")?
     let get_status = std.meta.declared_use(s, "aws.internal.get_status")?
     let get_json = std.meta.declared_use(s, "aws.internal.get_json")?
+    let get_json_float = std.meta.declared_use(s, "aws.internal.get_json_float")?
     let get_payload_raw = std.meta.declared_use(s, "aws.internal.get_payload_raw")?
     let get_payload_json = std.meta.declared_use(s, "aws.internal.get_payload_json")?
 
@@ -339,6 +344,8 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
             // The body is read once, into `root`, which the members then share.
             let root = std.meta.local(mut b, "root")
             xml_get(s, mut b, xml_body_member(s, f, bound.name)?, root)?
+        } else if bound.place == "body" && std.meta.attr_bool(f.attrs, "float")? {
+            quote { $get_json_float::<$(ty)>($resp, $name)? }
         } else if bound.place == "body" {
             quote { $get_json::<$(ty)>($resp, $name)? }
         } else {

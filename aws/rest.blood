@@ -88,6 +88,9 @@ pub struct HttpAttrs {
     pub media_type: str = ""
     /// The member also fills this label of the operation's host prefix.
     pub host_label: str = ""
+    /// A member of a JSON body that is a float, or a list or a map of floats: it travels
+    /// through `aws.JsonFloat`, which writes and reads the floats that are no numbers.
+    pub float: bool = false
     /// An input member that is the operation's idempotency token, an `Option<str>`: left
     /// unset, it travels as a fresh token from `aws.Call.token`.
     pub token: bool = false
@@ -121,7 +124,7 @@ pub trait Http {}
         aws.internal.put_label, aws.internal.put_host_label, aws.internal.put_query,
         aws.internal.put_query_map, aws.internal.put_header, aws.internal.put_prefix_headers,
         aws.internal.put_header_base64, aws.internal.put_header_base64_opt,
-        aws.internal.begin_json, aws.internal.put_json, aws.internal.end_json,
+        aws.internal.begin_json, aws.internal.put_json, aws.internal.put_json_float, aws.internal.end_json,
         aws.internal.put_payload_raw, aws.internal.put_payload_json, aws.internal.put_payload_json_struct,
         aws.internal.begin_xml, aws.internal.end_xml, aws.internal.put_payload_xml,
         aws.internal.put_payload_xml_opt, aws.internal.put_xml, aws.internal.put_xml_opt,
@@ -140,7 +143,7 @@ pub trait RestInput {
     uses: [
         aws.internal.absent, aws.internal.get_header, aws.internal.get_prefix_headers,
         aws.internal.get_header_base64, aws.internal.get_header_base64_opt,
-        aws.internal.get_status, aws.internal.get_json, aws.internal.get_payload_raw,
+        aws.internal.get_status, aws.internal.get_json, aws.internal.get_json_float, aws.internal.get_payload_raw,
         aws.internal.get_payload_json, aws.xml.Node, aws.internal.xml_body,
         aws.internal.get_payload_xml, aws.internal.get_payload_xml_opt, aws.internal.get_xml,
         aws.internal.get_xml_opt, aws.internal.get_xml_list, aws.internal.get_xml_opt_list,
@@ -323,10 +326,20 @@ pub fn begin_json(mut parts: aws.HttpParts) {
     parts.json = "{"
 }
 
-/// One member of the shared JSON body; an absent one is left out. So is a float that is not
-/// a number or not finite, which `std.json` writes as `null`.
+/// One member of the shared JSON body; an absent one is left out.
 pub fn put_json<T: std.Json>(mut parts: aws.HttpParts, name: str, value: T) {
     let text = std.json.encode(value)
+    if text == "null" { return }
+    if parts.json.len() > 1 { parts.json.push(",") }
+    parts.json.push(std.json.encode(name))
+    parts.json.push(":")
+    parts.json.push(text)
+}
+
+/// `put_json` for a member that is a float, or a list or a map of floats: one that is no
+/// number travels as the string Smithy names it by.
+pub fn put_json_float<T: aws.JsonFloat>(mut parts: aws.HttpParts, name: str, value: T) {
+    let text = T.to_float_json(value)
     if text == "null" { return }
     if parts.json.len() > 1 { parts.json.push(",") }
     parts.json.push(std.json.encode(name))
@@ -468,6 +481,23 @@ pub fn get_json<T: std.Json + std.Default>(resp: aws.HttpResponse, name: str) ->
         let c = std.json.Cursor.new(resp.body)
         match c.opt_field(name)? {
             .Some(member) => member.decode<T>()?,
+            .None => std.Default.default(),
+        }
+    } catch {
+        std.json.Bad { at, expected, .. } => fail bad_json("member `${name}` of the response body", at, expected),
+    }
+}
+
+/// `get_json` for a member that is a float, or a list or a map of floats.
+pub fn get_json_float<T: aws.JsonFloat + std.Default>(resp: aws.HttpResponse, name: str) -> T fails { aws.Error } {
+    if blank(resp.body) { return std.Default.default() }
+    try {
+        let c = std.json.Cursor.new(resp.body)
+        match c.opt_field(name)? {
+            .Some(member) => {
+                let at = member.offset()
+                aws.JsonFloat.from_float_json<T>(resp.body, mut at, 1)?
+            },
             .None => std.Default.default(),
         }
     } catch {

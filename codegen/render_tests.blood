@@ -127,30 +127,71 @@ pub struct Node {
     pub pair: Option<aws.Boxed<Pair>> = .None
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 pub struct Numbers {
-    @std.Json(rename: "AByte", omit_empty: true)
     pub a_byte: Option<i8> = .None
-    @std.Json(rename: "AShort", omit_empty: true)
     pub a_short: Option<i16> = .None
-    @std.Json(rename: "AnInteger", default: true)
     pub an_integer: i32
-    @std.Json(rename: "ALong", omit_empty: true)
     pub a_long: Option<i64> = .None
-    @std.Json(rename: "AFloat", omit_empty: true)
     pub a_float: Option<f32> = .None
-    @std.Json(rename: "ADouble", default: true)
     pub a_double: f64
-    @std.Json(rename: "ABigInteger", omit_empty: true)
     pub a_big_integer: Option<i64> = .None
-    @std.Json(rename: "ABigDecimal", omit_empty: true)
     pub a_big_decimal: Option<f64> = .None
-    @std.Json(rename: "ABoolean", default: true)
     pub a_boolean: bool
-    @std.Json(rename: "ABlob", default: true)
     pub a_blob: aws.Blob
-    @std.Json(rename: "ATimestamp", omit_empty: true)
     pub a_timestamp: Option<aws.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for Numbers {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<i8>(mut out, mut at, mut more, "AByte", x.a_byte)
+        aws.internal.json_member_opt<i16>(mut out, mut at, mut more, "AShort", x.a_short)
+        aws.internal.json_member<i32>(mut out, mut at, mut more, "AnInteger", x.an_integer)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ALong", x.a_long)
+        aws.internal.json_float_member_opt<f32>(mut out, mut at, mut more, "AFloat", x.a_float)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "ADouble", x.a_double)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ABigInteger", x.a_big_integer)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "ABigDecimal", x.a_big_decimal)
+        aws.internal.json_member<bool>(mut out, mut at, mut more, "ABoolean", x.a_boolean)
+        aws.internal.json_member<aws.Blob>(mut out, mut at, mut more, "ABlob", x.a_blob)
+        aws.internal.json_member_opt<aws.Timestamp>(mut out, mut at, mut more, "ATimestamp", x.a_timestamp)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Numbers fails { std.json.Bad } {
+        Numbers.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Numbers fails { std.json.Bad } {
+        let out: Numbers = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "AByte" => out.a_byte = aws.internal.json_value<Option<i8>>(bytes, mut at, depth, key)?,
+                "AShort" => out.a_short = aws.internal.json_value<Option<i16>>(bytes, mut at, depth, key)?,
+                "AnInteger" => out.an_integer = aws.internal.json_value<i32>(bytes, mut at, depth, key)?,
+                "ALong" => out.a_long = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "AFloat" => out.a_float = aws.internal.json_float_value<Option<f32>>(bytes, mut at, depth, key)?,
+                "ADouble" => out.a_double = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                "ABigInteger" => out.a_big_integer = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "ABigDecimal" => out.a_big_decimal = aws.internal.json_float_value<Option<f64>>(bytes, mut at, depth, key)?,
+                "ABoolean" => out.a_boolean = aws.internal.json_value<bool>(bytes, mut at, depth, key)?,
+                "ABlob" => out.a_blob = aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?,
+                "ATimestamp" => out.a_timestamp = aws.internal.json_value<Option<aws.Timestamp>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Numbers fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Numbers", found: .Missing }
+    }
 }
 
 /// An option, with a name the prelude also uses.

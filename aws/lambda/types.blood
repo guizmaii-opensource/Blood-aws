@@ -177,11 +177,42 @@ pub struct AliasConfiguration {
 }
 
 /// The traffic-shifting configuration of a Lambda function alias.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct AliasRoutingConfiguration {
     /// The second version, and the percentage of traffic that's routed to it.
-    @std.Json(rename: "AdditionalVersionWeights", omit_empty: true)
     pub additional_version_weights: Option<Map<str, f64>> = .None
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for AliasRoutingConfiguration {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_float_member_opt<Map<str, f64>>(mut out, mut at, mut more, "AdditionalVersionWeights", x.additional_version_weights)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> AliasRoutingConfiguration fails { std.json.Bad } {
+        AliasRoutingConfiguration.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> AliasRoutingConfiguration fails { std.json.Bad } {
+        let out: AliasRoutingConfiguration = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "AdditionalVersionWeights" => out.additional_version_weights = aws.internal.json_float_value<Option<Map<str, f64>>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> AliasRoutingConfiguration fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "AliasRoutingConfiguration", found: .Missing }
+    }
 }
 
 /// List of signing profiles that can sign a code package.
@@ -3184,18 +3215,51 @@ pub struct KafkaSchemaValidationConfig {
 }
 
 /// Configuration for Lambda-managed instances used by the capacity provider.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct LambdaManagedInstancesCapacityProviderConfig {
     /// The Amazon Resource Name (ARN) of the capacity provider.
-    @std.Json(rename: "CapacityProviderArn", default: true)
     pub capacity_provider_arn: str
     /// The maximum number of concurrent execution environments that can run on each compute
     /// instance.
-    @std.Json(rename: "PerExecutionEnvironmentMaxConcurrency", omit_empty: true)
     pub per_execution_environment_max_concurrency: Option<i32> = .None
     /// The amount of memory in GiB allocated per vCPU for execution environments.
-    @std.Json(rename: "ExecutionEnvironmentMemoryGiBPerVCpu", omit_empty: true)
     pub execution_environment_memory_gi_b_per_v_cpu: Option<f64> = .None
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for LambdaManagedInstancesCapacityProviderConfig {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "CapacityProviderArn", x.capacity_provider_arn)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "PerExecutionEnvironmentMaxConcurrency", x.per_execution_environment_max_concurrency)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "ExecutionEnvironmentMemoryGiBPerVCpu", x.execution_environment_memory_gi_b_per_v_cpu)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> LambdaManagedInstancesCapacityProviderConfig fails { std.json.Bad } {
+        LambdaManagedInstancesCapacityProviderConfig.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> LambdaManagedInstancesCapacityProviderConfig fails { std.json.Bad } {
+        let out: LambdaManagedInstancesCapacityProviderConfig = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "CapacityProviderArn" => out.capacity_provider_arn = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "PerExecutionEnvironmentMaxConcurrency" => out.per_execution_environment_max_concurrency = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "ExecutionEnvironmentMemoryGiBPerVCpu" => out.execution_environment_memory_gi_b_per_v_cpu = aws.internal.json_float_value<Option<f64>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> LambdaManagedInstancesCapacityProviderConfig fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "LambdaManagedInstancesCapacityProviderConfig", found: .Missing }
+    }
 }
 
 /// An Lambda layer.
@@ -4656,18 +4720,50 @@ pub struct TagsError {
 
 /// A scaling policy for the capacity provider that automatically adjusts capacity to maintain a
 /// target value for a specific metric.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct TargetTrackingScalingPolicy {
     /// The predefined metric type to track for scaling decisions. Use
     /// LambdaCapacityProviderAverageCPUUtilization to scale on the average CPU utilization of
     /// compute instances, or LambdaCapacityProviderAverageGPUUtilization to scale on the average
     /// GPU utilization of GPU instances.
-    @std.Json(rename: "PredefinedMetricType", default: true)
     pub predefined_metric_type: CapacityProviderPredefinedMetricType
     /// The target value for the metric that the scaling policy attempts to maintain through scaling
     /// actions.
-    @std.Json(rename: "TargetValue", default: true)
     pub target_value: f64
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for TargetTrackingScalingPolicy {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<CapacityProviderPredefinedMetricType>(mut out, mut at, mut more, "PredefinedMetricType", x.predefined_metric_type)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "TargetValue", x.target_value)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> TargetTrackingScalingPolicy fails { std.json.Bad } {
+        TargetTrackingScalingPolicy.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TargetTrackingScalingPolicy fails { std.json.Bad } {
+        let out: TargetTrackingScalingPolicy = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "PredefinedMetricType" => out.predefined_metric_type = aws.internal.json_value<CapacityProviderPredefinedMetricType>(bytes, mut at, depth, key)?,
+                "TargetValue" => out.target_value = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> TargetTrackingScalingPolicy fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "TargetTrackingScalingPolicy", found: .Missing }
+    }
 }
 
 /// Specifies the tenant isolation mode configuration for a Lambda function. This allows you to

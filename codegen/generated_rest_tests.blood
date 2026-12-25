@@ -196,6 +196,30 @@ test "Lambda list_functions decodes a page of nested structures" {
     assert rest_sent(w) == ["GET /2015-03-31/functions?FunctionVersion=ALL&MaxItems=50"]
 }
 
+test "Lambda sends a float that is no number as a string, and reads one back" {
+    // RestJsonSupportsInfinityFloatInputs and its like, on a map of doubles inside a member
+    // of the body.
+    let w = rest_wire(201, [], "{\"Name\":\"live\",\"RoutingConfig\":{\"AdditionalVersionWeights\":{\"2\":\"NaN\",\"3\":\"-Infinity\",\"4\":0.25}}}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let weights: Map<str, f64> = []
+        weights.insert("2", std.f64.INFINITY)
+        weights.insert("3", 0.5)
+        let out = aws.lambda.Lambda.create_alias(aws.lambda.CreateAliasRequest {
+            function_name: "resize",
+            name: "live",
+            function_version: "1",
+            routing_config: .Some(aws.lambda.AliasRoutingConfiguration { additional_version_weights: .Some(weights) }),
+        })?
+        let read = (out.routing_config ?? aws.lambda.AliasRoutingConfiguration {}).additional_version_weights ?? []
+        assert read.len() == 3
+        assert std.f64.is_nan(read.get_cloned("2") ?? 0.0)
+        assert read.get_cloned("3") == .Some(std.f64.NEG_INFINITY)
+        assert read.get_cloned("4") == .Some(0.25)
+    }
+    assert rest_sent(w) == ["POST /2015-03-31/functions/resize/aliases [content-type: application/json] {\"Name\":\"live\",\"FunctionVersion\":\"1\",\"RoutingConfig\":{\"AdditionalVersionWeights\":{\"2\":\"Infinity\",\"3\":0.5}}}"]
+}
+
 test "the generated REST services describe themselves" {
     let scheduler = aws.scheduler.Scheduler.api()
     assert scheduler.protocol == "restJson1"

@@ -249,6 +249,31 @@ test "DynamoDB describe_table decodes timestamps, numbers and enums" {
     assert sent(w) == ["POST / DynamoDB_20120810.DescribeTable application/x-amz-json-1.0 {\"TableName\":\"users\"}"]
 }
 
+test "DynamoDB sends a float that is no number as a string, and reads one back" {
+    // AwsJson10SupportsNaNFloatInputs and AwsJson10SupportsInfinityFloatOutputs, on a
+    // structure of the service that has a double.
+    let w = wire(200, "{\"ConsumedCapacity\":{\"TableName\":\"users\",\"CapacityUnits\":\"Infinity\",\"ReadCapacityUnits\":\"NaN\",\"WriteCapacityUnits\":\"-Infinity\",\"Table\":{\"CapacityUnits\":1.5}}}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let policy = aws.dynamodb.AutoScalingPolicyUpdate {
+            target_tracking_scaling_policy_configuration: aws.dynamodb.AutoScalingTargetTrackingScalingPolicyConfigurationUpdate { target_value: std.f64.NAN },
+        }
+        let _ = aws.dynamodb.DynamoDb.update_table_replica_auto_scaling(aws.dynamodb.UpdateTableReplicaAutoScalingInput {
+            table_name: "users",
+            provisioned_write_capacity_auto_scaling_update: .Some(aws.dynamodb.AutoScalingSettingsUpdate { scaling_policy_update: .Some(policy) }),
+        })?
+        let key: Map<str, aws.dynamodb.AttributeValue> = []
+        key.insert("pk", s("user#1"))
+        let out = aws.dynamodb.DynamoDb.get_item(aws.dynamodb.GetItemInput { table_name: "users", key })?
+        let capacity = out.consumed_capacity ?? aws.dynamodb.ConsumedCapacity {}
+        assert capacity.capacity_units == .Some(std.f64.INFINITY)
+        assert std.f64.is_nan(capacity.read_capacity_units ?? 0.0)
+        assert capacity.write_capacity_units == .Some(std.f64.NEG_INFINITY)
+        assert (capacity.table ?? aws.dynamodb.Capacity {}).capacity_units == .Some(1.5)
+    }
+    assert sent(w)[0] == "POST / DynamoDB_20120810.UpdateTableReplicaAutoScaling application/x-amz-json-1.0 {\"TableName\":\"users\",\"ProvisionedWriteCapacityAutoScalingUpdate\":{\"ScalingPolicyUpdate\":{\"TargetTrackingScalingPolicyConfiguration\":{\"TargetValue\":\"NaN\"}}}}"
+}
+
 test "DynamoDB sends the idempotency token of a transaction, its caller's or one it makes" {
     let w = wire(200, "{}")
     defer hang_up(move w)

@@ -108,6 +108,9 @@ priv struct Member {
     priv event_payload: bool = false
     /// `smithy.api#eventHeader`: the member of an event that travels as a header of its message.
     priv event_header: bool = false
+    /// `smithy.api#default` as the model writes it, JSON: `3128`, `true`, `"PUBLIC"`. Empty
+    /// without the trait and for `null`, which says that the member has no default.
+    priv default: str = ""
 }
 
 priv struct Shape {
@@ -417,6 +420,13 @@ priv const HTTP_BINDINGS: [(str, str); 7] = [
     ("smithy.api#httpPayload", "payload"),
 ]
 
+/// The JSON of the trait `smithy.api#default`; empty without it, and for `null`.
+priv fn default_text(traits: Option<std.json.DocNode>) -> str {
+    let .Some(node) = traits else { return "" }
+    let .Some(value) = node.get("smithy.api#default") else { return "" }
+    if value.is_null() { "" } else { value.encode() }
+}
+
 priv fn read_members(node: std.json.DocNode, mut into: Vec<Member>) {
     let .Some(members) = node.get("members") else { return }
     let it = members.fields()
@@ -441,6 +451,7 @@ priv fn read_members(node: std.json.DocNode, mut into: Vec<Member>) {
             ec2_query_name: trait_text(traits, "aws.protocols#ec2QueryName"),
             event_payload: has_trait(traits, "smithy.api#eventPayload"),
             event_header: has_trait(traits, "smithy.api#eventHeader"),
+            default: default_text(traits),
         }
         for (name, place) in HTTP_BINDINGS {
             if m.http_place.is_empty() && has_trait(traits, name) {

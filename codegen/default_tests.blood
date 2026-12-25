@@ -1,0 +1,321 @@
+/// The defaults of a model (`smithy.api#default`) and the floats of a JSON body, from the
+/// model to the generated text.
+namespace aws.codegen
+
+/// A service whose one structure has a member for every kind of default, and floats.
+priv const DEFAULTS_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#Defaults": {
+            "type": "service",
+            "version": "2020-01-01",
+            "operations": [{"target": "com.example#PutProxy"}],
+            "traits": {
+                "aws.api#service": {"sdkId": "Defaults", "endpointPrefix": "defaults"},
+                "aws.auth#sigv4": {"name": "defaults"},
+                "aws.protocols#awsJson1_0": {}
+            }
+        },
+        "com.example#PutProxy": {
+            "type": "operation",
+            "input": {"target": "com.example#Proxy"},
+            "output": {"target": "com.example#Proxy"},
+            "traits": {"smithy.api#http": {"method": "PUT", "uri": "/proxy"}}
+        },
+        "com.example#Proxy": {
+            "type": "structure",
+            "members": {
+                "Endpoint": {"target": "com.example#Endpoint"},
+                "Level": {"target": "smithy.api#Float", "traits": {"smithy.api#required": {}, "smithy.api#default": 1}},
+                "Scale": {"target": "smithy.api#Double", "traits": {"smithy.api#required": {}, "smithy.api#default": 2.5}},
+                "Ratio": {"target": "smithy.api#Double", "traits": {"smithy.api#required": {}, "smithy.api#default": 0}},
+                "Samples": {"target": "com.example#Samples"}, "Weights": {"target": "com.example#Weights"},
+                "Count": {"target": "smithy.api#Integer"}
+            }
+        },
+        "com.example#Endpoint": {
+            "type": "structure",
+            "members": {
+                "Port": {"target": "smithy.api#Integer", "traits": {"smithy.api#required": {}, "smithy.api#default": 3128}},
+                "Retries": {"target": "smithy.api#Integer", "traits": {"smithy.api#required": {}, "smithy.api#default": 0}},
+                "Distance": {"target": "smithy.api#Long", "traits": {"smithy.api#required": {}, "smithy.api#default": -5}},
+                "Enabled": {"target": "smithy.api#Boolean", "traits": {"smithy.api#required": {}, "smithy.api#default": true}},
+                "Quiet": {"target": "smithy.api#Boolean", "traits": {"smithy.api#required": {}, "smithy.api#default": false}},
+                "Name": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}, "smithy.api#default": "a \"squid\""}},
+                "Empty": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}, "smithy.api#default": ""}},
+                "Mode": {"target": "com.example#Mode", "traits": {"smithy.api#required": {}, "smithy.api#default": "PUBLIC"}},
+                "Priority": {"target": "com.example#Priority", "traits": {"smithy.api#required": {}, "smithy.api#default": 2}},
+                "Unset": {"target": "smithy.api#Integer", "traits": {"smithy.api#required": {}, "smithy.api#default": null}},
+                "Asked": {"target": "smithy.api#Integer", "traits": {"smithy.api#required": {}, "smithy.api#clientOptional": {}, "smithy.api#default": 7}},
+                "Optional": {"target": "smithy.api#Integer", "traits": {"smithy.api#default": 9}},
+                "Tags": {"target": "com.example#Tags", "traits": {"smithy.api#required": {}, "smithy.api#default": []}},
+                "Labels": {"target": "com.example#Labels", "traits": {"smithy.api#required": {}, "smithy.api#default": {}}},
+                "Since": {"target": "smithy.api#Timestamp", "traits": {"smithy.api#required": {}, "smithy.api#default": "1985-04-12T23:20:50Z"}},
+                "Data": {"target": "smithy.api#Blob", "traits": {"smithy.api#required": {}, "smithy.api#default": "YWJj"}}, "Extra": {"target": "smithy.api#Document", "traits": {"smithy.api#required": {}, "smithy.api#default": {"a": 1}}}
+            }
+        },
+        "com.example#Mode": {
+            "type": "enum",
+            "members": {
+                "PUBLIC": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "PUBLIC"}},
+                "SANDBOX": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "SANDBOX"}}
+            }
+        },
+        "com.example#Priority": {
+            "type": "intEnum",
+            "members": {
+                "LOW": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": 1}},
+                "HIGH": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": 2}}
+            }
+        },
+        "com.example#Tags": {"type": "list", "member": {"target": "smithy.api#String"}},
+        "com.example#Labels": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "smithy.api#String"}},
+        "com.example#Samples": {"type": "list", "member": {"target": "smithy.api#Double"}, "traits": {"smithy.api#sparse": {}}},
+        "com.example#Weights": {"type": "map", "key": {"target": "smithy.api#String"}, "value": {"target": "com.example#Row"}},
+        "com.example#Row": {"type": "list", "member": {"target": "smithy.api#Float"}}
+    }
+}"#
+
+/// The plan of that service when it speaks `protocol`. Only JSON carries a document, and an
+/// XML body neither a sparse list nor a list inside a map: the others go without those members.
+priv fn defaults_plan(protocol: str) -> Plan {
+    let text = std.text.replace(DEFAULTS_MODEL, "aws.protocols#awsJson1_0", "aws.protocols#${protocol}")
+    if protocol != "awsJson1_0" && protocol != "restJson1" {
+        text = std.text.replace(text, ", \"Extra\": {\"target\": \"smithy.api#Document\", \"traits\": {\"smithy.api#required\": {}, \"smithy.api#default\": {\"a\": 1}}}", "")
+        text = std.text.replace(text, "\"Samples\": {\"target\": \"com.example#Samples\"}, \"Weights\": {\"target\": \"com.example#Weights\"},", "")
+    }
+    match plan_text(text) {
+        .Ok(p) => p,
+        .Err(message) => {
+            assert message == ""
+            empty_plan()
+        },
+    }
+}
+
+/// What the member `wire` of the structure `name` starts at; `-` for one without an
+/// initializer of its own.
+priv fn init_of(p: Plan, name: str, wire: str) -> str {
+    for f in the_struct(p, name).fields {
+        if f.wire == wire { return if f.init.is_empty() { "-" } else { f.init.clone() } }
+    }
+    "missing ${name}.${wire}"
+}
+
+test "the default of a member is read as the model writes it, and null is none" {
+    let model = (try load_model(DEFAULTS_MODEL)).ok() ?? Model { shapes: [], index: [], services: [], service: ServiceTraits {} }
+    let read: Vec<str> = []
+    for m in sample_shape(model, "com.example#Endpoint").members {
+        read.push("${m.name}=${m.default}")
+    }
+    assert std.text.join(read, " ") == "Port=3128 Retries=0 Distance=-5 Enabled=true Quiet=false Name=\"a \\\"squid\\\"\" Empty=\"\" Mode=\"PUBLIC\" Priority=2 Unset= Asked=7 Optional=9 Tags=[] Labels={} Since=\"1985-04-12T23:20:50Z\" Data=\"YWJj\" Extra={\"a\":1}"
+    assert sample_shape(model, "com.example#Proxy").members[0].default == ""
+}
+
+test "a required member starts at the model's default where that is not the zero value" {
+    let p = defaults_plan("awsJson1_0")
+    assert init_of(p, "Endpoint", "Port") == "3128"
+    assert init_of(p, "Endpoint", "Distance") == "-5"
+    assert init_of(p, "Endpoint", "Enabled") == "true"
+    assert init_of(p, "Endpoint", "Name") == "\"a \\\"squid\\\"\""
+    assert init_of(p, "Endpoint", "Mode") == "Mode { value: \"PUBLIC\" }"
+    assert init_of(p, "Endpoint", "Priority") == "2"
+    // A float literal has a fraction.
+    assert init_of(p, "Proxy", "Level") == "1.0"
+    assert init_of(p, "Proxy", "Scale") == "2.5"
+
+    // The zero value needs no saying.
+    assert init_of(p, "Endpoint", "Retries") == "-"
+    assert init_of(p, "Endpoint", "Quiet") == "-"
+    assert init_of(p, "Endpoint", "Empty") == "-"
+    assert init_of(p, "Proxy", "Ratio") == "-"
+    assert init_of(p, "Endpoint", "Tags") == "-"
+    assert init_of(p, "Endpoint", "Labels") == "-"
+    // `null` is no default.
+    assert init_of(p, "Endpoint", "Unset") == "-"
+    assert field_of(p, "Endpoint", "Unset") == "unset: i32"
+    // A timestamp, a blob and a document keep their zero value.
+    assert init_of(p, "Endpoint", "Since") == "-"
+    assert init_of(p, "Endpoint", "Data") == "-"
+    assert init_of(p, "Endpoint", "Extra") == "-"
+
+    // A member that is not required, or that a client may leave out, stays unset: it is
+    // not sent, and the service applies the default.
+    assert init_of(p, "Endpoint", "Asked") == "-"
+    assert field_of(p, "Endpoint", "Asked") == "?asked: i32"
+    assert init_of(p, "Endpoint", "Optional") == "-"
+    assert field_of(p, "Endpoint", "Optional") == "?optional: i32"
+}
+
+test "a default that is not what its type can hold is left out" {
+    assert default_init(.Integer, "i32", "3128") == "3128"
+    assert default_init(.Integer, "i32", "1.5") == ""
+    assert default_init(.Integer, "i32", "1e3") == ""
+    assert default_init(.Integer, "i32", "\"7\"") == ""
+    assert default_init(.Integer, "i32", "-0") == ""
+    assert default_init(.Long, "i64", "-12") == "-12"
+    assert default_init(.Double, "f64", "1") == "1.0"
+    assert default_init(.Double, "f64", "-0.5") == "-0.5"
+    assert default_init(.Double, "f64", "0.0") == ""
+    assert default_init(.Double, "f64", "1e3") == ""
+    assert default_init(.Double, "f64", "\"NaN\"") == ""
+    assert default_init(.Boolean, "bool", "true") == "true"
+    assert default_init(.Boolean, "bool", "1") == ""
+    assert default_init(.String, "str", "\"a\"") == "\"a\""
+    assert default_init(.String, "str", "7") == ""
+    assert default_init(.Enum, "Mode", "\"A\"") == "Mode { value: \"A\" }"
+    assert default_init(.Enum, "Mode", "\"\"") == ""
+    assert default_init(.Timestamp, "aws.Timestamp", "1") == ""
+    assert default_init(.Blob, "aws.Blob", "\"YWJj\"") == ""
+    assert default_init(.Document, "std.json.Value", "{\"a\":1}") == ""
+    assert default_init(.List, "Vec<str>", "[]") == ""
+    assert default_init(.Integer, "i32", "") == ""
+}
+
+test "the types file writes the default as the initializer of the field" {
+    let text = render_struct(the_struct(defaults_plan("awsJson1_0"), "Endpoint"))
+    // The JSON deriver takes the initializer for a member that is missing; `default: true`
+    // beside one is refused.
+    assert std.text.contains(text, "    @std.Json(rename: \"Port\")\n    pub port: i32 = 3128\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Retries\", default: true)\n    pub retries: i32\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Distance\")\n    pub distance: i64 = -5\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Enabled\")\n    pub enabled: bool = true\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Quiet\", default: true)\n    pub quiet: bool\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Name\")\n    pub name: str = \"a \\\"squid\\\"\"\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Mode\")\n    pub mode: Mode = Mode { value: \"PUBLIC\" }\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Priority\")\n    pub priority: i32 = 2\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Unset\", default: true)\n    pub unset: i32\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Asked\", omit_empty: true)\n    pub asked: Option<i32> = .None\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Optional\", omit_empty: true)\n    pub optional: Option<i32> = .None\n")
+    assert std.text.contains(text, "    @std.Json(rename: \"Extra\")\n    pub extra: std.json.Value = .Null\n")
+
+    // The other formats have nothing to say about it.
+    let xml = render_struct(the_struct(defaults_plan("restXml"), "Endpoint"))
+    assert std.text.contains(xml, "    @aws.Xml(name: \"Port\")\n    pub port: i32 = 3128\n")
+    let cbor = render_struct(the_struct(defaults_plan("rpcv2Cbor"), "Endpoint"))
+    assert std.text.contains(cbor, "    @aws.Cbor(name: \"Port\")\n    pub port: i32 = 3128\n")
+    let query = render_struct(the_struct(defaults_plan("awsQuery"), "Endpoint"))
+    assert std.text.contains(query, "    pub port: i32 = 3128\n")
+    assert std.text.contains(query, "    pub mode: Mode = Mode { value: \"PUBLIC\" }\n")
+}
+
+test "a float is a float behind lists, maps and the options of sparse ones" {
+    assert is_float_type("f32") && is_float_type("f64")
+    assert is_float_type("Vec<f64>") && is_float_type("Vec<Option<f32>>")
+    assert is_float_type("Map<str, f64>") && is_float_type("Map<str, Vec<Vec<f32>>>") && is_float_type("Map<str, Option<f64>>")
+    assert !is_float_type("i64") && !is_float_type("str") && !is_float_type("Vec<str>")
+    assert !is_float_type("Map<str, Score>") && !is_float_type("aws.Boxed<Score>") && !is_float_type("aws.Timestamp")
+}
+
+test "a structure of a JSON body with a float among its members has its JSON written out" {
+    let p = defaults_plan("awsJson1_0")
+    let proxy = the_struct(p, "Proxy")
+    assert proxy.floats && !proxy.wide
+    let endpoint = the_struct(p, "Endpoint")
+    assert !endpoint.floats && !endpoint.wide
+    assert render_struct(endpoint).starts_with("@derive(std.Json, Default)\n")
+    assert render_struct(proxy) == r#"@derive(Default)
+pub struct Proxy {
+    pub endpoint: Option<Endpoint> = .None
+    pub level: f32 = 1.0
+    pub scale: f64 = 2.5
+    pub ratio: f64
+    pub samples: Option<Vec<Option<f64>>> = .None
+    pub weights: Option<Map<str, Vec<f32>>> = .None
+    pub count: Option<i32> = .None
+}
+
+// Written out, not derived: `std.Json` cannot write a float that is no number.
+impl std.Json for Proxy {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<Endpoint>(mut out, mut at, mut more, "Endpoint", x.endpoint)
+        aws.internal.json_float_member<f32>(mut out, mut at, mut more, "Level", x.level)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "Scale", x.scale)
+        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "Ratio", x.ratio)
+        aws.internal.json_float_member_opt<Vec<Option<f64>>>(mut out, mut at, mut more, "Samples", x.samples)
+        aws.internal.json_float_member_opt<Map<str, Vec<f32>>>(mut out, mut at, mut more, "Weights", x.weights)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "Count", x.count)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Proxy fails { std.json.Bad } {
+        Proxy.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Proxy fails { std.json.Bad } {
+        let out: Proxy = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Endpoint" => out.endpoint = aws.internal.json_value<Option<Endpoint>>(bytes, mut at, depth, key)?,
+                "Level" => out.level = aws.internal.json_float_value<f32>(bytes, mut at, depth, key)?,
+                "Scale" => out.scale = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                "Ratio" => out.ratio = aws.internal.json_float_value<f64>(bytes, mut at, depth, key)?,
+                "Samples" => out.samples = aws.internal.json_float_value<Option<Vec<Option<f64>>>>(bytes, mut at, depth, key)?,
+                "Weights" => out.weights = aws.internal.json_float_value<Option<Map<str, Vec<f32>>>>(bytes, mut at, depth, key)?,
+                "Count" => out.count = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Proxy fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Proxy", found: .Missing }
+    }
+}
+"#
+}
+
+test "a float in the JSON body of a REST input or output is marked, and nowhere else" {
+    let rest = the_struct(defaults_plan("restJson1"), "Proxy")
+    // The members travel one by one: the REST derivers write and read them.
+    assert !rest.floats
+    let text = render_struct(rest)
+    assert text.starts_with("@derive(aws.RestInput, aws.RestOutput, Default)\n")
+    assert std.text.contains(text, "    @aws.Http(body: \"Level\", float: true)\n    pub level: f32 = 1.0\n")
+    assert std.text.contains(text, "    @aws.Http(body: \"Samples\", float: true)\n    pub samples: Option<Vec<Option<f64>>> = .None\n")
+    assert std.text.contains(text, "    @aws.Http(body: \"Weights\", float: true)\n    pub weights: Option<Map<str, Vec<f32>>> = .None\n")
+    assert std.text.contains(text, "    @aws.Http(body: \"Count\")\n    pub count: Option<i32> = .None\n")
+    assert !std.text.contains(text, "impl std.Json")
+
+    // XML, a form and CBOR carry such a float as it is: nothing is marked or written out.
+    for protocol in ["restXml", "awsQuery", "rpcv2Cbor"] {
+        let other = the_struct(defaults_plan(protocol), "Proxy")
+        assert !other.floats
+        let written = render_struct(other)
+        assert !std.text.contains(written, "float: true") && !std.text.contains(written, "impl std.Json")
+        assert std.text.contains(written, "    pub level: f32 = 1.0\n")
+    }
+}
+
+/// A structure as the generator writes one with defaults, in a JSON body.
+@derive(std.Json, Default)
+priv struct DefaultedEndpoint {
+    @std.Json(rename: "Port")
+    priv port: i32 = 3128
+    @std.Json(rename: "Enabled")
+    priv enabled: bool = true
+    @std.Json(rename: "Mode")
+    priv mode: aws.sqs.QueueAttributeName = aws.sqs.QueueAttributeName { value: "PUBLIC" }
+    @std.Json(rename: "Retries", default: true)
+    priv retries: i32
+}
+
+test "a structure built with its defaults has the model's, and sends them" {
+    let built: DefaultedEndpoint = std.Default.default()
+    assert built.port == 3128 && built.enabled && built.mode.value == "PUBLIC" && built.retries == 0
+    assert std.json.encode(built) == "{\"Port\":3128,\"Enabled\":true,\"Mode\":\"PUBLIC\",\"Retries\":0}"
+    // A literal names what it changes and leaves the rest at the defaults.
+    let named = DefaultedEndpoint { retries: 2 }
+    assert named.port == 3128 && named.retries == 2
+    let other = DefaultedEndpoint { port: 0, enabled: false, retries: 1 }
+    assert std.json.encode(other) == "{\"Port\":0,\"Enabled\":false,\"Mode\":\"PUBLIC\",\"Retries\":1}"
+    // A JSON body that leaves a member out is read with the model's default too.
+    let read = std.json.decode<DefaultedEndpoint>("{\"Enabled\":false}")?
+    assert read.port == 3128 && !read.enabled && read.mode.value == "PUBLIC" && read.retries == 0
+}

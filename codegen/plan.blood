@@ -14,6 +14,13 @@ priv struct Field {
     priv required: bool
     /// A document: `std.json.Value` has no `std.Default`, so `default: true` cannot be asked.
     priv document: bool
+    /// What a required member starts at where the model's default (`smithy.api#default`) is
+    /// not the zero value of its type, as written: `3128`, `true`, `Mode { value: "PUBLIC" }`.
+    /// Empty otherwise: the member then starts at that zero value.
+    priv init: str = ""
+    /// A float, or a list or a map of floats: in a JSON body it travels through
+    /// `aws.JsonFloat`, since `std.Json` has no way to write one that is no number.
+    priv float: bool = false
     /// HTML.
     priv doc: str
     /// Where the member travels when its structure is the input or the output of a REST
@@ -103,6 +110,9 @@ priv struct StructDef {
     /// It travels in JSON and is wider than `MAX_JSON_MEMBERS`: its JSON is written out
     /// instead of derived.
     priv wide: bool = false
+    /// It travels in JSON and has a float among its members: its JSON is written out too,
+    /// with `aws.JsonFloat` for those members.
+    priv floats: bool = false
     /// The service's bodies are CBOR.
     priv cbor: bool = false
     /// It is the union of an event stream: what an operation answers with, one event at a
@@ -499,6 +509,71 @@ priv fn element_type(model: Model, names: Vec<str>, times: Times, shape: Shape, 
         return timestamp_type(shape.element_timestamp_format, shape.id, times)?
     }
     type_ref(model, names, times, shape.element, shape.id, depth + 1)?
+}
+
+/// Whether `ty` is a float behind any lists, maps and the `Option`s of sparse ones.
+priv fn is_float_type(ty: str) -> bool {
+    let rest: str = ty.clone()
+    loop {
+        let skip: u64 = if rest.starts_with("Vec<") { 4 } else if rest.starts_with("Option<") { 7 } else if rest.starts_with("Map<str, ") { 9 } else { break }
+        rest = rest[skip..rest.len() - 1].clone()
+    }
+    rest == "f32" || rest == "f64"
+}
+
+priv fn has_float(fields: Vec<Field>) -> bool {
+    for f in fields {
+        if f.float { return true }
+    }
+    false
+}
+
+/// `text` is a JSON number written as digits, with a sign and a fraction at most.
+priv fn is_plain_number(text: str, fraction: bool) -> bool {
+    let digits: u64 = 0
+    let dots: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' {
+            digits = digits + 1
+        } else if c == '.' && fraction && digits > 0 {
+            dots = dots + 1
+        } else if c != '-' || i != 0 {
+            return false
+        }
+    }
+    digits > 0 && dots <= 1 && !text.ends_with(".")
+}
+
+/// What a required member whose model default is `default` (JSON, as `Member.default` holds
+/// it) starts at, as an initializer of its field; empty where that is the zero value of its
+/// type, which the field starts at without one. `ty` is the member's type as written.
+///
+/// A list and a map can only default to empty, which is their zero value. A timestamp, a
+/// blob and a document keep the zero value whatever the model says: the models of AWS give
+/// none of them a default that is anything else.
+priv fn default_init(kind: Kind, ty: str, default: str) -> str {
+    if default.is_empty() { return "" }
+    match kind {
+        .Boolean => if default == "true" { "true" } else { "" },
+        .Byte | .Short | .Integer | .IntEnum | .Long | .BigInteger => {
+            if !is_plain_number(default, false) || default == "0" || default == "-0" { return "" }
+            default.clone()
+        },
+        .Float | .Double | .BigDecimal => {
+            if !is_plain_number(default, true) { return "" }
+            let value: f64 = (try std.json.decode<f64>(default)).ok() ?? 0.0
+            if value == 0.0 { return "" }
+            // A float literal has a fraction.
+            if std.text.contains(default, ".") { default.clone() } else { "${default}.0" }
+        },
+        .String | .Enum => {
+            let value = (try std.json.decode<str>(default)).ok() ?? ""
+            if value.is_empty() { return "" }
+            if kind == .Enum { "${ty} { value: ${string_literal(value)} }" } else { string_literal(value) }
+        },
+        _ => "",
+    }
 }
 
 priv fn falses(n: u64) -> Vec<bool> {
@@ -1069,14 +1144,20 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
         // parameter, a header or a member of the body.
         let token = is_token(model, m)
         let token_place = m.http_place.is_empty() || m.http_place == "label" || m.http_place == "query" || m.http_place == "header"
+        // The member of a REST input or output is read without `std.Json`'s help, and what
+        // stands for a missing one is its default: a document has none.
+        let required = m.required && shape.kind == .Structure && !breaks.optional.contains(key) && !(top && document) && !token
+        // An optional member stays unset, and is not sent, whatever default its model has:
+        // the service applies it.
+        let init = if required && kind_at(model, m.target) is .Some(kind) { default_init(kind, ty, m.default) } else { "" }
         fields.push(Field {
             name,
             wire,
+            float: is_float_type(ty),
             ty,
-            // The member of a REST input or output is read without `std.Json`'s help, and
-            // what stands for a missing one is its default: a document has none.
-            required: m.required && shape.kind == .Structure && !breaks.optional.contains(key) && !(top && document) && !token,
+            required,
             document,
+            init,
             doc: m.doc.clone(),
             place: m.http_place.clone(),
             place_name,
@@ -1521,7 +1602,9 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         if stream is .Some(found) { note_events(model, names, dropped, found.union, protocol, true, mut structs)? }
     }
     for d in mut structs {
-        d.wide = d.in_body && !d.is_events && !d.is_sent && !d.xml && !d.cbor && d.fields.len() > MAX_JSON_MEMBERS
+        let json = d.in_body && !d.is_events && !d.is_sent && !d.xml && !d.cbor
+        d.wide = json && d.fields.len() > MAX_JSON_MEMBERS
+        d.floats = json && has_float(d.fields)
     }
 
     // Operations and the errors of the generated ones.
