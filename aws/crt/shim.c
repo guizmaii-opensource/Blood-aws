@@ -110,7 +110,13 @@
 
 /* How much of a streamed body waits here for its caller. The peer is not read from beyond that
  * (and beyond what the CRT holds for the connection, which is as much again at most), so a caller
- * that reads slowly slows the peer down instead of filling memory. */
+ * that reads slowly slows the peer down instead of filling memory.
+ *
+ * That is the body, and not what frames it. The CRT's decoder gathers a line until it has all
+ * of it, with no limit of its own, and hands nothing of it over before: the size of a chunk
+ * with an extension that never ends, or a trailer that never ends, grows there and counts
+ * against nothing here. For a response that is handed over whole the time of the request ends
+ * that. For a stream nothing does but its closing. */
 #ifndef BA_STREAM_WINDOW
 #define BA_STREAM_WINDOW ((size_t)256 * 1024)
 #endif
@@ -603,6 +609,12 @@ static void s_streams_end_all(uint64_t runtime);
  * lets it run. An exchange that was started and is not over needs the runtime no more: it goes
  * on to its own end. A stream that is still open is ended: nothing bounds how long its reader
  * would hold it, and with it a connection and the threads of this runtime.
+ *
+ * One exchange does neither: a streamed call whose head has come, that nobody has opened or
+ * dropped yet, and whose body is larger than BA_STREAM_WINDOW. It is no open stream, and it
+ * cannot go on, because nobody takes its body. Its connection, and with it this function, wait
+ * for the caller to open it or drop it, for BA_STOP_WAIT_NS at most. The binding does one of
+ * the two as soon as it is told of the head.
  */
 void blood_aws_runtime_free(uint64_t runtime) {
     aws_mutex_lock(&s_open_lock);
@@ -1995,11 +2007,20 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
      * to the next caller as it goes down. Which of the two kinds this was is the CRT's to say.
      */
     bool unframed = error_code == 0 && !call->length_known && !call->chunked;
-    if (distrusted || unframed) {
+    /*
+     * A connection of a pool for streamed calls reads no faster than its reader takes
+     * (BA_STREAM_WINDOW). A peer that closes behind a response whose end still waits to be taken
+     * has its closing held back by the CRT until the reader has caught up. The CRT then says
+     * that the response is over as it hands over the last of the body, and notes the connection
+     * as closed only once this callback has returned, as above: with a length or in chunks, as
+     * a stream or whole. So no connection of such a pool goes back from inside this callback.
+     */
+    bool held_back = call->streamed;
+    if (distrusted || unframed || held_back) {
         /*
-         * Both are let go of from a task of the channel, which runs when the CRT is through
-         * with what it was doing as it called this, and behind a closing whichever thread asked
-         * for it first: a caller that gave up a moment ago has asked from its own
+         * All three are let go of from a task of the channel, which runs when the CRT is
+         * through with what it was doing as it called this, and behind a closing whichever
+         * thread asked for it first: a caller that gave up a moment ago has asked from its own
          * (s_call_give_up_locked). The CRT stops reading from a connection when it gets to the
          * closing on this thread, not when the closing is asked for, and a connection that loses
          * its last holder first goes down while it still reads. The pool then sees what became
@@ -2468,7 +2489,9 @@ uint32_t blood_aws_http_wait(void *handle, uint64_t slice_ms) {
 /*
  * The outcome of a call: its whole response, for blood_aws_result_free to release, or NULL with
  * *out_code set. A response that is a stream is not taken: its head is had from
- * blood_aws_http_open, and asking for it here is refused, before or after that.
+ * blood_aws_http_open, and asking for it here is refused once the stream is open, and once its
+ * body is over. A stream that nobody opened and whose body is still coming is an exchange that
+ * is not over, and ends here as any other does: that is how a caller that leaves drops it.
  *
  * An exchange that is not over ends here: the connection is closed, and nothing waits for the
  * CRT to have noticed. When the caller's time is up the code is BA_ERR_TIMEOUT. When it is not,
@@ -2768,7 +2791,10 @@ void blood_aws_stream_leave(void *entered) {
 /*
  * Copies the next bytes of the body into `out`, at most `out_cap` of them, which is at least 1.
  *   BA_OK with *out_len > 0: that many bytes. The peer is let send as many more.
- *   BA_OK with *out_len == 0: the body is over, and it is whole.
+ *   BA_OK with *out_len == 0: the body is over. One that had a length or came in chunks is
+ *     whole. One with neither ends where its connection does, and the CRT takes any end of the
+ *     connection for it, a reset as well as a close: such a body may have been cut off, and
+ *     nothing here can tell.
  *   BA_PENDING: nothing came since the last piece. The descriptor is quiet from this moment
  *     until something does: the caller waits on it, or in blood_aws_stream_wait, and asks again.
  *   BA_ERR_CLOSED: the stream was closed while it was being read.

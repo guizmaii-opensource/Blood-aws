@@ -123,6 +123,14 @@ body at most for its reader. The CRT reads from the connection only as far as th
 which each `stream_read` opens again by what it took. What the peer sends beyond that, and beyond
 what the CRT and the system hold for the connection, waits at the peer.
 
+That bounds the body, and not the lines that frame it: [the limits](#limits) say what holds for a
+line that a peer never ends.
+
+**The end of a body is what HTTP makes of it.** A body with a length or in chunks that stops short
+fails the read, after everything that came. One with neither ends where its connection does, and
+the CRT takes any end of the connection for it, a reset as well as a close: such a body can have
+been cut off without the reader being told. The services of AWS frame their responses.
+
 **Streamed calls have pools of their own.** The CRT decides for a whole connection, when it opens
 it, whether what it reads waits for its taker. So for one endpoint a runtime keeps two pools: one
 for the calls that are answered whole, and one for those that may be answered as a stream, each up
@@ -163,7 +171,8 @@ what that task called next read memory that had been freed. With a number it get
 
 `runtime_free` waits for the calls that are inside the shim with that runtime at that moment, on other
 threads: a signature, a lookup of credentials, the start of a request. Each has a deadline of its own.
-An exchange that was started does not need the runtime any more, and goes on to its own end.
+An exchange that was started does not need the runtime any more, and goes on to its own end. A
+response that is still open is ended.
 
 A call and a result are addresses. The binding takes each and releases it in one function, so neither
 outlives the code that knows it.
@@ -218,6 +227,7 @@ with user information or a fragment fails the first call.
 |---|---|
 | A response body that is handed over whole | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one fails as `ResponseTooLarge` instead of being buffered. One that is [read as it arrives](#streams) has no limit |
 | What is held of a body that is read as it arrives | at most {{ $size($facts.shim.stream_window_bytes) }}; the peer is not read from beyond that until the reader has taken some |
+| A line behind the head of a response that is read as it arrives | no limit: the size of a chunk or a trailer that a server never ends is held as it grows, until the response is closed. The timeout of a read does not close it |
 | The headers of a response | at most {{ $size($facts.shim.max_headers_bytes) }} all together; more fails as `ResponseTooLarge`. Whole lines are counted: one that a server never ends is bounded by the timeout of the request alone |
 | The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}: for each scheme, host and port, one for the calls that are answered whole and one for those that may be answered [as a stream](#streams); past that, the pool that was asked for longest ago is given up, and its idle connections close |
 | One wait for a connection | a pool ends it after {{ $n($facts.shim.acquire_wait_seconds) }} seconds. A caller that is still there asks again, at the back of the queue; see [below](#leaving) for one that is not |
@@ -274,8 +284,9 @@ comes next on it belongs to nobody.
 The CRT does not say where a response begins, so the shim goes by what a second one brings:
 
 - a header after the end of the headers, where the body is not chunked. A chunked body may end in
-  trailers, which the CRT hands over like any header, and which are kept among the headers of the
-  response;
+  trailers, which the CRT hands over like any header. Those of a response that is handed over whole
+  are kept among its headers; those of one that is read as it arrives come after its head has been
+  handed over, and are read and dropped;
 - among such trailers, a `Content-Length` or a `Transfer-Encoding`, which no trailer may be;
 - another status than the one the headers came with;
 - more body than `Content-Length` announced, or a body after the trailers of a chunked one.
@@ -333,6 +344,28 @@ without the shim and so with nothing that closes the connection first, through s
 that was built without the line ends it in a crash.
 
 [Limits](/project/limits#http) has what else HTTP/1.1 leaves open.
+
+### A peer that leaves behind its response {#left-behind}
+
+The CRT tells the shim that a response is over, and the shim gives the connection back to its pool.
+Twice the CRT says so while it is still taking the connection down, and notes it as closed only
+afterwards. A pool that got the connection back at that moment would keep it, and hand it to the
+next call as it goes down: that call would fail as `ConnectionError` before a byte of it was sent.
+
+- A response with neither a length nor chunks has a body that ends where its connection does. The
+  CRT ends it from inside the closing of the connection.
+- A connection of a [pool for streamed calls](#streams) reads no faster than its reader takes. A
+  peer that closes behind a response whose end still waits to be taken has its closing held back
+  until the reader has caught up, and the CRT then says that the response is over as it hands over
+  the last of it.
+
+In both cases, and so for every call of a pool for streamed calls, the shim gives the connection
+back from a task of its own on the connection's thread, which runs once the CRT is through. The pool
+then sees what became of the connection, and keeps the one that is still open.
+
+What no client can see is a peer that closes a connection that sits idle in the pool, at the moment
+the next request goes out on it. That request fails as `ConnectionError`, which
+[`aws.Call.Retry`](/guide/retries-logging) sends again.
 
 ### A failed TLS handshake is reported late {#tls-failure}
 

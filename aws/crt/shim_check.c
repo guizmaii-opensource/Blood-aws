@@ -25,6 +25,9 @@
  *   - a response with neither a length nor chunks, read as a stream and taken whole: one that
  *     ends with its connection, which the request behind it is not sent on, and one without a
  *     body, whose connection stays;
+ *   - a server that leaves behind a streamed response that had a length, while a call waits
+ *     for that connection: the call gets one of its own;
+ *   - a stream between its head and its opening: taken instead, and with its runtime closed;
  *   - a caller that leaves at the moment its exchange ends, with a status line behind the
  *     response: the connection is let go of behind its closing;
  *   - the pools: more servers than a runtime keeps pools for, from one thread and from many;
@@ -294,6 +297,7 @@ static atomic_size_t s_stream_sent;
  *   bare: no body, and neither of the two: for a status that has no body (204), on a connection
  *     that stays;
  *   slow: as length, a few kilobytes at a time with a pause between them;
+ *   leave: as length, and then the end of the connection, which nothing in the head announced;
  *   cut: the length announced, half of the body sent, and then the end of the connection;
  *   stall: the length announced, the first ten bytes sent, and nothing more until the client goes;
  *   headonly: the length announced, and not a byte of the body until the client goes.
@@ -309,6 +313,7 @@ static bool s_reply_stream(int fd, const char *kind, int status) {
     bool cut = s_starts(kind, "cut");
     bool slow = s_starts(kind, "slow");
     bool stall = s_starts(kind, "stall");
+    bool leave = s_starts(kind, "leave");
     int kept = 64 * 1024;
     setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &kept, sizeof(kept));
 
@@ -364,8 +369,8 @@ static bool s_reply_stream(int fd, const char *kind, int status) {
         }
         return false;
     }
-    if (cut || to_the_end) {
-        return false; /* the connection ends inside the body, or is the end of it */
+    if (cut || to_the_end || leave) {
+        return false; /* the connection ends inside the body, is the end of it, or ends behind it */
     }
     static const char last[] = "0\r\nx-trailer: last\r\n\r\n";
     return !chunks || s_send_all(fd, last, sizeof(last) - 1);
@@ -3068,6 +3073,21 @@ static void *s_stream_worker(void *arg) {
     return NULL;
 }
 
+struct follower {
+    uint64_t rt;
+    const char *url;
+    bool right;
+};
+
+/* A streamed call that is made while the only connection of its pool is in use: it waits for
+ * one, and reads its stream when it has it. */
+static void *s_follower(void *arg) {
+    struct follower *f = arg;
+    struct opened o = s_open_stream(f->rt, "GET", f->url, "x-check-stream\nlength,10\n" LATE, NULL, 0, 10000, true);
+    f->right = s_stream_whole(f->rt, o, 10, 100, "the stream that waited behind one whose server left");
+    return NULL;
+}
+
 static void s_check_streams(struct server *server, uint16_t silent_port) {
     enum { LARGE = 16 * 1024 * 1024 };
     char url[64];
@@ -3208,6 +3228,33 @@ static void s_check_streams(struct server *server, uint16_t silent_port) {
     CHECK(
         s_server_accepted(server) == before + 2, "new connections for a stream that ends with its connection, and the next: %d",
         s_server_accepted(server) - before);
+
+    /*
+     * A server that leaves behind a response that had a length, without having said so. Its
+     * closing can reach the CRT while the end of the body still waits for its reader: the CRT
+     * holds the closing back until the body is taken, says that the response is over as it
+     * hands over the last of it, and notes the connection as closed only then. A call that
+     * waited for that connection is not given it: it gets one of its own, and is answered. The
+     * body is larger than what waits to be taken at once, so its reader is behind the server
+     * when the server goes.
+     */
+    for (int round = 0; round < 5; ++round) {
+        uint64_t one = s_runtime_with(0, 2000, 1);
+        before = s_server_accepted(server);
+        o = s_open_stream(one, "GET", url, "x-check-stream\nleave,20000\n" LATE, NULL, 0, 10000, true);
+        CHECK(o.is_stream, "a stream whose server leaves behind it: code %d: %s", o.code, o.err);
+        struct follower follower = {.rt = one, .url = url, .right = false};
+        pthread_t following;
+        pthread_create(&following, NULL, s_follower, &follower);
+        s_pause_ms(150); /* the follower waits for the connection by now, and the server has left */
+        s_stream_whole(one, o, 20000, 3000, "a stream whose server leaves behind it");
+        pthread_join(following, NULL);
+        CHECK(follower.right, "the call that waited behind a stream whose server left was not answered (round %d)", round);
+        CHECK(
+            s_server_accepted(server) == before + 2, "new connections for a stream whose server leaves, and the call behind it: %d",
+            s_server_accepted(server) - before);
+        blood_aws_runtime_free(one);
+    }
 
     /*
      * The same body taken whole. The CRT says that such a response is over from inside the
@@ -3487,6 +3534,68 @@ static void s_check_streams(struct server *server, uint16_t silent_port) {
  * One request answered with two responses, where the first is being read as a stream: its reader
  * gets what the first response held, and then the failure. Never a byte of the second.
  */
+/* Starts a streamed GET for `kind` and waits until there is news of it: its head, here. */
+static void *s_start_stream(uint64_t rt, const char *url, const char *kind) {
+    char headers[96];
+    snprintf(headers, sizeof(headers), "x-check-stream\n%s\n" LATE, kind);
+    int32_t code = 1;
+    int32_t fd = -2;
+    uint8_t err[256];
+    size_t err_len = 0;
+    void *call = blood_aws_http_start(
+        rt, (const uint8_t *)"GET", 3, (const uint8_t *)url, strlen(url), (const uint8_t *)headers, strlen(headers), NULL,
+        0, 10000, 0, 1, &fd, &code, err, sizeof(err), &err_len);
+    CHECK(call != NULL, "a streamed call for %s: code %d: %.*s", kind, code, (int)err_len, err);
+    if (call != NULL) {
+        blood_aws_http_wait(call, 0);
+    }
+    return call;
+}
+
+/*
+ * A stream between its head and its opening. Until it is opened it is a call like any other: a
+ * caller that takes it instead ends it, and a runtime that was closed meanwhile opens nothing.
+ */
+static void s_check_streams_unopened(struct server *server) {
+    char url[64];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)server->port);
+    uint8_t err[256];
+    size_t err_len = 0;
+    int32_t code = 1;
+    uint64_t id = 7;
+
+    /* The head is there and the body is not over: taking it is giving the call up. */
+    uint64_t rt = s_runtime();
+    void *call = s_start_stream(rt, url, "stall,1000");
+    if (call != NULL) {
+        void *taken = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+        CHECK(taken == NULL && code == -8, "a stream that was taken before it was opened: code %d: %.*s", code, (int)err_len, err);
+        blood_aws_result_free(taken);
+        void *head = blood_aws_http_open(call, &id, &code, err, sizeof(err), &err_len);
+        CHECK(head == NULL && code == 1 && id == 0, "a stream opened after it was taken: code %d, stream %llu", code, (unsigned long long)id);
+        blood_aws_result_free(head);
+        blood_aws_http_drop(call);
+    }
+    CHECK(blood_aws_streams_open() == 0, "streams open after one was taken unopened: %zu", blood_aws_streams_open());
+    blood_aws_runtime_free(rt);
+
+    /* The head is there, and the runtime goes: there is no stream to open under it. */
+    rt = s_runtime();
+    call = s_start_stream(rt, url, "length,10");
+    blood_aws_runtime_free(rt);
+    if (call != NULL) {
+        id = 7;
+        code = 1;
+        void *head = blood_aws_http_open(call, &id, &code, err, sizeof(err), &err_len);
+        CHECK(
+            head == NULL && code == -9 && id == 0, "a stream opened after its runtime was closed: code %d, stream %llu: %.*s", code,
+            (unsigned long long)id, (int)err_len, err);
+        blood_aws_result_free(head);
+        blood_aws_http_drop(call);
+    }
+    CHECK(blood_aws_streams_open() == 0, "streams open after a runtime was closed over an unopened one: %zu", blood_aws_streams_open());
+}
+
 static void s_check_two_responses_streamed(struct server *server) {
     enum { BODY = 24 * 1024 * 1024 };
     static const char *const refused[] = {"plain",  "chunked", "again", "chunks0",  "length0",
@@ -3607,6 +3716,7 @@ int main(void) {
     s_check_refused_in_a_row(&answering);
     s_check_two_responses(&answering);
     s_check_streams(&answering, silent.port);
+    s_check_streams_unopened(&answering);
     s_check_two_responses_streamed(&answering);
     s_check_leaving_as_the_exchange_ends(&answering);
     s_check_closed_runtime(answering.port);
