@@ -336,11 +336,18 @@ Signing and resolving credentials do, for as long as each takes: see [Roadmap](/
 
 <SourceLink path="aws/crt/shim_check.c" /> is a C program of
 {{ $n($facts.lines.shim_check) }} lines that drives the shim directly, without Blood, so that it can run
-under sanitizers. `scripts/check-shim.sh` runs it three times: plain, under AddressSanitizer with
-UndefinedBehaviorSanitizer, and under ThreadSanitizer. The sanitizer runs link copies of the CRT built
-with the same sanitizer, so the checks reach into the CRT. Each of the three starts with
+under sanitizers. `scripts/check-shim.sh` runs it four times: plain, plain again with the end of every
+exchange held up on its event loop thread, under AddressSanitizer with UndefinedBehaviorSanitizer, and
+under ThreadSanitizer. The sanitizer runs link copies of the CRT built with the same sanitizer, so the
+checks reach into the CRT. Each of the four starts with
 <SourceLink path="aws/crt/crt_check.c" />, which drives that copy of the CRT alone through what
 [its patch](#answered-early) is there for, and fails if the exchange did not get that far.
+
+The held run is there for what depends on which thread is first. The shim hands a connection back to
+its pool as an exchange ends, the caller asks for the next one a moment later, and what the CRT still
+does to that connection in between shows on a slow machine only. With the end of each exchange held
+for 30 ms, it shows every time: that is how a connection that was going down, and was handed out
+again, was found.
 
 It covers:
 

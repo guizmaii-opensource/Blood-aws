@@ -135,6 +135,17 @@
 #define BA_ACQUIRE_WAIT_MS ((uint64_t)60 * 1000)
 #endif
 
+/*
+ * For scripts/check-shim.sh alone, and 0 in every other build: how long the end of an exchange
+ * keeps its event loop thread before it goes back into the CRT, which then has the rest of what
+ * it was doing still ahead of it. The caller is on its way by then, and its next call finds the
+ * pool as that moment left it: with this, the checks see what otherwise shows once in many runs,
+ * on a machine whose threads are not given their turn at once.
+ */
+#ifndef BA_CHECK_HOLD_MS
+#define BA_CHECK_HOLD_MS 0
+#endif
+
 /* How long a stopping runtime waits for its threads before it leaves them to finish alone. */
 #define BA_STOP_WAIT_NS ((uint64_t)10 * 1000 * 1000 * 1000)
 
@@ -1498,11 +1509,11 @@ struct ba_http_call {
     struct aws_channel_task hand_back;
     struct aws_http_connection *unused;
 
-    /* A connection that this call closed at the end of its exchange, and the stream of that
-     * exchange, let go of behind the closing (s_let_go). */
+    /* The stream of an exchange that is let go of from a task of its channel, and the connection
+     * of that exchange: one this call closed, or one the CRT may be closing (s_on_stream_complete). */
     struct aws_channel_task let_go;
     struct aws_http_stream *ended;
-    struct aws_http_connection *closed;
+    struct aws_http_connection *leaving;
 };
 
 #define BA_TOO_LARGE_BODY 1
@@ -1907,12 +1918,20 @@ static void s_exchange_let_go(
     aws_http_connection_manager_release(manager); /* last, as in s_http_call_release */
 }
 
-/* The same, from a task behind the closing of the connection (s_on_stream_complete). */
+/* The same, from a task of the connection's channel (s_on_stream_complete). Where the channel has
+ * shut down the task comes as cancelled, and the exchange is let go of all the same. */
 static void s_let_go(struct aws_channel_task *task, void *arg, enum aws_task_status status) {
     (void)task;
     (void)status;
     struct ba_http_call *call = arg;
-    s_exchange_let_go(call, call->ended, call->closed);
+    s_exchange_let_go(call, call->ended, call->leaving);
+}
+
+/* BA_CHECK_HOLD_MS: nothing, in a build that is not a check's. */
+static void s_check_hold(void) {
+#if BA_CHECK_HOLD_MS > 0
+    aws_thread_current_sleep((uint64_t)BA_CHECK_HOLD_MS * 1000 * 1000);
+#endif
 }
 
 /* The end of the exchange, on the connection's event loop thread: with a whole response, or
@@ -1959,27 +1978,44 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
     }
     aws_mutex_unlock(&call->lock);
 
-    if (error_code == 0 && (second || call->early || no_status)) {
+    /*
+     * The CRT saw nothing wrong and would keep the connection. After two responses its next
+     * bytes are nobody's; after a response that was whole before its request was noted as
+     * written nobody knows what the CRT read behind it; and a response without a status is
+     * what it makes of bytes that it takes for an earlier body (s_second_response). Such a
+     * connection is closed here.
+     */
+    bool distrusted = error_code == 0 && (second || call->early || no_status);
+    /*
+     * A response that gave neither a length nor chunks has no body, or a body that ends where
+     * its connection does. The CRT ends one of the second kind from inside the closing of the
+     * connection, and notes the connection as closed only once this callback has returned: to
+     * the pool it is still open here, and a pool that got it back now would keep it and hand it
+     * to the next caller as it goes down. Which of the two kinds this was is the CRT's to say.
+     */
+    bool unframed = error_code == 0 && !call->length_known && !call->chunked;
+    if (distrusted || unframed) {
         /*
-         * The CRT saw nothing wrong and would keep the connection. After two responses its next
-         * bytes are nobody's; after a response that was whole before its request was noted as
-         * written nobody knows what the CRT read behind it; and a response without a status is
-         * what it makes of bytes that it takes for an earlier body (s_second_response).
-         *
-         * The CRT stops reading from a connection when it gets to the closing on this thread,
-         * not when the closing is asked for, and a connection that loses its last holder first
-         * goes down while it still reads. So the connection is let go of from a task that runs
-         * behind the closing, whichever thread asked for it first: a caller that gave up a
-         * moment ago has asked from its own (s_call_give_up_locked).
+         * Both are let go of from a task of the channel, which runs when the CRT is through
+         * with what it was doing as it called this, and behind a closing whichever thread asked
+         * for it first: a caller that gave up a moment ago has asked from its own
+         * (s_call_give_up_locked). The CRT stops reading from a connection when it gets to the
+         * closing on this thread, not when the closing is asked for, and a connection that loses
+         * its last holder first goes down while it still reads. The pool then sees what became
+         * of the connection, and keeps the one that is open.
          */
-        aws_http_connection_close(connection);
+        if (distrusted) {
+            aws_http_connection_close(connection);
+        }
         call->ended = stream;
-        call->closed = connection;
+        call->leaving = connection;
         aws_channel_task_init(&call->let_go, s_let_go, call, "blood_aws_let_go");
         aws_channel_schedule_task_now_serialized(aws_http_connection_get_channel(connection), &call->let_go);
+        s_check_hold();
         return; /* the task has this callback's reference */
     }
     s_exchange_let_go(call, stream, connection);
+    s_check_hold();
 }
 
 /* A request the CRT will not write: asking again changes nothing, and the connection is untouched. */

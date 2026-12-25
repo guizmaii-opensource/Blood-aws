@@ -228,8 +228,10 @@ because nothing would have been checked.
 scripts/check-shim.sh
 ```
 
-Runs <SourceLink path="aws/crt/shim_check.c" />, a C program that drives the shim directly, three
-times: plain, under AddressSanitizer with UndefinedBehaviorSanitizer, and under ThreadSanitizer.
+Runs <SourceLink path="aws/crt/shim_check.c" />, a C program that drives the shim directly, four
+times: plain, plain again with the end of every exchange held up for 30 ms on its event loop thread
+(which shows what otherwise depends on which thread is first), under AddressSanitizer with
+UndefinedBehaviorSanitizer, and under ThreadSanitizer.
 Before each, <SourceLink path="aws/crt/crt_check.c" /> drives that copy of the CRT alone through what
 the patches in `aws/crt/patches` are there for: a CRT built without them ends it in a crash, and a run
 that did not get as far as the patched code fails and says that nothing was checked. The script keeps
@@ -240,9 +242,10 @@ The sanitizer runs link their own copies of the CRT, built with the same sanitiz
 reach into the CRT. Those copies are built on first use, a minute or two each, into `SHIM_CHECK_CACHE`,
 and `build-crt.sh` builds them again whenever it finds them out of date.
 
-The shim and the program are compiled with four of the shim's [limits](/reference/shim#limits) made
-small: a response body, its headers, the pools a runtime keeps, and how long a pool lets a call wait
-for a connection. The program can then go past each of them with kilobytes, six servers and a second.
+The shim and the program are compiled with five of the shim's [limits](/reference/shim#limits) made
+small: a response body, its headers, the pools a runtime keeps, how long a pool lets a call wait for a
+connection, and how much of a streamed body waits to be taken. The program can then go past each of
+them with kilobytes, six servers and a second.
 
 One check needs every local port of the machine to be in use, and uses them up itself. Where the
 limit on open files does not allow that many sockets, the program says that it left the check out.

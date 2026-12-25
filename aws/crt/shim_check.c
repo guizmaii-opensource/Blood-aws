@@ -1,7 +1,8 @@
 /*
  * shim_check.c: exercises shim.c directly from C, so it can run under AddressSanitizer,
- * UndefinedBehaviorSanitizer and ThreadSanitizer (scripts/check-shim.sh). It is not part of the
- * Blood package: `package.blood` compiles shim.c only.
+ * UndefinedBehaviorSanitizer and ThreadSanitizer, and with the end of every exchange held up
+ * (scripts/check-shim.sh). It is not part of the Blood package: `package.blood` compiles shim.c
+ * only.
  *
  * Covered:
  *   - start and stop, and that a freed runtime leaves no CRT thread behind;
@@ -21,6 +22,9 @@
  *     closed early, unread, twice, under a reader on another thread, through another runtime
  *     and with their own; a body that is cut short; a response that stops after its head; two
  *     responses to one streamed call; many streams at once from many threads;
+ *   - a response with neither a length nor chunks, read as a stream and taken whole: one that
+ *     ends with its connection, which the request behind it is not sent on, and one without a
+ *     body, whose connection stays;
  *   - a caller that leaves at the moment its exchange ends, with a status line behind the
  *     response: the connection is let go of behind its closing;
  *   - the pools: more servers than a runtime keeps pools for, from one thread and from many;
@@ -287,6 +291,8 @@ static atomic_size_t s_stream_sent;
  *   length: the body with its length announced;
  *   chunks: the same body in chunks, with a trailer (x-trailer) behind them;
  *   close: the same body with neither: it ends where the connection does;
+ *   bare: no body, and neither of the two: for a status that has no body (204), on a connection
+ *     that stays;
  *   slow: as length, a few kilobytes at a time with a pause between them;
  *   cut: the length announced, half of the body sent, and then the end of the connection;
  *   stall: the length announced, the first ten bytes sent, and nothing more until the client goes;
@@ -299,6 +305,7 @@ static bool s_reply_stream(int fd, const char *kind, int status) {
     size_t total = comma == NULL ? 0 : (size_t)strtoul(comma + 1, NULL, 10);
     bool chunks = s_starts(kind, "chunks");
     bool to_the_end = s_starts(kind, "close");
+    bool bare = s_starts(kind, "bare");
     bool cut = s_starts(kind, "cut");
     bool slow = s_starts(kind, "slow");
     bool stall = s_starts(kind, "stall");
@@ -310,7 +317,7 @@ static bool s_reply_stream(int fd, const char *kind, int status) {
         snprintf(
             head, sizeof(head), "HTTP/1.1 %d Check\r\ntransfer-encoding: chunked\r\nx-amzn-requestid: stream\r\n\r\n",
             status);
-    } else if (to_the_end) {
+    } else if (to_the_end || bare) {
         snprintf(head, sizeof(head), "HTTP/1.1 %d Check\r\nx-amzn-requestid: stream\r\n\r\n", status);
     } else {
         snprintf(
@@ -320,6 +327,9 @@ static bool s_reply_stream(int fd, const char *kind, int status) {
     atomic_store(&s_stream_sent, 0);
     if (!s_send_all(fd, head, strlen(head))) {
         return false;
+    }
+    if (bare) {
+        return true;
     }
     if (s_starts(kind, "headonly")) {
         char byte;
@@ -2973,9 +2983,10 @@ static struct drained s_drain(uint64_t rt, uint64_t id, size_t from, size_t piec
     return d;
 }
 
-/* Reads a stream of `len` patterned bytes to its end and closes it; says whether all was right. */
-static bool s_stream_whole(uint64_t rt, struct opened o, size_t len, size_t piece, const char *what) {
-    CHECK(o.is_stream && o.status == 200, "%s: no stream: code %d, status %u: %s", what, o.code, o.status, o.err);
+/* Reads a stream of `len` patterned bytes that came with `status` to its end and closes it; says
+ * whether all was right. */
+static bool s_stream_whole_with(uint64_t rt, struct opened o, uint32_t status, size_t len, size_t piece, const char *what) {
+    CHECK(o.is_stream && o.status == status, "%s: no stream: code %d, status %u: %s", what, o.code, o.status, o.err);
     if (!o.is_stream) {
         blood_aws_result_free(o.whole);
         return false;
@@ -2985,6 +2996,11 @@ static bool s_stream_whole(uint64_t rt, struct opened o, size_t len, size_t piec
     bool right = d.code == 0 && d.total == len && d.in_order;
     CHECK(right, "%s: read %zu of %zu bytes, %s, and then code %d: %s", what, d.total, len, d.in_order ? "in order" : "out of order", d.code, d.err);
     return right;
+}
+
+/* The same for a stream that came with a 200. */
+static bool s_stream_whole(uint64_t rt, struct opened o, size_t len, size_t piece, const char *what) {
+    return s_stream_whole_with(rt, o, 200, len, piece, what);
 }
 
 struct stream_reader {
@@ -3191,6 +3207,56 @@ static void s_check_streams(struct server *server, uint16_t silent_port) {
     s_stream_whole(rt, o, 10, 100, "the stream after one that ended with its connection");
     CHECK(
         s_server_accepted(server) == before + 2, "new connections for a stream that ends with its connection, and the next: %d",
+        s_server_accepted(server) - before);
+
+    /*
+     * The same body taken whole. The CRT says that such a response is over from inside the
+     * closing of its connection, which to the pool is still open at that moment: the request
+     * behind it gets a connection of its own all the same, and is answered.
+     */
+    before = s_server_accepted(server);
+    struct exchange whole = s_request(rt, "GET", url, "x-check-stream\nclose,5000\n" LATE, 10000);
+    bool whole_in_order = whole.body_total == 5000;
+    for (size_t i = 0; i < 5000 && whole_in_order; ++i) {
+        whole_in_order = (uint8_t)whole.body[i] == s_pattern(i);
+    }
+    CHECK(
+        whole.ok && whole.status == 200 && whole_in_order,
+        "a whole response that ends with its connection: code %d, status %u, %zu bytes%s: %s", whole.code, whole.status,
+        whole.body_total, whole_in_order ? "" : ", not the ones that were sent", whole.err);
+    whole = s_request(rt, "GET", url, LATE, 10000);
+    CHECK(
+        whole.ok && whole.status == 200, "the request after a whole response that ended with its connection: code %d, status %u: %s",
+        whole.code, whole.status, whole.err);
+    CHECK(
+        s_server_accepted(server) == before + 2,
+        "new connections for a whole response that ends with its connection, and the next: %d", s_server_accepted(server) - before);
+
+    /*
+     * A response with neither a length nor chunks that has no body is over where its head is,
+     * and its connection stays: the next request goes out on it, read whole or as a stream.
+     */
+    whole = s_request(rt, "GET", url, "x-check-stream\nbare,0\nx-check-status\n204\n" LATE, 10000);
+    CHECK(
+        whole.ok && whole.status == 204 && whole.body_total == 0, "a response without a body and without a length: code %d, status %u, %zu bytes: %s",
+        whole.code, whole.status, whole.body_total, whole.err);
+    before = s_server_accepted(server);
+    whole = s_request(rt, "GET", url, "x-check-stream\nbare,0\nx-check-status\n204\n" LATE, 10000);
+    CHECK(whole.ok && whole.status == 204, "a second response without a body: code %d, status %u: %s", whole.code, whole.status, whole.err);
+    whole = s_request(rt, "GET", url, LATE, 10000);
+    CHECK(whole.ok && whole.status == 200, "the request after responses without a body: code %d, status %u: %s", whole.code, whole.status, whole.err);
+    CHECK(
+        s_server_accepted(server) == before, "new connections for requests after a response without a body: %d",
+        s_server_accepted(server) - before);
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nbare,0\nx-check-status\n204\n" LATE, NULL, 0, 10000, true);
+    s_stream_whole_with(rt, o, 204, 0, 100, "a stream without a body and without a length");
+    before = s_server_accepted(server);
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nbare,0\nx-check-status\n204\n" LATE, NULL, 0, 10000, false);
+    s_stream_whole_with(rt, o, 204, 0, 100, "a second stream without a body");
+    o = s_open_stream(rt, "GET", url, "x-check-stream\nlength,10\n" LATE, NULL, 0, 10000, true);
+    s_stream_whole(rt, o, 10, 100, "the stream after streams without a body");
+    CHECK(
+        s_server_accepted(server) == before, "new connections for streams after a stream without a body: %d",
         s_server_accepted(server) - before);
 
     /*
