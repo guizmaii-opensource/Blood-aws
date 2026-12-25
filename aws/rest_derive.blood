@@ -356,12 +356,20 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
     }
     let target = s.target
     let made: std.meta.Expr = quote { $target { ..$inits } }
-    if !(xml && shared) { return std.meta.emit_one(b, "unbind", .Default, made) }
+    if !xml { return std.meta.emit_one(b, "unbind", .Default, made) }
+    // An output whose body is an XML document says so: an error document in a successful
+    // answer is then the failure of the call, and a retry layer is told to look for one.
+    let document = shared
+    for bound in bindings {
+        if bound.place == "payload" && bound.name == "data" { document = true }
+    }
+    let reads = std.meta.ImplFn { name: "xml_document", overflow: .Default, body: std.meta.bool_lit(mut b, document) }
+    if !shared { return std.meta.emit(b, [std.meta.ImplFn { name: "unbind", overflow: .Default, body: made }, reads]) }
     let unwrapped = std.meta.bool_lit(mut b, std.meta.attr_bool(std.meta.def_attrs(s, s.target), "unwrapped")?)
     let node_ty = std.meta.named_ty(mut b, node)
     let read: std.meta.Expr = quote { $xml_body($resp, $unwrapped)? }
     let body = std.meta.let_expr(mut b, "root", node_ty, read, made)
-    std.meta.emit_one(b, "unbind", .Default, body)
+    std.meta.emit(b, [std.meta.ImplFn { name: "unbind", overflow: .Default, body }, reads])
 }
 
 @budget(max_steps: 20000000)

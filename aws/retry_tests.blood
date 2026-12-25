@@ -1,0 +1,463 @@
+namespace aws
+
+priv struct RtTape {
+    /// The calls that were sent, in order.
+    sent: Vec<Request>
+    /// What to answer, in order; the last answer repeats.
+    script: Vec<Result<HttpResponse, Error>>
+    /// Calls that were begun: uploads, and calls that go both ways.
+    begun: u64
+}
+
+priv shareable service RtCtl {
+    fn sent() -> Vec<Request>
+    fn begun() -> u64
+}
+
+priv fn new_rt_tape(script: Vec<Result<HttpResponse, Error>>) -> std.sync.Mutex<RtTape> {
+    std.sync.Mutex.new(RtTape { sent: [], script: script.clone(), begun: 0 })
+}
+
+priv fn rt_answer(mut t: RtTape, req: Request) -> Result<HttpResponse, Error> {
+    let at = t.sent.len()
+    t.sent.push(req.clone())
+    let i = if at < t.script.len() { at } else { t.script.len() - 1 }
+    t.script[i].clone()
+}
+
+/// A `Call` that plays `script` back and remembers what it was sent. A call that is begun
+/// fails in a way a retry could get past.
+priv layer RtScripted(script: Vec<Result<HttpResponse, Error>>): Call, RtCtl {
+    let tape: std.sync.Mutex<RtTape> = new_rt_tape(script)
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        let answer = tape.with { mut t => rt_answer(mut t, req) }
+        match answer {
+            .Ok(resp) => resp,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn token() -> str fails { Error } {
+        "token-1"
+    }
+
+    fn uploads() -> bool {
+        true
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        tape.with { mut t => t.begun += 1 }
+        fail Error { kind: .Transport, code: "ConnectionError", message: "no connection for ${req.operation}", retryable: true }
+    }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        tape.with { mut t => t.begun += 1 }
+        fail Error { kind: .Transport, code: "ConnectionError", message: "no connection for ${req.operation}", retryable: true }
+    }
+
+    fn sent() -> Vec<Request> {
+        tape.with { mut t => t.sent.clone() }
+    }
+
+    fn begun() -> u64 {
+        tape.with { mut t => t.begun }
+    }
+}
+
+/// Random bytes that are the number `value`, so a test knows the jitter of every pause.
+priv layer RtDice(value: u64): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = []
+        for i in 0..n {
+            let shift = if i < 8 { (7 - i) * 8 } else { 0 }
+            out.push(((value >> shift) & 0xFF).to_u8())
+        }
+        out
+    }
+}
+
+priv fn rt_ok() -> Result<HttpResponse, Error> {
+    .Ok(HttpResponse { status: 200, body: std.bytes.of_str("{}") })
+}
+
+priv fn rt_failed(status: u16, code: str) -> Result<HttpResponse, Error> {
+    .Err(aws.internal.service_error(code, "", "r-1", HttpResponse { status }))
+}
+
+priv fn rt_asked(header: str, value: str) -> Result<HttpResponse, Error> {
+    .Err(aws.internal.service_error("ServiceUnavailable", "", "r-1", HttpResponse { status: 503, headers: [Header { name: header.clone(), value: value.clone() }] }))
+}
+
+priv fn rt_timeout() -> Result<HttpResponse, Error> {
+    .Err(Error { kind: .Transport, code: "Timeout", message: "timed out", retryable: true })
+}
+
+priv fn rt_call(sdk_id: str) -> Request {
+    Request {
+        api: Api { sdk_id: sdk_id.clone(), endpoint_prefix: "demo", signing_name: "demo", protocol: "awsJson1_0", version: "2020-01-01" },
+        operation: "Do",
+        method: "POST",
+        path: "/",
+        headers: [],
+        body: [],
+    }
+}
+
+/// How one call to `sdk_id` ended: `ok`, or the code of its error.
+priv fn rt_try(sdk_id: str) -> str needs { Call } {
+    match try Call.send(rt_call(sdk_id)) {
+        .Ok(_) => "ok",
+        .Err(e) => e.code.clone(),
+    }
+}
+
+priv fn rt_ms() -> u64 needs { std.sys.Clock.TestControl } {
+    std.sys.Clock.Test.reading() / 1_000_000
+}
+
+priv fn rt_repeat(n: u64, answer: Result<HttpResponse, Error>) -> Vec<Result<HttpResponse, Error>> {
+    let out: Vec<Result<HttpResponse, Error>> = []
+    for _ in 0..n { out.push(answer.clone()) }
+    out
+}
+
+test "the standard backoff is anywhere below a bound that doubles and is capped" {
+    let strategy = RetryStrategy {}
+    assert strategy.max_attempts == 3 && strategy.base_delay_ms == 500 && strategy.max_delay_ms == 20_000 && strategy.quota == 500
+    // The bound: 500 ms, 1 s, 2 s, ..., and 20 s from the seventh retry on.
+    assert strategy.backoff_ms(0, 499) == 499
+    assert strategy.backoff_ms(0, 500) == 0
+    assert strategy.backoff_ms(1, 999) == 999
+    assert strategy.backoff_ms(5, 15_999) == 15_999
+    assert strategy.backoff_ms(6, 19_999) == 19_999
+    assert strategy.backoff_ms(6, 20_000) == 0
+    for retries in 0u32..80u32 {
+        for entropy in [0u64, 1u64, 499u64, 123_456_789u64, std.u64.MAX] {
+            assert strategy.backoff_ms(retries, entropy) < 20_000
+        }
+    }
+    // A strategy that never pauses.
+    assert RetryStrategy { base_delay_ms: 0 }.backoff_ms(3, 77) == 0
+
+    // What the service asks for counts when it is longer, and the cap holds for it too.
+    assert strategy.pause_ms(0, 100, 0) == 100
+    assert strategy.pause_ms(0, 100, 1_500) == 1_500
+    assert strategy.pause_ms(0, 400, 300) == 400
+    assert strategy.pause_ms(0, 100, 60_000) == 20_000
+}
+
+test "Call.Retry.Standard sends a failed call again after a jittered pause, and says which try it is" {
+    provide {
+        std.sys.Clock.Test,
+        RtDice(1_000_750),
+        RtScripted([rt_failed(503, "ServiceUnavailable"), rt_timeout(), rt_ok()]),
+        Call.Retry.Standard(RetryStrategy {}),
+    } {
+        assert rt_try("Demo") == "ok"
+        let sent = RtCtl.sent()
+        assert sent.len() == 3
+        // 1 000 750 is 250 below 500 and 750 below 1000.
+        assert rt_ms() == 1_000
+
+        let id = find_header(sent[0].headers, "amz-sdk-invocation-id") ?? ""
+        assert id.len() == 36
+        for i in 0..3 {
+            assert (find_header(sent[i].headers, "amz-sdk-invocation-id") ?? "") == id
+            assert (find_header(sent[i].headers, "amz-sdk-request") ?? "") == "attempt=${i + 1}; max=3"
+            assert sent[i].headers.len() == 2
+        }
+    }
+}
+
+test "the headers of a try are there when the request is signed" {
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+        Taped([reply(503, ""), reply(200, "{\"Message\":\"again\"}")]),
+        Call.Live(eu()),
+        Call.Retry.Standard(RetryStrategy {}),
+        Demo.Live,
+    } {
+        assert Demo.echo(EchoInput { message: "x" })?.message == "again"
+        let sent = TapeCtl.sent()
+        assert sent.len() == 2 && TapeCtl.signed() == 2
+        for i in 0..2 {
+            let names: Vec<str> = []
+            for h in sent[i].headers { names.push(h.name.clone()) }
+            // The signer of this test adds its own header last: what stands before it is what
+            // it was given to sign.
+            assert names == ["content-type", "x-amz-target", "amz-sdk-invocation-id", "amz-sdk-request", "host", "user-agent", "x-signed-for"]
+            assert (sent[i].header("amz-sdk-request") ?? "") == "attempt=${i + 1}; max=3"
+        }
+        assert sent[0].header("amz-sdk-invocation-id") == sent[1].header("amz-sdk-invocation-id")
+    }
+}
+
+test "Call.Retry.Standard gives up at max_attempts and never repeats a client error" {
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(503, "ServiceUnavailable")]), Call.Retry.Standard(RetryStrategy { max_attempts: 4 }) } {
+        assert rt_try("Demo") == "ServiceUnavailable"
+        assert RtCtl.sent().len() == 4
+    }
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(400, "ValidationException")]), Call.Retry.Standard(RetryStrategy {}) } {
+        assert rt_try("Demo") == "ValidationException"
+        assert RtCtl.sent().len() == 1
+        assert rt_ms() == 0
+    }
+}
+
+test "a retry costs 5 tokens of the quota, an empty quota stops retries, and successes fill it again" {
+    let down = rt_failed(503, "ServiceUnavailable")
+    let script = rt_repeat(7, down)
+    script.push(rt_ok())
+    script.push(down.clone())
+    script.push(rt_ok())
+    script.push(down.clone())
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted(script), Call.Retry.Standard(RetryStrategy { max_attempts: 2, quota: 15 }) } {
+        // Three calls retry once each: 15 tokens, 5 a retry.
+        for _ in 0..3 { assert rt_try("Demo") == "ServiceUnavailable" }
+        assert RtCtl.sent().len() == 6
+        // Nothing is left: the next failure is returned as it is, without a second try.
+        assert rt_try("Demo") == "ServiceUnavailable"
+        assert RtCtl.sent().len() == 7
+        // A call that succeeds at once gives 1 token.
+        assert rt_try("Demo") == "ok"
+        assert RtCtl.sent().len() == 8
+        // Which pays for one retry, and takes all there is. That call succeeds, and gives
+        // back what its retry took: 1.
+        assert rt_try("Demo") == "ok"
+        assert RtCtl.sent().len() == 10
+        // So one more retry is paid for, and this time nothing comes back.
+        assert rt_try("Demo") == "ServiceUnavailable"
+        assert RtCtl.sent().len() == 12
+        assert rt_try("Demo") == "ServiceUnavailable"
+        assert RtCtl.sent().len() == 13
+        // Each service has a quota of its own.
+        assert rt_try("Other") == "ServiceUnavailable"
+        assert RtCtl.sent().len() == 15
+    }
+}
+
+test "a retry after a timeout or a failure to connect costs 10 tokens, and a throttled one 5" {
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_timeout()]), Call.Retry.Standard(RetryStrategy { max_attempts: 2, quota: 20 }) } {
+        assert rt_try("Demo") == "Timeout"
+        assert rt_try("Demo") == "Timeout"
+        assert RtCtl.sent().len() == 4
+        assert rt_try("Demo") == "Timeout"
+        assert RtCtl.sent().len() == 5
+    }
+    // A timeout the service reports costs the same.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(400, "RequestTimeout")]), Call.Retry.Standard(RetryStrategy { max_attempts: 2, quota: 20 }) } {
+        for _ in 0..3 { assert rt_try("Demo") == "RequestTimeout" }
+        assert RtCtl.sent().len() == 5
+    }
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(400, "ThrottlingException")]), Call.Retry.Standard(RetryStrategy { max_attempts: 2, quota: 20 }) } {
+        for _ in 0..5 { assert rt_try("Demo") == "ThrottlingException" }
+        assert RtCtl.sent().len() == 9
+    }
+}
+
+test "a success gives back what the last retry took, and the quota never holds more than it started with" {
+    let script: Vec<Result<HttpResponse, Error>> = [rt_timeout(), rt_failed(503, "ServiceUnavailable"), rt_ok()]
+    for _ in 0..40 { script.push(rt_ok()) }
+    for _ in 0..8 { script.push(rt_timeout()) }
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted(script), Call.Retry.Standard(RetryStrategy { max_attempts: 3, quota: 20 }) } {
+        // 20 - 10 - 5, and 5 back: 10.
+        assert rt_try("Demo") == "ok"
+        // Forty successes give forty tokens, of which the quota keeps what it lacks: 20.
+        for _ in 0..40 { assert rt_try("Demo") == "ok" }
+        assert RtCtl.sent().len() == 43
+        // Two retries after timeouts empty it.
+        assert rt_try("Demo") == "Timeout"
+        assert RtCtl.sent().len() == 46
+        assert rt_try("Demo") == "Timeout"
+        assert RtCtl.sent().len() == 47
+    }
+}
+
+test "without a quota every retry is made" {
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_timeout()]), Call.Retry.Standard(RetryStrategy { max_attempts: 2, quota: 0 }) } {
+        for _ in 0..100 { assert rt_try("Demo") == "Timeout" }
+        assert RtCtl.sent().len() == 200
+    }
+}
+
+test "the pause a service asks for is kept, up to the longest pause" {
+    provide { std.sys.Clock.Test, RtDice(100), RtScripted([rt_asked("x-amz-retry-after", "1500"), rt_ok()]), Call.Retry.Standard(RetryStrategy {}) } {
+        assert rt_try("Demo") == "ok"
+        assert rt_ms() == 1_500
+    }
+    // `Retry-After` counts seconds.
+    provide { std.sys.Clock.Test, RtDice(100), RtScripted([rt_asked("Retry-After", "2"), rt_ok()]), Call.Retry.Standard(RetryStrategy {}) } {
+        assert rt_try("Demo") == "ok"
+        assert rt_ms() == 2_000
+    }
+    provide { std.sys.Clock.Test, RtDice(100), RtScripted([rt_asked("Retry-After", "3600"), rt_ok()]), Call.Retry.Standard(RetryStrategy { max_delay_ms: 5_000 }) } {
+        assert rt_try("Demo") == "ok"
+        assert rt_ms() == 5_000
+    }
+    // A shorter one than the backoff, or one that is no number, changes nothing.
+    provide { std.sys.Clock.Test, RtDice(100), RtScripted([rt_asked("x-amz-retry-after", "20"), rt_asked("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT"), rt_ok()]), Call.Retry.Standard(RetryStrategy {}) } {
+        assert rt_try("Demo") == "ok"
+        assert rt_ms() == 200
+    }
+}
+
+priv fn rt_near(a: f64, b: f64) -> bool {
+    a - b < 0.01 && b - a < 0.01
+}
+
+test "the rate of the adaptive limiter is cut by a throttling error and grows back along the cubic curve" {
+    // The curve the SDKs publish with their adaptive mode: a throttling error at second 5 and
+    // at 10 calls a second.
+    let l = RateLimiter { last_max_rate: 10.0, throttled_at: 5.0, measured_rate: 1000.0, measured_from: 1000.0 }
+    let rates: Vec<f64> = []
+    for t in [5.0f64, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0] {
+        limiter_update(mut l, t, false)
+        rates.push(l.fill_rate)
+    }
+    let published = [7.0f64, 9.64893600966, 10.000030849917364, 10.453284520772092, 13.408697022224185, 21.26626835427364, 36.425998516920465]
+    for i in 0..7 { assert rt_near(rates[i], published[i]) }
+
+    // A throttling error cuts the rate to 0.7 of the one calls were sent at.
+    let cut = RateLimiter { enabled: true, fill_rate: 20.0, max_capacity: 20.0, measured_rate: 10.0, measured_from: 1000.0 }
+    limiter_update(mut cut, 3.0, true)
+    assert rt_near(cut.fill_rate, 7.0) && rt_near(cut.max_capacity, 7.0) && rt_near(cut.last_max_rate, 10.0)
+    // And never under one try in two seconds.
+    let slow = RateLimiter { enabled: true, fill_rate: 1.0, max_capacity: 1.0, measured_rate: 0.1, measured_from: 1000.0 }
+    limiter_update(mut slow, 3.0, true)
+    assert rt_near(slow.fill_rate, 0.5) && rt_near(slow.max_capacity, 1.0)
+}
+
+test "the adaptive limiter measures the rate of sending, and makes a try wait for its token" {
+    // Before any throttling error it limits nothing.
+    let l = limiter_started(0.0)
+    assert limiter_acquire(mut l, 0.0) == 0.0
+    // Ten tries in the first half second: 20 a second, smoothed by 0.8 from 0.
+    for _ in 0..9 { limiter_update(mut l, 0.1, false) }
+    limiter_update(mut l, 0.5, false)
+    assert rt_near(l.measured_rate, 16.0)
+    // Throttled: 0.7 of 16.
+    limiter_update(mut l, 0.6, true)
+    assert l.enabled && rt_near(l.fill_rate, 11.2)
+    // The bucket holds what came in at the lowest rate until then, a quarter of a token: the
+    // rest of one takes 0.75/11.2 s to come.
+    assert rt_near(limiter_acquire(mut l, 0.6), 0.067)
+    // Whoever comes at the same moment waits behind that one.
+    assert rt_near(limiter_acquire(mut l, 0.6), 0.156)
+    // A second later the bucket is full, 11.2 tokens, and nobody waits.
+    assert limiter_acquire(mut l, 1.8) == 0.0
+}
+
+test "Call.Retry.Adaptive makes tries wait once a service throttles" {
+    provide {
+        std.sys.Clock.Test,
+        RtDice(0),
+        RtScripted([rt_ok()]),
+        Call.Retry.Adaptive(RetryStrategy {}),
+    } {
+        // A service that never throttled is sent to at once.
+        for _ in 0..50 { assert rt_try("Calm") == "ok" }
+        assert rt_ms() == 0
+    }
+    provide {
+        std.sys.Clock.Test,
+        RtDice(0),
+        RtScripted([rt_failed(400, "ThrottlingException"), rt_ok()]),
+        Call.Retry.Adaptive(RetryStrategy {}),
+    } {
+        // The first try is throttled, which turns the limit on at its lowest rate, one token
+        // in two seconds: the second try waits that long, the jitter of this test being 0.
+        assert rt_try("Demo") == "ok"
+        assert RtCtl.sent().len() == 2
+        assert rt_ms() == 2_000
+        // The success let the rate grow: to 1.6 a second, twice the rate that was measured.
+        // The first try of the next call waits for its token as well.
+        assert rt_try("Demo") == "ok"
+        assert rt_ms() == 2_625
+        // The limit is the service's: another one is sent to at once.
+        assert rt_try("Other") == "ok"
+        assert rt_ms() == 2_625
+    }
+}
+
+test "the calls of several tasks share one quota" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Test,
+        RtDice(0),
+        RtScripted([rt_failed(503, "ServiceUnavailable")]),
+        Call.Retry.Standard(RetryStrategy { max_attempts: 2, quota: 10 }),
+    } {
+        let codes = scope {
+            let a: std.tasks.Task<str, std.tasks.NoError> = fork { rt_try("Demo") }
+            let b: std.tasks.Task<str, std.tasks.NoError> = fork { rt_try("Demo") }
+            let c: std.tasks.Task<str, std.tasks.NoError> = fork { rt_try("Demo") }
+            let d: std.tasks.Task<str, std.tasks.NoError> = fork { rt_try("Demo") }
+            let e: std.tasks.Task<str, std.tasks.NoError> = fork { rt_try("Demo") }
+            let f: std.tasks.Task<str, std.tasks.NoError> = fork { rt_try("Demo") }
+            let first = std.tasks.Task.join_ok(move a)
+            let second = std.tasks.Task.join_ok(move b)
+            let third = std.tasks.Task.join_ok(move c)
+            let fourth = std.tasks.Task.join_ok(move d)
+            let fifth = std.tasks.Task.join_ok(move e)
+            let sixth = std.tasks.Task.join_ok(move f)
+            "${first} ${second} ${third} ${fourth} ${fifth} ${sixth}"
+        }
+        assert codes == "ServiceUnavailable ServiceUnavailable ServiceUnavailable ServiceUnavailable ServiceUnavailable ServiceUnavailable"
+        // Six first tries, and the two retries the quota pays for, whichever tasks got them.
+        assert RtCtl.sent().len() == 8
+    }
+}
+
+test "the SDK strategies send a streamed call again until its response has begun, and never a read of it" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, FlakyNet(2), Call.Live(there()), Call.Retry.Standard(RetryStrategy {}) } {
+        assert open_then_read()? == "sends=3 ConnectionError retryable=true request=r-9 reads=1 sends=3 closed=1"
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, FlakyNet(2), Call.Live(there()), Call.Retry.Adaptive(RetryStrategy {}) } {
+        assert open_then_read()? == "sends=3 ConnectionError retryable=true request=r-9 reads=1 sends=3 closed=1"
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, FlakyNet(9), Call.Live(there()), Call.Retry.Standard(RetryStrategy {}) } {
+        let called = try Call.send(fetch(true))
+        assert called is .Err(e) && e.code == "Timeout"
+        assert FlakyCtl.sends() == 3 && FlakyCtl.closed() == 0
+    }
+}
+
+test "the SDK strategies hand an open response, an upload and a call that goes both ways through, and send none twice" {
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        Reeled(200, "abcdefghij", 5, 0),
+        Call.Live(there()),
+        Call.Retry.Standard(RetryStrategy {}),
+        Call.Retry.Adaptive(RetryStrategy {}),
+    } {
+        assert drained(Call.send(fetch(true))?, 64)? == "abcde|fghij"
+        assert ReelCtl.closed() == [REEL]
+    }
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        Taker(true, 503, "", 0),
+        Call.Live(here()),
+        Call.Retry.Standard(RetryStrategy {}),
+        Call.Retry.Adaptive(RetryStrategy {}),
+    } {
+        let out = try store("s3", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abc"])
+        assert out is .Err(e) && e.kind == .Service && e.status == 503 && e.retryable
+        assert TakerCtl.begun().len() == 1 && TakerCtl.finished() == 1
+        // An upload carries neither of the headers of a try: the layers did not touch it.
+        assert TakerCtl.begun()[0].header("amz-sdk-request") is .None
+    }
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_ok()]), Call.Retry.Standard(RetryStrategy {}), Call.Retry.Adaptive(RetryStrategy {}), Call.Retry(RetryPolicy {}) } {
+        assert Call.uploads()
+        let upload = try Call.begin(rt_call("Demo"))
+        assert upload is .Err(e) && e.retryable
+        assert RtCtl.begun() == 1
+        let both = try Call.begin_events(rt_call("Demo"))
+        assert both is .Err(e) && e.retryable
+        assert RtCtl.begun() == 2
+        assert RtCtl.sent().len() == 0 && rt_ms() == 0
+    }
+}

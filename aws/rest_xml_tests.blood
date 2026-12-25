@@ -397,3 +397,98 @@ test "an error without a document is named by its status" {
     // A document that names no code is named by its status too.
     assert aws.internal.error_of("restXml", HttpResponse { status: 409, body: std.bytes.of_str("<Error><Message>busy</Message></Error>") }).is("Conflict")
 }
+
+// An error Amazon S3 sends after answering 200, under a retry layer. `RtScripted` and its
+// helpers are in retry_tests.blood.
+
+priv fn rt_late(code: str) -> Result<HttpResponse, Error> {
+    .Ok(HttpResponse {
+        status: 200,
+        headers: [Header { name: "x-amz-request-id", value: "REQ1" }],
+        body: std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>${code}</Code><Message>Please try again.</Message><RequestId>BODY1</RequestId></Error>"),
+    })
+}
+
+priv fn rt_copied() -> Result<HttpResponse, Error> {
+    .Ok(xml_answer("<CopyObjectResult><Key>a.txt</Key><Size>3</Size></CopyObjectResult>"))
+}
+
+test "an output that is read from an XML document says so, and its call is marked" {
+    assert aws.RestOutput.xml_document<CopyOutput>()
+    assert aws.RestOutput.xml_document<ListObjectsOutput>()
+    assert aws.RestOutput.xml_document<GetLocationOutput>()
+    assert aws.RestOutput.xml_document<GetTaggingOutput>()
+    // Nothing reads a document for these: a JSON output, one that is headers only, none.
+    assert !aws.RestOutput.xml_document<MediaHeaders>()
+    assert !aws.RestOutput.xml_document<NoOutput>()
+
+    provide { RtScripted([rt_copied()]), Buckets.Live } {
+        let _ = Buckets.copy(ListObjectsInput { bucket: "photos" })?
+        Buckets.put_tagging(PutTaggingInput { bucket: "photos", tagging: XmlTagging { tag_set: [] } })?
+        let sent = RtCtl.sent()
+        assert sent[0].operation == "CopyObject" && sent[0].late_errors
+        assert sent[1].operation == "PutBucketTagging" && !sent[1].late_errors
+    }
+}
+
+test "an error S3 sends after answering 200 is sent again like a 5xx, and the call then succeeds" {
+    provide { std.sys.Clock.Test, RtScripted([rt_late("InternalError"), rt_late("SlowDown"), rt_copied()]), Call.Retry(RetryPolicy {}), Buckets.Live } {
+        let out = Buckets.copy(ListObjectsInput { bucket: "photos" })?
+        assert out.result.key == "a.txt"
+        assert RtCtl.sent().len() == 3
+        // The two pauses of `Call.Retry`: 50 ms and 100 ms, with the jitter this clock gives.
+        assert rt_ms() >= 150 && rt_ms() <= 300
+    }
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_late("InternalError"), rt_copied()]), Call.Retry.Standard(RetryStrategy {}), Buckets.Live } {
+        let out = Buckets.copy(ListObjectsInput { bucket: "photos" })?
+        assert out.result.key == "a.txt"
+        assert RtCtl.sent().len() == 2
+    }
+}
+
+test "an error S3 sends after answering 200 fails the call when the tries are used up, as the error it is" {
+    provide { std.sys.Clock.Test, RtScripted([rt_late("InternalError")]), Call.Retry(RetryPolicy { max_attempts: 2 }), Buckets.Live } {
+        let copied = try Buckets.copy(ListObjectsInput { bucket: "photos" })
+        let .Err(e) = copied else {
+            assert false
+            return
+        }
+        assert e.kind == .Service && e.is("InternalError") && e.status == 200 && e.request_id == "REQ1" && e.retryable
+        assert RtCtl.sent().len() == 2
+    }
+    // The quota counts it as a failure: 5 tokens pay for one retry, and the next call has none.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_late("InternalError")]), Call.Retry.Standard(RetryStrategy { quota: 5 }), Buckets.Live } {
+        let copied = try Buckets.copy(ListObjectsInput { bucket: "photos" })
+        assert copied is .Err(e) && e.is("InternalError")
+        assert RtCtl.sent().len() == 2
+        let again = try Buckets.copy(ListObjectsInput { bucket: "photos" })
+        assert again is .Err(e) && e.is("InternalError")
+        assert RtCtl.sent().len() == 3
+    }
+}
+
+test "an error document after 200 is sent again only where it is the failure of the call" {
+    // An error that no retry can change is the caller's at once.
+    provide { std.sys.Clock.Test, RtScripted([rt_late("AccessDenied")]), Call.Retry(RetryPolicy {}), Buckets.Live } {
+        let copied = try Buckets.copy(ListObjectsInput { bucket: "photos" })
+        assert copied is .Err(e) && e.is("AccessDenied") && !e.retryable
+        assert RtCtl.sent().len() == 1 && rt_ms() == 0
+    }
+    // A call whose output is not read from the body: nothing looks into its answer, as before.
+    provide { std.sys.Clock.Test, RtScripted([rt_late("InternalError")]), Call.Retry(RetryPolicy {}), Buckets.Live } {
+        Buckets.put_tagging(PutTaggingInput { bucket: "photos", tagging: XmlTagging { tag_set: [] } })?
+        assert RtCtl.sent().len() == 1
+    }
+    // A call that is not marked, whatever its answer holds: an object can be such a document.
+    provide { std.sys.Clock.Test, RtScripted([rt_late("InternalError")]), Call.Retry(RetryPolicy {}) } {
+        let resp = Call.send(rt_call("S3"))?
+        assert resp.status == 200 && resp.body.len() > 0
+        assert RtCtl.sent().len() == 1
+    }
+    // A document that only starts like one, or holds the word further in, is an answer.
+    assert aws.internal.late_error(xml_answer("<Errors><Code>InternalError</Code></Errors>")) is .None
+    assert aws.internal.late_error(xml_answer("<Result><Error><Code>InternalError</Code></Error></Result>")) is .None
+    assert aws.internal.late_error(xml_answer("<Error><Key>a</Key></Error>")) is .None
+    assert aws.internal.late_error(xml_answer("")) is .None
+    assert aws.internal.late_error(xml_answer("  <Error><Code>SlowDown</Code></Error>")) is .Some(e) && e.code == "SlowDown" && e.retryable
+}

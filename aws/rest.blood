@@ -155,6 +155,11 @@ pub trait RestInput {
 )
 pub trait RestOutput {
     fn unbind(resp: HttpResponse) -> Self fails { Error }
+
+    /// Whether `unbind` reads the body as an XML document, and so takes an error document in
+    /// a successful answer as the failure of the call (`Request.late_errors`). The deriver says
+    /// yes for an output with members in an XML body.
+    fn xml_document() -> bool { false }
 }
 
 /// The output of an operation that has none: what `aws.Upload` gives for one.
@@ -543,12 +548,46 @@ priv fn xml_document(resp: aws.HttpResponse) -> aws.xml.Node fails { aws.Error }
             message: "the response body is not the XML the model describes: ${reason} at byte ${at}",
         },
     }
-    // The response is only lent here, so what the error keeps of it is copied: the body only
-    // when it is short enough to be kept.
-    if root.name == "Error" && root.has_child("Code") {
-        fail xml_error_in(aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), body: error_body_of(resp.body) }, root)
-    }
+    if late_error_in(resp, root) is .Some(e) { fail e }
     root
+}
+
+/// The failure `root`, the document the body of `resp` is, describes when it is an error
+/// document. The response is only lent here, so what the error keeps of it is copied: the body
+/// only when it is short enough to be kept.
+priv fn late_error_in(resp: aws.HttpResponse, root: aws.xml.Node) -> Option<aws.Error> {
+    if root.name != "Error" || !root.has_child("Code") { return .None }
+    .Some(xml_error_in(aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), body: error_body_of(resp.body) }, root))
+}
+
+/// Whether the document in `body` begins with an `<Error>` element, behind an XML declaration
+/// or none. It keeps `late_error` from parsing every listing twice.
+priv fn opens_as_error(body: [u8]) -> bool {
+    let at: u64 = 0
+    loop {
+        while at < body.len() && (body[at] == ' ' || body[at] == '\n' || body[at] == '\r' || body[at] == '\t') { at += 1 }
+        if at + 1 >= body.len() || body[at] != '<' { return false }
+        if body[at + 1] != '?' { break }
+        // An XML declaration ends at the next `>`.
+        while at < body.len() && body[at] != '>' { at += 1 }
+        at += 1
+    }
+    let name = "<Error"
+    if at + name.len() >= body.len() { return false }
+    for i in 0..name.len() {
+        if body[at + i] != name.byte(i) { return false }
+    }
+    let after = body[at + name.len()]
+    after == '>' || after == ' ' || after == '/' || after == '\n' || after == '\r' || after == '\t'
+}
+
+/// The error document a service sent in a whole, successful answer, when there is one: what
+/// `xml_body` fails with when the output is read. A retry layer asks this of the answer to a
+/// call marked `Request.late_errors`, since it sees the answer before anything reads it.
+pub fn late_error(resp: aws.HttpResponse) -> Option<aws.Error> {
+    if resp.stream != 0 || !opens_as_error(resp.body) { return .None }
+    let .Some(root) = (try aws.xml.parse(resp.body)).ok() else { return .None }
+    late_error_in(resp, root)
 }
 
 /// The element whose children are the body members of an output: the root of the document,
@@ -740,8 +779,9 @@ priv fn bound<I: aws.RestInput>(api: aws.Api, input: I) -> aws.HttpParts needs {
 
 /// An operation with an input and an output structure.
 pub fn call_rest<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I) -> O needs { aws.Call } fails { aws.Error } {
-    let resp = aws.Call.send(rest_request(api, op, bound<I>(api, input)?)?)?
-    decoded<O>(resp)?
+    let req = rest_request(api, op, bound<I>(api, input)?)?
+    req.late_errors = O.xml_document()
+    decoded<O>(aws.Call.send(req)?)?
 }
 
 /// An operation with no output.
@@ -751,8 +791,9 @@ pub fn call_rest_unit<I: aws.RestInput>(api: aws.Api, op: aws.RestOp, input: I) 
 
 /// An operation with no input.
 pub fn call_rest_empty<O: aws.RestOutput>(api: aws.Api, op: aws.RestOp) -> O needs { aws.Call } fails { aws.Error } {
-    let resp = aws.Call.send(rest_request(api, op, new_parts(api, ""))?)?
-    decoded<O>(resp)?
+    let req = rest_request(api, op, new_parts(api, ""))?
+    req.late_errors = O.xml_document()
+    decoded<O>(aws.Call.send(req)?)?
 }
 
 /// An operation with neither input nor output.

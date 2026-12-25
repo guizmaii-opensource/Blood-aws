@@ -78,6 +78,12 @@ pub struct Request {
     pub payload: str = ""
     /// The call goes over HTTP/2 or not at all, as `HttpRequest.http2` says it.
     pub http2: bool = false
+    /// The service can answer this call with a status of success and an error document as the
+    /// body, as Amazon S3 does for `CopyObject` or `CompleteMultipartUpload`, and the output
+    /// of the call is read from that body, so the document is its failure. A retry layer sees
+    /// the answer before it is read: it looks for such a document in a whole answer to a call
+    /// that says this, and sends the call again as it would after any other error.
+    pub late_errors: bool = false
 }
 
 /// Sends operation calls: the one service every generated `Live` layer needs.
@@ -558,21 +564,20 @@ pub fn RetryPolicy.delay_ms(policy: RetryPolicy, attempt: u32, entropy: u64) -> 
 }
 
 /// Sends a call again when its error says a retry can succeed: throttling, 5xx, transport
-/// failures. Each try is signed afresh by the layers beneath, and carries the idempotency
-/// token of the first.
+/// failures, and an error document in an answer of success (`Request.late_errors`). Each try
+/// is signed afresh by the layers beneath, and carries the idempotency token of the first.
+///
+/// This is one simple policy, and every call stands alone. `Call.Retry.Standard` and
+/// `Call.Retry.Adaptive` are the strategies of the AWS SDKs, with a retry quota the calls share.
 pub layer Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock } {
     fn send(req: Request) -> HttpResponse fails { Error } {
         loop (attempt: u32 = 1) {
             let result = try Call.send(req)
-            match result {
-                .Ok(resp) => { break resp }
-                .Err(e) => {
-                    if !e.retryable || attempt >= policy.max_attempts { fail e }
-                    let pause = policy.delay_ms(attempt, std.sys.Clock.now())
-                    std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
-                    continue(attempt + 1)
-                }
-            }
+            let failure = aws.internal.failure_of(req, result)
+            if !failure.retryable || attempt >= policy.max_attempts { break aws.internal.outcome(move result)? }
+            let pause = policy.delay_ms(attempt, std.sys.Clock.now())
+            std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+            continue(attempt + 1)
         }
     }
     ..

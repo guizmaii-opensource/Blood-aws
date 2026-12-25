@@ -1,0 +1,332 @@
+/// The retry strategies of the AWS SDKs: "standard", with a retry quota the calls share, and
+/// "adaptive", which also slows the sending down while a service throttles.
+///
+/// The quota is the one of `aws-c-io` (`standard_retry_strategy.c`), AWS's own implementation:
+/// its bucket, its costs, and what a success gives back. The rate limiter of the adaptive
+/// strategy is the one the SDKs publish, with their constants.
+namespace aws
+
+/// What a retry takes from the retry quota.
+pub const RETRY_COST: u64 = 5
+/// What a retry takes after a failure to connect or a timeout.
+pub const RETRY_COST_TRANSPORT: u64 = 10
+/// What a call that succeeded at its first try gives to the quota.
+pub const RETRY_PAYBACK: u64 = 1
+
+/// How `Call.Retry.Standard` and `Call.Retry.Adaptive` send a failed call again.
+@derive(Copy)
+pub struct RetryStrategy {
+    /// Total tries, the first included.
+    pub max_attempts: u32 = 3
+    /// The pause before the first retry is a random time below this; the bound doubles with
+    /// every retry.
+    pub base_delay_ms: u64 = 500
+    /// No pause is longer than this, a pause the service asks for included.
+    pub max_delay_ms: u64 = 20_000
+    /// The tokens of the retry quota. 0: no quota, every retry the other rules allow is made.
+    pub quota: u64 = 500
+}
+
+/// The pause before retry number `retries + 1`, in milliseconds: exponential, capped, and
+/// then anywhere below that ("full jitter"), as `entropy` decides.
+pub fn RetryStrategy.backoff_ms(strategy: RetryStrategy, retries: u32, entropy: u64) -> u64 {
+    let shift: u64 = if retries > 32 { 32 } else { retries.to_u64() }
+    let grown = if strategy.base_delay_ms > strategy.max_delay_ms >> shift { strategy.max_delay_ms } else { strategy.base_delay_ms << shift }
+    if grown == 0 { 0 } else { entropy % grown }
+}
+
+/// The pause before a retry: the backoff, or what the service asked for when that is longer,
+/// and never more than `max_delay_ms`.
+pub fn RetryStrategy.pause_ms(strategy: RetryStrategy, retries: u32, entropy: u64, asked_ms: u64) -> u64 {
+    let backoff = strategy.backoff_ms(retries, entropy)
+    let pause = if asked_ms > backoff { asked_ms } else { backoff }
+    if pause > strategy.max_delay_ms { strategy.max_delay_ms } else { pause }
+}
+
+// The constants of the SDKs' adaptive mode.
+priv const LIMITER_MIN_FILL_RATE: f64 = 0.5
+priv const LIMITER_MIN_CAPACITY: f64 = 1.0
+priv const LIMITER_SMOOTH: f64 = 0.8
+priv const LIMITER_BETA: f64 = 0.7
+priv const LIMITER_SCALE: f64 = 0.4
+
+/// The rate limiter of the adaptive strategy: a token bucket a try takes one token from, whose
+/// fill rate is cut when the service throttles and grows back along a cubic curve while it does
+/// not. It starts open, and limits nothing until the first throttling error. Times are seconds.
+priv struct RateLimiter {
+    enabled: bool = false
+    /// Tokens a second.
+    fill_rate: f64 = 0.0
+    max_capacity: f64 = 0.0
+    capacity: f64 = 0.0
+    filled: bool = false
+    filled_at: f64 = 0.0
+    /// The rate tries were sent at lately, smoothed, measured over half seconds.
+    measured_rate: f64 = 0.0
+    measured_from: f64 = 0.0
+    counted: f64 = 0.0
+    /// The rate at the last throttling error, and when that was.
+    last_max_rate: f64 = 0.0
+    throttled_at: f64 = 0.0
+}
+
+priv fn limiter_started(now: f64) -> RateLimiter {
+    RateLimiter { measured_from: std.f64.floor(now), throttled_at: now }
+}
+
+priv fn limiter_refill(mut l: RateLimiter, now: f64) {
+    if l.filled {
+        l.capacity = std.f64.min(l.max_capacity, l.capacity + (now - l.filled_at) * l.fill_rate)
+    }
+    l.filled = true
+    l.filled_at = now
+}
+
+/// Takes the token of one try, and returns how long the try waits for it, in seconds. The
+/// token is taken at once: whoever comes while this one waits finds the bucket in debt, and
+/// waits longer.
+priv fn limiter_acquire(mut l: RateLimiter, now: f64) -> f64 {
+    if !l.enabled { return 0.0 }
+    limiter_refill(mut l, now)
+    let wait = if l.capacity < 1.0 { (1.0 - l.capacity) / l.fill_rate } else { 0.0 }
+    l.capacity = l.capacity - 1.0
+    wait
+}
+
+/// What the answer to one try changes: `throttled` says that it was a throttling error.
+priv fn limiter_update(mut l: RateLimiter, now: f64, throttled: bool) {
+    let bucket = std.f64.floor(now * 2.0) / 2.0
+    l.counted = l.counted + 1.0
+    if bucket > l.measured_from {
+        let rate = l.counted / (bucket - l.measured_from)
+        l.measured_rate = rate * LIMITER_SMOOTH + l.measured_rate * (1.0 - LIMITER_SMOOTH)
+        l.counted = 0.0
+        l.measured_from = bucket
+    }
+    let calculated = if throttled {
+        let rate = if l.enabled { std.f64.min(l.measured_rate, l.fill_rate) } else { l.measured_rate }
+        l.last_max_rate = rate
+        l.throttled_at = now
+        l.enabled = true
+        rate * LIMITER_BETA
+    } else {
+        // The curve passes the rate of the last throttling error `window` seconds after it.
+        let window = std.f64.cbrt(l.last_max_rate * (1.0 - LIMITER_BETA) / LIMITER_SCALE)
+        let since = now - l.throttled_at - window
+        LIMITER_SCALE * since * since * since + l.last_max_rate
+    }
+    let rate = std.f64.min(calculated, 2.0 * l.measured_rate)
+    limiter_refill(mut l, now)
+    l.fill_rate = std.f64.max(rate, LIMITER_MIN_FILL_RATE)
+    l.max_capacity = std.f64.max(rate, LIMITER_MIN_CAPACITY)
+    l.capacity = std.f64.min(l.capacity, l.max_capacity)
+}
+
+/// What the calls to one service share.
+priv struct RetryScope {
+    /// `Api.sdk_id`.
+    name: str
+    /// The retry quota: what is left of it.
+    tokens: u64
+    limiter: RateLimiter
+}
+
+/// The state of one retry layer: a scope for each service whose calls went through it.
+priv struct RetryState {
+    quota: u64
+    scopes: Vec<RetryScope>
+}
+
+priv fn new_retry_state(strategy: RetryStrategy) -> std.sync.Mutex<RetryState> {
+    std.sync.Mutex.new(RetryState { quota: strategy.quota, scopes: [] })
+}
+
+/// Where the scope of the service `name` is, made full at its first call.
+priv fn RetryState.scope(mut state: RetryState, name: str, now: f64) -> u64 {
+    for i in 0..state.scopes.len() {
+        if state.scopes[i].name == name { return i }
+    }
+    state.scopes.push(RetryScope { name: name.clone(), tokens: state.quota, limiter: limiter_started(now) })
+    state.scopes.len() - 1
+}
+
+/// Takes the cost of a retry from the quota and returns what was taken, which is less than
+/// `cost` when less is left; `.None` when nothing is left, and the retry is not to be made.
+/// Without a quota every retry is free.
+priv fn RetryState.take(mut state: RetryState, at: u64, cost: u64) -> Option<u64> {
+    if state.quota == 0 { return .Some(0) }
+    let left = state.scopes[at].tokens
+    if left == 0 { return .None }
+    let taken = if cost < left { cost } else { left }
+    state.scopes[at].tokens = left - taken
+    .Some(taken)
+}
+
+/// Gives `amount` back to the quota, which never holds more than it started with.
+priv fn RetryState.give(mut state: RetryState, at: u64, amount: u64) {
+    let now = state.scopes[at].tokens + amount
+    state.scopes[at].tokens = if now > state.quota { state.quota } else { now }
+}
+
+priv fn seconds(nanos: u64) -> f64 {
+    nanos.to_f64() / 1_000_000_000.0
+}
+
+/// A random number for the jitter. A system without random bytes has the clock's reading.
+priv fn entropy() -> u64 needs { std.sys.Random, std.sys.Clock } {
+    let .Some(bytes) = (try std.sys.Random.bytes(8)).ok() else { return std.sys.Clock.now() }
+    let n: u64 = 0
+    for b in bytes { n = (n << 8) | b.to_u64() }
+    n
+}
+
+/// One try of `req`: the request with the two headers the SDKs send with every try, the id
+/// of the call and which try it is. They are added before the layers beneath sign, so they are
+/// signed like any other header of the call.
+priv fn attempt_of(req: Request, invocation: str, attempt: u32, max_attempts: u32) -> Request {
+    let out = req.clone()
+    if !invocation.is_empty() { out.headers.push(Header { name: "amz-sdk-invocation-id", value: invocation.clone() }) }
+    out.headers.push(Header { name: "amz-sdk-request", value: "attempt=${attempt}; max=${max_attempts}" })
+    out
+}
+
+/// Sends `req` as the strategy says. `adaptive` adds the rate limiter.
+priv fn send_with(state: std.sync.Mutex<RetryState>, strategy: RetryStrategy, adaptive: bool, req: Request) -> HttpResponse needs { Call, std.sys.Clock, std.sys.Random } fails { Error } {
+    let started = seconds(std.sys.Clock.now())
+    let at = state.with { mut s => s.scope(req.api.sdk_id, started) }
+    let invocation = (try std.Uuid.v4()).ok().map { move id => id.text() } ?? ""
+    // `owed` is what a success gives back to the quota: what the last retry took.
+    loop (attempt: u32 = 1, owed: u64 = RETRY_PAYBACK) {
+        if adaptive {
+            let now = seconds(std.sys.Clock.now())
+            let wait = state.with { mut s => limiter_acquire(mut s.scopes[at].limiter, now) }
+            // Nothing is held while a task sleeps.
+            if wait > 0.0 { std.sys.Clock.sleep(std.time.nanos((wait * 1_000_000_000.0).to_u64())) }
+        }
+        let result = try Call.send(attempt_of(req, invocation, attempt, strategy.max_attempts))
+        let failure = aws.internal.failure_of(req, result)
+        if adaptive {
+            let now = seconds(std.sys.Clock.now())
+            let throttled = failure.throttling
+            state.with { mut s => limiter_update(mut s.scopes[at].limiter, now, throttled) }
+        }
+        if !failure.failed {
+            state.with { mut s => s.give(at, owed) }
+            break aws.internal.outcome(move result)?
+        }
+        if !failure.retryable || attempt >= strategy.max_attempts { break aws.internal.outcome(move result)? }
+        let cost = if failure.transport { RETRY_COST_TRANSPORT } else { RETRY_COST }
+        // An empty quota: many calls failed lately, and one more try would add to the load.
+        let .Some(taken) = state.with { mut s => s.take(at, cost) } else { break aws.internal.outcome(move result)? }
+        let pause = strategy.pause_ms(attempt - 1, entropy(), failure.asked_ms)
+        std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+        continue(attempt + 1, taken)
+    }
+}
+
+/// The "standard" retry strategy of the AWS SDKs. A call whose error says a retry can succeed
+/// is sent again, at most `max_attempts` times in all, after a random pause below a bound that
+/// doubles from `base_delay_ms` up to `max_delay_ms`, or after the pause the service asked for
+/// (`x-amz-retry-after`, `Retry-After`) when that is longer.
+///
+/// Retries draw on a quota, so that a client does not multiply its load on a service that is
+/// failing. The quota starts with `quota` tokens. A retry takes `RETRY_COST` of them, and
+/// `RETRY_COST_TRANSPORT` after a failure to connect or a timeout. A call that succeeds gives
+/// back what its last retry took, or `RETRY_PAYBACK` when it had none. When no token is left,
+/// a failed call is not sent again.
+///
+/// The quota belongs to this layer: each `provide` of it has its own. The calls of all tasks
+/// under one `provide` share it, with one quota for each service (`Api.sdk_id`), so one service
+/// that fails does not take the retries of another.
+///
+/// Every try carries `amz-sdk-invocation-id` and `amz-sdk-request`, as the SDKs' do. A call
+/// that is begun (an upload, a call that goes both ways) passes through untouched, as in
+/// `Call.Retry`.
+pub layer Call.Retry.Standard(strategy: RetryStrategy): Call needs { Call, std.sys.Clock, std.sys.Random } {
+    let state: std.sync.Mutex<RetryState> = new_retry_state(strategy)
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        send_with(state, strategy, false, req)?
+    }
+    ..
+}
+
+/// The "adaptive" retry strategy of the AWS SDKs: `Call.Retry.Standard`, and a limit on how
+/// fast calls are sent to a service that throttles.
+///
+/// The first throttling error of a service turns the limit on. From then on every try, the
+/// first of a call included, waits for a token of a bucket. The rate the bucket fills at is
+/// cut to 0.7 of the rate calls were sent at when a throttling error comes, and grows back
+/// along a cubic curve while none does; it is never under one token in two seconds. So a call
+/// can wait before it is sent at all, without having failed.
+///
+/// The limit is shared like the quota: by the calls to one service under one `provide` of
+/// this layer.
+pub layer Call.Retry.Adaptive(strategy: RetryStrategy): Call needs { Call, std.sys.Clock, std.sys.Random } {
+    let state: std.sync.Mutex<RetryState> = new_retry_state(strategy)
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        send_with(state, strategy, true, req)?
+    }
+    ..
+}
+
+namespace aws.internal
+
+/// What a retry layer has to know of the answer to one try.
+@derive(Copy)
+pub struct Failure {
+    /// The try failed: with an error, or with an error document in a successful answer.
+    pub failed: bool = false
+    pub retryable: bool = false
+    /// The service said it is sent too much.
+    pub throttling: bool = false
+    /// No answer came: a failure to connect or a timeout, or the service's own timeout.
+    pub transport: bool = false
+    /// The pause the service asked for before the next try, in milliseconds; 0 for none.
+    pub asked_ms: u64 = 0
+}
+
+/// The pause an error response asks for: `x-amz-retry-after` in milliseconds, or the
+/// `Retry-After` of HTTP in seconds. A date there is not read.
+priv fn asked_ms(headers: Vec<aws.Header>) -> u64 {
+    if aws.find_header(headers, "x-amz-retry-after") is .Some(ms) {
+        if (try std.num.parse_u64(ms.trim())).ok() is .Some(n) { return n }
+    }
+    if aws.find_header(headers, "retry-after") is .Some(secs) {
+        if (try std.num.parse_u64(secs.trim())).ok() is .Some(n) { return if n > 86_400 { 86_400_000 } else { n * 1000 } }
+    }
+    0
+}
+
+priv fn failure_in(e: aws.Error) -> Failure {
+    Failure {
+        failed: true,
+        retryable: e.retryable,
+        throttling: throttled(e.status, e.code),
+        transport: e.kind == .Transport || e.code == "RequestTimeout" || e.code == "RequestTimeoutException",
+        asked_ms: asked_ms(e.headers),
+    }
+}
+
+/// What became of one try of `req`. An answer of success to a call marked
+/// `Request.late_errors` is a failure when its body is an error document.
+pub fn failure_of(req: aws.Request, result: Result<aws.HttpResponse, aws.Error>) -> Failure {
+    match result {
+        .Err(e) => failure_in(e),
+        .Ok(resp) => {
+            if !req.late_errors { return Failure {} }
+            let .Some(e) = late_error(resp) else { return Failure {} }
+            failure_in(e)
+        }
+    }
+}
+
+/// The result of the last try, handed to the caller as it is. An answer of success that
+/// holds an error document stays an answer: whoever reads the output fails with that error.
+pub fn outcome(move result: Result<aws.HttpResponse, aws.Error>) -> aws.HttpResponse fails { aws.Error } {
+    match result {
+        .Ok(resp) => resp,
+        .Err(e) => fail e,
+    }
+}
