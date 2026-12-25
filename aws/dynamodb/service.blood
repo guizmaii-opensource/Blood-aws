@@ -6,7 +6,7 @@ namespace aws.dynamodb
 /// operating and scaling a distributed database, so that you don't have to worry about hardware
 /// provisioning, setup and configuration, replication, software patching, or cluster scaling.
 @derive(aws.Client)
-@aws.api(sdk_id: "DynamoDB", endpoint_prefix: "dynamodb", signing_name: "dynamodb", protocol: "awsJson1_0", target_prefix: "DynamoDB_20120810", version: "2012-08-10", endpoint_rules: aws.dynamodb.endpoint_rules)
+@aws.api(sdk_id: "DynamoDB", endpoint_prefix: "dynamodb", signing_name: "dynamodb", protocol: "awsJson1_0", target_prefix: "DynamoDB_20120810", version: "2012-08-10", retryable: "ReplicatedWriteConflictException", endpoint_rules: aws.dynamodb.endpoint_rules)
 pub shareable service DynamoDb {
     /// This operation allows you to perform batch reads or writes on data stored in DynamoDB, using
     /// PartiQL. Each read statement in a BatchExecuteStatement must specify an equality condition

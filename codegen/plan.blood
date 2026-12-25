@@ -141,11 +141,13 @@ priv struct StructDef {
 
 /// An error of the model that can end a stream: the name of its member in the union, which is
 /// what a message calls it; the code of the error; and the HTTP status the model gives it,
-/// which is what says whether another try can get past it.
+/// which is what says whether another try can get past it, unless the model marks the error
+/// as one that can be tried again (`smithy.api#retryable`).
 priv struct ExceptionDef {
     priv name: str
     priv code: str
     priv status: u16
+    priv retryable: bool = false
 }
 
 /// An error of the model as `error.of` tells it: the variant of `error.Modeled` it is, the code
@@ -350,6 +352,10 @@ priv struct Plan {
     priv xml_namespace: str = ""
     /// The headers every call of the service carries, as `aws.Api.headers` takes them.
     priv headers: str = ""
+    /// The codes of the errors the model marks `smithy.api#retryable`, and those of them it
+    /// marks as throttling, as `aws.Api.retryable` and `aws.Api.throttling` take them.
+    priv retryable: str = ""
+    priv throttling: str = ""
     /// The endpoint rule set of the model, a JSON document, with the parameters the model
     /// fixes for single operations added under `operationParams`. Empty when the model has
     /// no rule set.
@@ -1493,7 +1499,7 @@ priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64
         if dropped.contains(member_key(union, mi)) {
             let .Some(error_at) = find_shape(model, m.target) else { fail missing(m.target, shape.id) }
             let error = model.shapes[error_at]
-            exceptions.push(ExceptionDef { name: m.name.clone(), code: error_code(error, protocol == "awsQuery"), status: error.error_status })
+            exceptions.push(ExceptionDef { name: m.name.clone(), code: error_code(error, protocol == "awsQuery"), status: error.error_status, retryable: error.retryable })
             continue
         }
         let field = structs[at].fields[fi]
@@ -2321,11 +2327,17 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     error_ats = sorted_by_name(model, move error_ats)
     let errors: Vec<ConstDef> = []
     let error_consts: Set<str> = []
+    // The marks of the model, which say what no status and no code the runtime knows may say.
+    let retryable: Vec<str> = []
+    let throttling: Vec<str> = []
     for at in error_ats {
         let shape = model.shapes[at]
         let name = unique_snake(upper_snake(shape.name), error_consts)
         let _ = error_consts.insert(name.clone())
-        errors.push(ConstDef { name, value: error_code(shape, protocol == "awsQuery"), doc: shape.doc.clone() })
+        let code = error_code(shape, protocol == "awsQuery")
+        if shape.retryable && !retryable.contains(code) { retryable.push(code.clone()) }
+        if shape.throttling && !throttling.contains(code) { throttling.push(code.clone()) }
+        errors.push(ConstDef { name, value: code, doc: shape.doc.clone() })
     }
     // A code names one variant: a second error the service calls the same has none.
     let modeled: Vec<ModeledDef> = []
@@ -2359,6 +2371,8 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         auth: service_auth,
         xml_namespace: if xml { traits.xml_namespace.clone() } else { "" },
         headers: fixed_headers(traits.sdk_id, traits.version),
+        retryable: std.text.join(retryable, " "),
+        throttling: std.text.join(throttling, " "),
         protocol,
         target_prefix: if rest || query { "" } else { service_shape.name.clone() },
         version: traits.version.clone(),

@@ -235,6 +235,8 @@ priv fn render_client(p: Plan) -> str {
     let rules = if p.endpoint_rules.is_empty() { "" } else { ", endpoint_rules: ${p.package}.endpoint_rules()" }
     if p.auth != "sigv4" { rules.push(", auth: ${string_literal(p.auth)}") }
     if !p.headers.is_empty() { rules.push(", headers: ${string_literal(p.headers)}") }
+    if !p.retryable.is_empty() { rules.push(", retryable: ${string_literal(p.retryable)}") }
+    if !p.throttling.is_empty() { rules.push(", throttling: ${string_literal(p.throttling)}") }
     out.push("    aws.Api { sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}, version: ${string_literal(p.version)}, target_prefix: ${string_literal(p.target_prefix)}, xml_namespace: ${string_literal(p.xml_namespace)}${rules} }\n")
     out.push("}\n\n")
     out.push(doc_lines("Each operation encodes its input for ${p.protocol}, sends it through `aws.Call` and decodes the answer.", ""))
@@ -272,6 +274,8 @@ priv fn render_service_as(p: Plan, derived: bool) -> str {
         api.push(", version: ${string_literal(p.version)}")
         if !p.xml_namespace.is_empty() { api.push(", xml_namespace: ${string_literal(p.xml_namespace)}") }
         if !p.headers.is_empty() { api.push(", headers: ${string_literal(p.headers)}") }
+        if !p.retryable.is_empty() { api.push(", retryable: ${string_literal(p.retryable)}") }
+        if !p.throttling.is_empty() { api.push(", throttling: ${string_literal(p.throttling)}") }
         if !p.endpoint_rules.is_empty() { api.push(", endpoint_rules: ${p.package}.endpoint_rules") }
         if p.auth != "sigv4" { api.push(", auth: ${string_literal(p.auth)}") }
         out.push("@aws.api(${api})\n")
@@ -454,6 +458,16 @@ priv fn render_events(d: StructDef) -> str {
         }
         out.push("            _ => 0,\n")
         out.push("        }\n")
+        out.push("    }\n")
+    }
+    // The ones the model marks as worth another try: most unions have none, and say nothing.
+    let marked: Vec<str> = []
+    for x in d.exceptions {
+        if x.retryable { marked.push("name == ${string_literal(x.name)}") }
+    }
+    if !marked.is_empty() {
+        out.push("\n    fn error_retryable(name: str) -> bool {\n")
+        out.push("        ${std.text.join(marked, " || ")}\n")
         out.push("    }\n")
     }
     out.push("}\n")

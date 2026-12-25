@@ -299,11 +299,11 @@ priv fn asked_ms(headers: Vec<aws.Header>) -> u64 {
     0
 }
 
-priv fn failure_in(e: aws.Error) -> Failure {
+priv fn failure_in(api: aws.Api, e: aws.Error) -> Failure {
     Failure {
         failed: true,
         retryable: e.retryable,
-        throttling: throttled(e.status, e.code),
+        throttling: throttling(api, e),
         transport: e.kind == .Transport || e.code == "RequestTimeout" || e.code == "RequestTimeoutException",
         asked_ms: asked_ms(e.headers),
     }
@@ -313,11 +313,11 @@ priv fn failure_in(e: aws.Error) -> Failure {
 /// `Request.late_errors` is a failure when its body is an error document.
 pub fn failure_of(req: aws.Request, result: Result<aws.HttpResponse, aws.Error>) -> Failure {
     match result {
-        .Err(e) => failure_in(e),
+        .Err(e) => failure_in(req.api, e),
         .Ok(resp) => {
             if !req.late_errors { return Failure {} }
             let .Some(e) = late_error(resp) else { return Failure {} }
-            failure_in(e)
+            failure_in(req.api, e)
         }
     }
 }

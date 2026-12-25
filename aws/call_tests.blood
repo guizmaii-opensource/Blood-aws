@@ -262,6 +262,77 @@ test "Call.Retry gives up at max_attempts and never repeats a client error" {
     }
 }
 
+/// A service whose model marks two of its errors as ones another try can get past
+/// (`smithy.api#retryable`), the second as throttling. Neither is a code the runtime knows.
+@derive(aws.Client)
+@aws.api(sdk_id: "Marked", endpoint_prefix: "marked", signing_name: "marked", protocol: "awsJson1_0", target_prefix: "Marked_20200101", version: "2020-01-01", retryable: "WriteConflictException TooBusyException", throttling: "TooBusyException")
+priv shareable service Marked {
+    @aws.op(name: "Write")
+    fn write() fails { Error }
+}
+
+/// How `Marked.write` ended, and how many times it was sent.
+priv fn marked_write() -> str needs { Marked, TapeCtl } {
+    let said = match try Marked.write() {
+        .Ok(_) => "ok",
+        .Err(e) => "${e.code} retryable=${e.retryable}",
+    }
+    "${said} sent=${TapeCtl.sent().len()}"
+}
+
+priv fn marked_conflict() -> Result<HttpResponse, Error> {
+    reply(409, "{\"__type\":\"com.example#WriteConflictException\",\"message\":\"again\"}")
+}
+
+priv fn marked_busy() -> Result<HttpResponse, Error> {
+    reply(400, "{\"__type\":\"TooBusyException\"}")
+}
+
+priv fn marked_done() -> Result<HttpResponse, Error> {
+    reply(200, "{}")
+}
+
+test "an error the model marks as retryable is sent again, whatever its status and its code" {
+    let api = Marked.api()
+    assert api.retryable == "WriteConflictException TooBusyException" && api.throttling == "TooBusyException"
+    assert Demo.api().retryable == "" && Demo.api().throttling == ""
+    // The code is one of the list, not a part of one.
+    assert aws.internal.marked(api.retryable, "TooBusyException") && !aws.internal.marked(api.retryable, "TooBusy")
+    assert !aws.internal.marked(api.retryable, "") && !aws.internal.marked("", "TooBusyException")
+
+    // The error says so itself.
+    provide { Taped([marked_conflict()]), std.sys.Random.Fixed, Call.Live(eu()), Marked.Live } {
+        assert marked_write() == "WriteConflictException retryable=true sent=1"
+    }
+    provide { std.sys.Clock.Test, Taped([marked_conflict(), marked_conflict(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry(RetryPolicy { max_attempts: 3 }), Marked.Live } {
+        assert marked_write() == "ok sent=3"
+    }
+    provide { std.sys.Clock.Test, Taped([marked_conflict(), marked_conflict(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry.Standard(RetryStrategy {}), Marked.Live } {
+        assert marked_write() == "ok sent=3"
+    }
+    // The same answer to a service whose model does not mark the error is final, as it was.
+    provide { std.sys.Clock.Test, Taped([marked_conflict(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry.Standard(RetryStrategy {}), Demo.Live } {
+        let out = try Demo.reset()
+        assert out is .Err(e) && e.code == "WriteConflictException" && !e.retryable
+        assert TapeCtl.sent().len() == 1
+    }
+}
+
+test "an error the model marks as throttling slows the adaptive strategy down" {
+    provide { std.sys.Clock.Test, Taped([marked_busy(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry.Adaptive(RetryStrategy { base_delay_ms: 0 }), Marked.Live } {
+        assert marked_write() == "ok sent=2"
+        // Throttled once, the limiter is on at its lowest rate, a token in two seconds: the
+        // second try waited for one.
+        assert std.sys.Clock.Test.reading() / 1_000_000 == 2_000
+    }
+    // An error that is retryable and no throttling is sent again without that wait, and so
+    // is the throttling one where the model of the service does not mark it.
+    provide { std.sys.Clock.Test, Taped([marked_conflict(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry.Adaptive(RetryStrategy { base_delay_ms: 0 }), Marked.Live } {
+        assert marked_write() == "ok sent=2"
+        assert std.sys.Clock.Test.reading() == 0
+    }
+}
+
 test "the retry pause grows, stays jittered within its upper half and is capped" {
     let policy = RetryPolicy { base_delay_ms: 100, max_delay_ms: 2_000 }
     assert policy.delay_ms(1, 0) == 50

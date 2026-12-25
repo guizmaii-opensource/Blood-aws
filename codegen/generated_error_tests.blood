@@ -324,3 +324,19 @@ test "the members of an error come through aws.Call.Live and the layers above it
         }
     }
 }
+
+test "awsJson1_0: an error DynamoDB's model marks as retryable is one, though its status and its code do not say so" {
+    assert aws.dynamodb.DynamoDb.api().retryable == "ReplicatedWriteConflictException"
+    // EventBridgeV2 marks one of its four as throttling.
+    assert aws.eventbridgev2.EventBridgeV2.api().throttling == "ThrottlingException"
+    provide {
+        std.sys.Random.Fixed,
+        Refusing(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ReplicatedWriteConflictException\",\"message\":\"One or more items in this request are being modified by a request in another Region.\"}"),
+        aws.Call.Live(in_region("eu-west-1")),
+        aws.dynamodb.DynamoDb.Live,
+    } {
+        let failed = try aws.dynamodb.DynamoDb.put_item(put_order())
+        let .Err(e) = failed else { fail went_through() }
+        assert e.is(aws.dynamodb.error.REPLICATED_WRITE_CONFLICT_EXCEPTION) && e.status == 400 && e.retryable
+    }
+}

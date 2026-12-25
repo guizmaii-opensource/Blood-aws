@@ -49,6 +49,15 @@ test "an awsQuery error is told by the code the model gives it, and read from XM
     }
     assert modeled_of(twice) == ["EntryExists=EntryAlreadyExists: EntryExists", "LimitExceeded=LimitExceeded: LimitExceeded"]
     assert twice.errors.len() == 3 && struct_names(twice).contains("NoSuchEntry")
+
+    // An error the model marks as retryable is listed by that code too, which is what the
+    // runtime sees.
+    let .Ok(marked) = plan_text(query_with("{\"code\": \"NoSuchEntity\", \"httpResponseCode\": 404}", "{\"code\": \"NoSuchEntity\", \"httpResponseCode\": 404}, \"smithy.api#retryable\": {}")) else {
+        assert false
+        return
+    }
+    assert marked.retryable == "NoSuchEntity" && marked.throttling == ""
+    assert query_plan().retryable == ""
 }
 
 test "a restJson1 error is read as an output is: a member can travel in a header" {

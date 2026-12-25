@@ -19,6 +19,10 @@ pub trait EventUnion {
     /// response does. 0 for a name the union does not have, and where the model has no error
     /// in the stream.
     fn error_status(name: str) -> u16 { 0 }
+
+    /// Whether the model marks the error whose member is called `name` as one another try can
+    /// get past (`smithy.api#retryable`): it is one then, whatever its status says.
+    fn error_retryable(name: str) -> bool { false }
 }
 
 /// The answer of an operation that answers with events: the rest of its output, and the events
@@ -128,6 +132,7 @@ pub fn Events.next<O, E: EventUnion>(mut ev: Events<O, E>) -> Option<E> needs { 
         if kind == "exception" {
             let name = message.text(":exception-type") ?? ""
             let e = aws.internal.event_exception(ev.protocol, E.error_code(name), E.error_status(name), message.payload, ev.request_id)
+            if E.error_retryable(name) { e.retryable = true }
             ev.ended = .Some(same(e))
             fail e
         }

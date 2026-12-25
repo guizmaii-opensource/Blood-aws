@@ -47,6 +47,13 @@ pub struct Api {
     /// - `none`: sent as it is. A generated client says so for the operations a caller makes
     ///   before having credentials, such as STS `AssumeRoleWithWebIdentity`.
     pub auth: str = AUTH_SIGV4
+    /// The codes of the errors the model marks as ones another try can get past
+    /// (`smithy.api#retryable`), with a space between them: `ConflictException
+    /// InternalServerException`. Such an error is `Error.retryable` whatever its status is.
+    pub retryable: str = ""
+    /// Those of them the model marks as throttling (`throttling: true`), written the same
+    /// way: `aws.Call.Retry.Adaptive` slows down for them.
+    pub throttling: str = ""
 }
 
 pub const AUTH_SIGV4: str = "sigv4"
@@ -462,7 +469,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         // An error comes whole. A transport that hands one over open all the same is not left
         // holding it: nobody would read the rest.
         if resp.stream != 0 { Transport.close(resp.stream) }
-        fail aws.internal.error_of(req.api.protocol, move resp)
+        fail aws.internal.error_for(req.api, move resp)
     }
 
     fn token() -> str fails { Error } {

@@ -128,7 +128,7 @@ priv fn duplex_over<I, O, E>(mut d: Duplex<I, O, E>) -> Error needs { Call } {
                 return gone
             }
             d.answered = true
-            aws.internal.error_of(d.request.api.protocol, move resp)
+            aws.internal.error_for(d.request.api, move resp)
         },
     }
 }
@@ -225,7 +225,7 @@ pub fn Duplex.answer<I, O: RestOutput, E>(mut d: Duplex<I, O, E>) -> Events<O, E
     }
     if !(resp.status >= 200 && resp.status < 300) {
         if resp.stream != 0 { Call.close(resp.stream) }
-        fail aws.internal.error_of(d.request.api.protocol, move resp)
+        fail aws.internal.error_for(d.request.api, move resp)
     }
     aws.internal.events_of_response<O, E>(move resp, d.request.api.protocol)?
 }

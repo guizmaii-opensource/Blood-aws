@@ -127,3 +127,28 @@ pub fn error_of(protocol: str, move resp: aws.HttpResponse) -> aws.Error {
     if protocol == "rpcv2Cbor" { return cbor_error(move resp) }
     json_error(move resp)
 }
+
+/// Whether `code` is one of `codes`, which a space parts: how `aws.Api.retryable` and
+/// `aws.Api.throttling` list the codes the model marks.
+pub fn marked(codes: str, code: str) -> bool {
+    if codes.is_empty() || code.is_empty() { return false }
+    for one in codes.split(" ") {
+        if one == code { return true }
+    }
+    false
+}
+
+/// The failure of a call of `api` that was answered with an error. An error the model marks
+/// as one another try can get past is retryable even when no status and no code known here
+/// says so, as it is for the AWS SDKs.
+pub fn error_for(api: aws.Api, move resp: aws.HttpResponse) -> aws.Error {
+    let e = error_of(api.protocol, move resp)
+    if !e.retryable && marked(api.retryable, e.code) { e.retryable = true }
+    e
+}
+
+/// Whether `e`, the failure of a call of `api`, says the service is sent too much: by its
+/// status, by a code known here, or by the mark of the model.
+pub fn throttling(api: aws.Api, e: aws.Error) -> bool {
+    throttled(e.status, e.code) || (e.kind == .Service && marked(api.throttling, e.code))
+}

@@ -224,6 +224,10 @@ priv struct Shape {
     priv query_error_code: str = ""
     /// The HTTP status of an error: see `error_status`. 0 for a shape that is none.
     priv error_status: u16 = 0
+    /// `smithy.api#retryable` on an error: another try can get past it.
+    priv retryable: bool = false
+    /// `throttling: true` of that trait: the service says it is sent too much.
+    priv throttling: bool = false
     /// `smithy.api#paginated` on an operation, without what the service says for all.
     priv paging: Paging = Paging {}
     /// The waiters of an operation (`smithy.waiters#waitable`), in the order of the model.
@@ -592,6 +596,8 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         xml_name: trait_text(traits, "smithy.api#xmlName"),
         query_error_code: trait_field(traits, "aws.protocols#awsQueryError", "code"),
         error_status: error_status(traits),
+        retryable: has_trait(traits, "smithy.api#retryable"),
+        throttling: trait_flag(traits, "smithy.api#retryable", "throttling"),
     }
     // The older spelling of an enum: a string whose trait `smithy.api#enum` lists the values,
     // each under a name of its own or else under what it says.

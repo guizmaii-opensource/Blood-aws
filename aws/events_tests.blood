@@ -48,6 +48,7 @@ impl EventUnion for EvFeed {
             "tooFast" => "ThrottlingException",
             "broken" => "StreamBrokenException",
             "fell" => "InternalServerException",
+            "busy" => "ModelBusyException",
             _ => name.clone(),
         }
     }
@@ -57,8 +58,13 @@ impl EventUnion for EvFeed {
             "tooFast" => 429,
             "broken" => 424,
             "fell" => 500,
+            "busy" => 400,
             _ => 0,
         }
+    }
+
+    fn error_retryable(name: str) -> bool {
+        name == "busy"
     }
 }
 
@@ -421,6 +427,11 @@ test "an error of the model ends the stream as the failure of next" {
     // failure itself has no status, since the response it came in began as a success.
     provide { Spooled(ev_tape([ev_exception("fell", "{\"message\":\"try again\"}")]), 8, 0, 0) } {
         assert ev_asked(1)? == "!service InternalServerException: try again [req-1] status=0 retryable=true|"
+    }
+    // And so is an error the model marks as retryable, of which neither its status nor its
+    // name says so.
+    provide { Spooled(ev_tape([ev_exception("busy", "{\"message\":\"later\"}")]), 8, 0, 0) } {
+        assert ev_asked(1)? == "!service ModelBusyException: later [req-1] status=0 retryable=true|"
     }
 }
 

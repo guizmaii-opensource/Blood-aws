@@ -132,7 +132,7 @@ priv fn ended_early(request: Request, id: u64) -> Error needs { Call } {
                     request_id: aws.internal.request_id(resp),
                 }
             }
-            aws.internal.error_of(request.api.protocol, move resp)
+            aws.internal.error_for(request.api, move resp)
         }
     }
 }
@@ -186,7 +186,7 @@ priv fn upload_answer<O>(mut u: Upload<O>) -> HttpResponse needs { Call } fails 
     let resp = Call.finish(u.id)?
     if resp.status >= 200 && resp.status < 300 { return resp }
     if resp.stream != 0 { Call.close(resp.stream) }
-    fail aws.internal.error_of(u.request.api.protocol, move resp)
+    fail aws.internal.error_for(u.request.api, move resp)
 }
 
 /// Ends the body and returns the response of the service, for the protocol of the operation to

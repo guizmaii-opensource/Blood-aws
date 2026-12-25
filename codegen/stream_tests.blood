@@ -276,6 +276,34 @@ test "the errors a stream can end with are errors of its operation" {
     assert the_error(unread, "THROTTLED") == "Throttled"
 }
 
+priv const FEED_TIMEOUT: str = "\"com.example#SessionTimeout\": {\"type\": \"structure\", \"members\": {\"message\": {\"target\": \"smithy.api#String\"}}, \"traits\": {\"smithy.api#error\": \"client\"}}"
+priv const FEED_THROTTLED: str = "\"smithy.api#error\": \"client\", \"smithy.api#httpError\": 429"
+
+test "the errors the model marks as retryable are told to the runtime, the throttling ones apart" {
+    // Without the trait nothing is said: the runtime goes by the status and the code.
+    let plain = feed_plan()
+    assert plain.retryable == "" && plain.throttling == ""
+    assert !render_service_as(plain, true).contains("retryable") && !render_service_as(plain, false).contains("retryable")
+    assert !render_struct(the_struct(plain, "Posts")).contains("error_retryable")
+
+    let text = std.text.replace(feed_with(FEED_TIMEOUT, std.text.replace(FEED_TIMEOUT, "\"client\"}", "\"client\", \"smithy.api#retryable\": {}}")), FEED_THROTTLED, "${FEED_THROTTLED}, \"smithy.api#retryable\": {\"throttling\": true}")
+    let model = loaded(text)
+    assert shape_at(model, "com.example#SessionTimeout") is .Some(s) && s.retryable && !s.throttling
+    assert shape_at(model, "com.example#Throttled") is .Some(s) && s.retryable && s.throttling
+    assert shape_at(model, "com.example#NoSuchTopic") is .Some(s) && !s.retryable && !s.throttling
+
+    let .Ok(p) = plan_text(text) else {
+        assert false
+        return
+    }
+    assert p.retryable == "SessionTimeout Throttled" && p.throttling == "Throttled"
+    // The derive reads them from the attribute, and a client that is written out says the same.
+    assert render_service_as(p, true).contains(", version: \"2024-05-05\", retryable: \"SessionTimeout Throttled\", throttling: \"Throttled\")\n")
+    assert render_service_as(p, false).contains(", retryable: \"SessionTimeout Throttled\", throttling: \"Throttled\" }\n")
+    // An error that ends a stream has no call to be looked up by: its union says it.
+    assert render_struct(the_struct(p, "Posts")).ends_with("            _ => 0,\n        }\n    }\n\n    fn error_retryable(name: str) -> bool {\n        name == \"sessionTimeout\" || name == \"Throttled\"\n    }\n}\n")
+}
+
 test "a stream of events is written as its union and what reads a message into it" {
     let p = feed_plan()
     assert render_op(the_op(p, "Follow")) == r#"    /// Follows a topic.
