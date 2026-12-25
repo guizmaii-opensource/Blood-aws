@@ -175,6 +175,8 @@ priv struct Shape {
     /// The `code` of `aws.protocols#awsQueryError` on an error: what an awsQuery service
     /// calls the error on the wire, where that is not the shape's name.
     priv query_error_code: str = ""
+    /// The HTTP status of an error: see `error_status`. 0 for a shape that is none.
+    priv error_status: u16 = 0
 }
 
 /// What the service shape's traits say.
@@ -279,6 +281,18 @@ priv fn trait_field(traits: Option<std.json.DocNode>, name: str, key: str) -> st
     let .Some(node) = traits else { return "" }
     let .Some(value) = node.get(name) else { return "" }
     text_at(value, key)
+}
+
+/// The HTTP status of an error: what `smithy.api#httpError` says, and without it what Smithy
+/// gives the fault `smithy.api#error` names, 500 for the server's and 400 for the client's.
+/// 0 for a shape that is no error.
+priv fn error_status(traits: Option<std.json.DocNode>) -> u16 {
+    let .Some(node) = traits else { return 0 }
+    let .Some(fault) = node.get("smithy.api#error") else { return 0 }
+    if node.get("smithy.api#httpError") is .Some(given) && given.as_u64() is .Some(status) && status >= 100 && status <= 599 {
+        return status.to_u16()
+    }
+    if (fault.as_str() ?? "") == "server" { 500 } else { 400 }
 }
 
 /// Whether the object trait `name` says `key: true`.
@@ -464,6 +478,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         media_type: trait_text(traits, "smithy.api#mediaType"),
         xml_name: trait_text(traits, "smithy.api#xmlName"),
         query_error_code: trait_field(traits, "aws.protocols#awsQueryError", "code"),
+        error_status: error_status(traits),
     }
     // The older spelling of an enum: a string whose trait `smithy.api#enum` lists the values,
     // each under a name of its own or else under what it says.

@@ -66,7 +66,14 @@ priv fn answer_line(op: OpDef) -> str {
     if op.answer == "events" {
         return "The answer is a stream of events, an `aws.Events`: `next` hands them over one at a time, as the service sends them, and the answer has to be closed."
     }
-    "`${op.whole}` with its answer as it arrives, an `aws.Streamed`: the payload is read piece by piece and is not kept in memory, and `${op.payload_field}` stays unset in the output. The answer has to be closed."
+    // A member the model requires cannot stay unset: it holds nothing.
+    let left = if op.payload_required { "is empty" } else { "stays unset" }
+    "`${op.whole}` with its answer as it arrives, an `aws.Streamed`: the payload is read piece by piece and is not kept in memory, and `${op.payload_field}` ${left} in the output. The answer has to be closed."
+}
+
+/// What the doc of an operation says of a payload that comes whole when it need not.
+priv fn whole_line(op: OpDef) -> str {
+    "The answer comes whole, its payload in memory. `${op.streamed}` hands the payload over as it arrives."
 }
 
 /// The operation's documentation, with the errors it can fail with.
@@ -75,6 +82,10 @@ priv fn op_doc(op: OpDef) -> str {
     if !op.answer.is_empty() {
         if !out.is_empty() { out.push("    ///\n") }
         out.push(doc_lines(answer_line(op), "    "))
+    }
+    if !op.streamed.is_empty() {
+        if !out.is_empty() { out.push("    ///\n") }
+        out.push(doc_lines(whole_line(op), "    "))
     }
     if !op.errors.is_empty() {
         if !out.is_empty() { out.push("    ///\n") }
@@ -380,12 +391,23 @@ priv fn render_events(d: StructDef) -> str {
     } else {
         out.push("        match name {\n")
         for x in d.exceptions {
-            out.push("            ${string_literal(x.name)} => ${string_literal(x.value)},\n")
+            out.push("            ${string_literal(x.name)} => ${string_literal(x.code)},\n")
         }
         out.push("            _ => name.clone(),\n")
         out.push("        }\n")
     }
     out.push("    }\n")
+    // The status the model gives each of them: a union without errors has the 0 of the trait.
+    if !d.exceptions.is_empty() {
+        out.push("\n    fn error_status(name: str) -> u16 {\n")
+        out.push("        match name {\n")
+        for x in d.exceptions {
+            out.push("            ${string_literal(x.name)} => ${x.status},\n")
+        }
+        out.push("            _ => 0,\n")
+        out.push("        }\n")
+        out.push("    }\n")
+    }
     out.push("}\n")
     out
 }

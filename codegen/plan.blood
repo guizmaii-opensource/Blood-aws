@@ -108,12 +108,20 @@ priv struct StructDef {
     /// It is the union of an event stream: what an operation answers with, one event at a
     /// time. It travels in no body, so it derives no format. `events` says how each member is
     /// read from a message, in `event_format` (`json`, `cbor` or `xml`), and `exceptions`
-    /// which errors of the model end the stream: the member's name in the model, and the
-    /// error's code.
+    /// which errors of the model end the stream.
     priv is_events: bool = false
     priv events: Vec<EventDef> = []
-    priv exceptions: Vec<ConstDef> = []
+    priv exceptions: Vec<ExceptionDef> = []
     priv event_format: str = ""
+}
+
+/// An error of the model that can end a stream: the name of its member in the union, which is
+/// what a message calls it; the code of the error; and the HTTP status the model gives it,
+/// which is what says whether another try can get past it.
+priv struct ExceptionDef {
+    priv name: str
+    priv code: str
+    priv status: u16
 }
 
 /// A string constant: an enum value or an error code.
@@ -191,9 +199,14 @@ priv struct OpDef {
     /// With `events`: the type of the stream's union, `ResponseStream`.
     priv events: str = ""
     /// With `bytes`: the operation this one is a variant of, as the client calls it
-    /// (`get_object`), and the field of the output that is its payload (`body`).
+    /// (`get_object`), the field of the output that is its payload (`body`), and whether the
+    /// model requires that member, which then cannot stay unset.
     priv whole: str = ""
     priv payload_field: str = ""
+    priv payload_required: bool = false
+    /// The variant of this operation that hands its payload over as it arrives, as the client
+    /// calls it (`get_object_stream`). Empty for an operation that has none.
+    priv streamed: str = ""
 }
 
 priv struct Plan {
@@ -1185,13 +1198,14 @@ priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64
     let .Some(at) = find_struct(structs, names[union]) else { return }
     if structs[at].is_events { return }
     let events: Vec<EventDef> = []
-    let exceptions: Vec<ConstDef> = []
+    let exceptions: Vec<ExceptionDef> = []
     let fi: u64 = 0
     for mi in 0..shape.members.len() {
         let m = shape.members[mi]
         if dropped.contains(member_key(union, mi)) {
             let .Some(error_at) = find_shape(model, m.target) else { fail missing(m.target, shape.id) }
-            exceptions.push(ConstDef { name: m.name.clone(), value: error_code(model.shapes[error_at], protocol == "awsQuery"), doc: "" })
+            let error = model.shapes[error_at]
+            exceptions.push(ExceptionDef { name: m.name.clone(), code: error_code(error, protocol == "awsQuery"), status: error.error_status })
             continue
         }
         let field = structs[at].fields[fi]
@@ -1517,27 +1531,36 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let whole_ops = ops
     ops = []
     for k in 0..whole_ops.len() {
-        let whole = whole_ops[k]
-        ops.push(whole.clone())
+        let whole = whole_ops[k].clone()
         // A skipped operation has no variant, and neither has one without an input: the
         // function that reads an answer as it arrives takes one.
-        if !rest || !whole.skipped.is_empty() || whole.input.is_empty() { continue }
-        if !answers_bytes(model, model.shapes[op_ats[k]].output) { continue }
-        let .Some(def) = find_struct(structs, whole.output) else { continue }
+        let streams = rest && whole.skipped.is_empty() && !whole.input.is_empty() && answers_bytes(model, model.shapes[op_ats[k]].output)
         // An answer has one payload.
         let payload_field = ""
-        for f in structs[def].fields {
-            if f.place == "payload" { payload_field = f.name.clone() }
+        let payload_required = false
+        if streams && find_struct(structs, whole.output) is .Some(def) {
+            for f in structs[def].fields {
+                if f.place != "payload" { continue }
+                payload_field = f.name.clone()
+                payload_required = f.required
+            }
         }
-        if payload_field.is_empty() { continue }
+        if payload_field.is_empty() {
+            ops.push(whole)
+            continue
+        }
         let base: str = if whole.name.starts_with("r#") { whole.name[2..].clone() } else { whole.name.clone() }
         let name = unique_snake("${base}_stream", fn_names)
         let _ = fn_names.insert(name.clone())
         let variant = whole.clone()
-        variant.name = name
+        variant.name = name.clone()
         variant.answer = "bytes"
         variant.whole = whole.name.clone()
         variant.payload_field = payload_field
+        variant.payload_required = payload_required
+        // The operation says where its other form is.
+        whole.streamed = name
+        ops.push(whole)
         ops.push(variant)
     }
 

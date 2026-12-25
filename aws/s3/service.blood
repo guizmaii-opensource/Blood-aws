@@ -304,6 +304,9 @@ pub shareable service S3 {
 
     /// Retrieves an object from Amazon S3.
     ///
+    /// The answer comes whole, its payload in memory. `get_object_stream` hands the payload over as
+    /// it arrives.
+    ///
     /// Errors: `InvalidObjectState`, `NoSuchKey`.
     @aws.op(name: "GetObject", method: "GET", uri: "/{Bucket}/{Key+}?x-id=GetObject", bucket: "Bucket")
     fn get_object(input: GetObjectRequest) -> GetObjectOutput fails { aws.Error }
@@ -328,6 +331,9 @@ pub shareable service S3 {
 
     /// Retrieves an annotation from an Amazon S3 object. To use this operation, you must have the
     /// s3:GetObjectAnnotation permission.
+    ///
+    /// The answer comes whole, its payload in memory. `get_object_annotation_stream` hands the
+    /// payload over as it arrives.
     ///
     /// Errors: `NoSuchAnnotation`, `NoSuchBucket`, `NoSuchKey`.
     @aws.op(name: "GetObjectAnnotation", method: "GET", uri: "/{Bucket}/{Key+}?annotation&x-id=GetObjectAnnotation", bucket: "Bucket")
@@ -372,6 +378,9 @@ pub shareable service S3 {
 
     /// Returns torrent files from a bucket. BitTorrent can save you bandwidth when you're
     /// distributing large files.
+    ///
+    /// The answer comes whole, its payload in memory. `get_object_torrent_stream` hands the payload
+    /// over as it arrives.
     @aws.op(name: "GetObjectTorrent", method: "GET", uri: "/{Bucket}/{Key+}?torrent", bucket: "Bucket")
     fn get_object_torrent(input: GetObjectTorrentRequest) -> GetObjectTorrentOutput fails { aws.Error }
 
@@ -385,6 +394,9 @@ pub shareable service S3 {
     fn get_object_torrent_stream(input: GetObjectTorrentRequest) -> aws.Streamed<GetObjectTorrentOutput> fails { aws.Error }
 
     /// Retrieves a single part of an in-progress or completed multipart upload.
+    ///
+    /// The answer comes whole, its payload in memory. `get_part_stream` hands the payload over as
+    /// it arrives.
     ///
     /// Errors: `InvalidObjectState`, `NoSuchBucket`, `NoSuchPart`, `NoSuchUpload`.
     @aws.op(name: "GetPart", method: "GET", uri: "/{Bucket}/{Key+}?part", bucket: "Bucket")

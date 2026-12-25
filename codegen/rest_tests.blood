@@ -511,13 +511,16 @@ namespace aws.shelfstore
 pub shareable service ShelfStore {
     // skipped: Attach: its input member `Policy` is a header that lists documents (`application/json`)
 
+    /// The answer comes whole, its payload in memory. `get_thing_data_stream` hands the payload
+    /// over as it arrives.
+    ///
     /// Errors: `Gone`, `NoSuchThing`.
     @aws.op(name: "GetThingData", method: "GET", uri: "/shelves/{Shelf}/things/{Name+}/data")
     fn get_thing_data(input: ThingRef) -> ThingData fails { aws.Error }
 
     /// `get_thing_data` with its answer as it arrives, an `aws.Streamed`: the payload is read piece
-    /// by piece and is not kept in memory, and `data` stays unset in the output. The answer has to
-    /// be closed.
+    /// by piece and is not kept in memory, and `data` is empty in the output. The answer has to be
+    /// closed.
     ///
     /// Errors: `Gone`, `NoSuchThing`.
     @aws.op(name: "GetThingData", method: "GET", uri: "/shelves/{Shelf}/things/{Name+}/data")
@@ -607,6 +610,14 @@ impl aws.EventUnion for Events {
             "lost" => "Lost",
             "Gone" => "Gone",
             _ => name.clone(),
+        }
+    }
+
+    fn error_status(name: str) -> u16 {
+        match name {
+            "lost" => 500,
+            "Gone" => 410,
+            _ => 0,
         }
     }
 }

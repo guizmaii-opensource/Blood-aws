@@ -1,7 +1,7 @@
-/// The generated `aws.lambda` and `aws.s3` at work on answers that are read as they arrive,
-/// without a network: their calls go through the derived `Live` layer into the fake `aws.Call`
-/// of `generated_rest_tests.blood`, which answers with a response it holds whole. The messages
-/// of the event streams are made here, in the format the models describe.
+/// The generated `aws.lambda`, `aws.s3` and `aws.bedrockruntime` at work on answers that are read as
+/// they arrive, without a network: their calls go through the derived `Live` layer into the fake
+/// `aws.Call` of `generated_rest_tests.blood`, which answers with a response it holds whole. The
+/// messages of the event streams are made here, in the format the models describe.
 namespace aws.codegen
 
 priv fn stream_header(name: str, value: str) -> aws.eventstream.Header {
@@ -307,4 +307,178 @@ test "the other S3 answers with a payload of bytes have a variant each" {
         assert std.text.from_utf8_lossy(torrent.rest()?) == "d8:announce"
     }
     assert rest_sent(w) == ["GET /film.mkv?torrent (bucket my-bucket) (as it arrives)"]
+}
+
+/// The message of an error the model has in the union of a stream.
+priv fn stream_exception(name: str, json: str) -> Vec<u8> {
+    aws.eventstream.encode(aws.eventstream.Message.exception(name, "application/json", std.bytes.of_str(json))) ?? []
+}
+
+priv fn stream_json(name: str, json: str) -> Vec<u8> {
+    stream_event(name, "application/json", std.bytes.of_str(json))
+}
+
+priv fn bedrock_asks(question: str) -> aws.bedrockruntime.ConverseStreamRequest {
+    aws.bedrockruntime.ConverseStreamRequest {
+        model_id: "amazon.nova-lite-v1:0",
+        messages: .Some([aws.bedrockruntime.Message {
+            role: aws.bedrockruntime.ConversationRole.USER,
+            content: [aws.bedrockruntime.ContentBlock { text: .Some(question.clone()) }],
+        }]),
+        inference_config: .Some(aws.bedrockruntime.InferenceConfiguration { max_tokens: .Some(64) }),
+    }
+}
+
+/// What a model on Bedrock answers until the stream ends or fails: one word for each event.
+priv fn bedrock_told(mut answer: aws.Events<aws.bedrockruntime.ConverseStreamResponse, aws.bedrockruntime.ConverseStreamOutput>) -> str needs { aws.Call } {
+    let out = ""
+    loop {
+        let next = try answer.next()
+        match next {
+            .Ok(.Some(event)) => {
+                if event.message_start is .Some(start) {
+                    out.push("start ${start.role.value}|")
+                } else if event.content_block_delta is .Some(block) {
+                    out.push("delta ${block.content_block_index} ${block.delta.text ?? "-"}|")
+                } else if event.content_block_stop is .Some(block) {
+                    out.push("stop ${block.content_block_index}|")
+                } else if event.message_stop is .Some(stop) {
+                    out.push("end ${stop.stop_reason.value}|")
+                } else if event.metadata is .Some(told) {
+                    out.push("usage ${told.usage.input_tokens}+${told.usage.output_tokens}=${told.usage.total_tokens} in ${told.metrics.latency_ms} ms|")
+                } else {
+                    out.push("nothing|")
+                }
+            },
+            .Ok(.None) => {
+                out.push(".")
+                break
+            },
+            .Err(e) => {
+                out.push("!${e.code}: ${e.message}")
+                break
+            },
+        }
+    }
+    out
+}
+
+test "Bedrock converse_stream sends the conversation as JSON and reads the answer event by event" {
+    let w = stream_wire([
+        aws.Header { name: "Content-Type", value: "application/vnd.amazon.eventstream" },
+        aws.Header { name: "x-amzn-RequestId", value: "0d6ed4ae-7a11-4c6e-9a41-93e8deadbeef" },
+    ], [
+        // Bedrock pads its events with a member that the model does not have: it is passed over.
+        stream_json("messageStart", "{\"p\":\"abcdefghijklmnopqrstuvwxyzABCDEFG\",\"role\":\"assistant\"}"),
+        stream_json("contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"Light \"},\"p\":\"abc\"}"),
+        stream_json("contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"scatters.\"},\"p\":\"abcdefghij\"}"),
+        stream_json("contentBlockStop", "{\"contentBlockIndex\":0,\"p\":\"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123\"}"),
+        stream_json("messageStop", "{\"p\":\"abcdefghijklmnopq\",\"stopReason\":\"end_turn\"}"),
+        stream_json("metadata", "{\"metrics\":{\"latencyMs\":321},\"p\":\"abcdefghijk\",\"usage\":{\"inputTokens\":6,\"outputTokens\":4,\"totalTokens\":10}}"),
+    ])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.bedrockruntime.BedrockRuntime.Live } {
+        let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(bedrock_asks("Why is the sky blue?"))?
+        defer answer.close()
+        assert bedrock_told(mut answer) == "start assistant|delta 0 Light |delta 0 scatters.|stop 0|end end_turn|usage 6+4=10 in 321 ms|."
+        assert answer.next()? is .None
+    }
+    // The identifier of a model is part of the path: its colon is escaped there.
+    assert rest_sent(w) == [
+        "POST /model/amazon.nova-lite-v1%3A0/converse-stream [content-type: application/json] (as it arrives) {\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"Why is the sky blue?\"}]}],\"inferenceConfig\":{\"maxTokens\":64}}",
+    ]
+}
+
+test "an error the model has in Bedrock's stream fails the next event, with its code and the request's id" {
+    let w = stream_wire([aws.Header { name: "x-amzn-RequestId", value: "0d6ed4ae-7a11-4c6e-9a41-93e8deadbeef" }], [
+        stream_json("contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"Light \"}}"),
+        stream_exception("modelStreamErrorException", "{\"message\":\"The model failed in the middle of its answer.\",\"originalStatusCode\":500,\"originalMessage\":\"boom\"}"),
+        stream_json("messageStop", "{\"stopReason\":\"end_turn\"}"),
+    ])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.bedrockruntime.BedrockRuntime.Live } {
+        let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(bedrock_asks("Why is the sky blue?"))?
+        defer answer.close()
+        assert bedrock_told(mut answer) == "delta 0 Light |!ModelStreamErrorException: The model failed in the middle of its answer."
+        // The error ended the stream: what the service wrote after it is not handed over.
+        let again = try answer.next()
+        match again {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.kind == .Service && e.code == aws.bedrockruntime.error.MODEL_STREAM_ERROR_EXCEPTION
+                assert e.request_id == "0d6ed4ae-7a11-4c6e-9a41-93e8deadbeef"
+                // The model gives this error the status 424, which another try does not get past.
+                assert !e.retryable && e.status == 0
+            },
+        }
+    }
+}
+
+/// How the stream of `converse_stream` ends when the service sends the exception `name` in it:
+/// the code of the failure, and whether it says that another try can succeed.
+priv fn bedrock_ends_with(name: str) -> str {
+    let w = stream_wire([], [stream_exception(name, "{\"message\":\"m\"}")])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.bedrockruntime.BedrockRuntime.Live } {
+        let called = try aws.bedrockruntime.BedrockRuntime.converse_stream(bedrock_asks("Hi"))
+        match called {
+            .Err(e) => "the call failed: ${e.code}",
+            .Ok(answer) => {
+                let next = try answer.next()
+                answer.close()
+                match next {
+                    .Ok(_) => "no failure",
+                    .Err(e) => "${e.code} retryable=${e.retryable}",
+                }
+            },
+        }
+    }
+}
+
+test "a fault of Bedrock in a stream says that another try can succeed, as the model's status has it" {
+    // The model gives each error of the stream a status, and the client knows it: 500 and 503
+    // are the service's to get over, 429 is throttling, 400 is the caller's to put right.
+    assert bedrock_ends_with("internalServerException") == "InternalServerException retryable=true"
+    assert bedrock_ends_with("serviceUnavailableException") == "ServiceUnavailableException retryable=true"
+    assert bedrock_ends_with("throttlingException") == "ThrottlingException retryable=true"
+    assert bedrock_ends_with("validationException") == "ValidationException retryable=false"
+    // An exception the model does not have in this stream keeps its name, and nothing is known of it.
+    assert bedrock_ends_with("somethingNewException") == "somethingNewException retryable=false"
+}
+
+test "Bedrock invoke_model_with_response_stream hands the model's own answer over in chunks" {
+    let w = stream_wire([
+        aws.Header { name: "X-Amzn-Bedrock-Content-Type", value: "application/json" },
+        aws.Header { name: "X-Amzn-Bedrock-PerformanceConfig-Latency", value: "standard" },
+    ], [
+        // The bytes of a chunk are a member of a JSON document, where bytes are base64.
+        stream_json("chunk", "{\"bytes\":\"eyJvdXRwdXRUZXh0IjoiSGkifQ==\"}"),
+        stream_json("chunk", "{\"bytes\":\"eyJvdXRwdXRUZXh0IjoiIHRoZXJlIiwiY29tcGxldGlvblJlYXNvbiI6IkZJTklTSCJ9\",\"p\":\"abcdefg\"}"),
+    ])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.bedrockruntime.BedrockRuntime.Live } {
+        let answer = aws.bedrockruntime.BedrockRuntime.invoke_model_with_response_stream(aws.bedrockruntime.InvokeModelWithResponseStreamRequest {
+            model_id: "amazon.titan-text-lite-v1",
+            body: .Some(aws.Blob.from_text("{\"inputText\":\"Hi\"}")),
+            content_type: .Some("application/json"),
+            accept: .Some("application/json"),
+        })?
+        defer answer.close()
+        // What the headers say of the chunks is there before the first of them.
+        assert answer.output.content_type == "application/json"
+        assert answer.output.performance_config_latency == .Some(aws.bedrockruntime.PerformanceConfigLatency.STANDARD)
+        let told = ""
+        loop {
+            let .Some(event) = answer.next()? else { break }
+            let .Some(part) = event.chunk else {
+                assert false
+                break
+            }
+            told.push("${std.text.from_utf8_lossy((part.bytes ?? aws.Blob { bytes: [] }).bytes)}|")
+        }
+        assert told == "{\"outputText\":\"Hi\"}|{\"outputText\":\" there\",\"completionReason\":\"FINISH\"}|"
+    }
+    assert rest_sent(w) == [
+        "POST /model/amazon.titan-text-lite-v1/invoke-with-response-stream [Content-Type: application/json] [X-Amzn-Bedrock-Accept: application/json] (as it arrives) {\"inputText\":\"Hi\"}",
+    ]
 }
