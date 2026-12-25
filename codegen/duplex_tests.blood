@@ -1,0 +1,296 @@
+/// Calls that go both ways: a restJson1 service whose operation is sent events while it
+/// answers with events, what the generator makes of it, and which event streams of an input
+/// it leaves alone. And the awsJson service that sends its events over HTTP/2 only.
+namespace aws.codegen
+
+priv const PARLEY_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#ParleyService": {
+            "type": "service",
+            "version": "2025-01-01",
+            "operations": [
+                {"target": "com.example#Talk"},
+                {"target": "com.example#Shout"}
+            ],
+            "traits": {
+                "aws.api#service": {"sdkId": "Parley", "endpointPrefix": "parley"},
+                "aws.auth#sigv4": {"name": "parley"},
+                "aws.protocols#restJson1": {"http": ["http/1.1", "h2"], "eventStreamHttp": ["h2"]},
+                "smithy.api#title": "Parley"
+            }
+        },
+        "com.example#Talk": {
+            "type": "operation",
+            "input": {"target": "com.example#TalkRequest"},
+            "output": {"target": "com.example#TalkResponse"},
+            "errors": [{"target": "com.example#NoSuchRoom"}],
+            "traits": {
+                "smithy.api#documentation": "<p>Talks in a room.</p>",
+                "smithy.api#http": {"method": "POST", "uri": "/rooms/{Room}/talk", "code": 200}
+            }
+        },
+        "com.example#TalkRequest": {
+            "type": "structure",
+            "members": {
+                "Room": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}},
+                "Voice": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "x-voice"}},
+                "Said": {"target": "com.example#Said", "traits": {"smithy.api#httpPayload": {}, "smithy.api#required": {}}}
+            }
+        },
+        "com.example#TalkResponse": {
+            "type": "structure",
+            "members": {
+                "Session": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "x-session"}},
+                "Heard": {"target": "com.example#Heard", "traits": {"smithy.api#httpPayload": {}}}
+            }
+        },
+        "com.example#Said": {
+            "type": "union",
+            "members": {
+                "note": {"target": "com.example#Note"},
+                "AudioEvent": {"target": "com.example#Audio"},
+                "clip": {"target": "com.example#Clip"},
+                "line": {"target": "com.example#Line"},
+                "detail": {"target": "com.example#Detail"},
+                "stop": {"target": "smithy.api#Unit"}
+            },
+            "traits": {"smithy.api#documentation": "<p>What a speaker says.</p>", "smithy.api#streaming": {}}
+        },
+        "com.example#Heard": {
+            "type": "union",
+            "members": {
+                "note": {"target": "com.example#Note"},
+                "AudioEvent": {"target": "com.example#Audio"},
+                "Gone": {"target": "com.example#Gone"}
+            },
+            "traits": {"smithy.api#streaming": {}}
+        },
+        "com.example#Note": {
+            "type": "structure",
+            "members": {
+                "Text": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}},
+                "Loud": {"target": "smithy.api#Boolean"}
+            }
+        },
+        "com.example#Audio": {"type": "structure", "members": {"Chunk": {"target": "smithy.api#Blob", "traits": {"smithy.api#eventPayload": {}}}}},
+        "com.example#Clip": {"type": "structure", "members": {"Bytes": {"target": "smithy.api#Blob", "traits": {"smithy.api#eventPayload": {}, "smithy.api#required": {}}}}},
+        "com.example#Line": {"type": "structure", "members": {"Text": {"target": "smithy.api#String", "traits": {"smithy.api#eventPayload": {}}}}},
+        "com.example#Detail": {"type": "structure", "members": {"Topic": {"target": "com.example#Topic", "traits": {"smithy.api#eventPayload": {}}}}},
+        "com.example#Topic": {"type": "structure", "members": {"Name": {"target": "smithy.api#String"}}},
+        "com.example#Gone": {"type": "structure", "members": {"message": {"target": "smithy.api#String"}}, "traits": {"smithy.api#error": "client", "smithy.api#httpError": 410}},
+        "com.example#NoSuchRoom": {"type": "structure", "members": {"message": {"target": "smithy.api#String"}}, "traits": {"smithy.api#error": "client", "smithy.api#httpError": 404}},
+        "com.example#Shout": {
+            "type": "operation",
+            "input": {"target": "com.example#ShoutRequest"},
+            "output": {"target": "smithy.api#Unit"},
+            "traits": {"smithy.api#http": {"method": "POST", "uri": "/shout"}}
+        },
+        "com.example#ShoutRequest": {
+            "type": "structure",
+            "members": {"Said": {"target": "com.example#Said", "traits": {"smithy.api#httpPayload": {}}}}
+        }
+    }
+}"#
+
+priv const PARLEY_HTTP: str = "\"aws.protocols#restJson1\": {\"http\": [\"http/1.1\", \"h2\"], \"eventStreamHttp\": [\"h2\"]}"
+priv const PARLEY_SAID: str = "\"Said\": {\"target\": \"com.example#Said\", \"traits\": {\"smithy.api#httpPayload\": {}, \"smithy.api#required\": {}}}"
+priv const PARLEY_HEARD: str = "\"Heard\": {\"target\": \"com.example#Heard\", \"traits\": {\"smithy.api#httpPayload\": {}}}"
+priv const PARLEY_CHUNK: str = "{\"Chunk\": {\"target\": \"smithy.api#Blob\", \"traits\": {\"smithy.api#eventPayload\": {}}}}"
+priv const PARLEY_STOP: str = "\"stop\": {\"target\": \"smithy.api#Unit\"}"
+
+priv fn parley_with(from: str, to: str) -> str {
+    assert (try PARLEY_MODEL.find(from)).is_ok()
+    std.text.replace(PARLEY_MODEL, from, to)
+}
+
+priv fn parley_plan() -> Plan {
+    plan_text(PARLEY_MODEL).ok() ?? empty_plan()
+}
+
+priv fn parley_planned(from: str, to: str) -> Plan {
+    plan_text(parley_with(from, to)).ok() ?? empty_plan()
+}
+
+test "an operation that is sent events while it answers with events is a call that goes both ways" {
+    let p = parley_plan()
+    assert p.protocol == "restJson1"
+    let talk = the_op(p, "Talk")
+    assert talk.skipped == "" && talk.name == "talk" && talk.answer == "duplex"
+    assert talk.sends == "Said" && talk.events == "Heard"
+    assert talk.input == "TalkRequest" && talk.output == "TalkResponse"
+    assert talk.method == "POST" && talk.uri == "/rooms/{Room}/talk"
+    // It goes over HTTP/2 because it goes both ways: nothing has to ask for it.
+    assert !talk.http2
+    // The errors its answer can end with are its errors.
+    assert talk.errors == ["NoSuchRoom", "Gone"]
+    // Both structures lose their stream: what is left travels in the path and the headers.
+    assert the_struct(p, "TalkRequest").is_input && the_struct(p, "TalkRequest").fields.len() == 2
+    assert field_of(p, "TalkRequest", "Room") == "room: str" && field_of(p, "TalkRequest", "Voice") == "?voice: str"
+    assert the_struct(p, "TalkResponse").is_output && the_struct(p, "TalkResponse").fields.len() == 1
+    // One operation, one function.
+    assert generated_ops(p) == 1 && generated_fns(p) == 1
+
+    assert render_op(talk) == r#"    /// Talks in a room.
+    ///
+    /// The call goes both ways, an `aws.Duplex`, over HTTP/2: the request goes out with what the
+    /// input says, `send` writes one event (`Said`) and `end` says that there are no more, while
+    /// `answer` gives the output and the events of the service, an `aws.Events`. The call has to be
+    /// closed, and so has its answer.
+    ///
+    /// Errors: `NoSuchRoom`, `Gone`.
+    @aws.op(name: "Talk", method: "POST", uri: "/rooms/{Room}/talk")
+    fn talk(input: TalkRequest) -> aws.Duplex<Said, TalkResponse, Heard> fails { aws.Error }
+"#
+    assert render_struct(the_struct(p, "TalkRequest")) == r#"@derive(aws.RestInput, Default)
+pub struct TalkRequest {
+    @aws.Http(label: "Room")
+    pub room: str
+    @aws.Http(header: "x-voice")
+    pub voice: Option<str> = .None
+}
+"#
+    // A client that is written out calls what the derive would.
+    let written = render_service_as(p, false)
+    assert written.contains("    fn talk(input: TalkRequest) -> aws.Duplex<Said, TalkResponse, Heard> fails { aws.Error } {\n        aws.internal.call_rest_duplex<TalkRequest, Said, TalkResponse, Heard>(Parley.api(), aws.RestOp { name: \"Talk\", method: \"POST\", uri: \"/rooms/{Room}/talk\", host_prefix: \"\", bucket: \"\", checksum: false }, input)?\n    }\n")
+}
+
+test "the union of the events a program sends says how each is written into a message" {
+    let p = parley_plan()
+    let said = the_struct(p, "Said")
+    assert said.is_sent && !said.is_events && !said.in_body && !said.is_input && said.event_format == "json"
+    assert said.exceptions.is_empty()
+    assert events_of(said) == [
+        "note=note: Note",
+        "AudioEvent=audio_event: Audio (chunk: blob aws.Blob)",
+        "clip=clip: Clip (bytes: blob aws.Blob, required)",
+        "line=line: Line (text: text str)",
+        "detail=detail: Detail (topic: data Topic)",
+        "stop=stop: Unit (nothing)",
+    ]
+    // What answers is read as the events of any answer are, and is not sent.
+    let heard = the_struct(p, "Heard")
+    assert heard.is_events && !heard.is_sent
+    assert events_of(heard) == ["note=note: Note", "AudioEvent=audio_event: Audio (chunk: blob aws.Blob)"]
+    assert exceptions_of(heard) == ["Gone=Gone 410"]
+    assert !render_struct(heard).contains("aws.EventInput")
+    // An event is a structure of the body format: as a whole it is sent as JSON.
+    assert the_struct(p, "Note").in_body && the_struct(p, "Topic").in_body
+
+    assert render_struct(said) == r#"/// What a speaker says.
+///
+/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: of
+/// each, exactly one member is set.
+@derive(Default)
+pub struct Said {
+    pub note: Option<Note> = .None
+    pub audio_event: Option<Audio> = .None
+    pub clip: Option<Clip> = .None
+    pub line: Option<Line> = .None
+    pub detail: Option<Detail> = .None
+    pub stop: Option<Unit> = .None
+}
+
+impl aws.EventInput for Said {
+    fn to_message(event: Said) -> aws.eventstream.Message fails { aws.Error } {
+        if event.note is .Some(e) {
+            return aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<Note>(e))
+        }
+        if event.audio_event is .Some(e) {
+            return aws.eventstream.Message.event("AudioEvent", "application/octet-stream", aws.internal.sent_blob_opt(e.chunk))
+        }
+        if event.clip is .Some(e) {
+            return aws.eventstream.Message.event("clip", "application/octet-stream", aws.internal.sent_blob(e.bytes))
+        }
+        if event.line is .Some(e) {
+            return aws.eventstream.Message.event("line", "text/plain", aws.internal.sent_text_opt(e.text))
+        }
+        if event.detail is .Some(e) {
+            return aws.eventstream.Message.event("detail", "application/json", aws.internal.sent_json_opt<Topic>(e.topic))
+        }
+        if event.stop is .Some(_) {
+            return aws.eventstream.Message.event("stop", "", [])
+        }
+        fail aws.internal.no_event("Said")
+    }
+}
+"#
+}
+
+test "a union that is sent and read is written both ways" {
+    let p = parley_planned(PARLEY_HEARD, "\"Heard\": {\"target\": \"com.example#Said\", \"traits\": {\"smithy.api#httpPayload\": {}}}")
+    let talk = the_op(p, "Talk")
+    assert talk.skipped == "" && talk.answer == "duplex" && talk.sends == "Said" && talk.events == "Said"
+    assert render_op(talk).ends_with("    fn talk(input: TalkRequest) -> aws.Duplex<Said, TalkResponse, Said> fails { aws.Error }\n")
+    let said = the_struct(p, "Said")
+    assert said.is_sent && said.is_events && said.events.len() == 6
+    let text = render_struct(said)
+    assert text.starts_with("/// What a speaker says.\n///\n/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: of\n/// each, exactly one member is set.\n///\n/// The events of a stream, as an `aws.Events` hands them over:")
+    assert text.contains("\nimpl aws.EventUnion for Said {\n") && text.contains("\nimpl aws.EventInput for Said {\n")
+    assert text.contains("            \"clip\" => .Some(Said { clip: .Some(Clip { bytes: aws.Blob.from_bytes(payload) }) }),\n")
+    assert text.contains("            return aws.eventstream.Message.event(\"clip\", \"application/octet-stream\", aws.internal.sent_blob(e.bytes))\n")
+    assert !struct_names(p).contains("Heard")
+}
+
+test "an event stream the client cannot send skips its operation, and says why" {
+    let p = parley_plan()
+    // Events are sent while events answer: an operation that answers whole has no call for them.
+    assert the_op(p, "Shout").skipped == "its input member `Said` is an event stream, and its output has none to answer with (`Said`)"
+    assert !struct_names(p).contains("ShoutRequest")
+    assert render_op(the_op(p, "Shout")) == "    // skipped: Shout: its input member `Said` is an event stream, and its output has none to answer with (`Said`)\n"
+
+    let cases: Vec<(str, str, str)> = [
+        (PARLEY_SAID, "\"Said\": {\"target\": \"com.example#Said\", \"traits\": {\"smithy.api#required\": {}}}", "its input member `Said` is an event stream outside the payload (`Said`)"),
+        (PARLEY_HEARD, "\"Heard\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#httpHeader\": \"x-heard\"}}", "its input member `Said` is an event stream, and its output has none to answer with (`Said`)"),
+        (PARLEY_CHUNK, "{\"Chunk\": {\"target\": \"smithy.api#Blob\", \"traits\": {\"smithy.api#eventPayload\": {}}}, \"Kind\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#eventHeader\": {}}}}", "its input event `AudioEvent` has a member that travels as a header of the message (`Kind`)"),
+        (PARLEY_CHUNK, "{\"Chunk\": {\"target\": \"smithy.api#Integer\", \"traits\": {\"smithy.api#eventPayload\": {}}}}", "its input event `AudioEvent` has a payload that is neither a blob, a string nor a structure (`Chunk`)"),
+        (PARLEY_CHUNK, "{\"Chunk\": {\"target\": \"smithy.api#Blob\", \"traits\": {\"smithy.api#eventPayload\": {}}}, \"Name\": {\"target\": \"smithy.api#String\"}}", "its input event `AudioEvent` has members beside its payload"),
+        (PARLEY_STOP, "\"stop\": {\"target\": \"smithy.api#String\"}", "its input event `stop` is not a structure (`smithy.api#String`)"),
+        (PARLEY_STOP, "\"stop\": {\"target\": \"com.example#Gone\"}", "its input event `stop` is an error of the model, which a program does not send"),
+        (PARLEY_HTTP, "\"aws.protocols#restXml\": {}", "its input member `Said` is an event stream, which only a restJson1 operation sends (`Said`)"),
+    ]
+    for (from, to, reason) in cases {
+        let q = parley_planned(from, to)
+        let talk = the_op(q, "Talk")
+        assert talk.skipped == reason
+        assert talk.answer == "" && talk.sends == "" && talk.events == ""
+        // What only a skipped operation reaches is not generated.
+        assert generated_ops(q) == 0 && q.structs.is_empty() && q.errors.is_empty()
+        assert render_op(talk) == "    // skipped: Talk: ${reason}\n"
+    }
+
+    // What the service cannot say in events is the reason when what the program says is fine.
+    let unread = parley_planned("\"Gone\": {\"target\": \"com.example#Gone\"}", "\"Gone\": {\"target\": \"smithy.api#String\"}")
+    assert the_op(unread, "Talk").skipped == "its event `Gone` is not a structure (`smithy.api#String`)"
+}
+
+test "a service that sends its events over HTTP/2 only is no obstacle to a call that goes both ways" {
+    // The model of the parley says so, and a service that says nothing is called the same way.
+    assert loaded(PARLEY_MODEL).service.http2_events == ["restJson1"]
+    let plain = parley_planned(PARLEY_HTTP, "\"aws.protocols#restJson1\": {}")
+    assert the_op(plain, "Talk").skipped == "" && the_op(plain, "Talk").answer == "duplex"
+    assert render_op(the_op(plain, "Talk")) == render_op(the_op(parley_plan(), "Talk"))
+}
+
+test "an awsJson service that sends its events over HTTP/2 only is asked over HTTP/2" {
+    let whole = the_op(feed_plan(), "Follow")
+    assert !whole.http2 && !render_op(whole).contains("http2")
+    for http in ["{\"http\": [\"http/1.1\", \"h2\"], \"eventStreamHttp\": [\"h2\"]}", "{\"http\": [\"h2\"]}"] {
+        let p = feed_planned(FEED_HTTP, http)
+        let follow = the_op(p, "Follow")
+        assert follow.skipped == "" && follow.answer == "events" && follow.events == "Posts" && follow.http2
+        assert follow.input == "FollowRequest" && follow.output == "FollowResponse"
+        assert render_op(follow).ends_with("    /// The answer is a stream of events, an `aws.Events`: `next` hands them over one at a time, as\n    /// the service sends them, and the answer has to be closed. The service sends such a stream\n    /// over HTTP/2 only, and the call asks for it.\n    ///\n    /// Errors: `NoSuchTopic`, `SessionTimeout`, `Throttled`.\n    @aws.op(name: \"Follow\", token: \"ClientToken\", http2: true)\n    fn follow(input: FollowRequest) -> aws.Events<FollowResponse, Posts> fails { aws.Error }\n")
+        assert render_service_as(p, false).contains("        aws.internal.call_json_events_h2<FollowRequest, FollowResponse, Posts>(Feed.api(), \"Follow\", \"\", \"ClientToken\", input)?\n")
+        // What is no stream is asked as before.
+        assert !the_op(p, "Count").http2 && !render_op(the_op(p, "Count")).contains("http2")
+    }
+    assert render_service_as(feed_plan(), false).contains("        aws.internal.call_json_events<FollowRequest, FollowResponse, Posts>(Feed.api(), ")
+
+    // The other protocols have no such call: their operation stays out.
+    let cbor = plan_text(cbor_with("\"smithy.protocols#rpcv2Cbor\": {}", "\"smithy.protocols#rpcv2Cbor\": {\"eventStreamHttp\": [\"h2\"]}")).ok() ?? empty_plan()
+    assert the_op(cbor, "Watch").skipped == "its output member `Changes` is an event stream the service sends over HTTP/2 only (`Changes`)"
+    let rest = plan_text(rest_with("\"aws.protocols#restJson1\": {}", "\"aws.protocols#restJson1\": {\"eventStreamHttp\": [\"h2\"]}")).ok() ?? empty_plan()
+    assert the_op(rest, "Listen").skipped == "its output member `Events` is an event stream the service sends over HTTP/2 only (`Events`)"
+    assert !the_op(rest, "Listen").http2
+}

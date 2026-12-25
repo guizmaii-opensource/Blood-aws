@@ -113,6 +113,10 @@ priv struct StructDef {
     priv events: Vec<EventDef> = []
     priv exceptions: Vec<ExceptionDef> = []
     priv event_format: str = ""
+    /// It is the union of an event stream a program sends: what an operation that goes both
+    /// ways takes, one event at a time (`aws.Duplex.send`). `events` says how each member is
+    /// written into a message, as it says how one is read. A union can be both sent and read.
+    priv is_sent: bool = false
 }
 
 /// An error of the model that can end a stream: the name of its member in the union, which is
@@ -193,11 +197,16 @@ priv struct OpDef {
     /// The operation that gives that address, as the client calls it: `describe_endpoints`.
     priv discovery: str = ""
     /// How the answer is read when it does not come whole: `events` for an operation that
-    /// answers with events (`aws.Events`), `bytes` for the variant of an operation that hands
-    /// its payload over as it arrives (`aws.Streamed`). Empty for an answer that comes whole.
+    /// answers with events (`aws.Events`), `duplex` for one that is sent events as well while
+    /// it answers (`aws.Duplex`), `bytes` for the variant of an operation that hands its
+    /// payload over as it arrives (`aws.Streamed`). Empty for an answer that comes whole.
     priv answer: str = ""
-    /// With `events`: the type of the stream's union, `ResponseStream`.
+    /// With `events` and `duplex`: the type of the stream's union, `ResponseStream`.
     priv events: str = ""
+    /// With `duplex`: the type of the union of the events the program sends, `AudioStream`.
+    priv sends: str = ""
+    /// With `events`: the service sends the stream over HTTP/2 only, so the call asks for it.
+    priv http2: bool = false
     /// With `bytes`: the operation this one is a variant of, as the client calls it
     /// (`get_object`), the field of the output that is its payload (`body`), and whether the
     /// model requires that member, which then cannot stay unset.
@@ -346,6 +355,11 @@ priv fn is_rest(protocol: str) -> bool {
 /// Whether an input travels as a form and an output as an XML document.
 priv fn is_query(protocol: str) -> bool {
     protocol == "awsQuery" || protocol == "ec2Query"
+}
+
+/// Whether the protocol is one of the awsJson ones.
+priv fn is_json_rpc(protocol: str) -> bool {
+    protocol == "awsJson1_0" || protocol == "awsJson1_1"
 }
 
 /// Whether inputs and outputs travel as CBOR maps.
@@ -559,7 +573,8 @@ priv fn sorted_by_name(model: Model, move ats: Vec<u64>) -> Vec<u64> {
 }
 
 /// Why an operation whose input or output is `id` cannot be generated; empty when it can. An
-/// event stream in the output is not looked at here: `answer_reason` does.
+/// event stream is not looked at here: `send_reason` does for one in the input, and
+/// `answer_reason` for one in the output.
 priv fn stream_reason(model: Model, id: str, role: str) -> str {
     if id == UNIT { return "" }
     let .Some(at) = find_shape(model, id) else { return "" }
@@ -569,20 +584,18 @@ priv fn stream_reason(model: Model, id: str, role: str) -> str {
         let .Some(target) = find_shape(model, m.target) else { continue }
         let member = model.shapes[target]
         if !member.streaming { continue }
-        if member.kind == .Union {
-            if role == "output" { continue }
-            return "its ${role} member `${m.name}` is an event stream (`${member.name}`)"
-        }
+        if member.kind == .Union { continue }
         return "its ${role} member `${m.name}` is a streaming blob (`${member.name}`)"
     }
     ""
 }
 
-/// The event stream an operation answers with: where its output has it.
+/// The event stream an operation answers with, or the one it is sent: where its output, or
+/// its input, has it.
 @derive(Copy)
 priv struct StreamAt {
-    /// The places of the output structure in `model.shapes` and of its member that is the
-    /// stream.
+    /// The places of the output (or input) structure in `model.shapes` and of its member that
+    /// is the stream.
     priv output: u64
     priv member: u64
     /// The place of the union of the events.
@@ -609,47 +622,68 @@ priv fn is_exception(model: Model, m: Member) -> bool {
     shape_at(model, m.target) is .Some(target) && target.error
 }
 
-/// Why the events of the stream whose union is `union` cannot be read; empty when they can.
-/// An event is a structure that is the payload of its message as a whole, or that has one
-/// member which is. A member that travels as a header of the message is not read.
-priv fn events_reason(model: Model, union: Shape) -> str {
+/// Why the events of the stream whose union is `union` cannot be read, or with `sent` cannot
+/// be written; empty when they can. An event is a structure that is the payload of its
+/// message as a whole, or that has one member which is. A member that travels as a header of
+/// the message is neither read nor written. An error of the model ends a stream that is read,
+/// and has no place in one that is sent.
+priv fn events_reason(model: Model, union: Shape, sent: bool) -> str {
+    let what = if sent { "its input event" } else { "its event" }
     for m in union.members {
-        if is_exception(model, m) { continue }
-        if prelude_kind(m.target) is .Some(_) { return "its event `${m.name}` is not a structure (`${m.target}`)" }
+        if is_exception(model, m) {
+            if sent { return "${what} `${m.name}` is an error of the model, which a program does not send" }
+            continue
+        }
+        if prelude_kind(m.target) is .Some(_) { return "${what} `${m.name}` is not a structure (`${m.target}`)" }
         // An event that carries nothing (`smithy.api#Unit`) is read without looking at its
-        // payload. Any other shape the model does not define is reported when its type is
-        // asked for.
+        // payload, and written without one. Any other shape the model does not define is
+        // reported when its type is asked for.
         let .Some(event) = shape_at(model, m.target) else { continue }
-        if event.kind != .Structure { return "its event `${m.name}` is not a structure (`${event.name}`)" }
+        if event.kind != .Structure { return "${what} `${m.name}` is not a structure (`${event.name}`)" }
         let payloads: u64 = 0
         for part in event.members {
-            if part.event_header { return "its event `${m.name}` has a member that travels as a header of the message (`${part.name}`)" }
+            if part.event_header { return "${what} `${m.name}` has a member that travels as a header of the message (`${part.name}`)" }
             if !part.event_payload { continue }
             payloads += 1
             let kind = kind_at(model, part.target)
             if !(kind is .Some(.Blob) || kind is .Some(.String) || kind is .Some(.Structure)) {
-                return "its event `${m.name}` has a payload that is neither a blob, a string nor a structure (`${part.name}`)"
+                return "${what} `${m.name}` has a payload that is neither a blob, a string nor a structure (`${part.name}`)"
             }
         }
         if payloads > 1 || (payloads == 1 && event.members.len() != 1) {
-            return "its event `${m.name}` has members beside its payload"
+            return "${what} `${m.name}` has members beside its payload"
         }
     }
     ""
 }
 
+/// Why the operation `op`, whose input has the event stream `stream`, cannot be generated;
+/// empty when it can. `answered` says the output has an event stream too: events are sent
+/// while events answer (`aws.Duplex`), in restJson1, which is where the models have them.
+priv fn send_reason(model: Model, stream: StreamAt, answered: bool, protocol: str) -> str {
+    let union = model.shapes[stream.union]
+    let member = model.shapes[stream.output].members[stream.member]
+    let what = "its input member `${member.name}` is an event stream"
+    if protocol != "restJson1" { return "${what}, which only a restJson1 operation sends (`${union.name}`)" }
+    if member.http_place != "payload" { return "${what} outside the payload (`${union.name}`)" }
+    if !answered { return "${what}, and its output has none to answer with (`${union.name}`)" }
+    events_reason(model, union, true)
+}
+
 /// Why the operation `op`, which answers with the event stream `stream`, cannot be generated;
 /// empty when it can. `protocol` is the one the client speaks, and `http2_only` says the
-/// service sends the event streams of that protocol over HTTP/2 only.
+/// service sends the event streams of that protocol over HTTP/2 only, which an awsJson call
+/// can ask for (`aws.internal.call_json_events_h2`); a call that sends events as well goes
+/// over HTTP/2 anyway, and is not asked about here.
 priv fn answer_reason(model: Model, op: Shape, stream: StreamAt, protocol: str, http2_only: bool) -> str {
     let union = model.shapes[stream.union]
     let member = model.shapes[stream.output].members[stream.member]
     let what = "its output member `${member.name}` is an event stream"
     if is_query(protocol) { return "${what}, which ${protocol} has no form for (`${union.name}`)" }
-    if http2_only { return "${what} the service sends over HTTP/2 only (`${union.name}`)" }
+    if http2_only && !is_json_rpc(protocol) { return "${what} the service sends over HTTP/2 only (`${union.name}`)" }
     if is_rest(protocol) && member.http_place != "payload" { return "${what} outside the payload (`${union.name}`)" }
     if op.input == UNIT { return "${what}, and the operation has no input (`${union.name}`)" }
-    events_reason(model, union)
+    events_reason(model, union, false)
 }
 
 /// Why an operation whose input or output (`role`) is the shape `id` cannot be generated;
@@ -715,11 +749,8 @@ priv fn binding_reason(model: Model, m: Member, role: str, xml: bool) -> str {
     let what = "its ${role} member `${m.name}`"
     let target = shape_at(model, m.target)
     if target is .Some(shape) && shape.streaming {
-        if kind == .Union {
-            // What an operation answers with is looked at with the operation: `answer_reason`.
-            if role == "output" { return "" }
-            return "${what} is an event stream (`${shape.name}`)"
-        }
+        // An event stream is looked at with the operation: `send_reason`, `answer_reason`.
+        if kind == .Union { return "" }
         if m.http_place != "payload" { return "${what} is a stream outside the payload (`${shape.name}`)" }
     }
     if m.http_place == "label" {
@@ -1206,12 +1237,19 @@ priv fn event_format(protocol: str) -> str {
 }
 
 /// Makes the structure of the union at `union` the events of a stream: says how each of its
-/// members is read from a message, and which errors end the stream. The fields of a structure
-/// are in the order of the members it was made from, less those in `dropped`.
-priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64, protocol: str, mut structs: Vec<StructDef>) fails { Error } {
+/// members is read from a message, and which errors end the stream. With `sent` the stream is
+/// one a program sends, and each member is written into a message the same way. The fields of
+/// a structure are in the order of the members it was made from, less those in `dropped`.
+priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64, protocol: str, sent: bool, mut structs: Vec<StructDef>) fails { Error } {
     let shape = model.shapes[union]
     let .Some(at) = find_struct(structs, names[union]) else { return }
-    if structs[at].is_events { return }
+    if sent {
+        if structs[at].is_sent { return }
+        structs[at].is_sent = true
+    } else {
+        if structs[at].is_events { return }
+        structs[at].is_events = true
+    }
     let events: Vec<EventDef> = []
     let exceptions: Vec<ExceptionDef> = []
     let fi: u64 = 0
@@ -1246,9 +1284,9 @@ priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64
     structs[at].xml = false
     structs[at].cbor = false
     structs[at].query = false
-    structs[at].is_events = true
     structs[at].events = events
-    structs[at].exceptions = exceptions
+    // A stream that is sent has no errors in it: what a stream that is read ends with stays.
+    if !sent { structs[at].exceptions = exceptions }
     structs[at].event_format = event_format(protocol)
 }
 
@@ -1344,18 +1382,29 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     // The event stream each generated operation answers with, and the members that are no
     // fields for it: the stream in the output, and the errors in the union of the stream.
     let streams: Vec<Option<StreamAt>> = []
+    // The event stream each generated operation is sent, whose member is no field of the input.
+    let sends: Vec<Option<StreamAt>> = []
     let dropped: Set<u64> = []
     let http2_events = traits.http2_events.contains(protocol)
     for at in op_ats {
         let op = model.shapes[at]
         let stream = event_stream_of(model, op.output)
+        let sent = event_stream_of(model, op.input)
         let reason = if rest { rest_skip_reason(model, op, xml) } else { skip_reason(model, op) }
-        if reason.is_empty() && stream is .Some(found) { reason = answer_reason(model, op, found, protocol, http2_events) }
+        if reason.is_empty() && sent is .Some(found) { reason = send_reason(model, found, stream is .Some(_), protocol) }
+        // A call that sends events goes over HTTP/2 whatever the service says of its streams.
+        if reason.is_empty() && stream is .Some(found) { reason = answer_reason(model, op, found, protocol, http2_events && sent is .None) }
         if reason.is_empty() && op.auth_given && !op.auth.is_empty() && auth_of(op.auth).is_empty() {
             reason = "it authenticates with ${join_names(op.auth)}, which is not supported"
         }
         streams.push(if reason.is_empty() { stream } else { .None })
+        sends.push(if reason.is_empty() { sent } else { .None })
         if reason.is_empty() {
+            if sent is .Some(found) {
+                let _ = dropped.insert(member_key(found.output, found.member))
+                // The input no longer leads to the events: they are types all the same.
+                roots.push(found.union)
+            }
             if stream is .Some(found) {
                 let _ = dropped.insert(member_key(found.output, found.member))
                 let union = model.shapes[found.union]
@@ -1466,10 +1515,13 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     structs.sort_by { a, b => std.text.cmp(a.name, b.name) }
     enums.sort_by { a, b => std.text.cmp(a.name, b.name) }
     for stream in streams {
-        if stream is .Some(found) { note_events(model, names, dropped, found.union, protocol, mut structs)? }
+        if stream is .Some(found) { note_events(model, names, dropped, found.union, protocol, false, mut structs)? }
+    }
+    for stream in sends {
+        if stream is .Some(found) { note_events(model, names, dropped, found.union, protocol, true, mut structs)? }
     }
     for d in mut structs {
-        d.wide = d.in_body && !d.is_events && !d.xml && !d.cbor && d.fields.len() > MAX_JSON_MEMBERS
+        d.wide = d.in_body && !d.is_events && !d.is_sent && !d.xml && !d.cbor && d.fields.len() > MAX_JSON_MEMBERS
     }
 
     // Operations and the errors of the generated ones.
@@ -1525,8 +1577,10 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
             auth: if op_auth == service_auth { "" } else { op_auth },
             discovered: reasons[k].is_empty() && op.discovered,
-            answer: if streams[k] is .Some(_) { "events" } else { "" },
+            answer: if sends[k] is .Some(_) { "duplex" } else if streams[k] is .Some(_) { "events" } else { "" },
             events: if streams[k] is .Some(found) { names[found.union].clone() } else { "" },
+            sends: if sends[k] is .Some(found) { names[found.union].clone() } else { "" },
+            http2: http2_events && streams[k] is .Some(_) && sends[k] is .None,
         })
     }
     // The operation that tells where the others go is known once every name is.

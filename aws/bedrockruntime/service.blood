@@ -76,7 +76,22 @@ pub shareable service BedrockRuntime {
     @aws.op(name: "InvokeModel", method: "POST", uri: "/model/{modelId}/invoke")
     fn invoke_model(input: InvokeModelRequest) -> InvokeModelResponse fails { aws.Error }
 
-    // skipped: InvokeModelWithBidirectionalStream: its input member `body` is an event stream (`InvokeModelWithBidirectionalStreamInput`)
+    /// Invoke the specified Amazon Bedrock model to run inference using the bidirectional stream.
+    /// The response is returned in a stream that remains open for 8 minutes. A single session can
+    /// contain multiple prompts and responses from the model. The prompts to the model are provided
+    /// as audio files and the model's responses are spoken back to the user and transcribed.
+    ///
+    /// The call goes both ways, an `aws.Duplex`, over HTTP/2: the request goes out with what the
+    /// input says, `send` writes one event (`InvokeModelWithBidirectionalStreamInput`) and `end`
+    /// says that there are no more, while `answer` gives the output and the events of the service,
+    /// an `aws.Events`. The call has to be closed, and so has its answer.
+    ///
+    /// Errors: `AccessDeniedException`, `InternalServerException`, `ModelErrorException`,
+    /// `ModelNotReadyException`, `ModelStreamErrorException`, `ModelTimeoutException`,
+    /// `ResourceNotFoundException`, `ServiceQuotaExceededException`, `ServiceUnavailableException`,
+    /// `ThrottlingException`, `ValidationException`.
+    @aws.op(name: "InvokeModelWithBidirectionalStream", method: "POST", uri: "/model/{modelId}/invoke-with-bidirectional-stream")
+    fn invoke_model_with_bidirectional_stream(input: InvokeModelWithBidirectionalStreamRequest) -> aws.Duplex<InvokeModelWithBidirectionalStreamInput, InvokeModelWithBidirectionalStreamResponse, InvokeModelWithBidirectionalStreamOutput> fails { aws.Error }
 
     /// Invoke the specified Amazon Bedrock model to run inference using the prompt and inference
     /// parameters provided in the request body. The response is returned in a stream.

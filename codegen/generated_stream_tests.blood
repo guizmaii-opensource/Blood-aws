@@ -482,3 +482,31 @@ test "Bedrock invoke_model_with_response_stream hands the model's own answer ove
         "POST /model/amazon.titan-text-lite-v1/invoke-with-response-stream [Content-Type: application/json] [X-Amzn-Bedrock-Accept: application/json] (as it arrives) {\"inputText\":\"Hi\"}",
     ]
 }
+
+test "Bedrock invoke_model_with_bidirectional_stream sends each chunk as the JSON of its event" {
+    let chunk = aws.bedrockruntime.InvokeModelWithBidirectionalStreamInput {
+        chunk: .Some(aws.bedrockruntime.BidirectionalInputPayloadPart { bytes: .Some(aws.Blob.from_text("{\"event\":{}}")) }),
+    }
+    let message = aws.EventInput.to_message(chunk)?
+    assert message.text(":message-type") == .Some("event") && message.text(":event-type") == .Some("chunk")
+    assert message.text(":content-type") == .Some("application/json")
+    // The bytes of a chunk are a member of a JSON document, where bytes are base64.
+    assert std.text.from_utf8_lossy(message.payload) == "{\"bytes\":\"eyJldmVudCI6e319\"}"
+    let unset = try aws.EventInput.to_message(aws.bedrockruntime.InvokeModelWithBidirectionalStreamInput {})
+    assert unset is .Err(e) && e.kind == .Config && e.code == "InvalidRequest"
+
+    // The call goes both ways: an `aws.Call` that takes a body whole cannot begin it, and says so.
+    let w = stream_wire([], [])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.bedrockruntime.BedrockRuntime.Live } {
+        let begun = try aws.bedrockruntime.BedrockRuntime.invoke_model_with_bidirectional_stream(aws.bedrockruntime.InvokeModelWithBidirectionalStreamRequest { model_id: "amazon.nova-sonic-v1:0" })
+        match begun {
+            .Ok(call) => {
+                call.close()
+                assert false
+            },
+            .Err(e) => assert e.kind == .Config && e.code == "NoUploads",
+        }
+    }
+    assert rest_sent(w).is_empty()
+}

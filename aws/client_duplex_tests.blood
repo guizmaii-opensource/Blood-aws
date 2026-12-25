@@ -1,0 +1,304 @@
+/// Clients `@derive(aws.Client)` writes for calls that go both ways, an `aws.Duplex`, and for
+/// an awsJson operation whose events come over HTTP/2 only; and a union of events written as
+/// the generator writes one, sent and read back. The transport is the one `duplex_tests.blood`
+/// plays, and the types of the answers are those of `events_tests.blood`.
+namespace aws
+
+@derive(std.Json, Default)
+priv struct DxNote {
+    @std.Json(rename: "Text", default: true)
+    text: str
+    @std.Json(rename: "Loud", omit_empty: true)
+    loud: Option<bool> = .None
+}
+
+@derive(std.Json, Default)
+priv struct DxAudio {
+    @std.Json(rename: "Chunk", omit_empty: true)
+    chunk: Option<aws.Blob> = .None
+}
+
+@derive(std.Json, Default)
+priv struct DxClip {
+    @std.Json(rename: "Bytes", default: true)
+    bytes: aws.Blob
+}
+
+@derive(std.Json, Default)
+priv struct DxLine {
+    @std.Json(rename: "Text", omit_empty: true)
+    text: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+priv struct DxTopic {
+    @std.Json(rename: "Name", omit_empty: true)
+    name: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+priv struct DxDetail {
+    @std.Json(rename: "Topic", omit_empty: true)
+    topic: Option<DxTopic> = .None
+}
+
+@derive(std.Json, Default)
+priv struct DxUnit {}
+
+/// What the generator writes for the union of a stream that is sent and read: the model of
+/// `codegen/duplex_tests.blood`, with the names of this file.
+@derive(Default)
+priv struct DxSaid {
+    note: Option<DxNote> = .None
+    audio_event: Option<DxAudio> = .None
+    clip: Option<DxClip> = .None
+    line: Option<DxLine> = .None
+    detail: Option<DxDetail> = .None
+    stop: Option<DxUnit> = .None
+}
+
+impl aws.EventUnion for DxSaid {
+    fn of_event(name: str, payload: [u8]) -> Option<DxSaid> fails { aws.Error } {
+        match name {
+            "note" => .Some(DxSaid { note: .Some(aws.internal.event_json<DxNote>(payload)?) }),
+            "AudioEvent" => .Some(DxSaid { audio_event: .Some(DxAudio { chunk: .Some(aws.Blob.from_bytes(payload)) }) }),
+            "clip" => .Some(DxSaid { clip: .Some(DxClip { bytes: aws.Blob.from_bytes(payload) }) }),
+            "line" => .Some(DxSaid { line: .Some(DxLine { text: .Some(std.text.from_utf8_lossy(payload)) }) }),
+            "detail" => .Some(DxSaid { detail: .Some(DxDetail { topic: .Some(aws.internal.event_json<DxTopic>(payload)?) }) }),
+            "stop" => .Some(DxSaid { stop: .Some(DxUnit {}) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        name.clone()
+    }
+}
+
+impl aws.EventInput for DxSaid {
+    fn to_message(event: DxSaid) -> aws.eventstream.Message fails { aws.Error } {
+        if event.note is .Some(e) {
+            return aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<DxNote>(e))
+        }
+        if event.audio_event is .Some(e) {
+            return aws.eventstream.Message.event("AudioEvent", "application/octet-stream", aws.internal.sent_blob_opt(e.chunk))
+        }
+        if event.clip is .Some(e) {
+            return aws.eventstream.Message.event("clip", "application/octet-stream", aws.internal.sent_blob(e.bytes))
+        }
+        if event.line is .Some(e) {
+            return aws.eventstream.Message.event("line", "text/plain", aws.internal.sent_text_opt(e.text))
+        }
+        if event.detail is .Some(e) {
+            return aws.eventstream.Message.event("detail", "application/json", aws.internal.sent_json_opt<DxTopic>(e.topic))
+        }
+        if event.stop is .Some(_) {
+            return aws.eventstream.Message.event("stop", "", [])
+        }
+        fail aws.internal.no_event("DxSaid")
+    }
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "restJson1", version: "2020-01-01")
+priv shareable service DxRestDemo {
+    @aws.op(name: "Talk", method: "POST", uri: "/feeds/{Feed}/talk")
+    fn talk(input: EvRestAsk) -> Duplex<DxSaid, EvRestStarted, EvFeed> fails { Error }
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Demo", endpoint_prefix: "demo", signing_name: "demo", protocol: "awsJson1_1", target_prefix: "Demo", version: "2020-01-01")
+priv shareable service DxJsonDemo {
+    @aws.op(name: "Subscribe", token: "topic", http2: true)
+    fn subscribe(input: EvAsk) -> Events<EvStarted, EvFeed> fails { Error }
+
+    @aws.op(name: "Listen")
+    fn listen(input: EvAsk) -> Events<EvStarted, EvFeed> fails { Error }
+}
+
+/// A fake of the client: it answers a call that goes both ways with events of its own.
+priv layer DxFake: DxRestDemo {
+    fn talk(input: EvRestAsk) -> Duplex<DxSaid, EvRestStarted, EvFeed> fails { Error } {
+        Duplex.of_events(EvRestStarted { session: .Some(input.feed.clone()) }, [EvFeed { tick: .Some(EvTick { n: .Some(5) }) }])
+    }
+}
+
+priv fn dx_note(text: str) -> DxSaid {
+    DxSaid { note: .Some(DxNote { text: text.clone(), loud: .Some(true) }) }
+}
+
+/// The message of `event` as it goes over the wire and comes back: encoded, and decoded.
+priv fn dx_wired(event: DxSaid) -> aws.eventstream.Message fails { Error } {
+    let message = DxSaid.to_message(event)?
+    let bytes = try { aws.eventstream.encode(message)? } catch {
+        aws.eventstream.TooLarge { what } => fail Error { kind: .Config, code: "Test", message: what },
+    }
+    try { aws.eventstream.decode(bytes)? } catch {
+        aws.eventstream.Bad { reason, .. } => fail Error { kind: .Config, code: "Test", message: reason },
+    }
+}
+
+/// What `m` says it is: its type, the name of its event, and what its payload is.
+priv fn dx_head(m: aws.eventstream.Message) -> str {
+    "${m.text(":message-type") ?? "-"} ${m.text(":event-type") ?? "-"} ${m.text(":content-type") ?? "-"} ${m.headers.len()}"
+}
+
+/// `event` sent and read back: what `of_event` makes of the message `to_message` wrote.
+priv fn dx_back(event: DxSaid) -> DxSaid fails { Error } {
+    let m = dx_wired(event)?
+    let .Some(read) = DxSaid.of_event(m.text(":event-type") ?? "", m.payload)? else {
+        fail Error { kind: .Config, code: "Test", message: "no such event" }
+    }
+    read
+}
+
+test "a union written as the generator writes one makes the message of the member that is set" {
+    let note = dx_wired(dx_note("hi"))?
+    assert dx_head(note) == "event note application/json 3"
+    assert std.text.from_utf8_lossy(note.payload) == "{\"Text\":\"hi\",\"Loud\":true}"
+
+    // A member that is the payload goes as it is: bytes, a text, or a structure in JSON.
+    let audio = dx_wired(DxSaid { audio_event: .Some(DxAudio { chunk: .Some(Blob.from_text("abc")) }) })?
+    assert dx_head(audio) == "event AudioEvent application/octet-stream 3" && audio.payload == std.bytes.of_str("abc")
+    let clip = dx_wired(DxSaid { clip: .Some(DxClip { bytes: Blob { bytes: [0, 255, 7] } }) })?
+    assert dx_head(clip) == "event clip application/octet-stream 3" && clip.payload == [0, 255, 7]
+    let line = dx_wired(DxSaid { line: .Some(DxLine { text: .Some("né") }) })?
+    assert dx_head(line) == "event line text/plain 3" && std.text.from_utf8_lossy(line.payload) == "né"
+    let detail = dx_wired(DxSaid { detail: .Some(DxDetail { topic: .Some(DxTopic { name: .Some("t") }) }) })?
+    assert dx_head(detail) == "event detail application/json 3" && std.text.from_utf8_lossy(detail.payload) == "{\"Name\":\"t\"}"
+
+    // One that is not set sends nothing, or a structure with nothing in it.
+    let silent = dx_wired(DxSaid { audio_event: .Some(DxAudio {}) })?
+    assert dx_head(silent) == "event AudioEvent application/octet-stream 3" && silent.payload.is_empty()
+    let wordless = dx_wired(DxSaid { line: .Some(DxLine {}) })?
+    assert dx_head(wordless) == "event line text/plain 3" && wordless.payload.is_empty()
+    let vague = dx_wired(DxSaid { detail: .Some(DxDetail {}) })?
+    assert std.text.from_utf8_lossy(vague.payload) == "{}"
+
+    // An event that carries nothing has no payload, and does not say what one would be.
+    let stop = dx_wired(DxSaid { stop: .Some(DxUnit {}) })?
+    assert dx_head(stop) == "event stop - 2" && stop.payload.is_empty()
+}
+
+test "what such a union writes is what it reads" {
+    let note = dx_back(dx_note("hi"))?
+    assert note.note is .Some(n) && n.text == "hi" && n.loud == .Some(true)
+    assert note.audio_event is .None && note.clip is .None && note.stop is .None
+    let audio = dx_back(DxSaid { audio_event: .Some(DxAudio { chunk: .Some(Blob.from_text("abc")) }) })?
+    assert audio.audio_event is .Some(a) && a.chunk == .Some(Blob.from_text("abc"))
+    let clip = dx_back(DxSaid { clip: .Some(DxClip { bytes: Blob { bytes: [0, 255, 7] } }) })?
+    assert clip.clip is .Some(c) && c.bytes.bytes == [0, 255, 7]
+    let line = dx_back(DxSaid { line: .Some(DxLine { text: .Some("né") }) })?
+    assert line.line is .Some(l) && l.text == .Some("né")
+    let detail = dx_back(DxSaid { detail: .Some(DxDetail { topic: .Some(DxTopic { name: .Some("t") }) }) })?
+    assert detail.detail is .Some(d) && d.topic is .Some(t) && t.name == .Some("t")
+    let stop = dx_back(DxSaid { stop: .Some(DxUnit {}) })?
+    assert stop.stop is .Some(_) && stop.note is .None
+}
+
+test "a value with no member set is no event" {
+    let unset = try DxSaid.to_message(DxSaid {})
+    assert unset is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && e.message == "an event of `DxSaid` has no member set: there is nothing to send"
+    // The call says so, and sends nothing.
+    provide { DxFake, Call.Offline } {
+        let call = DxRestDemo.talk(EvRestAsk { feed: "f" })?
+        defer call.close()
+        let refused = try call.send(DxSaid {})
+        assert refused is .Err(e) && e.code == "InvalidRequest"
+        assert call.sent() == 0
+    }
+}
+
+test "a derived client begins a call that goes both ways, and sends its events" {
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape_of_ticks(), 0),
+        Call.Live(Config { region_name: "eu-west-1" }),
+        Call.Bearer("demo", "t0ken"),
+        DxRestDemo.Live,
+    } {
+        let call = DxRestDemo.talk(EvRestAsk { feed: "f 1" })?
+        defer call.close()
+        call.send(dx_note("hi"))?
+        call.send(DxSaid { clip: .Some(DxClip { bytes: Blob.from_text("abc") }) })?
+        call.send(DxSaid { stop: .Some(DxUnit {}) })?
+        call.end()?
+        assert call.sent() == 3
+
+        // The request: what the input says, over HTTP/2, its body said to be events.
+        let begun = TalkerCtl.begun()
+        assert begun.len() == 1 && begun[0].http2 && begun[0].streamed && begun[0].body.is_empty()
+        assert begun[0].method == "POST" && begun[0].url == "https://demo.eu-west-1.amazonaws.com/feeds/f%201/talk"
+        assert find_header(begun[0].headers, "content-type") == .Some("application/vnd.amazon.eventstream")
+
+        // The events, as the union wrote them, and the end said once.
+        let sent = messages_in(TalkerCtl.written())
+        assert sent.len() == 3 && TalkerCtl.ended() == 1
+        assert dx_head(sent[0]) == "event note application/json 3" && std.text.from_utf8_lossy(sent[0].payload) == "{\"Text\":\"hi\",\"Loud\":true}"
+        assert dx_head(sent[1]) == "event clip application/octet-stream 3" && sent[1].payload == std.bytes.of_str("abc")
+        assert dx_head(sent[2]) == "event stop - 2" && sent[2].payload.is_empty()
+
+        // And the answer: the output from the head of the response, the events from its body.
+        let answer = call.answer()?
+        defer answer.close()
+        assert answer.output.session == .Some("s-1") && answer.output.status == .Some(200)
+        assert ev_told<EvRestStarted>(mut answer) == "tick 1|done|."
+    }
+}
+
+test "a fake of a derived client answers a call that goes both ways" {
+    provide { DxFake, Call.Offline } {
+        let call = DxRestDemo.talk(EvRestAsk { feed: "room" })?
+        defer call.close()
+        call.send(dx_note("hi"))?
+        call.end()?
+        assert call.sent() == 1
+        let answer = call.answer()?
+        defer answer.close()
+        assert answer.output.session == .Some("room")
+        assert ev_told<EvRestStarted>(mut answer) == "tick 5|."
+    }
+}
+
+test "a derived awsJson client asks for its events over HTTP/2 when its operation says so" {
+    let tape = ev_tape([ev_event("initial-response", "{\"sessionId\":\"s-1\"}"), ev_event("tick", "{\"n\":7}")])
+    provide { Spooled(tape, 9, 0, 0), DxJsonDemo.Live } {
+        let feed = DxJsonDemo.subscribe(EvAsk {})?
+        defer feed.close()
+        assert feed.output.session_id == .Some("s-1")
+        assert ev_told<EvStarted>(mut feed) == "tick 7|."
+        let sent = SpoolCtl.sent()
+        assert sent.len() == 1 && sent[0].http2 && sent[0].streamed
+        assert (find_header(sent[0].headers, "x-amz-target") ?? "") == "Demo.Subscribe"
+        assert std.text.from_utf8_lossy(sent[0].body) == "{\"topic\":\"token\"}"
+    }
+    // An operation that does not say so is asked as before.
+    provide { Spooled(tape, 9, 0, 0), DxJsonDemo.Live } {
+        let feed = DxJsonDemo.listen(EvAsk {})?
+        defer feed.close()
+        assert ev_told<EvStarted>(mut feed) == "tick 7|."
+        assert !SpoolCtl.sent()[0].http2
+    }
+}
+
+test "the transport is asked for HTTP/2 by such an operation, and only by it" {
+    let body = encoded(aws.eventstream.Message.event("initial-response", "application/json", std.bytes.of_str("{\"sessionId\":\"s-2\"}")))
+    body.push_bytes(encoded(aws.eventstream.Message.event("done", "application/json", std.bytes.of_str("{}"))))
+    let answer: Result<HttpResponse, Error> = .Ok(HttpResponse { status: 200, headers: [Header { name: "content-type", value: "application/vnd.amazon.eventstream" }], body: body.clone() })
+    provide { std.sys.Random.Fixed, Taped([answer.clone(), answer.clone()]), Call.Live(Config { region_name: "eu-west-1" }), DxJsonDemo.Live } {
+        let first = DxJsonDemo.subscribe(EvAsk {})?
+        defer first.close()
+        assert first.output.session_id == .Some("s-2")
+        assert ev_told<EvStarted>(mut first) == "done|."
+        let second = DxJsonDemo.listen(EvAsk {})?
+        defer second.close()
+        assert ev_told<EvStarted>(mut second) == "done|."
+        let sent = TapeCtl.sent()
+        assert sent.len() == 2
+        assert sent[0].http2 && find_header(sent[0].headers, "x-amz-target") == .Some("Demo.Subscribe")
+        assert !sent[1].http2 && find_header(sent[1].headers, "x-amz-target") == .Some("Demo.Listen")
+    }
+}

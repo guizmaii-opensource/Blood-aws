@@ -1,6 +1,7 @@
 /// The operations that answer with events (`application/vnd.amazon.eventstream`). Generated
 /// code calls the `call_*_events` functions, and the `impl aws.EventUnion` the generator writes
-/// for a stream calls the `event_*` ones; nothing here is meant to be called by hand.
+/// for a stream calls the `event_*` ones, as the `impl aws.EventInput` it writes for a stream
+/// that is sent calls the `sent_*` ones; nothing here is meant to be called by hand.
 namespace aws.internal
 
 priv const EVENT_STREAM: str = "application/vnd.amazon.eventstream"
@@ -42,6 +43,46 @@ pub fn event_xml<T: aws.Xml + std.Default>(payload: [u8]) -> T fails { aws.Error
     try { get_xml_inner<T>(root)? } catch {
         aws.Error { message, .. } => fail bad_event("its payload is not the XML the model describes: ${message}"),
     }
+}
+
+/// The payload of an event a program sends that is a structure, in JSON.
+pub fn sent_json<T: std.Json>(value: T) -> Vec<u8> {
+    std.bytes.of_str(std.json.encode(value))
+}
+
+/// The same for a member that may be unset: a structure with no member set, as `event_json`
+/// reads it back.
+pub fn sent_json_opt<T: std.Json>(value: Option<T>) -> Vec<u8> {
+    if value is .Some(set) { return sent_json<T>(set) }
+    std.bytes.of_str("{}")
+}
+
+/// The payload of an event a program sends that is bytes: the bytes.
+pub fn sent_blob(value: aws.Blob) -> Vec<u8> {
+    value.bytes.clone()
+}
+
+/// The same for a member that may be unset, which sends nothing.
+pub fn sent_blob_opt(value: Option<aws.Blob>) -> Vec<u8> {
+    if value is .Some(set) { return set.bytes.clone() }
+    []
+}
+
+/// The payload of an event a program sends that is a text: its UTF-8.
+pub fn sent_text(value: str) -> Vec<u8> {
+    std.bytes.of_str(value)
+}
+
+/// The same for a member that may be unset, which sends nothing.
+pub fn sent_text_opt(value: Option<str>) -> Vec<u8> {
+    if value is .Some(set) { return std.bytes.of_str(set) }
+    []
+}
+
+/// The failure to send a value of the union `union` of which no member is set: it is no
+/// event.
+pub fn no_event(union: str) -> aws.Error {
+    aws.Error { kind: .Config, code: "InvalidRequest", message: "an event of `${union}` has no member set: there is nothing to send" }
 }
 
 /// `e`, the failure of a read, as the failure of a read of the response whose request was
@@ -142,8 +183,19 @@ priv fn in_response(e: aws.Error, status: u16, request_id: str) -> aws.Error {
 /// An awsJson operation that answers with events. The output is what the first message says of
 /// it, so the call returns once that message is there.
 pub fn call_json_events<I: std.Json, O: std.Json, E: aws.EventUnion>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
+    json_events<I, O, E>(api, operation, host_prefix, token, input, false)?
+}
+
+/// The same over HTTP/2, for a service that sends its event streams over nothing else, as
+/// Amazon Kinesis does for `SubscribeToShard` (`eventStreamHttp: ["h2"]`).
+pub fn call_json_events_h2<I: std.Json, O: std.Json, E: aws.EventUnion>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
+    json_events<I, O, E>(api, operation, host_prefix, token, input, true)?
+}
+
+priv fn json_events<I: std.Json, O: std.Json, E: aws.EventUnion>(api: aws.Api, operation: str, host_prefix: str, token: str, input: I, http2: bool) -> aws.Events<O, E> needs { aws.Call } fails { aws.Error } {
     let body = json_body<I>(input, token)?
     let req = json_request(api, operation, host_prefix, move body)
+    req.http2 = http2
     req.streamed = aws.Call.streams()
     let resp = aws.Call.send(req)?
     let status = resp.status

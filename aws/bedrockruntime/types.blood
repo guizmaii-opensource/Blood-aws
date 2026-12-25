@@ -163,6 +163,22 @@ pub struct AudioSource {
 @derive(std.Json, Default)
 pub struct AutoToolChoice {}
 
+/// Payload content for the bidirectional input. The input is an audio stream.
+@derive(std.Json, Default)
+pub struct BidirectionalInputPayloadPart {
+    /// The audio content for the bidirectional input.
+    @std.Json(rename: "bytes", omit_empty: true)
+    pub bytes: Option<aws.Blob> = .None
+}
+
+/// Output from the bidirectional stream. The output is speech and a text transcription.
+@derive(std.Json, Default)
+pub struct BidirectionalOutputPayloadPart {
+    /// The speech output of the bidirectional stream.
+    @std.Json(rename: "bytes", omit_empty: true)
+    pub bytes: Option<aws.Blob> = .None
+}
+
 /// Cache creation metrics for a specific TTL duration
 @derive(std.Json, Default)
 pub struct CacheDetail {
@@ -1970,6 +1986,79 @@ pub struct InvokeModelTokensRequest {
     @std.Json(rename: "body", default: true)
     pub body: aws.Blob
 }
+
+/// Payload content, the speech chunk, for the bidirectional input of the invocation step.
+///
+/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: of
+/// each, exactly one member is set.
+@derive(Default)
+pub struct InvokeModelWithBidirectionalStreamInput {
+    /// The audio chunk that is used as input for the invocation step.
+    pub chunk: Option<BidirectionalInputPayloadPart> = .None
+}
+
+impl aws.EventInput for InvokeModelWithBidirectionalStreamInput {
+    fn to_message(event: InvokeModelWithBidirectionalStreamInput) -> aws.eventstream.Message fails { aws.Error } {
+        if event.chunk is .Some(e) {
+            return aws.eventstream.Message.event("chunk", "application/json", aws.internal.sent_json<BidirectionalInputPayloadPart>(e))
+        }
+        fail aws.internal.no_event("InvokeModelWithBidirectionalStreamInput")
+    }
+}
+
+/// Output from the bidirectional stream that was used for model invocation.
+///
+/// The events of a stream, as an `aws.Events` hands them over: of each, exactly one member
+/// is set. An error the model has in this union ends the stream as the failure of `next`.
+@derive(Default)
+pub struct InvokeModelWithBidirectionalStreamOutput {
+    /// The speech chunk that was provided as output from the invocation step.
+    pub chunk: Option<BidirectionalOutputPayloadPart> = .None
+}
+
+impl aws.EventUnion for InvokeModelWithBidirectionalStreamOutput {
+    fn of_event(name: str, payload: [u8]) -> Option<InvokeModelWithBidirectionalStreamOutput> fails { aws.Error } {
+        match name {
+            "chunk" => .Some(InvokeModelWithBidirectionalStreamOutput { chunk: .Some(aws.internal.event_json<BidirectionalOutputPayloadPart>(payload)?) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        match name {
+            "internalServerException" => "InternalServerException",
+            "modelStreamErrorException" => "ModelStreamErrorException",
+            "validationException" => "ValidationException",
+            "throttlingException" => "ThrottlingException",
+            "modelTimeoutException" => "ModelTimeoutException",
+            "serviceUnavailableException" => "ServiceUnavailableException",
+            _ => name.clone(),
+        }
+    }
+
+    fn error_status(name: str) -> u16 {
+        match name {
+            "internalServerException" => 500,
+            "modelStreamErrorException" => 424,
+            "validationException" => 400,
+            "throttlingException" => 429,
+            "modelTimeoutException" => 408,
+            "serviceUnavailableException" => 503,
+            _ => 0,
+        }
+    }
+}
+
+@derive(aws.RestInput, Default)
+pub struct InvokeModelWithBidirectionalStreamRequest {
+    /// The model ID or ARN of the model ID to use. Currently, only amazon.nova-sonic-v1:0 is
+    /// supported.
+    @aws.Http(label: "modelId")
+    pub model_id: str
+}
+
+@derive(aws.RestOutput, Default)
+pub struct InvokeModelWithBidirectionalStreamResponse {}
 
 @derive(aws.RestInput, Default)
 pub struct InvokeModelWithResponseStreamRequest {

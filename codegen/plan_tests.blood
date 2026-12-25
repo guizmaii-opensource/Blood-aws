@@ -413,7 +413,7 @@ test "an operation takes its input and returns its output, unless they are the u
 test "an operation with a stream is skipped, and what only it reaches is not generated" {
     let p = sample_plan()
     let tail = the_op(p, "Tail")
-    assert tail.skipped == "its input member `Events` is an event stream (`TailEvents`)"
+    assert tail.skipped == "its input member `Events` is an event stream, which only a restJson1 operation sends (`TailEvents`)"
     assert tail.input == ""
     assert tail.errors.is_empty()
     assert the_op(p, "SendThing").skipped == ""

@@ -269,7 +269,8 @@ test "the errors a stream can end with are errors of its operation" {
     assert the_error(p, "NO_SUCH_TOPIC") == "NoSuchTopic"
     assert p.errors.len() == 3
     // The errors of a stream nobody reads are no errors of the client.
-    let unread = feed_planned(FEED_HTTP, "{\"eventStreamHttp\": [\"h2\"]}")
+    let unread = feed_planned(FEED_TEXT, "\"Text\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#eventHeader\": {}}}")
+    assert !the_op(unread, "Follow").skipped.is_empty()
     assert the_error(unread, "SESSION_TIMEOUT") == "missing SESSION_TIMEOUT"
     assert the_error(unread, "THROTTLED") == "Throttled"
 }
@@ -356,13 +357,11 @@ test "an event stream the client cannot read skips its operation, and says why" 
     let p = feed_plan()
     // What the client would have to send as a stream, and bytes no awsJson answer has a place
     // for.
-    assert the_op(p, "Publish").skipped == "its input member `Posts` is an event stream (`Posts`)"
+    assert the_op(p, "Publish").skipped == "its input member `Posts` is an event stream, which only a restJson1 operation sends (`Posts`)"
     assert the_op(p, "Download").skipped == "its output member `Body` is a streaming blob (`Bytes`)"
     assert !struct_names(p).contains("PublishRequest") && !struct_names(p).contains("DownloadResponse")
 
     let cases: Vec<(str, str, str)> = [
-        (FEED_HTTP, "{\"http\": [\"http/1.1\", \"h2\"], \"eventStreamHttp\": [\"h2\"]}", "its output member `Posts` is an event stream the service sends over HTTP/2 only (`Posts`)"),
-        (FEED_HTTP, "{\"http\": [\"h2\"]}", "its output member `Posts` is an event stream the service sends over HTTP/2 only (`Posts`)"),
         ("\"input\": {\"target\": \"com.example#FollowRequest\"}", "\"input\": {\"target\": \"smithy.api#Unit\"}", "its output member `Posts` is an event stream, and the operation has no input (`Posts`)"),
         (FEED_TEXT, "\"Text\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#eventHeader\": {}}}", "its event `post` has a member that travels as a header of the message (`Text`)"),
         (FEED_QUIET, "\"quiet\": {\"target\": \"smithy.api#String\"}", "its event `quiet` is not a structure (`smithy.api#String`)"),
@@ -496,9 +495,9 @@ test "a REST event stream that is not the payload, or has no input to send, is s
     // The errors of its stream are then no errors of the client, and its events no types.
     assert the_error(bare, "LOST") == "missing LOST"
     assert !struct_names(bare).contains("Events") && !struct_names(bare).contains("Chunk")
-    // A stream of events in what is sent is skipped as before.
+    // A stream of events in what is sent needs one in the answer: `duplex_tests.blood`.
     let sent = plan_text(rest_with("\"Config\": {\"target\": \"com.example#Thing\", \"traits\": {\"smithy.api#httpPayload\": {}}}", "\"Config\": {\"target\": \"com.example#Events\", \"traits\": {\"smithy.api#httpPayload\": {}}}")).ok() ?? empty_plan()
-    assert the_op(sent, "PutConfig").skipped == "its input member `Config` is an event stream (`Events`)"
+    assert the_op(sent, "PutConfig").skipped == "its input member `Config` is an event stream, and its output has none to answer with (`Events`)"
     assert the_op(sent, "Listen").skipped == ""
 }
 

@@ -41,6 +41,10 @@ pub trait api {}
 /// `@aws.op(name: "CreateTable", token: "ClientToken")`. Left unset by the caller, the member
 /// is sent with a fresh token from `aws.Call.token`. In a REST service the member says so
 /// itself: `@aws.Http(body: "ClientToken", token: true)`.
+///
+/// `http2: true` on an operation of an awsJson service that answers with events says that
+/// the service sends them over HTTP/2 only, so the call asks for it:
+/// `@aws.op(name: "SubscribeToShard", http2: true)`.
 pub trait op {}
 
 /// `@derive(aws.Client)` on a `service` whose header carries `@aws.api(...)` writes:
@@ -65,6 +69,11 @@ pub trait op {}
 /// - `aws.Events<O, E>`, in a REST, an awsJson or an rpcv2Cbor service: the output `O`
 ///   without its event stream, and the events of the stream, each an `E`, which implements
 ///   `aws.EventUnion`.
+///
+/// An operation of a REST service can also be sent events while it answers with events. It
+/// returns `aws.Duplex<V, O, E>`: `V` is what the program sends, which implements
+/// `aws.EventInput`, and `O` and `E` are what `aws.Events<O, E>` has. The input is the
+/// structure without its event stream, and the call goes over HTTP/2.
 ///
 /// And an operation of a REST service can take its body as it comes. It then has a second
 /// parameter, an `aws.UploadOptions`, and returns `aws.Upload<O>`: the request goes out with
@@ -91,6 +100,7 @@ pub trait op {}
         aws.internal.call_rest_stream, aws.internal.call_rest_events,
         aws.internal.call_json_events, aws.internal.call_cbor_events,
         aws.internal.call_rest_upload,
+        aws.internal.call_rest_duplex, aws.internal.call_json_events_h2,
     ],
 )
 pub trait Client {}
@@ -168,6 +178,14 @@ priv fn events_types(s: std.meta.Schema, ty: std.meta.Ty) -> Option<(std.meta.Ty
     .None
 }
 
+/// `V`, `O` and `E` when `ty` is `aws.Duplex<V, O, E>`.
+priv fn duplex_types(s: std.meta.Schema, ty: std.meta.Ty) -> Option<(std.meta.Ty, std.meta.Ty, std.meta.Ty)> {
+    if std.meta.ty_node(s, ty) is std.meta.TyNode.Named { def, args } {
+        if args.len() == 3 && std.meta.def_info(s, def).path == "aws.Duplex" { return .Some((args[0], args[1], args[2])) }
+    }
+    .None
+}
+
 priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
     let std.meta.DefInfo { name, shape, .. } = std.meta.def_info(s, s.target)
     let std.meta.DefShape.Service { ops, attrs, .. } = shape else {
@@ -201,6 +219,8 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let call_json_events = std.meta.declared_use(s, "aws.internal.call_json_events")?
     let call_cbor_events = std.meta.declared_use(s, "aws.internal.call_cbor_events")?
     let call_rest_upload = std.meta.declared_use(s, "aws.internal.call_rest_upload")?
+    let call_rest_duplex = std.meta.declared_use(s, "aws.internal.call_rest_duplex")?
+    let call_json_events_h2 = std.meta.declared_use(s, "aws.internal.call_json_events_h2")?
 
     // The service description, from `@aws.api(...)`.
     let values: Map<str, str> = []
@@ -267,6 +287,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         let texts: Map<str, str> = []
         let checksum = false
         let unsigned_payload = false
+        let http2 = false
         let token = ""
         let op_auth = ""
         let params_fn: Option<std.meta.Def> = .None
@@ -284,6 +305,8 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                     checksum = attr_flag(op_name, arg)?
                 } else if arg.key == "unsigned_payload" {
                     unsigned_payload = attr_flag(op_name, arg)?
+                } else if arg.key == "http2" {
+                    http2 = attr_flag(op_name, arg)?
                 } else if arg.key == "token" {
                     token = attr_text(op_name, arg)?
                 } else if is_op_key(arg.key) {
@@ -325,8 +348,18 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         // An answer that is read as it arrives: its bytes, or its events.
         let bytes_of = std.meta.instance_item(s, out_ty, "aws.Streamed")
         let events_of = events_types(s, out_ty)
+        let duplex_of = duplex_types(s, out_ty)
         if (bytes_of is .Some(_) || events_of is .Some(_)) && op.sig.params.len() != 1 {
             fail refused(op_name, "an operation whose answer is read as it arrives takes one input structure")
+        }
+        if duplex_of is .Some(_) && op.sig.params.len() != 1 {
+            fail refused(op_name, "an operation that is sent events while it answers takes one input structure: what the request says before the events")
+        }
+        if duplex_of is .Some(_) && !rest {
+            fail refused(op_name, "`aws.Duplex` sends events as the payload of a REST request: an ${protocol} service has none")
+        }
+        if http2 && (rest || query || cbor || events_of is .None) {
+            fail refused(op_name, "`http2` asks an awsJson service for an answer in events over HTTP/2: it has no meaning for another operation")
         }
         if bytes_of is .Some(_) && !rest {
             fail refused(op_name, "`aws.Streamed` is the payload of a REST answer: an ${protocol} service has none")
@@ -360,6 +393,8 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                     quote { $call_rest_stream::<$(in_ty), $(whole)>($api_call, $how, $input)? }
                 } else if events_of is .Some((rest_of, event)) {
                     quote { $call_rest_events::<$(in_ty), $(rest_of), $(event)>($api_call, $how, $input)? }
+                } else if duplex_of is .Some((said, rest_of, event)) {
+                    quote { $call_rest_duplex::<$(in_ty), $(said), $(rest_of), $(event)>($api_call, $how, $input)? }
                 } else if returns_unit {
                     quote { $call_rest_unit::<$(in_ty)>($api_call, $how, $input)? }
                 } else {
@@ -393,7 +428,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 let input = std.meta.param(mut b, 0)
                 let token_lit = std.meta.str_lit(mut b, token)
                 if events_of is .Some((rest_of, event)) {
-                    let with_events = if cbor { call_cbor_events } else { call_json_events }
+                    let with_events = if cbor { call_cbor_events } else if http2 { call_json_events_h2 } else { call_json_events }
                     quote { $with_events::<$(in_ty), $(rest_of), $(event)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
                 } else if returns_unit {
                     quote { $with_input::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
