@@ -1552,6 +1552,7 @@ struct ba_http_call {
     bool writable;    /* the CRT has the request, and takes pieces of its body */
     bool write_busy;  /* a piece is with the CRT, and not written yet */
     bool end_asked;   /* the end of the body was handed over */
+    uint64_t end_asked_ns; /* ...at this time */
     bool end_written; /* ...and written: the request is whole */
     int write_error;  /* what the CRT said of a piece it could not write */
     bool fixed;       /* the request says the length of its body (written once, before the exchange starts) */
@@ -1732,8 +1733,20 @@ static void s_on_stream_metrics(
     void *user_data) {
     (void)stream;
     struct ba_http_call *call = user_data;
-    call->early = metrics->receive_end_timestamp_ns != -1 && metrics->send_end_timestamp_ns != -1 &&
-                  metrics->receive_end_timestamp_ns <= metrics->send_end_timestamp_ns;
+    int64_t sent = metrics->send_end_timestamp_ns;
+    if (call->manual) {
+        /* The CRT notes a request as written when it is told so, which for a body that is
+         * written piece by piece can be a moment after the response to it is whole: the last
+         * piece is on the wire, the peer answers, and the note comes last. Such a request was
+         * over when its last piece was handed to the CRT, and a response after that came after
+         * the body, not instead of it. */
+        aws_mutex_lock(&call->lock);
+        if (call->end_asked && call->end_written && sent != -1 && (int64_t)call->end_asked_ns < sent) {
+            sent = (int64_t)call->end_asked_ns;
+        }
+        aws_mutex_unlock(&call->lock);
+    }
+    call->early = metrics->receive_end_timestamp_ns != -1 && sent != -1 && metrics->receive_end_timestamp_ns <= sent;
 }
 
 static bool s_frames_a_body(struct aws_byte_cursor name) {
@@ -3130,6 +3143,7 @@ static void s_end_empty_body(struct ba_http_call *call) {
     if (call->crt_stream != NULL && aws_http_stream_write_data(call->crt_stream, &options) == AWS_OP_SUCCESS) {
         call->write_busy = true;
         call->end_asked = true;
+        call->end_asked_ns = s_now_ns();
         piece = NULL;
     } else {
         aws_atomic_fetch_sub(&call->refs, 1);
@@ -3334,6 +3348,7 @@ int32_t blood_aws_exchange_write(
             call->deadline = s_now_ns() + call->idle_ns; /* what the caller took to bring it does not count */
             call->written += len;
             call->end_asked = piece->end;
+            call->end_asked_ns = s_now_ns();
             piece = NULL; /* the callback's from here */
         } else {
             int error = aws_last_error();

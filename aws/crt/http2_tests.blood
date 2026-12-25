@@ -51,7 +51,10 @@ priv fn h2_fill(conn: std.os.Fd, mut buf: Vec<u8>, n: u64) -> bool needs { std.s
 /// Serves one request on `conn` and returns the bytes of its body. With `both_ways` the
 /// answer begins with the request and each piece of the body goes back as it comes; without,
 /// the body goes back whole once it has ended.
-priv fn h2_serve(conn: std.os.Fd, both_ways: bool) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn h2_serve(conn: std.os.Fd, both_ways: bool, unwrap: bool) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+    // With `unwrap` the body is read as event-stream messages, and what goes back is what
+    // each of them carries: the event inside a signed message.
+    let outer = aws.eventstream.Decoder.new()
     let buf: Vec<u8> = []
     // The client's opening: 24 bytes that no HTTP/1.1 server takes for a request.
     if !h2_fill(conn, mut buf, 24) { return 0 }
@@ -84,7 +87,15 @@ priv fn h2_serve(conn: std.os.Fd, both_ways: bool) -> u64 needs { std.sys.Net } 
             // The windows open again by what was read.
             std.sys.Net.send(conn, h2_window(0, len))?
             if !ended { std.sys.Net.send(conn, h2_window(stream, len))? }
-            if both_ways { std.sys.Net.send(conn, h2_frame(0, 0, stream, payload))? }
+            if both_ways && !unwrap { std.sys.Net.send(conn, h2_frame(0, 0, stream, payload))? }
+            if unwrap {
+                outer.feed(payload)
+                loop {
+                    let next = try outer.next()
+                    let .Ok(.Some(message)) = next else { break }
+                    if !message.payload.is_empty() { std.sys.Net.send(conn, h2_frame(0, 0, stream, message.payload))? }
+                }
+            }
         }
         if ended {
             if both_ways {
@@ -101,10 +112,14 @@ priv fn h2_serve(conn: std.os.Fd, both_ways: bool) -> u64 needs { std.sys.Net } 
 
 /// Accepts one connection and serves one request on it; the bytes of body it read, or 0.
 priv fn h2_accept(listener: std.os.Fd, both_ways: bool) -> u64 needs { std.sys.Net } {
+    h2_accept_as(listener, both_ways, false)
+}
+
+priv fn h2_accept_as(listener: std.os.Fd, both_ways: bool, unwrap: bool) -> u64 needs { std.sys.Net } {
     let accepted = try std.sys.Net.accept(listener)
     match accepted {
         .Ok(conn) => {
-            let served = try h2_serve(conn, both_ways)
+            let served = try h2_serve(conn, both_ways, unwrap)
             std.sys.Net.close(move conn) ?? ()
             served.ok() ?? 0
         },
@@ -289,5 +304,98 @@ test "HTTP/2 asked of a server that speaks HTTP/1.1 fails, and the plain request
             std.tasks.Task.join(move client)
         }
         assert std.text.starts_with(outcome?, "200  GET /a HTTP/1.1")
+    }
+}
+
+// A call that goes both ways, from `aws.Duplex` down to the wire: the events a program sends
+// come back as the events of the answer, from a peer that takes each out of its signed message.
+
+@derive(std.Json, Default)
+priv struct H2Word {
+    @std.Json(rename: "text", omit_empty: true)
+    text: Option<str> = .None
+}
+
+/// A union: exactly one member is set. What is sent, and what comes back.
+@derive(Default)
+priv struct H2Talk {
+    word: Option<H2Word> = .None
+}
+
+impl aws.EventInput for H2Talk {
+    fn to_message(event: H2Talk) -> aws.eventstream.Message fails { aws.Error } {
+        let .Some(word) = event.word else { fail aws.Error { kind: .Config, code: "InvalidRequest", message: "an event of H2Talk has no member set" } }
+        aws.eventstream.Message.event("word", "application/json", std.bytes.of_str(std.json.encode(word)))
+    }
+}
+
+impl aws.EventUnion for H2Talk {
+    fn of_event(name: str, payload: [u8]) -> Option<H2Talk> fails { aws.Error } {
+        match name {
+            "word" => .Some(H2Talk { word: .Some(aws.internal.event_json<H2Word>(payload)?) }),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        name.clone()
+    }
+}
+
+@derive(aws.RestInput, Default)
+priv struct H2Ask {
+    @aws.Http(header: "x-language")
+    language: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+priv struct H2Started {
+    @aws.Http(header: "x-h2")
+    how: Option<str> = .None
+}
+
+/// Says `words` one by one, reading each back before the next is said, and ends.
+priv fn h2_conversation(words: Vec<str>) -> Vec<str> needs { aws.Call } fails { aws.Error } {
+    let api = aws.Api { sdk_id: "Talk", endpoint_prefix: "talk", signing_name: "talk", protocol: "restJson1", version: "2020-01-01" }
+    let op = aws.RestOp { name: "Converse", method: "POST", uri: "/converse" }
+    let call = aws.internal.call_rest_duplex<H2Ask, H2Talk, H2Started, H2Talk>(api, op, H2Ask { language: .Some("en") })?
+    defer call.close()
+    let answer = call.answer()?
+    defer answer.close()
+    let how = answer.output.how.clone() ?? "?"
+    let heard: Vec<str> = [how.clone()]
+    for w in words {
+        call.send(H2Talk { word: .Some(H2Word { text: .Some(w.clone()) }) })?
+        let .Some(event) = answer.next()? else { break }
+        let said = if event.word is .Some(word) { word.text ?? "?" } else { "?" }
+        heard.push(said.clone())
+    }
+    call.end()?
+    heard.push(if answer.next()? is .None { "over" } else { "more" })
+    heard
+}
+
+test "the events of a signed call go out over HTTP/2 while its answer is read" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        provide { aws.Call.Live(aws.Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:${port}" }) } {
+            let outcome = scope {
+                let client: std.tasks.Task<Vec<str>, aws.Error> = fork { h2_conversation(["hello", "over", "HTTP/2"])? }
+                assert h2_accept_as(listener, true, true) > 300
+                std.tasks.Task.join(move client)
+            }
+            assert outcome? == ["both ways", "hello", "over", "HTTP/2", "over"]
+        }
     }
 }
