@@ -196,9 +196,9 @@ A structure derives `aws.Cbor`, and each member carries its key. An enum is the 
 <!--@include: @/.vitepress/excerpts/keys-cbor.md-->
 
 The CBOR reader and writer are the runtime's own, in pure Blood (<SourceLink path="aws/cbor.blood" />).
-They are tested with the examples of RFC 8949 and the cases of Smithy's protocol test suite, and not
-against a service: no request of this protocol has been sent to AWS, and AWS Emulator has none of
-these services. See [Limits](/project/limits#protocols).
+They are tested with the examples of RFC 8949 and the cases of Smithy's protocol test suite, and
+[the EventBridgeV2 example](/guide/examples#eventbridgev2) speaks the protocol to AWS Emulator on
+every push. No request of it has been sent to AWS itself: see [Limits](/project/limits#protocols).
 
 ::: details One exchange, from the generator's tests
 <<< @/.vitepress/excerpts/wire-cbor.blood

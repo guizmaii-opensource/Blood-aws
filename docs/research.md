@@ -515,7 +515,8 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
   the checkout, is refused until it grants their capabilities, type-checks, builds against a
   CRT installed under `/usr/local`, and sends a signed request to a closed port. CI then
   does the same with the pushed commit, fetched from GitHub.
-- Ten examples end to end against AWS's own local emulator, below.
+- Eleven examples end to end against AWS's own local emulator, below. Each protocol is spoken
+  there by at least one of them.
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
 - GitHub Actions runs all but the last on every push, in about ten minutes once its caches
   are warm, and sends one request to the real Amazon SQS itself
@@ -714,9 +715,9 @@ without a signature, wide JSON structures, CI, the runs against AWS's own emulat
 documentation website, a request that waits on a descriptor, and answers read as they
 arrive. What remains, in rough order of value:
 
-1. **A request accepted by AWS.** Nothing here has been run with real credentials, and
-   rpcv2Cbor has not met a service at all: none of the examples speaks it. A read-only call
-   for each protocol would settle it.
+1. **A request accepted by AWS.** Nothing here has been run with real credentials. Every
+   protocol has met AWS's own emulator, rpcv2Cbor last and for one service, EventBridgeV2:
+   an emulator is not AWS. A read-only call for each protocol would settle it.
 2. **The other half of streaming.** An answer is read as it arrives, bytes or events. What
    a program sends is still whole in memory, an S3 object included, and the 11 operations
    that send a stream of events or need HTTP/2 are skipped (Amazon Transcribe's streaming,

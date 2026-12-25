@@ -383,7 +383,8 @@ only reads, with real credentials would close that gap.
   operation fails with one `aws.Error`, matched by code.
 - **No futures.** A call returns when AWS has answered. The wait keeps no worker of Blood's
   pool, but signing and resolving credentials do.
-- **rpcv2Cbor has met no service**: neither AWS nor AWS Emulator has answered a request of it.
+- **rpcv2Cbor has met AWS Emulator, and not AWS**: EventBridgeV2 answers the example there, for
+  seven operations. No request of this protocol has been sent to AWS itself.
 - **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
   of your own cannot depend on the packages yet. Everywhere, the CRT is built from source by a
   script.
