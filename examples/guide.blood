@@ -287,6 +287,27 @@ priv fn create_unless_there(name: str) -> str needs { aws.sqs.Sqs } fails { aws.
 }
 // #endregion errors-match
 
+// #region errors-members
+/// Read what an error of the model says beside its code. `error.of` tells which error it is
+/// and gives its structure: DynamoDB sends the item that is already there with the refusal
+/// of a conditional put, when asked to.
+priv fn put_unless_there(table: str, item: Map<str, aws.dynamodb.AttributeValue>) -> Option<Map<str, aws.dynamodb.AttributeValue>> needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let put = try aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput {
+        table_name: table.clone(),
+        item: item.clone(),
+        condition_expression: .Some("attribute_not_exists(pk)"),
+        return_values_on_condition_check_failure: .Some(aws.dynamodb.ReturnValuesOnConditionCheckFailure.ALL_OLD),
+    })
+    match put {
+        .Ok(_) => .None,
+        .Err(e) => match aws.dynamodb.error.of(e) {
+            .ConditionalCheckFailedException(failure) => failure.item,
+            _ => fail e,
+        },
+    }
+}
+// #endregion errors-members
+
 // #region errors-kind
 /// What kind of failure it was says who has to act.
 priv fn advice(e: aws.Error) -> str {

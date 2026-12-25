@@ -41,6 +41,13 @@ pub struct Error {
     pub request_id: str = ""
     /// Whether sending the same request again can succeed.
     pub retryable: bool = false
+    /// The headers of the service's error response. Empty for an error made on this side.
+    pub headers: Vec<Header> = []
+    /// The body of the service's error response, or the payload of the message that ended a
+    /// stream of events with an error. The members of an error of the model are read from it
+    /// and from `headers` by the `error.of` of the service's package
+    /// (`aws.dynamodb.error.of(e)`). Empty for an error made on this side.
+    pub body: Vec<u8> = []
 }
 
 /// One line for logs and for `main`'s last `catch`.

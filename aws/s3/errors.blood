@@ -79,3 +79,66 @@ pub const TOO_MANY_PARTS: str = "TooManyParts"
 
 /// The annotation payload is not valid UTF-8 encoded text.
 pub const UNSUPPORTED_MEDIA_TYPE: str = "UnsupportedMediaType"
+
+/// The errors the model of S3 names, each with its structure: what the service sends with the error
+/// beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    AccessDenied(aws.s3.AccessDenied),
+    AnnotationLimitExceeded(aws.s3.AnnotationLimitExceeded),
+    AnnotationNameTooLong(aws.s3.AnnotationNameTooLong),
+    BucketAlreadyExists(aws.s3.BucketAlreadyExists),
+    BucketAlreadyOwnedByYou(aws.s3.BucketAlreadyOwnedByYou),
+    EncryptionTypeMismatch(aws.s3.EncryptionTypeMismatch),
+    IdempotencyParameterMismatch(aws.s3.IdempotencyParameterMismatch),
+    InvalidAnnotationName(aws.s3.InvalidAnnotationName),
+    InvalidObjectState(aws.s3.InvalidObjectState),
+    InvalidPrefix(aws.s3.InvalidPrefix),
+    InvalidRequest(aws.s3.InvalidRequest),
+    InvalidWriteOffset(aws.s3.InvalidWriteOffset),
+    NoSuchAnnotation(aws.s3.NoSuchAnnotation),
+    NoSuchBucket(aws.s3.NoSuchBucket),
+    NoSuchKey(aws.s3.NoSuchKey),
+    NoSuchPart(aws.s3.NoSuchPart),
+    NoSuchUpload(aws.s3.NoSuchUpload),
+    NotFound(aws.s3.NotFoundShape),
+    ObjectAlreadyInActiveTierError(aws.s3.ObjectAlreadyInActiveTierError),
+    ObjectNotInActiveTierError(aws.s3.ObjectNotInActiveTierError),
+    TooManyParts(aws.s3.TooManyParts),
+    UnsupportedMediaType(aws.s3.UnsupportedMediaType),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "AccessDenied" => .AccessDenied(aws.internal.error_xml<aws.s3.AccessDenied>(e)),
+        "AnnotationLimitExceeded" => .AnnotationLimitExceeded(aws.internal.error_xml<aws.s3.AnnotationLimitExceeded>(e)),
+        "AnnotationNameTooLong" => .AnnotationNameTooLong(aws.internal.error_xml<aws.s3.AnnotationNameTooLong>(e)),
+        "BucketAlreadyExists" => .BucketAlreadyExists(aws.internal.error_xml<aws.s3.BucketAlreadyExists>(e)),
+        "BucketAlreadyOwnedByYou" => .BucketAlreadyOwnedByYou(aws.internal.error_xml<aws.s3.BucketAlreadyOwnedByYou>(e)),
+        "EncryptionTypeMismatch" => .EncryptionTypeMismatch(aws.internal.error_xml<aws.s3.EncryptionTypeMismatch>(e)),
+        "IdempotencyParameterMismatch" => .IdempotencyParameterMismatch(aws.internal.error_xml<aws.s3.IdempotencyParameterMismatch>(e)),
+        "InvalidAnnotationName" => .InvalidAnnotationName(aws.internal.error_xml<aws.s3.InvalidAnnotationName>(e)),
+        "InvalidObjectState" => .InvalidObjectState(aws.internal.error_xml<aws.s3.InvalidObjectState>(e)),
+        "InvalidPrefix" => .InvalidPrefix(aws.internal.error_xml<aws.s3.InvalidPrefix>(e)),
+        "InvalidRequest" => .InvalidRequest(aws.internal.error_xml<aws.s3.InvalidRequest>(e)),
+        "InvalidWriteOffset" => .InvalidWriteOffset(aws.internal.error_xml<aws.s3.InvalidWriteOffset>(e)),
+        "NoSuchAnnotation" => .NoSuchAnnotation(aws.internal.error_xml<aws.s3.NoSuchAnnotation>(e)),
+        "NoSuchBucket" => .NoSuchBucket(aws.internal.error_xml<aws.s3.NoSuchBucket>(e)),
+        "NoSuchKey" => .NoSuchKey(aws.internal.error_xml<aws.s3.NoSuchKey>(e)),
+        "NoSuchPart" => .NoSuchPart(aws.internal.error_xml<aws.s3.NoSuchPart>(e)),
+        "NoSuchUpload" => .NoSuchUpload(aws.internal.error_xml<aws.s3.NoSuchUpload>(e)),
+        "NotFound" => .NotFound(aws.internal.error_xml<aws.s3.NotFoundShape>(e)),
+        "ObjectAlreadyInActiveTierError" => .ObjectAlreadyInActiveTierError(aws.internal.error_xml<aws.s3.ObjectAlreadyInActiveTierError>(e)),
+        "ObjectNotInActiveTierError" => .ObjectNotInActiveTierError(aws.internal.error_xml<aws.s3.ObjectNotInActiveTierError>(e)),
+        "TooManyParts" => .TooManyParts(aws.internal.error_xml<aws.s3.TooManyParts>(e)),
+        "UnsupportedMediaType" => .UnsupportedMediaType(aws.internal.error_xml<aws.s3.UnsupportedMediaType>(e)),
+        _ => .Unknown,
+    }
+}

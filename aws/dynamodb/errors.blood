@@ -123,3 +123,232 @@ pub const TRANSACTION_CONFLICT_EXCEPTION: str = "TransactionConflictException"
 
 /// The transaction with the given request token is already in progress.
 pub const TRANSACTION_IN_PROGRESS_EXCEPTION: str = "TransactionInProgressException"
+
+/// The errors the model of DynamoDB names, each with its structure: what the service sends with the
+/// error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    BackupInUseException(aws.dynamodb.BackupInUseException),
+    BackupNotFoundException(aws.dynamodb.BackupNotFoundException),
+    ConditionalCheckFailedException(aws.dynamodb.ConditionalCheckFailedException),
+    ContinuousBackupsUnavailableException(aws.dynamodb.ContinuousBackupsUnavailableException),
+    DuplicateItemException(aws.dynamodb.DuplicateItemException),
+    ExportConflictException(aws.dynamodb.ExportConflictException),
+    ExportNotFoundException(aws.dynamodb.ExportNotFoundException),
+    GlobalTableAlreadyExistsException(aws.dynamodb.GlobalTableAlreadyExistsException),
+    GlobalTableNotFoundException(aws.dynamodb.GlobalTableNotFoundException),
+    IdempotentParameterMismatchException(aws.dynamodb.IdempotentParameterMismatchException),
+    ImportConflictException(aws.dynamodb.ImportConflictException),
+    ImportNotFoundException(aws.dynamodb.ImportNotFoundException),
+    IndexNotFoundException(aws.dynamodb.IndexNotFoundException),
+    InternalServerError(aws.dynamodb.InternalServerError),
+    InvalidEndpointException(aws.dynamodb.InvalidEndpointException),
+    InvalidExportTimeException(aws.dynamodb.InvalidExportTimeException),
+    InvalidRestoreTimeException(aws.dynamodb.InvalidRestoreTimeException),
+    ItemCollectionSizeLimitExceededException(aws.dynamodb.ItemCollectionSizeLimitExceededException),
+    LimitExceededException(aws.dynamodb.LimitExceededException),
+    PointInTimeRecoveryUnavailableException(aws.dynamodb.PointInTimeRecoveryUnavailableException),
+    PolicyNotFoundException(aws.dynamodb.PolicyNotFoundException),
+    ProvisionedThroughputExceededException(aws.dynamodb.ProvisionedThroughputExceededException),
+    ReplicaAlreadyExistsException(aws.dynamodb.ReplicaAlreadyExistsException),
+    ReplicaNotFoundException(aws.dynamodb.ReplicaNotFoundException),
+    ReplicatedWriteConflictException(aws.dynamodb.ReplicatedWriteConflictException),
+    RequestLimitExceeded(aws.dynamodb.RequestLimitExceeded),
+    ResourceInUseException(aws.dynamodb.ResourceInUseException),
+    ResourceNotFoundException(aws.dynamodb.ResourceNotFoundException),
+    TableAlreadyExistsException(aws.dynamodb.TableAlreadyExistsException),
+    TableInUseException(aws.dynamodb.TableInUseException),
+    TableNotFoundException(aws.dynamodb.TableNotFoundException),
+    ThrottlingException(aws.dynamodb.ThrottlingException),
+    TransactionCanceledException(aws.dynamodb.TransactionCanceledException),
+    TransactionConflictException(aws.dynamodb.TransactionConflictException),
+    TransactionInProgressException(aws.dynamodb.TransactionInProgressException),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "BackupInUseException" => {
+            let members = aws.internal.error_json<aws.dynamodb.BackupInUseException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .BackupInUseException(members)
+        },
+        "BackupNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.BackupNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .BackupNotFoundException(members)
+        },
+        "ConditionalCheckFailedException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ConditionalCheckFailedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ConditionalCheckFailedException(members)
+        },
+        "ContinuousBackupsUnavailableException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ContinuousBackupsUnavailableException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ContinuousBackupsUnavailableException(members)
+        },
+        "DuplicateItemException" => {
+            let members = aws.internal.error_json<aws.dynamodb.DuplicateItemException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .DuplicateItemException(members)
+        },
+        "ExportConflictException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ExportConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ExportConflictException(members)
+        },
+        "ExportNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ExportNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ExportNotFoundException(members)
+        },
+        "GlobalTableAlreadyExistsException" => {
+            let members = aws.internal.error_json<aws.dynamodb.GlobalTableAlreadyExistsException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .GlobalTableAlreadyExistsException(members)
+        },
+        "GlobalTableNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.GlobalTableNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .GlobalTableNotFoundException(members)
+        },
+        "IdempotentParameterMismatchException" => {
+            let members = aws.internal.error_json<aws.dynamodb.IdempotentParameterMismatchException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .IdempotentParameterMismatchException(members)
+        },
+        "ImportConflictException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ImportConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ImportConflictException(members)
+        },
+        "ImportNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ImportNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ImportNotFoundException(members)
+        },
+        "IndexNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.IndexNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .IndexNotFoundException(members)
+        },
+        "InternalServerError" => {
+            let members = aws.internal.error_json<aws.dynamodb.InternalServerError>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InternalServerError(members)
+        },
+        "InvalidEndpointException" => {
+            let members = aws.internal.error_json<aws.dynamodb.InvalidEndpointException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidEndpointException(members)
+        },
+        "InvalidExportTimeException" => {
+            let members = aws.internal.error_json<aws.dynamodb.InvalidExportTimeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidExportTimeException(members)
+        },
+        "InvalidRestoreTimeException" => {
+            let members = aws.internal.error_json<aws.dynamodb.InvalidRestoreTimeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidRestoreTimeException(members)
+        },
+        "ItemCollectionSizeLimitExceededException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ItemCollectionSizeLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ItemCollectionSizeLimitExceededException(members)
+        },
+        "LimitExceededException" => {
+            let members = aws.internal.error_json<aws.dynamodb.LimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .LimitExceededException(members)
+        },
+        "PointInTimeRecoveryUnavailableException" => {
+            let members = aws.internal.error_json<aws.dynamodb.PointInTimeRecoveryUnavailableException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PointInTimeRecoveryUnavailableException(members)
+        },
+        "PolicyNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.PolicyNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PolicyNotFoundException(members)
+        },
+        "ProvisionedThroughputExceededException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ProvisionedThroughputExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ProvisionedThroughputExceededException(members)
+        },
+        "ReplicaAlreadyExistsException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ReplicaAlreadyExistsException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ReplicaAlreadyExistsException(members)
+        },
+        "ReplicaNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ReplicaNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ReplicaNotFoundException(members)
+        },
+        "ReplicatedWriteConflictException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ReplicatedWriteConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ReplicatedWriteConflictException(members)
+        },
+        "RequestLimitExceeded" => {
+            let members = aws.internal.error_json<aws.dynamodb.RequestLimitExceeded>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RequestLimitExceeded(members)
+        },
+        "ResourceInUseException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ResourceInUseException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceInUseException(members)
+        },
+        "ResourceNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ResourceNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceNotFoundException(members)
+        },
+        "TableAlreadyExistsException" => {
+            let members = aws.internal.error_json<aws.dynamodb.TableAlreadyExistsException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TableAlreadyExistsException(members)
+        },
+        "TableInUseException" => {
+            let members = aws.internal.error_json<aws.dynamodb.TableInUseException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TableInUseException(members)
+        },
+        "TableNotFoundException" => {
+            let members = aws.internal.error_json<aws.dynamodb.TableNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TableNotFoundException(members)
+        },
+        "ThrottlingException" => {
+            let members = aws.internal.error_json<aws.dynamodb.ThrottlingException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ThrottlingException(members)
+        },
+        "TransactionCanceledException" => {
+            let members = aws.internal.error_json<aws.dynamodb.TransactionCanceledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TransactionCanceledException(members)
+        },
+        "TransactionConflictException" => {
+            let members = aws.internal.error_json<aws.dynamodb.TransactionConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TransactionConflictException(members)
+        },
+        "TransactionInProgressException" => {
+            let members = aws.internal.error_json<aws.dynamodb.TransactionInProgressException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TransactionInProgressException(members)
+        },
+        _ => .Unknown,
+    }
+}

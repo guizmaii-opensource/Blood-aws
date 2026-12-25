@@ -153,3 +153,256 @@ pub const UNMODIFIABLE_ENTITY_EXCEPTION: str = "UnmodifiableEntity"
 
 /// The request was rejected because the public key encoding format is unsupported or unrecognized.
 pub const UNRECOGNIZED_PUBLIC_KEY_ENCODING_EXCEPTION: str = "UnrecognizedPublicKeyEncoding"
+
+/// The errors the model of IAM names, each with its structure: what the service sends with the
+/// error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    AccountNotManagementOrDelegatedAdministratorException(aws.iam.AccountNotManagementOrDelegatedAdministratorException),
+    CallerIsNotManagementAccountException(aws.iam.CallerIsNotManagementAccountException),
+    ConcurrentModificationException(aws.iam.ConcurrentModificationException),
+    CredentialReportExpiredException(aws.iam.CredentialReportExpiredException),
+    CredentialReportNotPresentException(aws.iam.CredentialReportNotPresentException),
+    CredentialReportNotReadyException(aws.iam.CredentialReportNotReadyException),
+    DeleteConflictException(aws.iam.DeleteConflictException),
+    DuplicateCertificateException(aws.iam.DuplicateCertificateException),
+    DuplicateSSHPublicKeyException(aws.iam.DuplicateSSHPublicKeyException),
+    EntityAlreadyExistsException(aws.iam.EntityAlreadyExistsException),
+    EntityTemporarilyUnmodifiableException(aws.iam.EntityTemporarilyUnmodifiableException),
+    FeatureDisabledException(aws.iam.FeatureDisabledException),
+    FeatureEnabledException(aws.iam.FeatureEnabledException),
+    InvalidAuthenticationCodeException(aws.iam.InvalidAuthenticationCodeException),
+    InvalidCertificateException(aws.iam.InvalidCertificateException),
+    InvalidInputException(aws.iam.InvalidInputException),
+    InvalidPublicKeyException(aws.iam.InvalidPublicKeyException),
+    InvalidUserTypeException(aws.iam.InvalidUserTypeException),
+    KeyPairMismatchException(aws.iam.KeyPairMismatchException),
+    LimitExceededException(aws.iam.LimitExceededException),
+    MalformedCertificateException(aws.iam.MalformedCertificateException),
+    MalformedPolicyDocumentException(aws.iam.MalformedPolicyDocumentException),
+    NameConflictException(aws.iam.NameConflictException),
+    NoSuchEntityException(aws.iam.NoSuchEntityException),
+    OpenIdIdpCommunicationErrorException(aws.iam.OpenIdIdpCommunicationErrorException),
+    OrganizationLevelResourcesExistException(aws.iam.OrganizationLevelResourcesExistException),
+    OrganizationNotFoundException(aws.iam.OrganizationNotFoundException),
+    OrganizationNotInAllFeaturesModeException(aws.iam.OrganizationNotInAllFeaturesModeException),
+    PasswordPolicyViolationException(aws.iam.PasswordPolicyViolationException),
+    PolicyEvaluationException(aws.iam.PolicyEvaluationException),
+    PolicyNotAttachableException(aws.iam.PolicyNotAttachableException),
+    ReportGenerationLimitExceededException(aws.iam.ReportGenerationLimitExceededException),
+    RoleModifiedException(aws.iam.RoleModifiedException),
+    RoleTemplateDisabledException(aws.iam.RoleTemplateDisabledException),
+    ServiceAccessNotEnabledException(aws.iam.ServiceAccessNotEnabledException),
+    ServiceFailureException(aws.iam.ServiceFailureException),
+    ServiceNotSupportedException(aws.iam.ServiceNotSupportedException),
+    UnmodifiableEntityException(aws.iam.UnmodifiableEntityException),
+    UnrecognizedPublicKeyEncodingException(aws.iam.UnrecognizedPublicKeyEncodingException),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "AccountNotManagementOrDelegatedAdministratorException" => {
+            let members = aws.internal.error_xml<aws.iam.AccountNotManagementOrDelegatedAdministratorException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .AccountNotManagementOrDelegatedAdministratorException(members)
+        },
+        "CallerIsNotManagementAccountException" => {
+            let members = aws.internal.error_xml<aws.iam.CallerIsNotManagementAccountException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CallerIsNotManagementAccountException(members)
+        },
+        "ConcurrentModification" => {
+            let members = aws.internal.error_xml<aws.iam.ConcurrentModificationException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ConcurrentModificationException(members)
+        },
+        "ReportExpired" => {
+            let members = aws.internal.error_xml<aws.iam.CredentialReportExpiredException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CredentialReportExpiredException(members)
+        },
+        "ReportNotPresent" => {
+            let members = aws.internal.error_xml<aws.iam.CredentialReportNotPresentException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CredentialReportNotPresentException(members)
+        },
+        "ReportInProgress" => {
+            let members = aws.internal.error_xml<aws.iam.CredentialReportNotReadyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CredentialReportNotReadyException(members)
+        },
+        "DeleteConflict" => {
+            let members = aws.internal.error_xml<aws.iam.DeleteConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .DeleteConflictException(members)
+        },
+        "DuplicateCertificate" => {
+            let members = aws.internal.error_xml<aws.iam.DuplicateCertificateException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .DuplicateCertificateException(members)
+        },
+        "DuplicateSSHPublicKey" => {
+            let members = aws.internal.error_xml<aws.iam.DuplicateSSHPublicKeyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .DuplicateSSHPublicKeyException(members)
+        },
+        "EntityAlreadyExists" => {
+            let members = aws.internal.error_xml<aws.iam.EntityAlreadyExistsException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EntityAlreadyExistsException(members)
+        },
+        "EntityTemporarilyUnmodifiable" => {
+            let members = aws.internal.error_xml<aws.iam.EntityTemporarilyUnmodifiableException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EntityTemporarilyUnmodifiableException(members)
+        },
+        "FeatureDisabled" => {
+            let members = aws.internal.error_xml<aws.iam.FeatureDisabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .FeatureDisabledException(members)
+        },
+        "FeatureEnabled" => {
+            let members = aws.internal.error_xml<aws.iam.FeatureEnabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .FeatureEnabledException(members)
+        },
+        "InvalidAuthenticationCode" => {
+            let members = aws.internal.error_xml<aws.iam.InvalidAuthenticationCodeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidAuthenticationCodeException(members)
+        },
+        "InvalidCertificate" => {
+            let members = aws.internal.error_xml<aws.iam.InvalidCertificateException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidCertificateException(members)
+        },
+        "InvalidInput" => {
+            let members = aws.internal.error_xml<aws.iam.InvalidInputException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidInputException(members)
+        },
+        "InvalidPublicKey" => {
+            let members = aws.internal.error_xml<aws.iam.InvalidPublicKeyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidPublicKeyException(members)
+        },
+        "InvalidUserType" => {
+            let members = aws.internal.error_xml<aws.iam.InvalidUserTypeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidUserTypeException(members)
+        },
+        "KeyPairMismatch" => {
+            let members = aws.internal.error_xml<aws.iam.KeyPairMismatchException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KeyPairMismatchException(members)
+        },
+        "LimitExceeded" => {
+            let members = aws.internal.error_xml<aws.iam.LimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .LimitExceededException(members)
+        },
+        "MalformedCertificate" => {
+            let members = aws.internal.error_xml<aws.iam.MalformedCertificateException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .MalformedCertificateException(members)
+        },
+        "MalformedPolicyDocument" => {
+            let members = aws.internal.error_xml<aws.iam.MalformedPolicyDocumentException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .MalformedPolicyDocumentException(members)
+        },
+        "NameConflict" => {
+            let members = aws.internal.error_xml<aws.iam.NameConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .NameConflictException(members)
+        },
+        "NoSuchEntity" => {
+            let members = aws.internal.error_xml<aws.iam.NoSuchEntityException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .NoSuchEntityException(members)
+        },
+        "OpenIdIdpCommunicationError" => {
+            let members = aws.internal.error_xml<aws.iam.OpenIdIdpCommunicationErrorException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .OpenIdIdpCommunicationErrorException(members)
+        },
+        "OrganizationLevelResourcesExistException" => {
+            let members = aws.internal.error_xml<aws.iam.OrganizationLevelResourcesExistException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .OrganizationLevelResourcesExistException(members)
+        },
+        "OrganizationNotFoundException" => {
+            let members = aws.internal.error_xml<aws.iam.OrganizationNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .OrganizationNotFoundException(members)
+        },
+        "OrganizationNotInAllFeaturesModeException" => {
+            let members = aws.internal.error_xml<aws.iam.OrganizationNotInAllFeaturesModeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .OrganizationNotInAllFeaturesModeException(members)
+        },
+        "PasswordPolicyViolation" => {
+            let members = aws.internal.error_xml<aws.iam.PasswordPolicyViolationException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PasswordPolicyViolationException(members)
+        },
+        "PolicyEvaluation" => {
+            let members = aws.internal.error_xml<aws.iam.PolicyEvaluationException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PolicyEvaluationException(members)
+        },
+        "PolicyNotAttachable" => {
+            let members = aws.internal.error_xml<aws.iam.PolicyNotAttachableException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PolicyNotAttachableException(members)
+        },
+        "ReportGenerationLimitExceeded" => {
+            let members = aws.internal.error_xml<aws.iam.ReportGenerationLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ReportGenerationLimitExceededException(members)
+        },
+        "RoleModified" => {
+            let members = aws.internal.error_xml<aws.iam.RoleModifiedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RoleModifiedException(members)
+        },
+        "RoleTemplateDisabled" => {
+            let members = aws.internal.error_xml<aws.iam.RoleTemplateDisabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RoleTemplateDisabledException(members)
+        },
+        "ServiceAccessNotEnabledException" => {
+            let members = aws.internal.error_xml<aws.iam.ServiceAccessNotEnabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ServiceAccessNotEnabledException(members)
+        },
+        "ServiceFailure" => {
+            let members = aws.internal.error_xml<aws.iam.ServiceFailureException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ServiceFailureException(members)
+        },
+        "NotSupportedService" => {
+            let members = aws.internal.error_xml<aws.iam.ServiceNotSupportedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ServiceNotSupportedException(members)
+        },
+        "UnmodifiableEntity" => {
+            let members = aws.internal.error_xml<aws.iam.UnmodifiableEntityException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .UnmodifiableEntityException(members)
+        },
+        "UnrecognizedPublicKeyEncoding" => {
+            let members = aws.internal.error_xml<aws.iam.UnrecognizedPublicKeyEncodingException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .UnrecognizedPublicKeyEncodingException(members)
+        },
+        _ => .Unknown,
+    }
+}

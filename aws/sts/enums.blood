@@ -2,6 +2,40 @@
 namespace aws.sts
 
 @derive(Eq, Default)
+pub struct invalidAttestationDocumentReason {
+    pub value: str
+}
+
+pub const invalidAttestationDocumentReason.PROVIDER_NOT_FOUND: invalidAttestationDocumentReason = invalidAttestationDocumentReason { value: "providerNotFound" }
+pub const invalidAttestationDocumentReason.CANNOT_PARSE: invalidAttestationDocumentReason = invalidAttestationDocumentReason { value: "cannotParse" }
+pub const invalidAttestationDocumentReason.DUPLICATE_KEY: invalidAttestationDocumentReason = invalidAttestationDocumentReason { value: "duplicateKey" }
+pub const invalidAttestationDocumentReason.INVALID_KEY: invalidAttestationDocumentReason = invalidAttestationDocumentReason { value: "invalidKey" }
+pub const invalidAttestationDocumentReason.INVALID_VALUE: invalidAttestationDocumentReason = invalidAttestationDocumentReason { value: "invalidValue" }
+pub const invalidAttestationDocumentReason.TOO_LARGE: invalidAttestationDocumentReason = invalidAttestationDocumentReason { value: "tooLarge" }
+pub const invalidAttestationDocumentReason.UNEXPECTED_ATTESTATION: invalidAttestationDocumentReason = invalidAttestationDocumentReason { value: "unexpectedAttestation" }
+pub const invalidAttestationDocumentReason.UNRESOLVED_TEMPLATE_VARIABLE: invalidAttestationDocumentReason = invalidAttestationDocumentReason { value: "unresolvedTemplateVariable" }
+
+impl aws.Xml for invalidAttestationDocumentReason {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) { aws.internal.put_xml_inner<str>(x.value, mut w) }
+    fn from_xml(node: aws.xml.Node) -> invalidAttestationDocumentReason fails { aws.Error } { invalidAttestationDocumentReason { value: aws.internal.get_xml_inner<str>(node)? } }
+}
+
+@derive(Eq, Default)
+pub struct invalidWorkloadIdentityConfigurationReason {
+    pub value: str
+}
+
+pub const invalidWorkloadIdentityConfigurationReason.UNRENDERABLE_TEMPLATE: invalidWorkloadIdentityConfigurationReason = invalidWorkloadIdentityConfigurationReason { value: "unrenderableTemplate" }
+pub const invalidWorkloadIdentityConfigurationReason.IDENTIFIER_TOO_LARGE: invalidWorkloadIdentityConfigurationReason = invalidWorkloadIdentityConfigurationReason { value: "identifierTooLarge" }
+pub const invalidWorkloadIdentityConfigurationReason.CASE_ONLY_DUPLICATE_TAG_KEYS: invalidWorkloadIdentityConfigurationReason = invalidWorkloadIdentityConfigurationReason { value: "caseOnlyDuplicateTagKeys" }
+pub const invalidWorkloadIdentityConfigurationReason.UNSUPPORTED_TAG_KEY_CHARACTERS: invalidWorkloadIdentityConfigurationReason = invalidWorkloadIdentityConfigurationReason { value: "unsupportedTagKeyCharacters" }
+
+impl aws.Xml for invalidWorkloadIdentityConfigurationReason {
+    fn to_xml(x: Self, mut w: aws.xml.Writer) { aws.internal.put_xml_inner<str>(x.value, mut w) }
+    fn from_xml(node: aws.xml.Node) -> invalidWorkloadIdentityConfigurationReason fails { aws.Error } { invalidWorkloadIdentityConfigurationReason { value: aws.internal.get_xml_inner<str>(node)? } }
+}
+
+@derive(Eq, Default)
 pub struct webIdentityTokenSubjectModeType {
     pub value: str
 }

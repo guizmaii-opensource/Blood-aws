@@ -22,6 +22,20 @@ pub struct AddPermissionRequest {
     pub actions: Vec<str>
 }
 
+/// Two or more batch entries in the request have the same Id.
+@derive(std.Json, Default)
+pub struct BatchEntryIdsNotDistinct {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The length of all the messages put together is more than the limit.
+@derive(std.Json, Default)
+pub struct BatchRequestTooLong {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Gives a detailed description of the result of an action on each entry in the request.
 @derive(std.Json, Default)
 pub struct BatchResultErrorEntry {
@@ -192,6 +206,13 @@ pub struct DeleteQueueRequest {
     pub queue_url: str
 }
 
+/// The batch request doesn't contain any entries.
+@derive(std.Json, Default)
+pub struct EmptyBatchRequest {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 @derive(std.Json, Default)
 pub struct GetQueueAttributesRequest {
     /// The URL of the Amazon SQS queue whose attribute information is retrieved.
@@ -232,6 +253,103 @@ pub struct GetQueueUrlResult {
     /// The URL of the queue.
     @std.Json(rename: "QueueUrl", omit_empty: true)
     pub queue_url: Option<str> = .None
+}
+
+/// The specified ID is invalid.
+@derive(std.Json, Default)
+pub struct InvalidAddress {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The specified attribute doesn't exist.
+@derive(std.Json, Default)
+pub struct InvalidAttributeName {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// A queue attribute value is invalid.
+@derive(std.Json, Default)
+pub struct InvalidAttributeValue {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The Id of a batch entry in a batch request doesn't abide by the specification.
+@derive(std.Json, Default)
+pub struct InvalidBatchEntryId {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The specified receipt handle isn't valid for the current version.
+@derive(std.Json, Default)
+pub struct InvalidIdFormat {}
+
+/// The message contains characters outside the allowed set.
+@derive(std.Json, Default)
+pub struct InvalidMessageContents {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The request was not made over HTTPS or did not use SigV4 for signing.
+@derive(std.Json, Default)
+pub struct InvalidSecurity {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The caller doesn't have the required KMS access.
+@derive(std.Json, Default)
+pub struct KmsAccessDenied {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The request was denied due to request throttling.
+@derive(std.Json, Default)
+pub struct KmsDisabled {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected for one of the following reasons:
+@derive(std.Json, Default)
+pub struct KmsInvalidKeyUsage {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the state of the specified resource is not valid for this
+/// request.
+@derive(std.Json, Default)
+pub struct KmsInvalidState {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the specified entity or resource could not be found.
+@derive(std.Json, Default)
+pub struct KmsNotFound {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the specified key policy isn't syntactically or semantically
+/// correct.
+@derive(std.Json, Default)
+pub struct KmsOptInRequired {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// Amazon Web Services KMS throttles requests for the following conditions.
+@derive(std.Json, Default)
+pub struct KmsThrottled {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 @derive(std.Json, Default)
@@ -418,6 +536,10 @@ pub struct MessageAttributeValue {
     pub data_type: str
 }
 
+/// The specified message isn't in flight.
+@derive(std.Json, Default)
+pub struct MessageNotInflight {}
+
 /// The user-specified message system attribute value. For string data types, the Value attribute
 /// has the same restrictions on the content as the message body. For more information, see
 /// SendMessage.
@@ -443,11 +565,58 @@ pub struct MessageSystemAttributeValue {
     pub data_type: str
 }
 
+/// The specified action violates a limit. For example, ReceiveMessage returns this error if the
+/// maximum number of in flight messages is reached and AddPermission returns this error if the
+/// maximum number of permissions for the queue is reached.
+@derive(std.Json, Default)
+pub struct OverLimit {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// Indicates that the specified queue previously received a PurgeQueue request within the last 60
+/// seconds (the time it can take to delete the messages in the queue).
+@derive(std.Json, Default)
+pub struct PurgeQueueInProgress {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 @derive(std.Json, Default)
 pub struct PurgeQueueRequest {
     /// The URL of the queue from which the PurgeQueue action deletes messages.
     @std.Json(rename: "QueueUrl", default: true)
     pub queue_url: str
+}
+
+/// You must wait 60 seconds after deleting a queue before you can create another queue with the
+/// same name.
+@derive(std.Json, Default)
+pub struct QueueDeletedRecently {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// Ensure that the QueueUrl is correct and that the queue has not been deleted.
+@derive(std.Json, Default)
+pub struct QueueDoesNotExist {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// A queue with this name already exists. Amazon SQS returns this error only if the request
+/// includes attributes whose values differ from those of the existing queue.
+@derive(std.Json, Default)
+pub struct QueueNameExists {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The specified receipt handle isn't valid.
+@derive(std.Json, Default)
+pub struct ReceiptHandleIsInvalid {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 /// Retrieves one or more messages from a specified queue.
@@ -503,6 +672,20 @@ pub struct RemovePermissionRequest {
     /// AddPermission action.
     @std.Json(rename: "Label", default: true)
     pub label: str
+}
+
+/// The request was denied due to request throttling.
+@derive(std.Json, Default)
+pub struct RequestThrottled {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// One or more specified resources don't exist.
+@derive(std.Json, Default)
+pub struct ResourceNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 @derive(std.Json, Default)
@@ -707,6 +890,22 @@ pub struct TagQueueRequest {
     /// The list of tags to be added to the specified queue.
     @std.Json(rename: "Tags", default: true)
     pub tags: Map<str, str>
+}
+
+/// The batch request contains more entries than permissible. For Amazon SQS, the maximum number of
+/// entries you can include in a single SendMessageBatch, DeleteMessageBatch, or
+/// ChangeMessageVisibilityBatch request is 10.
+@derive(std.Json, Default)
+pub struct TooManyEntriesInBatchRequest {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// Error code 400. Unsupported operation.
+@derive(std.Json, Default)
+pub struct UnsupportedOperation {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 @derive(std.Json, Default)

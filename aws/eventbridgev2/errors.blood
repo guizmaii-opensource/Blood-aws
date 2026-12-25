@@ -58,3 +58,112 @@ pub const SCHEMA_REGISTRY_UNAVAILABLE_EXCEPTION: str = "SchemaRegistryUnavailabl
 /// The request was throttled because it exceeds a request rate limit. Retry the request with
 /// backoff.
 pub const THROTTLING_EXCEPTION: str = "ThrottlingException"
+
+/// The errors the model of EventBridgeV2 names, each with its structure: what the service sends
+/// with the error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    AccessDeniedException(aws.eventbridgev2.AccessDeniedException),
+    ConcurrentModificationException(aws.eventbridgev2.ConcurrentModificationException),
+    ConflictException(aws.eventbridgev2.ConflictException),
+    IdempotentParameterMismatchException(aws.eventbridgev2.IdempotentParameterMismatchException),
+    InternalException(aws.eventbridgev2.InternalException),
+    InvalidInputException(aws.eventbridgev2.InvalidInputException),
+    InvalidStateException(aws.eventbridgev2.InvalidStateException),
+    LimitExceededException(aws.eventbridgev2.LimitExceededException),
+    PolicyLengthExceededException(aws.eventbridgev2.PolicyLengthExceededException),
+    PublicPolicyException(aws.eventbridgev2.PublicPolicyException),
+    ResourceAlreadyExistsException(aws.eventbridgev2.ResourceAlreadyExistsException),
+    ResourceInUseException(aws.eventbridgev2.ResourceInUseException),
+    ResourceNotFoundException(aws.eventbridgev2.ResourceNotFoundException),
+    SchemaRegistryUnavailableException(aws.eventbridgev2.SchemaRegistryUnavailableException),
+    ThrottlingException(aws.eventbridgev2.ThrottlingException),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "AccessDeniedException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.AccessDeniedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .AccessDeniedException(members)
+        },
+        "ConcurrentModificationException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.ConcurrentModificationException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ConcurrentModificationException(members)
+        },
+        "ConflictException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.ConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ConflictException(members)
+        },
+        "IdempotentParameterMismatchException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.IdempotentParameterMismatchException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .IdempotentParameterMismatchException(members)
+        },
+        "InternalException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.InternalException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InternalException(members)
+        },
+        "InvalidInputException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.InvalidInputException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidInputException(members)
+        },
+        "InvalidStateException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.InvalidStateException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidStateException(members)
+        },
+        "LimitExceededException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.LimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .LimitExceededException(members)
+        },
+        "PolicyLengthExceededException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.PolicyLengthExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PolicyLengthExceededException(members)
+        },
+        "PublicPolicyException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.PublicPolicyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PublicPolicyException(members)
+        },
+        "ResourceAlreadyExistsException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.ResourceAlreadyExistsException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceAlreadyExistsException(members)
+        },
+        "ResourceInUseException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.ResourceInUseException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceInUseException(members)
+        },
+        "ResourceNotFoundException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.ResourceNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceNotFoundException(members)
+        },
+        "SchemaRegistryUnavailableException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.SchemaRegistryUnavailableException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SchemaRegistryUnavailableException(members)
+        },
+        "ThrottlingException" => {
+            let members = aws.internal.error_cbor<aws.eventbridgev2.ThrottlingException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ThrottlingException(members)
+        },
+        _ => .Unknown,
+    }
+}

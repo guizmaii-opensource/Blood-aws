@@ -1,0 +1,107 @@
+/// What the generator makes of the errors of a model: a structure for each, a variant of
+/// `error.Modeled` that carries it, and the arm of `error.of` that reads it in the protocol
+/// of the service. The models are those of the other test files, changed in one place.
+namespace aws.codegen
+
+/// The variants of `error.Modeled`: `Variant=code: Type`.
+priv fn modeled_of(p: Plan) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in p.modeled {
+        out.push("${m.variant}=${m.code}: ${m.ty}")
+    }
+    out
+}
+
+priv fn errors_file(p: Plan) -> str {
+    for f in render(p) {
+        if f.name == "errors.blood" { return f.text.clone() }
+    }
+    "no errors.blood"
+}
+
+test "each error of the generated operations is a variant with its structure" {
+    let p = sample_plan()
+    assert modeled_of(p) == ["NoSuchThing=NoSuchThing: NoSuchThing", "Throttled=Throttled: Throttled"]
+    // An awsJson structure derives its JSON, an error like any other.
+    assert render_struct(the_struct(p, "Throttled")) == "@derive(std.Json, Default)\npub struct Throttled {\n    @std.Json(rename: \"message\", omit_empty: true)\n    pub message: Option<str> = .None\n}\n"
+    assert errors_file(p).contains("\n        \"Throttled\" => {\n            let members = aws.internal.error_json<aws.samplequeue.Throttled>(e)\n            members.message = aws.internal.error_message(members.message, e)\n            .Throttled(members)\n        },\n")
+    // Three structures and three members that no operation names.
+    assert p.error_size == 6
+}
+
+test "a service without errors has no enum of them" {
+    let p = plan_text(TINY_MODEL).ok() ?? empty_plan()
+    assert p.modeled.is_empty()
+    assert !errors_file(p).contains("Modeled")
+}
+
+test "an awsQuery error is told by the code the model gives it, and read from XML" {
+    let p = query_plan()
+    assert modeled_of(p) == ["EntryExists=EntryAlreadyExists: EntryExists", "LimitExceeded=LimitExceeded: LimitExceeded", "NoSuchEntry=NoSuchEntity: NoSuchEntry"]
+    assert render_struct(the_struct(p, "EntryExists")) == "@derive(aws.Xml, Default)\npub struct EntryExists {\n    @aws.Xml(name: \"message\")\n    pub message: Option<str> = .None\n}\n"
+    assert errors_file(p).contains("\n        \"EntryAlreadyExists\" => {\n            let members = aws.internal.error_xml<${p.package}.EntryExists>(e)\n")
+
+    // Two errors the service calls the same: the code names the first, and the second keeps
+    // its constant and its structure.
+    let .Ok(twice) = plan_text(query_with("{\"code\": \"NoSuchEntity\", \"httpResponseCode\": 404}", "{\"code\": \"EntryAlreadyExists\", \"httpResponseCode\": 404}")) else {
+        assert false
+        return
+    }
+    assert modeled_of(twice) == ["EntryExists=EntryAlreadyExists: EntryExists", "LimitExceeded=LimitExceeded: LimitExceeded"]
+    assert twice.errors.len() == 3 && struct_names(twice).contains("NoSuchEntry")
+}
+
+test "a restJson1 error is read as an output is: a member can travel in a header" {
+    let .Ok(p) = plan_text(rest_with("\"com.example#Lost\": {\"type\": \"structure\", \"members\": {\"message\": {\"target\": \"smithy.api#String\"}}", "\"com.example#Lost\": {\"type\": \"structure\", \"members\": {\"message\": {\"target\": \"smithy.api#String\"}, \"RetryAfterSeconds\": {\"target\": \"smithy.api#Integer\", \"traits\": {\"smithy.api#httpHeader\": \"Retry-After\"}}}")) else {
+        assert false
+        return
+    }
+    assert render_struct(the_struct(p, "Lost")) == "@derive(aws.RestOutput, Default)\npub struct Lost {\n    @aws.Http(body: \"message\")\n    pub message: Option<str> = .None\n    @aws.Http(header: \"Retry-After\")\n    pub retry_after_seconds: Option<i32> = .None\n}\n"
+    assert errors_file(p).contains("aws.internal.error_rest<aws.shelfstore.Lost>(e)")
+    // An error without a message has one line.
+    assert errors_file(p).contains("\n        \"Gone\" => .Gone(aws.internal.error_rest<aws.shelfstore.Gone>(e)),\n")
+}
+
+test "an error whose structure cannot be written keeps its code, and costs no operation" {
+    // A structure in a header is nothing REST can carry.
+    let .Ok(p) = plan_text(rest_with("\"com.example#Lost\": {\"type\": \"structure\", \"members\": {\"message\": {\"target\": \"smithy.api#String\"}}", "\"com.example#Lost\": {\"type\": \"structure\", \"members\": {\"Thing\": {\"target\": \"com.example#Thing\", \"traits\": {\"smithy.api#httpHeader\": \"x-thing\"}}}")) else {
+        assert false
+        return
+    }
+    let whole = rest_plan()
+    assert modeled_of(whole) == ["Gone=Gone: Gone", "Lost=Lost: Lost", "NoSuchThing=NoSuchThing: NoSuchThing"]
+    assert modeled_of(p) == ["Gone=Gone: Gone", "NoSuchThing=NoSuchThing: NoSuchThing"]
+    assert !struct_names(p).contains("Lost")
+    assert p.errors.len() == whole.errors.len() && generated_ops(p) == generated_ops(whole)
+
+    // A document is nothing XML can carry.
+    let .Ok(q) = plan_text(query_with("\"com.example#LimitExceeded\": {\n            \"type\": \"structure\",\n            \"members\": {\"message\": {\"target\": \"smithy.api#String\"}},", "\"com.example#LimitExceeded\": {\n            \"type\": \"structure\",\n            \"members\": {\"Detail\": {\"target\": \"smithy.api#Document\"}},")) else {
+        assert false
+        return
+    }
+    assert modeled_of(q) == ["EntryExists=EntryAlreadyExists: EntryExists", "NoSuchEntry=NoSuchEntity: NoSuchEntry"]
+    assert !struct_names(q).contains("LimitExceeded")
+    assert q.errors.len() == 3 && generated_ops(q) == generated_ops(query_plan())
+}
+
+test "what only an error leads to is named after everything an operation reaches" {
+    // An error of another namespace called as the input of an operation is, and first by id.
+    let model = sample_with("\"errors\": [{\"target\": \"com.example#NoSuchThing\"}]\n", "\"errors\": [{\"target\": \"com.example#NoSuchThing\"}, {\"target\": \"com.a#GetThingRequest\"}]\n")
+    let with_error = std.text.replace(model, "\"com.example#ErrorDetail\": {\"type\": \"structure\", \"members\": {}},", "\"com.example#ErrorDetail\": {\"type\": \"structure\", \"members\": {}},\n        \"com.a#GetThingRequest\": {\"type\": \"structure\", \"members\": {}, \"traits\": {\"smithy.api#error\": \"client\"}},")
+    assert with_error != model
+    let .Ok(p) = plan_text(with_error) else {
+        assert false
+        return
+    }
+    assert the_op(p, "GetThing").input == "GetThingRequest"
+    assert modeled_of(p) == ["GetThingRequest=GetThingRequest: GetThingRequestShape", "NoSuchThing=NoSuchThing: NoSuchThing", "Throttled=Throttled: Throttled"]
+}
+
+test "an rpcv2Cbor error is read from CBOR" {
+    let p = cbor_plan()
+    assert !p.modeled.is_empty()
+    for m in p.modeled {
+        assert the_struct(p, m.ty).cbor
+        assert errors_file(p).contains("aws.internal.error_cbor<${p.package}.${m.ty}>(e)")
+    }
+}

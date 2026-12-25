@@ -168,5 +168,7 @@ priv fn cbor_error(resp: aws.HttpResponse) -> aws.Error {
         status: resp.status,
         request_id: request_id(resp),
         retryable: throttled(resp.status, code) || transient(resp.status, code),
+        headers: resp.headers.clone(),
+        body: resp.body.clone(),
     }
 }

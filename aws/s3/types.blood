@@ -90,6 +90,11 @@ pub struct AccessControlTranslation {
     pub owner: OwnerOverride
 }
 
+/// You might receive this error for several reasons. For details, see the description of this API
+/// operation.
+@derive(aws.Xml, Default)
+pub struct AccessDenied {}
+
 /// A conjunction (logical AND) of predicates, which is used in evaluating a metrics filter. The
 /// operator must have at least two predicates in any combination, and an object must match all of
 /// the predicates for the filter to apply.
@@ -213,6 +218,14 @@ pub struct AnnotationEntry {
     pub replication_status: Option<ReplicationStatus> = .None
 }
 
+/// The request would exceed the maximum number of annotations allowed per object.
+@derive(aws.Xml, Default)
+pub struct AnnotationLimitExceeded {}
+
+/// The annotation name exceeds 512 bytes.
+@derive(aws.Xml, Default)
+pub struct AnnotationNameTooLong {}
+
 /// Specifies the configuration for the annotation table associated with a bucket's Amazon S3
 /// Metadata configuration. The annotation table is an Iceberg table that records annotation events
 /// for objects in the bucket.
@@ -299,6 +312,18 @@ pub struct Bucket {
     @aws.Xml(name: "BucketArn")
     pub bucket_arn: Option<str> = .None
 }
+
+/// The requested bucket name is not available. The bucket namespace is shared by all users of the
+/// system. Select a different name and try again.
+@derive(aws.Xml, Default)
+pub struct BucketAlreadyExists {}
+
+/// The bucket you tried to create already exists, and you own it. Amazon S3 returns this error in
+/// all Amazon Web Services Regions except in the North Virginia Region. For legacy compatibility,
+/// if you re-create an existing bucket that you already own in the North Virginia Region, Amazon S3
+/// returns 200 OK and resets the bucket access control lists (ACLs).
+@derive(aws.Xml, Default)
+pub struct BucketAlreadyOwnedByYou {}
 
 /// Specifies the information about the bucket that will be created. For more information about
 /// directory buckets, see Directory buckets in the Amazon S3 User Guide.
@@ -2197,6 +2222,11 @@ pub struct EncryptionConfiguration {
     pub use_source_multi_region_key: Option<UseSourceMultiRegionKey> = .None
 }
 
+/// The existing object was created with a different encryption type. Subsequent write requests must
+/// include the appropriate encryption parameters in the request or while creating the session.
+@derive(aws.Xml, Default)
+pub struct EncryptionTypeMismatch {}
+
 /// A message that indicates the request is complete and no more messages will be sent. You should
 /// not assume that the request is complete until the client receives an EndEvent.
 @derive(aws.Xml, Default)
@@ -3977,6 +4007,11 @@ pub struct HeadObjectRequest {
     pub checksum_mode: Option<ChecksumMode> = .None
 }
 
+/// Parameters on this idempotent request are inconsistent with parameters used in previous
+/// request(s).
+@derive(aws.Xml, Default)
+pub struct IdempotencyParameterMismatch {}
+
 /// Container for the Suffix element.
 @derive(aws.Xml, Default)
 pub struct IndexDocument {
@@ -4063,6 +4098,32 @@ pub struct IntelligentTieringFilter {
     @aws.Xml(name: "And")
     pub and: Option<IntelligentTieringAndOperator> = .None
 }
+
+/// The annotation name you provided is invalid.
+@derive(aws.Xml, Default)
+pub struct InvalidAnnotationName {}
+
+/// Object is archived and inaccessible until restored. Use GetObject to retrieve once restored.
+@derive(aws.Xml, Default)
+pub struct InvalidObjectState {
+    @aws.Xml(name: "StorageClass")
+    pub storage_class: Option<StorageClass> = .None
+    @aws.Xml(name: "AccessTier")
+    pub access_tier: Option<IntelligentTieringAccessTier> = .None
+}
+
+/// The annotation prefix you provided is invalid.
+@derive(aws.Xml, Default)
+pub struct InvalidPrefix {}
+
+/// A parameter or header in your request isn't valid. For details, see the description of this API
+/// operation.
+@derive(aws.Xml, Default)
+pub struct InvalidRequest {}
+
+/// The write offset value that you specified does not match the current object size.
+@derive(aws.Xml, Default)
+pub struct InvalidWriteOffset {}
 
 /// Specifies the S3 Inventory configuration for an Amazon S3 bucket. For more information, see GET
 /// Bucket inventory in the Amazon S3 API Reference.
@@ -5413,6 +5474,28 @@ pub struct MultipartUpload {
     pub version_id: Option<str> = .None
 }
 
+/// The specified annotation does not exist on this object.
+@derive(aws.Xml, Default)
+pub struct NoSuchAnnotation {}
+
+/// The specified bucket does not exist.
+@derive(aws.Xml, Default)
+pub struct NoSuchBucket {}
+
+/// The specified key does not exist.
+@derive(aws.Xml, Default)
+pub struct NoSuchKey {}
+
+/// The specified multipart upload part does not exist. Either the part has not been uploaded, or
+/// the part number exceeds the number of parts in the completed object.
+@derive(aws.Xml, Default)
+pub struct NoSuchPart {}
+
+/// The specified multipart upload does not exist. The upload ID might be invalid, or the multipart
+/// upload might have been aborted or completed.
+@derive(aws.Xml, Default)
+pub struct NoSuchUpload {}
+
 /// Specifies when noncurrent object versions expire. Upon expiration, Amazon S3 permanently deletes
 /// the noncurrent object versions. You set this lifecycle configuration action on a bucket that has
 /// versioning enabled (or suspended) to request that Amazon S3 delete noncurrent object versions at
@@ -5457,6 +5540,10 @@ pub struct NoncurrentVersionTransition {
     @aws.Xml(name: "NewerNoncurrentVersions")
     pub newer_noncurrent_versions: Option<i32> = .None
 }
+
+/// The specified content does not exist.
+@derive(aws.Xml, Default)
+pub struct NotFoundShape {}
 
 /// A container for specifying the notification configuration of the bucket. If this element is
 /// empty, notifications are turned off for the bucket.
@@ -5527,6 +5614,10 @@ pub struct Object {
     @aws.Xml(name: "RestoreStatus")
     pub restore_status: Option<RestoreStatus> = .None
 }
+
+/// This action is not allowed against this storage tier.
+@derive(aws.Xml, Default)
+pub struct ObjectAlreadyInActiveTierError {}
 
 /// The updated server-side encryption type for this object. The UpdateObjectEncryption operation
 /// supports the SSE-S3 and SSE-KMS encryption types.
@@ -5631,6 +5722,11 @@ pub struct ObjectLockRule {
     @aws.Xml(name: "DefaultRetention")
     pub default_retention: Option<DefaultRetention> = .None
 }
+
+/// The source object of the COPY action is not in the active tier and is only stored in Amazon S3
+/// Glacier.
+@derive(aws.Xml, Default)
+pub struct ObjectNotInActiveTierError {}
 
 /// A container for elements related to an individual part.
 @derive(aws.Xml, Default)
@@ -8067,6 +8163,12 @@ pub struct Tiering {
     pub access_tier: IntelligentTieringAccessTier
 }
 
+/// You have attempted to add more parts than the maximum of 10000 that are allowed for this object.
+/// You can use the CopyObject operation to copy this object to another and then add more data to
+/// the newly copied object.
+@derive(aws.Xml, Default)
+pub struct TooManyParts {}
+
 /// A container for specifying the configuration for publication of messages to an Amazon Simple
 /// Notification Service (Amazon SNS) topic when Amazon S3 detects specified events.
 @derive(aws.Xml, Default)
@@ -8105,6 +8207,10 @@ pub struct Transition {
     @aws.Xml(name: "StorageClass")
     pub storage_class: Option<TransitionStorageClass> = .None
 }
+
+/// The annotation payload is not valid UTF-8 encoded text.
+@derive(aws.Xml, Default)
+pub struct UnsupportedMediaType {}
 
 @derive(aws.RestInput, Default)
 @aws.Http(format: "xml")

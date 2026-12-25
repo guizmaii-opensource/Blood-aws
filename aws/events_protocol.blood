@@ -82,8 +82,9 @@ pub fn sent_text_opt(value: Option<str>) -> Vec<u8> {
 /// `e`, the failure of a read, as the failure of a read of the response whose request was
 /// `request_id`: a failure that names a request already keeps the one it names.
 pub fn in_request(e: aws.Error, request_id: str) -> aws.Error {
-    let named = if e.request_id.is_empty() { request_id.clone() } else { e.request_id.clone() }
-    aws.Error { kind: e.kind, code: e.code.clone(), message: e.message.clone(), status: e.status, request_id: named, retryable: e.retryable }
+    let out = e.clone()
+    if out.request_id.is_empty() { out.request_id = request_id.clone() }
+    out
 }
 
 /// The failure to read the event called `name`, said with that name.
@@ -133,6 +134,8 @@ pub fn event_exception(protocol: str, code: str, modeled: u16, payload: [u8], re
         message: exception_message(protocol, payload),
         request_id: request_id.clone(),
         retryable: throttled(modeled, name) || transient(modeled, name),
+        // The payload is the structure of the error: `error.of` reads its members from it.
+        body: std.slice.to_vec(payload),
     }
 }
 
@@ -170,8 +173,10 @@ priv fn opening(mut messages: aws.eventstream.Reader) -> Opening needs { aws.Cal
 /// response that cannot be read has the status it came with. A connection that broke or went
 /// quiet under it is no answer of the service: it keeps the status it has, which is none.
 priv fn in_response(e: aws.Error, status: u16, request_id: str) -> aws.Error {
-    let said = if e.kind == .Transport { e.status } else { status }
-    aws.Error { kind: e.kind, code: e.code.clone(), message: e.message.clone(), status: said, request_id: request_id.clone(), retryable: e.retryable }
+    let out = e.clone()
+    if e.kind != .Transport { out.status = status }
+    out.request_id = request_id.clone()
+    out
 }
 
 /// An awsJson operation that answers with events. The output is what the first message says of

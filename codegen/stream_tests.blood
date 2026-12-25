@@ -250,10 +250,11 @@ test "the union of a stream holds its events, and names the errors that end it" 
     // The status of each is what the model says, and where it says none what Smithy gives the
     // fault: 400 for the client's.
     assert exceptions_of(posts) == ["sessionTimeout=SessionTimeout 400", "Throttled=Throttled 429"]
-    // An error is no variant of the union, and no type; an event is a structure like any other.
+    // An error is no variant of the union. It is a structure, as the error of any operation
+    // is, and an event is a structure like any other.
     assert posts.fields.len() == 4
     let names = struct_names(p)
-    assert !names.contains("SessionTimeout") && !names.contains("Throttled")
+    assert names.contains("SessionTimeout") && names.contains("Throttled")
     assert the_struct(p, "Post").in_body && !the_struct(p, "Post").is_events
     assert field_of(p, "Post", "Reply") == "?reply: aws.Boxed<Post>"
     // A structure that is no stream has neither.
@@ -650,7 +651,9 @@ test "the size of a client counts every function it has" {
     for d in p.structs {
         fields += d.fields.len()
     }
-    assert client_size(p) == generated_fns(p) + p.structs.len() + p.enums.len() + fields
+    // The structures of the errors are not counted: nothing of the service names them.
+    assert p.error_size == 5
+    assert client_size(p) == generated_fns(p) + p.structs.len() + p.enums.len() + fields - p.error_size
     // The summary counts the operations of the model: a variant is none.
     assert summary(p).contains(", protocol restJson1, 7 operations, ")
 }

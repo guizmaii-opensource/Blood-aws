@@ -72,22 +72,25 @@ priv fn run() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fail
     let year = shown(found.get("year") ?? number(0))
     examples.say("got it back: ${name}, ${year}, ${found.len()} attributes")
 
-    // A conditional write that must fail: the item exists.
+    // A conditional write that must fail: the item exists. Asked to, DynamoDB sends the item
+    // that is there with the refusal.
     let again: Map<str, aws.dynamodb.AttributeValue> = Map.new()
     again.insert("pk", text("language#blood"))
     let refused = try aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput {
         table_name: TABLE,
         item: again,
         condition_expression: .Some("attribute_not_exists(pk)"),
+        return_values_on_condition_check_failure: .Some(aws.dynamodb.ReturnValuesOnConditionCheckFailure.ALL_OLD),
     })
     match refused {
         .Ok(_) => fail examples.unexpected("the conditional put went through"),
-        .Err(e) => {
-            if e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION) {
-                examples.say("conditional put refused, as expected: ${e.code}")
-            } else {
-                fail e
-            }
+        // `error.of` tells which error of the model it is, and reads its members.
+        .Err(e) => match aws.dynamodb.error.of(e) {
+            .ConditionalCheckFailedException(failure) => {
+                let there = failure.item ?? []
+                examples.say("conditional put refused, as expected: ${e.code}, and the item there has ${there.len()} attributes")
+            },
+            _ => fail e,
         },
     }
 }

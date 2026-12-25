@@ -1,0 +1,134 @@
+/// The structure of an error of the model read from what `aws.Error` kept of its answer, on
+/// hand-written structures, in the layouts the checked-in clients do not show: awsJson1.1, a
+/// restXml answer that wraps its error, ec2Query, and the errors of the Smithy protocol tests
+/// of rpcv2Cbor.
+namespace aws
+
+@derive(std.Json, Default)
+priv struct QuotaError {
+    @std.Json(rename: "message", omit_empty: true)
+    priv message: Option<str> = .None
+    @std.Json(rename: "ResourceType", omit_empty: true)
+    priv resource_type: Option<str> = .None
+    @std.Json(rename: "Limit", default: true)
+    priv limit: i64
+}
+
+@derive(aws.RestOutput, Default)
+priv struct SlowDownError {
+    @aws.Http(header: "Retry-After")
+    priv retry_after: Option<i32> = .None
+    @aws.Http(body: "quotaCode")
+    priv quota_code: Option<str> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct BatchError {
+    @aws.Xml(name: "messages", list: "Message")
+    priv messages: Option<Vec<str>> = .None
+    @aws.Xml(name: "Resource")
+    priv resource: Option<str> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct ComplexNested {
+    @aws.Cbor(name: "Foo")
+    priv foo: Option<str> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct ComplexError {
+    @aws.Cbor(name: "TopLevel")
+    priv top_level: Option<str> = .None
+    @aws.Cbor(name: "Nested")
+    priv nested: Option<ComplexNested> = .None
+}
+
+test "an awsJson error keeps its answer, and its structure is read from the body" {
+    // awsJson1.1 names the error in a header as readily as in the body.
+    let e = aws.internal.error_of("awsJson1_1", HttpResponse {
+        status: 400,
+        headers: [Header { name: "x-amzn-ErrorType", value: "LimitExceededException" }, Header { name: "x-amzn-RequestId", value: "r-1" }],
+        body: std.bytes.of_str("{\"message\":\"Too many tables\",\"ResourceType\":\"table\",\"Limit\":2500,\"New\":{\"a\":1}}"),
+    })
+    assert e.is("LimitExceededException") && e.message == "Too many tables"
+    assert e.headers.len() == 2 && !e.body.is_empty()
+    let members = aws.internal.error_json<QuotaError>(e)
+    assert members.message == .Some("Too many tables")
+    assert members.resource_type == .Some("table")
+    assert members.limit == 2500
+}
+
+test "a restJson1 error reads a member from a header of its answer" {
+    let e = aws.internal.error_of("restJson1", HttpResponse {
+        status: 429,
+        headers: [Header { name: "x-amzn-ErrorType", value: "ThrottlingException" }, Header { name: "Retry-After", value: "12" }],
+        body: std.bytes.of_str("{\"message\":\"Slow down\",\"quotaCode\":\"L-1234\"}"),
+    })
+    let members = aws.internal.error_rest<SlowDownError>(e)
+    assert members.retry_after == .Some(12)
+    assert members.quota_code == .Some("L-1234")
+    // An error that ended a stream has the payload of its message and no header.
+    let ended = aws.internal.event_exception("restJson1", "ThrottlingException", 429, std.bytes.of_str("{\"quotaCode\":\"L-9\"}"), "r-2")
+    let late = aws.internal.error_rest<SlowDownError>(ended)
+    assert late.retry_after is .None && late.quota_code == .Some("L-9")
+}
+
+test "an XML error is read from its Error element, wherever the protocol puts it" {
+    // restXml, but for Amazon S3, and awsQuery: inside `ErrorResponse`.
+    let wrapped = aws.internal.error_of("restXml", HttpResponse { status: 400, body: std.bytes.of_str("<ErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><Error><Type>Sender</Type><Code>InvalidChangeBatch</Code><Message>Tried to create a record that exists</Message><messages><Message>first</Message><Message>second</Message></messages><Resource>example.com.</Resource></Error><RequestId>r-3</RequestId></ErrorResponse>") })
+    assert wrapped.is("InvalidChangeBatch")
+    let batch = aws.internal.error_xml<BatchError>(wrapped)
+    assert batch.messages == .Some(["first", "second"])
+    assert batch.resource == .Some("example.com.")
+
+    // Amazon S3: the document itself.
+    let bare = aws.internal.error_of("restXml", HttpResponse { status: 409, body: std.bytes.of_str("<Error><Code>OperationAborted</Code><Message>m</Message><Resource>/my-bucket</Resource></Error>") })
+    assert aws.internal.error_xml<BatchError>(bare).resource == .Some("/my-bucket")
+
+    // ec2Query: inside `Response` and `Errors`.
+    let listed = aws.internal.error_of("ec2Query", HttpResponse { status: 400, body: std.bytes.of_str("<Response><Errors><Error><Code>InvalidGroup.NotFound</Code><Message>m</Message><Resource>sg-1</Resource></Error></Errors><RequestID>r-4</RequestID></Response>") })
+    assert listed.is("InvalidGroup.NotFound")
+    assert aws.internal.error_xml<BatchError>(listed).resource == .Some("sg-1")
+}
+
+test "an rpcv2Cbor error is read from the map of its answer" {
+    // RpcV2CborComplexError.
+    let complex = aws.internal.error_of("rpcv2Cbor", cbor_answer(400, "bf665f5f74797065782b736d697468792e70726f746f636f6c74657374732e727063763243626f7223436f6d706c65784572726f7268546f704c6576656c69546f70206c6576656c664e6573746564bf63466f6f63626172ffff"))
+    let members = aws.internal.error_cbor<ComplexError>(complex)
+    assert members.top_level == .Some("Top level")
+    assert (members.nested ?? ComplexNested {}).foo == .Some("bar")
+    // RpcV2CborEmptyComplexError.
+    let empty = aws.internal.error_of("rpcv2Cbor", cbor_answer(400, "bf665f5f74797065782b736d697468792e70726f746f636f6c74657374732e727063763243626f7223436f6d706c65784572726f72ff"))
+    let none = aws.internal.error_cbor<ComplexError>(empty)
+    assert none.top_level is .None && none.nested is .None
+}
+
+test "an answer that cannot be read leaves every member unset, and nothing fails" {
+    let made = Error { kind: .Service, code: "LimitExceededException", message: "made by a test" }
+    assert aws.internal.error_json<QuotaError>(made).limit == 0
+    assert aws.internal.error_rest<SlowDownError>(made).retry_after is .None
+    assert aws.internal.error_xml<BatchError>(made).resource is .None
+    assert aws.internal.error_cbor<ComplexError>(made).top_level is .None
+
+    let page = Error { kind: .Service, code: "ServiceUnavailable", message: "", status: 503, body: std.bytes.of_str("<html>Service Unavailable</html>") }
+    assert aws.internal.error_json<QuotaError>(page).resource_type is .None
+    assert aws.internal.error_rest<SlowDownError>(page).quota_code is .None
+    assert aws.internal.error_xml<BatchError>(page).resource is .None
+    assert aws.internal.error_cbor<ComplexError>(page).top_level is .None
+    // A member of the wrong type.
+    let odd = Error { kind: .Service, code: "LimitExceededException", message: "", body: std.bytes.of_str("{\"Limit\":\"many\"}") }
+    assert aws.internal.error_json<QuotaError>(odd).limit == 0
+
+    // The message of the error stands in for a member the answer spelled otherwise.
+    assert aws.internal.error_message(.None, made) == .Some("made by a test")
+    assert aws.internal.error_message(.Some("read"), made) == .Some("read")
+    assert aws.internal.error_message(.None, page) is .None
+    assert aws.internal.error_message_text("", made) == "made by a test"
+    assert aws.internal.error_message_text("read", made) == "read"
+}
+
+test "a failure made on this side keeps no answer" {
+    let e = Error { kind: .Transport, code: "Timeout", message: "no answer in time" }
+    assert e.headers.is_empty() && e.body.is_empty()
+}

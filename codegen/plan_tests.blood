@@ -334,8 +334,8 @@ test "type names stay clear of reserved names, of the service and of each other"
     let p = sample_plan()
     assert p.service == "SampleQueue"
     assert struct_names(p) == [
-        "Dup", "GetThingRequest", "GetThingResult", "Node", "Numbers", "OptionShape", "Pair", "PingOutput", "PurgeRequest",
-        "SampleQueueShape", "SendThingRequest", "SendThingResult", "Unit", "Value", "Wrapper",
+        "Dup", "ErrorDetail", "GetThingRequest", "GetThingResult", "NoSuchThing", "Node", "Numbers", "OptionShape", "Pair", "PingOutput",
+        "PurgeRequest", "SampleQueueShape", "SendThingRequest", "SendThingResult", "Throttled", "Unit", "Value", "Wrapper",
     ]
     // `com.example#Dup` and `com.other#Dup`: the first by id keeps the name.
     assert field_of(p, "GetThingResult", "Thing") == "?thing: Dup"
@@ -477,9 +477,10 @@ test "errors are those of the generated operations and of the service" {
     }
     assert seen == ["NO_SUCH_THING=NoSuchThing", "THROTTLED=Throttled"]
     assert p.errors[0].doc == "<p>The thing does not exist.</p>"
-    // What only an error reaches is not a type.
-    assert !struct_names(p).contains("ErrorDetail")
-    assert !struct_names(p).contains("NoSuchThing")
+    // An error is a structure, and so is what only an error reaches.
+    assert struct_names(p).contains("ErrorDetail")
+    assert struct_names(p).contains("NoSuchThing")
+    assert field_of(p, "NoSuchThing", "Detail") == "?detail: ErrorDetail"
 }
 
 test "the service's settings come from its traits" {

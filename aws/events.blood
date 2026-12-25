@@ -92,7 +92,7 @@ pub fn Events.of_messages<O, E>(move output: O, move messages: aws.eventstream.R
 }
 
 priv fn same(e: Error) -> Error {
-    Error { kind: e.kind, code: e.code.clone(), message: e.message.clone(), status: e.status, request_id: e.request_id.clone(), retryable: e.retryable }
+    e.clone()
 }
 
 /// The next event: `.None` when the service has sent its last.

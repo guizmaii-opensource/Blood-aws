@@ -366,6 +366,21 @@ pub struct BackupDetails {
     pub backup_expiry_date_time: Option<aws.Timestamp> = .None
 }
 
+/// There is another ongoing conflicting backup control plane operation on the table. The backup is
+/// either being created, deleted or restored to a table.
+@derive(std.Json, Default)
+pub struct BackupInUseException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// Backup not found for the given BackupARN.
+@derive(std.Json, Default)
+pub struct BackupNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Contains details for the backup.
 @derive(std.Json, Default)
 pub struct BackupSummary {
@@ -706,6 +721,23 @@ pub struct CancelBulkOperationOutput {
     pub bulk_operation_status: BulkOperationStatus
 }
 
+/// An ordered list of errors for each item in the request which caused the transaction to get
+/// cancelled. The values of the list are ordered according to the ordering of the
+/// TransactWriteItems request parameter. If no error occurred for the associated item an error with
+/// a Null code and Null message will be present.
+@derive(std.Json, Default)
+pub struct CancellationReason {
+    /// Item in the request which caused the transaction to get cancelled.
+    @std.Json(rename: "Item", omit_empty: true)
+    pub item: Option<Map<str, AttributeValue>> = .None
+    /// Status code for the result of the cancelled transaction.
+    @std.Json(rename: "Code", omit_empty: true)
+    pub code: Option<str> = .None
+    /// Cancellation reason message description.
+    @std.Json(rename: "Message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents the amount of provisioned throughput capacity consumed on a table or an index.
 @derive(Default)
 pub struct Capacity {
@@ -796,6 +828,17 @@ pub struct ConditionCheck {
     pub return_values_on_condition_check_failure: Option<ReturnValuesOnConditionCheckFailure> = .None
 }
 
+/// A condition specified in the operation failed to be evaluated.
+@derive(std.Json, Default)
+pub struct ConditionalCheckFailedException {
+    /// The conditional request failed.
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+    /// Item which caused the ConditionalCheckFailedException.
+    @std.Json(rename: "Item", omit_empty: true)
+    pub item: Option<Map<str, AttributeValue>> = .None
+}
+
 /// The capacity units consumed by an operation. The data returned includes the total provisioned
 /// throughput consumed, along with statistics for the table and any indexes involved in the
 /// operation. ConsumedCapacity is only returned if the request asked for it. For more information,
@@ -878,6 +921,13 @@ pub struct ContinuousBackupsDescription {
     /// The description of the point in time recovery settings applied to the table.
     @std.Json(rename: "PointInTimeRecoveryDescription", omit_empty: true)
     pub point_in_time_recovery_description: Option<PointInTimeRecoveryDescription> = .None
+}
+
+/// Backups have not yet been enabled for this table.
+@derive(std.Json, Default)
+pub struct ContinuousBackupsUnavailableException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 /// Represents a Contributor Insights summary entry.
@@ -1593,6 +1643,14 @@ pub struct DisassociateReplicationGroupMemberAction {
     pub disassociation_mode: DisassociationMode
 }
 
+/// There was an attempt to insert an item with the same primary key as an item that already exists
+/// in the DynamoDB table.
+@derive(std.Json, Default)
+pub struct DuplicateItemException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Enables setting the configuration for Kinesis Streaming.
 @derive(std.Json, Default)
 pub struct EnableKinesisStreamingConfiguration {
@@ -1717,6 +1775,13 @@ pub struct ExpectedAttributeValue {
     pub attribute_value_list: Option<Vec<AttributeValue>> = .None
 }
 
+/// There was a conflict when writing to the specified S3 bucket.
+@derive(std.Json, Default)
+pub struct ExportConflictException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents the properties of the exported table.
 @derive(std.Json, Default)
 pub struct ExportDescription {
@@ -1790,6 +1855,13 @@ pub struct ExportDescription {
     /// key conditions and filter expressions are included in the export output.
     @std.Json(rename: "FilterSpecification", omit_empty: true)
     pub filter_specification: Option<FilterSpecification> = .None
+}
+
+/// The specified export was not found.
+@derive(std.Json, Default)
+pub struct ExportNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 /// Summary information about an export task.
@@ -2148,6 +2220,13 @@ pub struct GlobalTable {
     pub replication_group: Option<Vec<Replica>> = .None
 }
 
+/// The specified global table already exists.
+@derive(std.Json, Default)
+pub struct GlobalTableAlreadyExistsException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Contains details about the global table.
 @derive(std.Json, Default)
 pub struct GlobalTableDescription {
@@ -2184,6 +2263,13 @@ pub struct GlobalTableGlobalSecondaryIndexSettingsUpdate {
     pub provisioned_write_capacity_auto_scaling_settings_update: Option<AutoScalingSettingsUpdate> = .None
 }
 
+/// The specified global table does not exist.
+@derive(std.Json, Default)
+pub struct GlobalTableNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents the properties of a witness Region in a MRSC global table.
 @derive(std.Json, Default)
 pub struct GlobalTableWitnessDescription {
@@ -2208,6 +2294,29 @@ pub struct GlobalTableWitnessGroupUpdate {
     /// remaining replica to a single-Region DynamoDB table.
     @std.Json(rename: "Delete", omit_empty: true)
     pub delete: Option<DeleteGlobalTableWitnessGroupMemberAction> = .None
+}
+
+/// DynamoDB rejected the request because you retried a request with a different payload but with an
+/// idempotent token that was already used.
+@derive(std.Json, Default)
+pub struct IdempotentParameterMismatchException {
+    @std.Json(rename: "Message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// There was a conflict when importing from the specified S3 source. This can occur when the
+/// current import conflicts with a previous import request that had the same client token.
+@derive(std.Json, Default)
+pub struct ImportConflictException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The specified import was not found.
+@derive(std.Json, Default)
+pub struct ImportNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 /// Summary information about the source file for the import.
@@ -2362,6 +2471,13 @@ pub struct IncrementalExportSpecification {
     pub export_view_type: Option<ExportViewType> = .None
 }
 
+/// The operation tried to access a nonexistent index.
+@derive(std.Json, Default)
+pub struct IndexNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// The format options for the data that was imported into the target table. There is one value,
 /// CsvOption.
 @derive(std.Json, Default)
@@ -2394,6 +2510,35 @@ pub struct InputS3Configuration {
     /// don't specify a value, DynamoDB uses NONE.
     @std.Json(rename: "InputCompressionType", omit_empty: true)
     pub input_compression_type: Option<InputCompressionType> = .None
+}
+
+/// An error occurred on the server side.
+@derive(std.Json, Default)
+pub struct InternalServerError {
+    /// The server encountered an internal error trying to fulfill the request.
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct InvalidEndpointException {
+    @std.Json(rename: "Message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The specified ExportTime is outside of the point in time recovery window.
+@derive(std.Json, Default)
+pub struct InvalidExportTimeException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// An invalid restore time was specified. RestoreDateTime must be between
+/// EarliestRestorableDateTime and LatestRestorableDateTime.
+@derive(std.Json, Default)
+pub struct InvalidRestoreTimeException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 /// Information about item collections, if any, that were affected by the operation.
@@ -2444,6 +2589,15 @@ impl std.Json for ItemCollectionMetrics {
     fn absent() -> ItemCollectionMetrics fails { std.json.Bad } {
         fail std.json.Bad { at: 0, field: .None, expected: "ItemCollectionMetrics", found: .Missing }
     }
+}
+
+/// An item collection is too large. This exception is only returned for tables that have one or
+/// more local secondary indexes.
+@derive(std.Json, Default)
+pub struct ItemCollectionSizeLimitExceededException {
+    /// The total size of an item collection has exceeded the maximum limit of 10 gigabytes.
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 /// Details for the requested item.
@@ -2537,6 +2691,14 @@ pub struct KinesisStreamingDestinationOutput {
     /// The destination for the Kinesis streaming information that is being enabled.
     @std.Json(rename: "EnableKinesisStreamingConfiguration", omit_empty: true)
     pub enable_kinesis_streaming_configuration: Option<EnableKinesisStreamingConfiguration> = .None
+}
+
+/// There is no limit to the number of daily on-demand backups that can be taken.
+@derive(std.Json, Default)
+pub struct LimitExceededException {
+    /// Too many operations for a given subscriber.
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 @derive(std.Json, Default)
@@ -2912,6 +3074,20 @@ pub struct PointInTimeRecoverySpecification {
     pub recovery_period_in_days: Option<i32> = .None
 }
 
+/// Point in time recovery has not yet been enabled for this source table.
+@derive(std.Json, Default)
+pub struct PointInTimeRecoveryUnavailableException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The operation tried to access a nonexistent resource-based policy.
+@derive(std.Json, Default)
+pub struct PolicyNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents attributes that are copied (projected) from the table into an index. These are in
 /// addition to the primary key attributes and index key attributes, which are automatically
 /// projected.
@@ -2966,6 +3142,23 @@ pub struct ProvisionedThroughputDescription {
     /// ThrottlingException.
     @std.Json(rename: "WriteCapacityUnits", omit_empty: true)
     pub write_capacity_units: Option<i64> = .None
+}
+
+/// The request was denied due to request throttling. For detailed information about why the request
+/// was throttled and the ARN of the impacted resource, find the ThrottlingReason field in the
+/// returned exception. The Amazon Web Services SDKs for DynamoDB automatically retry requests that
+/// receive this exception. Your request is eventually successful, unless your retry queue is too
+/// large to finish. Reduce the frequency of requests and use exponential backoff. For more
+/// information, go to Error Retries and Exponential Backoff in the Amazon DynamoDB Developer Guide.
+@derive(std.Json, Default)
+pub struct ProvisionedThroughputExceededException {
+    /// You exceeded your maximum allowed provisioned throughput.
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+    /// A list of ThrottlingReason that provide detailed diagnostic information about why the
+    /// request was throttled.
+    @std.Json(rename: "ThrottlingReasons", omit_empty: true)
+    pub throttling_reasons: Option<Vec<ThrottlingReason>> = .None
 }
 
 /// Replica-specific provisioned throughput settings. If not specified, uses the source table's
@@ -3228,6 +3421,13 @@ pub struct Replica {
     pub region_name: Option<str> = .None
 }
 
+/// The specified replica is already part of the global table.
+@derive(std.Json, Default)
+pub struct ReplicaAlreadyExistsException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents the auto scaling settings of the replica.
 @derive(std.Json, Default)
 pub struct ReplicaAutoScalingDescription {
@@ -3406,6 +3606,13 @@ pub struct ReplicaGlobalSecondaryIndexSettingsUpdate {
     pub provisioned_read_capacity_auto_scaling_settings_update: Option<AutoScalingSettingsUpdate> = .None
 }
 
+/// The specified replica is no longer part of the global table.
+@derive(std.Json, Default)
+pub struct ReplicaNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents the properties of a replica.
 @derive(std.Json, Default)
 pub struct ReplicaSettingsDescription {
@@ -3475,6 +3682,14 @@ pub struct ReplicaUpdate {
     pub delete: Option<DeleteReplicaAction> = .None
 }
 
+/// The request was rejected because one or more items in the request are being modified by a
+/// request in another Region.
+@derive(std.Json, Default)
+pub struct ReplicatedWriteConflictException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents one of the following:
 @derive(std.Json, Default)
 pub struct ReplicationGroupUpdate {
@@ -3491,6 +3706,37 @@ pub struct ReplicationGroupUpdate {
     /// as a standalone regional table.
     @std.Json(rename: "Disassociate", omit_empty: true)
     pub disassociate: Option<DisassociateReplicationGroupMemberAction> = .None
+}
+
+/// Throughput exceeds the current throughput quota for your account. For detailed information about
+/// why the request was throttled and the ARN of the impacted resource, find the ThrottlingReason
+/// field in the returned exception. Contact Amazon Web Services Support to request a quota
+/// increase.
+@derive(std.Json, Default)
+pub struct RequestLimitExceeded {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+    /// A list of ThrottlingReason that provide detailed diagnostic information about why the
+    /// request was throttled.
+    @std.Json(rename: "ThrottlingReasons", omit_empty: true)
+    pub throttling_reasons: Option<Vec<ThrottlingReason>> = .None
+}
+
+/// The operation conflicts with the resource's availability.
+@derive(std.Json, Default)
+pub struct ResourceInUseException {
+    /// The resource which is being attempted to be changed is in use.
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The operation tried to access a nonexistent table or index. The resource might not be specified
+/// correctly, or its status might not be ACTIVE.
+@derive(std.Json, Default)
+pub struct ResourceNotFoundException {
+    /// The resource which is being requested does not exist.
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 /// Contains details for the restore.
@@ -3984,6 +4230,13 @@ pub struct StreamSpecification {
     pub stream_view_type: Option<StreamViewType> = .None
 }
 
+/// A target table with the specified name already exists.
+@derive(std.Json, Default)
+pub struct TableAlreadyExistsException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents the auto scaling configuration for a global table.
 @derive(std.Json, Default)
 pub struct TableAutoScalingDescription {
@@ -4148,6 +4401,21 @@ pub struct TableDescription {
     pub vector_indexes: Option<Vec<VectorIndexDescription>> = .None
 }
 
+/// A target table with the specified name is either being created or deleted.
+@derive(std.Json, Default)
+pub struct TableInUseException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// A source table with the name TableName does not currently exist within the subscriber's account
+/// or the subscriber is operating in the wrong Amazon Web Services Region.
+@derive(std.Json, Default)
+pub struct TableNotFoundException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
 /// Represents the warm throughput value (in read units per second and write units per second) of
 /// the table. Warm throughput is applicable for DynamoDB Standard-IA tables and specifies the
 /// minimum provisioned capacity maintained for immediate data access.
@@ -4187,6 +4455,33 @@ pub struct TagResourceInput {
     /// The tags to be assigned to the Amazon DynamoDB resource.
     @std.Json(rename: "Tags", default: true)
     pub tags: Vec<Tag>
+}
+
+/// The request was denied due to request throttling. For detailed information about why the request
+/// was throttled and the ARN of the impacted resource, find the ThrottlingReason field in the
+/// returned exception.
+@derive(std.Json, Default)
+pub struct ThrottlingException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+    /// A list of ThrottlingReason that provide detailed diagnostic information about why the
+    /// request was throttled.
+    @std.Json(rename: "throttlingReasons", omit_empty: true)
+    pub throttling_reasons: Option<Vec<ThrottlingReason>> = .None
+}
+
+/// Represents the specific reason why a DynamoDB request was throttled and the ARN of the impacted
+/// resource. This helps identify exactly what resource is being throttled, what type of operation
+/// caused it, and why the throttling occurred.
+@derive(std.Json, Default)
+pub struct ThrottlingReason {
+    /// The reason for throttling.
+    @std.Json(rename: "reason", omit_empty: true)
+    pub reason: Option<str> = .None
+    /// The Amazon Resource Name (ARN) of the DynamoDB table or index that experienced the
+    /// throttling event.
+    @std.Json(rename: "resource", omit_empty: true)
+    pub resource: Option<str> = .None
 }
 
 /// The description of the Time to Live (TTL) status on the specified table.
@@ -4299,6 +4594,30 @@ pub struct TransactWriteItemsOutput {
     /// DeleteItem operations.
     @std.Json(rename: "ItemCollectionMetrics", omit_empty: true)
     pub item_collection_metrics: Option<Map<str, Vec<ItemCollectionMetrics>>> = .None
+}
+
+/// The entire transaction request was canceled.
+@derive(std.Json, Default)
+pub struct TransactionCanceledException {
+    @std.Json(rename: "Message", omit_empty: true)
+    pub message: Option<str> = .None
+    /// A list of cancellation reasons.
+    @std.Json(rename: "CancellationReasons", omit_empty: true)
+    pub cancellation_reasons: Option<Vec<CancellationReason>> = .None
+}
+
+/// Operation was rejected because there is an ongoing transaction for the item.
+@derive(std.Json, Default)
+pub struct TransactionConflictException {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+}
+
+/// The transaction with the given request token is already in progress.
+@derive(std.Json, Default)
+pub struct TransactionInProgressException {
+    @std.Json(rename: "Message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 @derive(std.Json, Default)

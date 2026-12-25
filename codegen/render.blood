@@ -178,7 +178,8 @@ priv fn client_size(p: Plan) -> u64 {
     for d in p.structs {
         n = n + d.fields.len()
     }
-    n
+    // What only an error leads to is nothing the derive reaches from the service.
+    n - p.error_size
 }
 
 /// The largest `client_size` a client is derived for. The compiler bounds the work one derive
@@ -855,6 +856,65 @@ priv fn render_errors(p: Plan) -> str {
         out.push(doc_comment(e.doc, ""))
         out.push("pub const ${e.name}: str = ${string_literal(e.value)}\n")
     }
+    if !p.modeled.is_empty() { out.push(render_modeled(p)) }
+    out
+}
+
+/// The function of the runtime that reads the structure of an error in the protocol.
+priv fn error_reader(protocol: str) -> str {
+    if protocol == "restJson1" { return "error_rest" }
+    if protocol == "restXml" || is_query(protocol) { return "error_xml" }
+    if is_cbor(protocol) { "error_cbor" } else { "error_json" }
+}
+
+/// The field of the error structure `ty` that is the message of the error, when it has one
+/// in its body, and whether the model requires it: an empty name otherwise.
+priv fn message_field(p: Plan, ty: str) -> (str, bool) {
+    let .Some(at) = find_struct(p.structs, ty) else { return ("", false) }
+    for f in p.structs[at].fields {
+        let key = std.text.ascii_lower_str(f.wire)
+        if (key == "message" || key == "errormessage") && f.ty == "str" && f.place.is_empty() { return (f.name.clone(), f.required) }
+    }
+    ("", false)
+}
+
+/// `error.Modeled` and `error.of`: the errors of the model as one enum, each variant with
+/// the structure of its error, and the function that tells which one an `aws.Error` is.
+priv fn render_modeled(p: Plan) -> str {
+    let out = "\n"
+    out.push(doc_lines("The errors the model of ${one_line(p.sdk_id)} names, each with its structure: what the service sends with the error beside its code. `of` tells which one an `aws.Error` is.", ""))
+    out.push("pub enum Modeled {\n")
+    for m in p.modeled {
+        out.push("    ${m.variant}(${p.package}.${m.ty}),\n")
+    }
+    out.push("    /// None of them: an error the service has and its model does not, or a failure that is\n")
+    out.push("    /// no answer of the service, as `aws.Error.kind` says.\n")
+    out.push("    Unknown,\n")
+    out.push("}\n\n")
+    out.push(doc_lines("Which error of the model `e` is, with the members the answer of the service gave it. The code decides, so an error with no answer to read, as a test makes one from a code alone, is its variant with nothing set but the message. Every operation still fails with `aws.Error`, which has the message, the status and the request id.", ""))
+    out.push("pub fn of(e: aws.Error) -> Modeled {\n")
+    out.push("    if e.kind != .Service { return .Unknown }\n")
+    out.push("    match e.code {\n")
+    let read = error_reader(p.protocol)
+    for m in p.modeled {
+        let members = "aws.internal.${read}<${p.package}.${m.ty}>(e)"
+        let (message, required) = message_field(p, m.ty)
+        if message.is_empty() {
+            out.push("        ${string_literal(m.code)} => .${m.variant}(${members}),\n")
+            continue
+        }
+        // A service may spell the member another way than its model does (`Message` for
+        // `message`), and `e.message` is read whichever way it is spelled.
+        out.push("        ${string_literal(m.code)} => {\n")
+        out.push("            let members = ${members}\n")
+        let or_else = if required { "error_message_text" } else { "error_message" }
+        out.push("            members.${message} = aws.internal.${or_else}(members.${message}, e)\n")
+        out.push("            .${m.variant}(members)\n")
+        out.push("        },\n")
+    }
+    out.push("        _ => .Unknown,\n")
+    out.push("    }\n")
+    out.push("}\n")
     out
 }
 

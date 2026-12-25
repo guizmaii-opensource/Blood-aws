@@ -93,6 +93,14 @@ pub struct AccessKeyMetadata {
     pub create_date: Option<aws.Timestamp> = .None
 }
 
+/// The request was rejected because the account making the request is not the management account or
+/// delegated administrator account for centralized root access.
+@derive(aws.Xml, Default)
+pub struct AccountNotManagementOrDelegatedAdministratorException {
+    @aws.Xml(name: "Message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.Query, Default)
 pub struct AcquireRoleRequest {
     /// The Amazon Resource Name (ARN) of the role template to create the role from.
@@ -207,6 +215,14 @@ pub struct AttachedPolicy {
     pub policy_arn: Option<str> = .None
 }
 
+/// The request was rejected because the account making the request is not the management account
+/// for the organization.
+@derive(aws.Xml, Default)
+pub struct CallerIsNotManagementAccountException {
+    @aws.Xml(name: "Message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.Query, Default)
 pub struct ChangePasswordRequest {
     /// The IAM user's current password.
@@ -216,6 +232,14 @@ pub struct ChangePasswordRequest {
     /// password policy, if one exists.
     @aws.Query(name: "NewPassword")
     pub new_password: str
+}
+
+/// The request was rejected because multiple requests to change this object were submitted
+/// simultaneously. Wait a few minutes and submit your request again.
+@derive(aws.Xml, Default)
+pub struct ConcurrentModificationException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Contains information about a condition context key. It includes the name of the key and
@@ -900,6 +924,30 @@ pub struct CreateWorkloadIdentityTemplateResponse {
     pub create_date: aws.Timestamp
 }
 
+/// The request was rejected because the most recent credential report has expired. To generate a
+/// new credential report, use GenerateCredentialReport. For more information about credential
+/// report expiration, see Getting credential reports in the IAM User Guide.
+@derive(aws.Xml, Default)
+pub struct CredentialReportExpiredException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the credential report does not exist. To generate a credential
+/// report, use GenerateCredentialReport.
+@derive(aws.Xml, Default)
+pub struct CredentialReportNotPresentException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the credential report is still being generated.
+@derive(aws.Xml, Default)
+pub struct CredentialReportNotReadyException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.Query, Default)
 pub struct DeactivateMFADeviceRequest {
     /// The name of the user whose MFA device you want to deactivate.
@@ -1013,6 +1061,14 @@ pub struct DeleteAccountAliasRequest {
     /// The name of the account alias to delete.
     @aws.Query(name: "AccountAlias")
     pub account_alias: str
+}
+
+/// The request was rejected because it attempted to delete a resource that has attached subordinate
+/// entities. The error message describes these entities.
+@derive(aws.Xml, Default)
+pub struct DeleteConflictException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.Query, Default)
@@ -1374,6 +1430,22 @@ pub struct DisableWorkloadIdentityProviderOutboundSignerRequest {
 @derive(aws.Xml, Default)
 pub struct DisableWorkloadIdentityProviderOutboundSignerResponse {}
 
+/// The request was rejected because the same certificate is associated with an IAM user in the
+/// account.
+@derive(aws.Xml, Default)
+pub struct DuplicateCertificateException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the SSH public key is already associated with the specified IAM
+/// user.
+@derive(aws.Xml, Default)
+pub struct DuplicateSSHPublicKeyException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.Query, Default)
 pub struct EnableMFADeviceRequest {
     /// The name of the IAM user for whom you want to enable the MFA device.
@@ -1459,6 +1531,13 @@ pub struct EnableWorkloadIdentityProviderOutboundSignerRequest {
 @derive(aws.Xml, Default)
 pub struct EnableWorkloadIdentityProviderOutboundSignerResponse {}
 
+/// The request was rejected because it attempted to create a resource that already exists.
+@derive(aws.Xml, Default)
+pub struct EntityAlreadyExistsException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// An object that contains details about when the IAM entities (users or roles) were last used in
 /// an attempt to access the specified Amazon Web Services service.
 @derive(aws.Xml, Default)
@@ -1491,6 +1570,16 @@ pub struct EntityInfo {
     /// in the IAM User Guide.
     @aws.Xml(name: "Path")
     pub path: Option<str> = .None
+}
+
+/// The request was rejected because it referenced an entity that is temporarily unmodifiable, such
+/// as a user name that was deleted and then recreated. The error indicates that the request is
+/// likely to succeed if you try again after waiting several minutes. The error message describes
+/// the entity.
+@derive(aws.Xml, Default)
+pub struct EntityTemporarilyUnmodifiableException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Contains information about the reason that the operation failed.
@@ -1551,6 +1640,24 @@ pub struct EvaluationResult {
     /// each resource.
     @aws.Xml(name: "ResourceSpecificResults", list: "member")
     pub resource_specific_results: Option<Vec<ResourceSpecificResult>> = .None
+}
+
+/// The request failed because outbound identity federation is already disabled for your Amazon Web
+/// Services account. You cannot disable the feature multiple times
+@derive(aws.Xml, Default)
+pub struct FeatureDisabledException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request failed because outbound identity federation is already enabled for your Amazon Web
+/// Services account. You cannot enable the feature multiple times. To fetch the current
+/// configuration (including the unique issuer URL), use the GetOutboundWebIdentityFederationInfo
+/// operation.
+@derive(aws.Xml, Default)
+pub struct FeatureEnabledException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Contains the response to a successful GenerateCredentialReport request.
@@ -2653,6 +2760,58 @@ pub struct InstanceProfile {
     /// tagging, see Tagging IAM resources in the IAM User Guide.
     @aws.Xml(name: "Tags", list: "member")
     pub tags: Option<Vec<Tag>> = .None
+}
+
+/// The request was rejected because the authentication code was not recognized. The error message
+/// describes the specific error.
+@derive(aws.Xml, Default)
+pub struct InvalidAuthenticationCodeException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the certificate is invalid.
+@derive(aws.Xml, Default)
+pub struct InvalidCertificateException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because an invalid or out-of-range value was supplied for an input
+/// parameter.
+@derive(aws.Xml, Default)
+pub struct InvalidInputException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the public key is malformed or otherwise invalid.
+@derive(aws.Xml, Default)
+pub struct InvalidPublicKeyException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the type of user for the transaction was incorrect.
+@derive(aws.Xml, Default)
+pub struct InvalidUserTypeException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the public key certificate and the private key do not match.
+@derive(aws.Xml, Default)
+pub struct KeyPairMismatchException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because it attempted to create resources beyond the current Amazon Web
+/// Services account limits. The error message describes the limit exceeded.
+@derive(aws.Xml, Default)
+pub struct LimitExceededException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.Query, Default)
@@ -4190,6 +4349,22 @@ pub struct MFADevice {
     pub enable_date: aws.Timestamp
 }
 
+/// The request was rejected because the certificate was malformed or expired. The error message
+/// describes the specific error.
+@derive(aws.Xml, Default)
+pub struct MalformedCertificateException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the policy document was malformed. The error message describes
+/// the specific error.
+@derive(aws.Xml, Default)
+pub struct MalformedPolicyDocumentException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// Contains information about a managed policy, including the policy's ARN, versions, and the
 /// number of principal entities (users, groups, and roles) that the policy is attached to.
 @derive(aws.Xml, Default)
@@ -4232,6 +4407,22 @@ pub struct ManagedPolicyDetail {
     pub policy_version_list: Option<Vec<PolicyVersion>> = .None
 }
 
+/// The request was rejected because the resulting role name conflicts with an existing role in the
+/// account.
+@derive(aws.Xml, Default)
+pub struct NameConflictException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because it referenced a resource entity that does not exist. The error
+/// message describes the resource.
+@derive(aws.Xml, Default)
+pub struct NoSuchEntityException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// Contains the Amazon Resource Name (ARN) for an IAM OpenID Connect provider.
 @derive(aws.Xml, Default)
 pub struct OpenIDConnectProviderListEntry {
@@ -4241,6 +4432,13 @@ pub struct OpenIDConnectProviderListEntry {
     /// provider. This is true when an IAM Identity Center instance is associated with the provider.
     @aws.Xml(name: "IsTrustedIdentityPropagationEnabled")
     pub is_trusted_identity_propagation_enabled: Option<bool> = .None
+}
+
+/// The request failed because IAM cannot connect to the OpenID Connect identity provider URL.
+@derive(aws.Xml, Default)
+pub struct OpenIdIdpCommunicationErrorException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Represents one level of an Organizations hierarchy—the organization root, an organizational unit
@@ -4253,6 +4451,29 @@ pub struct OrderedOrganizationPolicyType {
     /// document is specified as a string containing the complete, valid JSON text of an SCP.
     @aws.Query(name: "ServiceControlPolicyInputList")
     pub service_control_policy_input_list: Option<Vec<str>> = .None
+}
+
+/// The request was rejected because your organization still has organization-level resources.
+/// Delete them before you disable organization-level resources for your organization.
+@derive(aws.Xml, Default)
+pub struct OrganizationLevelResourcesExistException {
+    @aws.Xml(name: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because no organization is associated with your account.
+@derive(aws.Xml, Default)
+pub struct OrganizationNotFoundException {
+    @aws.Xml(name: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because your organization does not have All features enabled. For more
+/// information, see Available feature sets in the Organizations User Guide.
+@derive(aws.Xml, Default)
+pub struct OrganizationNotInAllFeaturesModeException {
+    @aws.Xml(name: "Message")
+    pub message: Option<str> = .None
 }
 
 /// Contains information about the effect that Organizations has on a policy simulation.
@@ -4336,6 +4557,14 @@ pub struct PasswordPolicy {
     pub hard_expiry: Option<bool> = .None
 }
 
+/// The request was rejected because the provided password did not meet the requirements imposed by
+/// the account password policy.
+@derive(aws.Xml, Default)
+pub struct PasswordPolicyViolationException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// Contains information about the effect that a permissions boundary has on a policy simulation
 /// when the boundary is applied to an IAM entity.
 @derive(aws.Xml, Default)
@@ -4402,6 +4631,14 @@ pub struct PolicyDetail {
     /// The policy document.
     @aws.Xml(name: "PolicyDocument")
     pub policy_document: Option<str> = .None
+}
+
+/// The request failed because a provided policy could not be successfully evaluated. An additional
+/// detailed message indicates the source of the failure.
+@derive(aws.Xml, Default)
+pub struct PolicyEvaluationException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Contains details about the permissions policies that are attached to the specified identity
@@ -4474,6 +4711,14 @@ impl aws.Query for PolicyIdentifier {
             .Unknown(name) => aws.internal.form_unknown(mut w, "PolicyIdentifier", name),
         }
     }
+}
+
+/// The request failed because Amazon Web Services service role policies can only be attached to the
+/// service-linked role for that service.
+@derive(aws.Xml, Default)
+pub struct PolicyNotAttachableException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Contains information about a policy parameter used to customize delegated permissions.
@@ -4694,6 +4939,14 @@ pub struct ReplacementValueEntry {
     pub values: Vec<str>
 }
 
+/// The request failed because the maximum number of concurrent requests for this account are
+/// already running.
+@derive(aws.Xml, Default)
+pub struct ReportGenerationLimitExceededException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.Query, Default)
 pub struct ResetServiceSpecificCredentialRequest {
     /// The name of the IAM user associated with the service-specific credential. If this value is
@@ -4889,6 +5142,23 @@ pub struct RoleLastUsed {
     /// The name of the Amazon Web Services Region in which the role was last used.
     @aws.Xml(name: "Region")
     pub r#region: Option<str> = .None
+}
+
+/// The request was rejected because someone modified the role template while the service was
+/// creating the role. Wait a few minutes and try the request again.
+@derive(aws.Xml, Default)
+pub struct RoleModifiedException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the specified role template is disabled. A disabled role
+/// template cannot be used to create new roles. Contact your administrator to enable the role
+/// template, or use a different role template.
+@derive(aws.Xml, Default)
+pub struct RoleTemplateDisabledException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Contains information about a version of an IAM role template, including the configuration that
@@ -5124,6 +5394,21 @@ pub struct ServerCertificateMetadata {
     pub expiration: Option<aws.Timestamp> = .None
 }
 
+/// The request was rejected because trusted access is not enabled for IAM in Organizations. For
+/// details, see IAM and Organizations in the Organizations User Guide.
+@derive(aws.Xml, Default)
+pub struct ServiceAccessNotEnabledException {
+    @aws.Xml(name: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The request processing has failed because of an unknown error, exception or failure.
+@derive(aws.Xml, Default)
+pub struct ServiceFailureException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// Contains details about the most recent attempt to access the service.
 @derive(aws.Xml, Default)
 pub struct ServiceLastAccessed {
@@ -5154,6 +5439,13 @@ pub struct ServiceLastAccessed {
     /// within the service.
     @aws.Xml(name: "TrackedActionsLastAccessed", list: "member")
     pub tracked_actions_last_accessed: Option<Vec<TrackedActionLastAccessed>> = .None
+}
+
+/// The specified service does not support service-specific credentials.
+@derive(aws.Xml, Default)
+pub struct ServiceNotSupportedException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Contains the details of a service-specific credential.
@@ -5662,6 +5954,23 @@ pub struct TrackedActionLastAccessed {
     /// tracked action. Amazon Web Services does not report unauthenticated requests.
     @aws.Xml(name: "LastAccessedRegion")
     pub last_accessed_region: Option<str> = .None
+}
+
+/// The request was rejected because service-linked roles are protected Amazon Web Services
+/// resources. Only the service that depends on the service-linked role can modify or delete the
+/// role on your behalf. The error message includes the name of the service that depends on this
+/// service-linked role. You must request the change through that service.
+@derive(aws.Xml, Default)
+pub struct UnmodifiableEntityException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the public key encoding format is unsupported or unrecognized.
+@derive(aws.Xml, Default)
+pub struct UnrecognizedPublicKeyEncodingException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.Query, Default)

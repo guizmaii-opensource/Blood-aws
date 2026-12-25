@@ -222,3 +222,370 @@ pub const TOO_MANY_REQUESTS_EXCEPTION: str = "TooManyRequestsException"
 
 /// The content type of the Invoke request body is not JSON.
 pub const UNSUPPORTED_MEDIA_TYPE_EXCEPTION: str = "UnsupportedMediaTypeException"
+
+/// The errors the model of Lambda names, each with its structure: what the service sends with the
+/// error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    AliasLimitExceededException(aws.lambda.AliasLimitExceededException),
+    CallbackTimeoutException(aws.lambda.CallbackTimeoutException),
+    CapacityProviderLimitExceededException(aws.lambda.CapacityProviderLimitExceededException),
+    CodeArtifactUserDeletedException(aws.lambda.CodeArtifactUserDeletedException),
+    CodeArtifactUserFailedException(aws.lambda.CodeArtifactUserFailedException),
+    CodeArtifactUserPendingException(aws.lambda.CodeArtifactUserPendingException),
+    CodeSigningConfigNotFoundException(aws.lambda.CodeSigningConfigNotFoundException),
+    CodeStorageExceededException(aws.lambda.CodeStorageExceededException),
+    CodeVerificationFailedException(aws.lambda.CodeVerificationFailedException),
+    DurableExecutionAlreadyStartedException(aws.lambda.DurableExecutionAlreadyStartedException),
+    EC2AccessDeniedException(aws.lambda.EC2AccessDeniedException),
+    EC2ThrottledException(aws.lambda.EC2ThrottledException),
+    EC2UnexpectedException(aws.lambda.EC2UnexpectedException),
+    EFSIOException(aws.lambda.EFSIOException),
+    EFSMountConnectivityException(aws.lambda.EFSMountConnectivityException),
+    EFSMountFailureException(aws.lambda.EFSMountFailureException),
+    EFSMountTimeoutException(aws.lambda.EFSMountTimeoutException),
+    ENILimitReachedException(aws.lambda.ENILimitReachedException),
+    ENINotReadyException(aws.lambda.ENINotReadyException),
+    FunctionVersionsPerCapacityProviderLimitExceededException(aws.lambda.FunctionVersionsPerCapacityProviderLimitExceededException),
+    InvalidCodeSignatureException(aws.lambda.InvalidCodeSignatureException),
+    InvalidParameterValueException(aws.lambda.InvalidParameterValueException),
+    InvalidRequestContentException(aws.lambda.InvalidRequestContentException),
+    InvalidRuntimeException(aws.lambda.InvalidRuntimeException),
+    InvalidSecurityGroupIDException(aws.lambda.InvalidSecurityGroupIDException),
+    InvalidSubnetIDException(aws.lambda.InvalidSubnetIDException),
+    InvalidZipFileException(aws.lambda.InvalidZipFileException),
+    KMSAccessDeniedException(aws.lambda.KMSAccessDeniedException),
+    KMSDisabledException(aws.lambda.KMSDisabledException),
+    KMSInvalidStateException(aws.lambda.KMSInvalidStateException),
+    KMSNotFoundException(aws.lambda.KMSNotFoundException),
+    ModeNotSupportedException(aws.lambda.ModeNotSupportedException),
+    NoPublishedVersionException(aws.lambda.NoPublishedVersionException),
+    PolicyLengthExceededException(aws.lambda.PolicyLengthExceededException),
+    PreconditionFailedException(aws.lambda.PreconditionFailedException),
+    ProvisionedConcurrencyConfigNotFoundException(aws.lambda.ProvisionedConcurrencyConfigNotFoundException),
+    PublicPolicyException(aws.lambda.PublicPolicyException),
+    RecursiveInvocationException(aws.lambda.RecursiveInvocationException),
+    RequestTooLargeException(aws.lambda.RequestTooLargeException),
+    ResourceConflictException(aws.lambda.ResourceConflictException),
+    ResourceInUseException(aws.lambda.ResourceInUseException),
+    ResourceNotFoundException(aws.lambda.ResourceNotFoundException),
+    ResourceNotReadyException(aws.lambda.ResourceNotReadyException),
+    RuntimeAliasDeletedException(aws.lambda.RuntimeAliasDeletedException),
+    RuntimeVersionDeletedException(aws.lambda.RuntimeVersionDeletedException),
+    S3FilesMountConnectivityException(aws.lambda.S3FilesMountConnectivityException),
+    S3FilesMountFailureException(aws.lambda.S3FilesMountFailureException),
+    S3FilesMountTimeoutException(aws.lambda.S3FilesMountTimeoutException),
+    SerializedRequestEntityTooLargeException(aws.lambda.SerializedRequestEntityTooLargeException),
+    ServiceException(aws.lambda.ServiceException),
+    ServiceQuotaExceededException(aws.lambda.ServiceQuotaExceededException),
+    SnapStartException(aws.lambda.SnapStartException),
+    SnapStartNotReadyException(aws.lambda.SnapStartNotReadyException),
+    SnapStartRegenerationFailureException(aws.lambda.SnapStartRegenerationFailureException),
+    SnapStartTimeoutException(aws.lambda.SnapStartTimeoutException),
+    SubnetIPAddressLimitReachedException(aws.lambda.SubnetIPAddressLimitReachedException),
+    TooManyRequestsException(aws.lambda.TooManyRequestsException),
+    UnsupportedMediaTypeException(aws.lambda.UnsupportedMediaTypeException),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "AliasLimitExceededException" => {
+            let members = aws.internal.error_rest<aws.lambda.AliasLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .AliasLimitExceededException(members)
+        },
+        "CallbackTimeoutException" => {
+            let members = aws.internal.error_rest<aws.lambda.CallbackTimeoutException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CallbackTimeoutException(members)
+        },
+        "CapacityProviderLimitExceededException" => {
+            let members = aws.internal.error_rest<aws.lambda.CapacityProviderLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CapacityProviderLimitExceededException(members)
+        },
+        "CodeArtifactUserDeletedException" => {
+            let members = aws.internal.error_rest<aws.lambda.CodeArtifactUserDeletedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CodeArtifactUserDeletedException(members)
+        },
+        "CodeArtifactUserFailedException" => {
+            let members = aws.internal.error_rest<aws.lambda.CodeArtifactUserFailedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CodeArtifactUserFailedException(members)
+        },
+        "CodeArtifactUserPendingException" => {
+            let members = aws.internal.error_rest<aws.lambda.CodeArtifactUserPendingException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CodeArtifactUserPendingException(members)
+        },
+        "CodeSigningConfigNotFoundException" => {
+            let members = aws.internal.error_rest<aws.lambda.CodeSigningConfigNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CodeSigningConfigNotFoundException(members)
+        },
+        "CodeStorageExceededException" => {
+            let members = aws.internal.error_rest<aws.lambda.CodeStorageExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CodeStorageExceededException(members)
+        },
+        "CodeVerificationFailedException" => {
+            let members = aws.internal.error_rest<aws.lambda.CodeVerificationFailedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .CodeVerificationFailedException(members)
+        },
+        "DurableExecutionAlreadyStartedException" => {
+            let members = aws.internal.error_rest<aws.lambda.DurableExecutionAlreadyStartedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .DurableExecutionAlreadyStartedException(members)
+        },
+        "EC2AccessDeniedException" => {
+            let members = aws.internal.error_rest<aws.lambda.EC2AccessDeniedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EC2AccessDeniedException(members)
+        },
+        "EC2ThrottledException" => {
+            let members = aws.internal.error_rest<aws.lambda.EC2ThrottledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EC2ThrottledException(members)
+        },
+        "EC2UnexpectedException" => {
+            let members = aws.internal.error_rest<aws.lambda.EC2UnexpectedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EC2UnexpectedException(members)
+        },
+        "EFSIOException" => {
+            let members = aws.internal.error_rest<aws.lambda.EFSIOException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EFSIOException(members)
+        },
+        "EFSMountConnectivityException" => {
+            let members = aws.internal.error_rest<aws.lambda.EFSMountConnectivityException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EFSMountConnectivityException(members)
+        },
+        "EFSMountFailureException" => {
+            let members = aws.internal.error_rest<aws.lambda.EFSMountFailureException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EFSMountFailureException(members)
+        },
+        "EFSMountTimeoutException" => {
+            let members = aws.internal.error_rest<aws.lambda.EFSMountTimeoutException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EFSMountTimeoutException(members)
+        },
+        "ENILimitReachedException" => {
+            let members = aws.internal.error_rest<aws.lambda.ENILimitReachedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ENILimitReachedException(members)
+        },
+        "ENINotReadyException" => {
+            let members = aws.internal.error_rest<aws.lambda.ENINotReadyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ENINotReadyException(members)
+        },
+        "FunctionVersionsPerCapacityProviderLimitExceededException" => {
+            let members = aws.internal.error_rest<aws.lambda.FunctionVersionsPerCapacityProviderLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .FunctionVersionsPerCapacityProviderLimitExceededException(members)
+        },
+        "InvalidCodeSignatureException" => {
+            let members = aws.internal.error_rest<aws.lambda.InvalidCodeSignatureException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidCodeSignatureException(members)
+        },
+        "InvalidParameterValueException" => {
+            let members = aws.internal.error_rest<aws.lambda.InvalidParameterValueException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidParameterValueException(members)
+        },
+        "InvalidRequestContentException" => {
+            let members = aws.internal.error_rest<aws.lambda.InvalidRequestContentException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidRequestContentException(members)
+        },
+        "InvalidRuntimeException" => {
+            let members = aws.internal.error_rest<aws.lambda.InvalidRuntimeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidRuntimeException(members)
+        },
+        "InvalidSecurityGroupIDException" => {
+            let members = aws.internal.error_rest<aws.lambda.InvalidSecurityGroupIDException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidSecurityGroupIDException(members)
+        },
+        "InvalidSubnetIDException" => {
+            let members = aws.internal.error_rest<aws.lambda.InvalidSubnetIDException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidSubnetIDException(members)
+        },
+        "InvalidZipFileException" => {
+            let members = aws.internal.error_rest<aws.lambda.InvalidZipFileException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidZipFileException(members)
+        },
+        "KMSAccessDeniedException" => {
+            let members = aws.internal.error_rest<aws.lambda.KMSAccessDeniedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSAccessDeniedException(members)
+        },
+        "KMSDisabledException" => {
+            let members = aws.internal.error_rest<aws.lambda.KMSDisabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSDisabledException(members)
+        },
+        "KMSInvalidStateException" => {
+            let members = aws.internal.error_rest<aws.lambda.KMSInvalidStateException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSInvalidStateException(members)
+        },
+        "KMSNotFoundException" => {
+            let members = aws.internal.error_rest<aws.lambda.KMSNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSNotFoundException(members)
+        },
+        "ModeNotSupportedException" => {
+            let members = aws.internal.error_rest<aws.lambda.ModeNotSupportedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ModeNotSupportedException(members)
+        },
+        "NoPublishedVersionException" => {
+            let members = aws.internal.error_rest<aws.lambda.NoPublishedVersionException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .NoPublishedVersionException(members)
+        },
+        "PolicyLengthExceededException" => {
+            let members = aws.internal.error_rest<aws.lambda.PolicyLengthExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PolicyLengthExceededException(members)
+        },
+        "PreconditionFailedException" => {
+            let members = aws.internal.error_rest<aws.lambda.PreconditionFailedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PreconditionFailedException(members)
+        },
+        "ProvisionedConcurrencyConfigNotFoundException" => {
+            let members = aws.internal.error_rest<aws.lambda.ProvisionedConcurrencyConfigNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ProvisionedConcurrencyConfigNotFoundException(members)
+        },
+        "PublicPolicyException" => {
+            let members = aws.internal.error_rest<aws.lambda.PublicPolicyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PublicPolicyException(members)
+        },
+        "RecursiveInvocationException" => {
+            let members = aws.internal.error_rest<aws.lambda.RecursiveInvocationException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RecursiveInvocationException(members)
+        },
+        "RequestTooLargeException" => {
+            let members = aws.internal.error_rest<aws.lambda.RequestTooLargeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RequestTooLargeException(members)
+        },
+        "ResourceConflictException" => {
+            let members = aws.internal.error_rest<aws.lambda.ResourceConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceConflictException(members)
+        },
+        "ResourceInUseException" => {
+            let members = aws.internal.error_rest<aws.lambda.ResourceInUseException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceInUseException(members)
+        },
+        "ResourceNotFoundException" => {
+            let members = aws.internal.error_rest<aws.lambda.ResourceNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceNotFoundException(members)
+        },
+        "ResourceNotReadyException" => {
+            let members = aws.internal.error_rest<aws.lambda.ResourceNotReadyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceNotReadyException(members)
+        },
+        "RuntimeAliasDeletedException" => {
+            let members = aws.internal.error_rest<aws.lambda.RuntimeAliasDeletedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RuntimeAliasDeletedException(members)
+        },
+        "RuntimeVersionDeletedException" => {
+            let members = aws.internal.error_rest<aws.lambda.RuntimeVersionDeletedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RuntimeVersionDeletedException(members)
+        },
+        "S3FilesMountConnectivityException" => {
+            let members = aws.internal.error_rest<aws.lambda.S3FilesMountConnectivityException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .S3FilesMountConnectivityException(members)
+        },
+        "S3FilesMountFailureException" => {
+            let members = aws.internal.error_rest<aws.lambda.S3FilesMountFailureException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .S3FilesMountFailureException(members)
+        },
+        "S3FilesMountTimeoutException" => {
+            let members = aws.internal.error_rest<aws.lambda.S3FilesMountTimeoutException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .S3FilesMountTimeoutException(members)
+        },
+        "SerializedRequestEntityTooLargeException" => {
+            let members = aws.internal.error_rest<aws.lambda.SerializedRequestEntityTooLargeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SerializedRequestEntityTooLargeException(members)
+        },
+        "ServiceException" => {
+            let members = aws.internal.error_rest<aws.lambda.ServiceException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ServiceException(members)
+        },
+        "ServiceQuotaExceededException" => {
+            let members = aws.internal.error_rest<aws.lambda.ServiceQuotaExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ServiceQuotaExceededException(members)
+        },
+        "SnapStartException" => {
+            let members = aws.internal.error_rest<aws.lambda.SnapStartException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SnapStartException(members)
+        },
+        "SnapStartNotReadyException" => {
+            let members = aws.internal.error_rest<aws.lambda.SnapStartNotReadyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SnapStartNotReadyException(members)
+        },
+        "SnapStartRegenerationFailureException" => {
+            let members = aws.internal.error_rest<aws.lambda.SnapStartRegenerationFailureException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SnapStartRegenerationFailureException(members)
+        },
+        "SnapStartTimeoutException" => {
+            let members = aws.internal.error_rest<aws.lambda.SnapStartTimeoutException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SnapStartTimeoutException(members)
+        },
+        "SubnetIPAddressLimitReachedException" => {
+            let members = aws.internal.error_rest<aws.lambda.SubnetIPAddressLimitReachedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SubnetIPAddressLimitReachedException(members)
+        },
+        "TooManyRequestsException" => {
+            let members = aws.internal.error_rest<aws.lambda.TooManyRequestsException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TooManyRequestsException(members)
+        },
+        "UnsupportedMediaTypeException" => {
+            let members = aws.internal.error_rest<aws.lambda.UnsupportedMediaTypeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .UnsupportedMediaTypeException(members)
+        },
+        _ => .Unknown,
+    }
+}

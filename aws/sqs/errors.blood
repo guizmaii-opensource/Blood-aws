@@ -93,3 +93,182 @@ pub const TOO_MANY_ENTRIES_IN_BATCH_REQUEST: str = "TooManyEntriesInBatchRequest
 
 /// Error code 400. Unsupported operation.
 pub const UNSUPPORTED_OPERATION: str = "UnsupportedOperation"
+
+/// The errors the model of SQS names, each with its structure: what the service sends with the
+/// error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    BatchEntryIdsNotDistinct(aws.sqs.BatchEntryIdsNotDistinct),
+    BatchRequestTooLong(aws.sqs.BatchRequestTooLong),
+    EmptyBatchRequest(aws.sqs.EmptyBatchRequest),
+    InvalidAddress(aws.sqs.InvalidAddress),
+    InvalidAttributeName(aws.sqs.InvalidAttributeName),
+    InvalidAttributeValue(aws.sqs.InvalidAttributeValue),
+    InvalidBatchEntryId(aws.sqs.InvalidBatchEntryId),
+    InvalidIdFormat(aws.sqs.InvalidIdFormat),
+    InvalidMessageContents(aws.sqs.InvalidMessageContents),
+    InvalidSecurity(aws.sqs.InvalidSecurity),
+    KmsAccessDenied(aws.sqs.KmsAccessDenied),
+    KmsDisabled(aws.sqs.KmsDisabled),
+    KmsInvalidKeyUsage(aws.sqs.KmsInvalidKeyUsage),
+    KmsInvalidState(aws.sqs.KmsInvalidState),
+    KmsNotFound(aws.sqs.KmsNotFound),
+    KmsOptInRequired(aws.sqs.KmsOptInRequired),
+    KmsThrottled(aws.sqs.KmsThrottled),
+    MessageNotInflight(aws.sqs.MessageNotInflight),
+    OverLimit(aws.sqs.OverLimit),
+    PurgeQueueInProgress(aws.sqs.PurgeQueueInProgress),
+    QueueDeletedRecently(aws.sqs.QueueDeletedRecently),
+    QueueDoesNotExist(aws.sqs.QueueDoesNotExist),
+    QueueNameExists(aws.sqs.QueueNameExists),
+    ReceiptHandleIsInvalid(aws.sqs.ReceiptHandleIsInvalid),
+    RequestThrottled(aws.sqs.RequestThrottled),
+    ResourceNotFoundException(aws.sqs.ResourceNotFoundException),
+    TooManyEntriesInBatchRequest(aws.sqs.TooManyEntriesInBatchRequest),
+    UnsupportedOperation(aws.sqs.UnsupportedOperation),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "BatchEntryIdsNotDistinct" => {
+            let members = aws.internal.error_json<aws.sqs.BatchEntryIdsNotDistinct>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .BatchEntryIdsNotDistinct(members)
+        },
+        "BatchRequestTooLong" => {
+            let members = aws.internal.error_json<aws.sqs.BatchRequestTooLong>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .BatchRequestTooLong(members)
+        },
+        "EmptyBatchRequest" => {
+            let members = aws.internal.error_json<aws.sqs.EmptyBatchRequest>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EmptyBatchRequest(members)
+        },
+        "InvalidAddress" => {
+            let members = aws.internal.error_json<aws.sqs.InvalidAddress>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidAddress(members)
+        },
+        "InvalidAttributeName" => {
+            let members = aws.internal.error_json<aws.sqs.InvalidAttributeName>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidAttributeName(members)
+        },
+        "InvalidAttributeValue" => {
+            let members = aws.internal.error_json<aws.sqs.InvalidAttributeValue>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidAttributeValue(members)
+        },
+        "InvalidBatchEntryId" => {
+            let members = aws.internal.error_json<aws.sqs.InvalidBatchEntryId>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidBatchEntryId(members)
+        },
+        "InvalidIdFormat" => .InvalidIdFormat(aws.internal.error_json<aws.sqs.InvalidIdFormat>(e)),
+        "InvalidMessageContents" => {
+            let members = aws.internal.error_json<aws.sqs.InvalidMessageContents>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidMessageContents(members)
+        },
+        "InvalidSecurity" => {
+            let members = aws.internal.error_json<aws.sqs.InvalidSecurity>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidSecurity(members)
+        },
+        "KmsAccessDenied" => {
+            let members = aws.internal.error_json<aws.sqs.KmsAccessDenied>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KmsAccessDenied(members)
+        },
+        "KmsDisabled" => {
+            let members = aws.internal.error_json<aws.sqs.KmsDisabled>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KmsDisabled(members)
+        },
+        "KmsInvalidKeyUsage" => {
+            let members = aws.internal.error_json<aws.sqs.KmsInvalidKeyUsage>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KmsInvalidKeyUsage(members)
+        },
+        "KmsInvalidState" => {
+            let members = aws.internal.error_json<aws.sqs.KmsInvalidState>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KmsInvalidState(members)
+        },
+        "KmsNotFound" => {
+            let members = aws.internal.error_json<aws.sqs.KmsNotFound>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KmsNotFound(members)
+        },
+        "KmsOptInRequired" => {
+            let members = aws.internal.error_json<aws.sqs.KmsOptInRequired>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KmsOptInRequired(members)
+        },
+        "KmsThrottled" => {
+            let members = aws.internal.error_json<aws.sqs.KmsThrottled>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KmsThrottled(members)
+        },
+        "MessageNotInflight" => .MessageNotInflight(aws.internal.error_json<aws.sqs.MessageNotInflight>(e)),
+        "OverLimit" => {
+            let members = aws.internal.error_json<aws.sqs.OverLimit>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .OverLimit(members)
+        },
+        "PurgeQueueInProgress" => {
+            let members = aws.internal.error_json<aws.sqs.PurgeQueueInProgress>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PurgeQueueInProgress(members)
+        },
+        "QueueDeletedRecently" => {
+            let members = aws.internal.error_json<aws.sqs.QueueDeletedRecently>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .QueueDeletedRecently(members)
+        },
+        "QueueDoesNotExist" => {
+            let members = aws.internal.error_json<aws.sqs.QueueDoesNotExist>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .QueueDoesNotExist(members)
+        },
+        "QueueNameExists" => {
+            let members = aws.internal.error_json<aws.sqs.QueueNameExists>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .QueueNameExists(members)
+        },
+        "ReceiptHandleIsInvalid" => {
+            let members = aws.internal.error_json<aws.sqs.ReceiptHandleIsInvalid>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ReceiptHandleIsInvalid(members)
+        },
+        "RequestThrottled" => {
+            let members = aws.internal.error_json<aws.sqs.RequestThrottled>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RequestThrottled(members)
+        },
+        "ResourceNotFoundException" => {
+            let members = aws.internal.error_json<aws.sqs.ResourceNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceNotFoundException(members)
+        },
+        "TooManyEntriesInBatchRequest" => {
+            let members = aws.internal.error_json<aws.sqs.TooManyEntriesInBatchRequest>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TooManyEntriesInBatchRequest(members)
+        },
+        "UnsupportedOperation" => {
+            let members = aws.internal.error_json<aws.sqs.UnsupportedOperation>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .UnsupportedOperation(members)
+        },
+        _ => .Unknown,
+    }
+}

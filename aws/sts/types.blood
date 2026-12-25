@@ -364,6 +364,22 @@ pub struct DecodeAuthorizationMessageResponse {
     pub decoded_message: Option<str> = .None
 }
 
+/// The web identity token that was passed is expired or is not valid. Get a new identity token from
+/// the identity provider and then retry the request.
+@derive(aws.Xml, Default)
+pub struct ExpiredTokenException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The trade-in token provided in the request has expired and can no longer be exchanged for
+/// credentials. Request a new token and retry the operation.
+@derive(aws.Xml, Default)
+pub struct ExpiredTradeInTokenException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// Identifiers for the federated user that is associated with the credentials.
 @derive(aws.Xml, Default)
 pub struct FederatedUser {
@@ -702,6 +718,92 @@ pub struct GetWebIdentityTokenResponse {
     pub expiration: Option<aws.Timestamp> = .None
 }
 
+/// The request could not be fulfilled because the identity provider (IDP) that was asked to verify
+/// the incoming identity token could not be reached. This is often a transient error caused by
+/// network conditions. Retry the request a limited number of times so that you don't exceed the
+/// request rate. If the error persists, the identity provider might be down or not responding.
+@derive(aws.Xml, Default)
+pub struct IDPCommunicationErrorException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The identity provider (IdP) reported that authentication failed. This might be because the claim
+/// is invalid.
+@derive(aws.Xml, Default)
+pub struct IDPRejectedClaimException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the requested DurationSeconds is greater than the remaining
+/// lifetime of the calling session. GetScopedCredentials cannot extend a session beyond its
+/// original expiration. Request a duration that is less than or equal to the calling session's
+/// remaining lifetime, or omit DurationSeconds to inherit it.
+@derive(aws.Xml, Default)
+pub struct InsufficientSessionLifetimeException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Amazon Web Services STS can't use the attestation document in the request. The reason member
+/// says why. Correct the attestation document and then retry the request.
+@derive(aws.Xml, Default)
+pub struct InvalidAttestationDocumentException {
+    @aws.Xml(name: "Message")
+    pub message: str
+    /// Why Amazon Web Services STS can't use the attestation document.
+    @aws.Xml(name: "reason")
+    pub reason: invalidAttestationDocumentReason
+}
+
+/// The error returned if the message passed to DecodeAuthorizationMessage was invalid. This can
+/// happen if the token contains invalid characters, such as line breaks, or if the message has
+/// expired.
+@derive(aws.Xml, Default)
+pub struct InvalidAuthorizationMessageException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the context assertion that was provided is invalid. This can
+/// happen if the context assertion supplied in the ProvidedContexts parameter is malformed, has
+/// expired, or does not match a trusted context provider.
+@derive(aws.Xml, Default)
+pub struct InvalidContextAssertionException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The web identity token that was passed could not be validated by Amazon Web Services. Get a new
+/// identity token from the identity provider and then retry the request.
+@derive(aws.Xml, Default)
+pub struct InvalidIdentityTokenException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the session used to call GetScopedCredentials is not a valid
+/// session. The calling session's credentials could not be validated or resolved.
+@derive(aws.Xml, Default)
+pub struct InvalidSubjectCredentialsException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Amazon Web Services STS can't issue a workload identity context because the workload identity
+/// template or workload identity provider has a configuration that Amazon Web Services STS can't
+/// use, or that doesn't work with the values in the request. The reason member says why. Ask the
+/// administrator of the resource to correct it, and then retry the request.
+@derive(aws.Xml, Default)
+pub struct InvalidWorkloadIdentityConfigurationException {
+    @aws.Xml(name: "Message")
+    pub message: str
+    /// Why Amazon Web Services STS can't issue the context.
+    @aws.Xml(name: "reason")
+    pub reason: invalidWorkloadIdentityConfigurationReason
+}
+
 @derive(aws.Query, Default)
 pub struct IssueWorkloadIdentityContextRequest {
     /// The Amazon Resource Name (ARN) of the workload identity template that Amazon Web Services
@@ -762,6 +864,31 @@ pub struct IssueWorkloadIdentityContextResponse {
     pub session_expiration: Option<aws.Timestamp> = .None
 }
 
+/// The requested token payload size exceeds the maximum allowed size. Reduce the number of request
+/// tags included in the GetWebIdentityToken API call to reduce the token payload size.
+@derive(aws.Xml, Default)
+pub struct JWTPayloadSizeExceededException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The certificate signing request (CSR) isn't valid. The CSR is blank, isn't a valid PEM-encoded
+/// PKCS #10 request, has a signature that doesn't verify, or uses a key type or key size that the
+/// signer doesn't support. Correct the CSR and then retry the request.
+@derive(aws.Xml, Default)
+pub struct MalformedCertificateSigningRequestException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the policy document was malformed. The error message describes
+/// the specific error.
+@derive(aws.Xml, Default)
+pub struct MalformedPolicyDocumentException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// The session's aws:OriginIdentity/Subject, aws:OriginIdentity/SubjectType,
 /// aws:OriginIdentity/Issuer and aws:OriginIdentity/FederatedProviderArn keys. A member is absent
 /// when the session does not have the key.
@@ -784,6 +911,24 @@ pub struct OriginIdentity {
     /// provider that the request federated through.
     @aws.Xml(name: "FederatedProviderArn")
     pub federated_provider_arn: Option<str> = .None
+}
+
+/// The outbound web identity federation feature is not enabled for this account. To use this
+/// feature, you must first enable it through the Amazon Web Services Management Console or API.
+@derive(aws.Xml, Default)
+pub struct OutboundWebIdentityFederationDisabledException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the session token exceeded the maximum allowed size. The error
+/// message reports the session token size and the maximum allowed size, both in bytes. Session
+/// policies and session tags add to the session token size. For more information, see Passing
+/// Session Tags in STS in the IAM User Guide.
+@derive(aws.Xml, Default)
+pub struct PackedPolicyTooLargeException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// A reference to the IAM managed policy that is passed as a session policy for a role session or a
@@ -813,6 +958,38 @@ pub struct ProvidedContext {
     pub context_assertion: Option<str> = .None
 }
 
+/// STS is not activated in the requested region for the account that is being asked to generate
+/// credentials. The account administrator must use the IAM console to activate STS in that region.
+/// For more information, see Activating and Deactivating STS in an Amazon Web Services Region in
+/// the IAM User Guide.
+@derive(aws.Xml, Default)
+pub struct RegionDisabledException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The workload identity provider has a signer of the requested type, but no signer in the Amazon
+/// Web Services Region that you sent the request to can sign it right now.
+@derive(aws.Xml, Default)
+pub struct RegionalSignerUnavailableException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The specified resource doesn't exist, or you don't have access to it. Verify that the resource
+/// identifier is correct and that you have permission to access the resource.
+@derive(aws.Xml, Default)
+pub struct ResourceNotFoundException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+    /// The identifier of the resource that wasn't found, as you specified it in the request.
+    @aws.Xml(name: "ResourceId")
+    pub resource_id: Option<str> = .None
+    /// The type of the resource that wasn't found.
+    @aws.Xml(name: "ResourceType")
+    pub resource_type: Option<str> = .None
+}
+
 /// Identifiers for the scoped session that GetScopedCredentials returns. The underlying identity
 /// and session name do not change from the caller principal.
 @derive(aws.Xml, Default)
@@ -825,6 +1002,26 @@ pub struct ScopedSession {
     /// policies, see IAM Identifiers in the IAM User Guide.
     @aws.Xml(name: "Arn")
     pub arn: str
+}
+
+/// The requested token duration would extend the session beyond its original expiration time. You
+/// cannot use this operation to extend the lifetime of a session beyond what was granted when the
+/// session was originally created.
+@derive(aws.Xml, Default)
+pub struct SessionDurationEscalationException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The workload identity provider for the calling session doesn't have a signer for the type of
+/// credential that you requested. To call GetCertificate, the provider must have an X.509 signer.
+/// To call GetWebIdentityToken with a TokenType of JWT_SVID, the provider must have a JWT signer.
+/// Add a signer of that type to the provider, or ask your administrator to add one, and then retry
+/// the request.
+@derive(aws.Xml, Default)
+pub struct SignerNotConfiguredException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// You can pass custom key-value pair attributes when you assume a role or federate a user. These

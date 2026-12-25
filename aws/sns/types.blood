@@ -19,6 +19,27 @@ pub struct AddPermissionInput {
     pub action_name: Vec<str>
 }
 
+/// Indicates that the user has been denied access to the requested resource.
+@derive(aws.Xml, Default)
+pub struct AuthorizationErrorException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Two or more batch entries in the request have the same Id.
+@derive(aws.Xml, Default)
+pub struct BatchEntryIdsNotDistinctException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The length of all the batch messages put together is more than the limit.
+@derive(aws.Xml, Default)
+pub struct BatchRequestTooLongException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// Gives a detailed description of failed messages in the batch.
 @derive(aws.Xml, Default)
 pub struct BatchResultErrorEntry {
@@ -50,6 +71,13 @@ pub struct CheckIfPhoneNumberIsOptedOutResponse {
     /// Indicates whether the phone number is opted out:
     @aws.Xml(name: "isOptedOut")
     pub is_opted_out: Option<bool> = .None
+}
+
+/// Can't perform multiple operations on a tag simultaneously. Perform the operations sequentially.
+@derive(aws.Xml, Default)
+pub struct ConcurrentAccessException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Input for ConfirmSubscription action.
@@ -204,6 +232,13 @@ pub struct DeleteTopicInput {
     pub topic_arn: str
 }
 
+/// The batch request doesn't contain any entries.
+@derive(aws.Xml, Default)
+pub struct EmptyBatchRequestException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// The endpoint for mobile app and device.
 @derive(aws.Xml, Default)
 pub struct Endpoint {
@@ -213,6 +248,23 @@ pub struct Endpoint {
     /// Attributes for endpoint.
     @aws.Xml(name: "Attributes")
     pub attributes: Option<Map<str, str>> = .None
+}
+
+/// Exception error indicating endpoint disabled.
+@derive(aws.Xml, Default)
+pub struct EndpointDisabledException {
+    /// Message for endpoint disabled.
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Indicates that the number of filter polices in your Amazon Web Services account exceeds the
+/// limit. To add more filter polices, submit an Amazon SNS Limit Increase case in the Amazon Web
+/// Services Support Center.
+@derive(aws.Xml, Default)
+pub struct FilterPolicyLimitExceededException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.Query, Default)
@@ -318,6 +370,95 @@ pub struct GetTopicAttributesResponse {
     /// A map of the topic's attributes.
     @aws.Xml(name: "Attributes")
     pub attributes: Option<Map<str, str>> = .None
+}
+
+/// Indicates an internal service error.
+@derive(aws.Xml, Default)
+pub struct InternalErrorException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The Id of a batch entry in a batch request doesn't abide by the specification.
+@derive(aws.Xml, Default)
+pub struct InvalidBatchEntryIdException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Indicates that a request parameter does not comply with the associated constraints.
+@derive(aws.Xml, Default)
+pub struct InvalidParameterException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Indicates that a request parameter does not comply with the associated constraints.
+@derive(aws.Xml, Default)
+pub struct InvalidParameterValueException {
+    /// The parameter of an entry in a request doesn't abide by the specification.
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The credential signature isn't valid. You must use an HTTPS endpoint and sign your request using
+/// Signature Version 4.
+@derive(aws.Xml, Default)
+pub struct InvalidSecurityException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Indicates that the specified state is not a valid state for an event source.
+@derive(aws.Xml, Default)
+pub struct InvalidStateException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The ciphertext references a key that doesn't exist or that you don't have access to.
+@derive(aws.Xml, Default)
+pub struct KMSAccessDeniedException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the specified Amazon Web Services KMS key isn't enabled.
+@derive(aws.Xml, Default)
+pub struct KMSDisabledException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the state of the specified resource isn't valid for this
+/// request. For more information, see Key states of Amazon Web Services KMS keys in the Key
+/// Management Service Developer Guide.
+@derive(aws.Xml, Default)
+pub struct KMSInvalidStateException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was rejected because the specified entity or resource can't be found.
+@derive(aws.Xml, Default)
+pub struct KMSNotFoundException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The Amazon Web Services access key ID needs a subscription for the service.
+@derive(aws.Xml, Default)
+pub struct KMSOptInRequired {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request was denied due to request throttling. For more information about throttling, see
+/// Limits in the Key Management Service Developer Guide.
+@derive(aws.Xml, Default)
+pub struct KMSThrottlingException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Input for ListEndpointsByPlatformApplication action.
@@ -523,6 +664,13 @@ pub struct MessageAttributeValue {
     pub binary_value: Option<aws.Blob> = .None
 }
 
+/// Indicates that the requested resource does not exist.
+@derive(aws.Xml, Default)
+pub struct NotFoundException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// Input for the OptInPhoneNumber action.
 @derive(aws.Query, Default)
 pub struct OptInPhoneNumberInput {
@@ -534,6 +682,14 @@ pub struct OptInPhoneNumberInput {
 /// The response for the OptInPhoneNumber action.
 @derive(aws.Xml, Default)
 pub struct OptInPhoneNumberResponse {}
+
+/// Indicates that the specified phone number opted out of receiving SMS messages from your Amazon
+/// Web Services account. You can't send SMS messages to phone numbers that opt out.
+@derive(aws.Xml, Default)
+pub struct OptedOutException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
 
 /// A list of phone numbers and their metadata.
 @derive(aws.Xml, Default)
@@ -567,6 +723,14 @@ pub struct PlatformApplication {
     /// Attributes for platform application object.
     @aws.Xml(name: "Attributes")
     pub attributes: Option<Map<str, str>> = .None
+}
+
+/// Exception error indicating platform application disabled.
+@derive(aws.Xml, Default)
+pub struct PlatformApplicationDisabledException {
+    /// Message for platform application disabled.
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.Query, Default)
@@ -712,6 +876,21 @@ pub struct RemovePermissionInput {
     pub label: str
 }
 
+/// Indicates that the request parameter has exceeded the maximum number of concurrent message
+/// replays.
+@derive(aws.Xml, Default)
+pub struct ReplayLimitExceededException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Can’t perform the action on the specified resource. Make sure that the resource exists.
+@derive(aws.Xml, Default)
+pub struct ResourceNotFoundException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// A verified or pending destination phone number in the SMS sandbox.
 @derive(aws.Xml, Default)
 pub struct SMSSandboxPhoneNumber {
@@ -785,6 +964,14 @@ pub struct SetTopicAttributesInput {
     pub attribute_value: Option<str> = .None
 }
 
+/// A tag has been added to a resource with the same ARN as a deleted resource. Wait a short while
+/// and then retry the operation.
+@derive(aws.Xml, Default)
+pub struct StaleTagException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// Input for Subscribe action.
 @derive(aws.Query, Default)
 pub struct SubscribeInput {
@@ -837,6 +1024,13 @@ pub struct Subscription {
     pub topic_arn: Option<str> = .None
 }
 
+/// Indicates that the customer already owns the maximum allowed number of subscriptions.
+@derive(aws.Xml, Default)
+pub struct SubscriptionLimitExceededException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// The list of tags to be added to the specified topic.
 @derive(aws.Query, aws.Xml, Default)
 pub struct Tag {
@@ -848,6 +1042,20 @@ pub struct Tag {
     @aws.Query(name: "Value")
     @aws.Xml(name: "Value")
     pub value: str
+}
+
+/// Can't add more than 50 tags to a topic.
+@derive(aws.Xml, Default)
+pub struct TagLimitExceededException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request doesn't comply with the IAM tag policy. Correct your request and then retry it.
+@derive(aws.Xml, Default)
+pub struct TagPolicyException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.Query, Default)
@@ -864,6 +1072,22 @@ pub struct TagResourceRequest {
 @derive(aws.Xml, Default)
 pub struct TagResourceResponse {}
 
+/// Indicates that the rate at which requests have been submitted for this action exceeds the limit
+/// for your Amazon Web Services account.
+@derive(aws.Xml, Default)
+pub struct ThrottledException {
+    /// Throttled request.
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// The batch request contains more entries than permissible (more than 10).
+@derive(aws.Xml, Default)
+pub struct TooManyEntriesInBatchRequestException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
 /// A wrapper type for the topic's Amazon Resource Name (ARN). To retrieve a topic's attributes, use
 /// GetTopicAttributes.
 @derive(aws.Xml, Default)
@@ -871,6 +1095,13 @@ pub struct Topic {
     /// The topic's ARN.
     @aws.Xml(name: "TopicArn")
     pub topic_arn: Option<str> = .None
+}
+
+/// Indicates that the customer already owns the maximum allowed number of topics.
+@derive(aws.Xml, Default)
+pub struct TopicLimitExceededException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
 }
 
 /// Input for Unsubscribe action.
@@ -893,6 +1124,30 @@ pub struct UntagResourceRequest {
 
 @derive(aws.Xml, Default)
 pub struct UntagResourceResponse {}
+
+/// Indicates that a request parameter does not comply with the associated constraints.
+@derive(aws.Xml, Default)
+pub struct UserErrorException {
+    @aws.Xml(name: "message")
+    pub message: Option<str> = .None
+}
+
+/// Indicates that a parameter in the request is invalid.
+@derive(aws.Xml, Default)
+pub struct ValidationException {
+    @aws.Xml(name: "Message")
+    pub message: str
+}
+
+/// Indicates that the one-time password (OTP) used for verification is invalid.
+@derive(aws.Xml, Default)
+pub struct VerificationException {
+    @aws.Xml(name: "Message")
+    pub message: str
+    /// The status of the verification error.
+    @aws.Xml(name: "Status")
+    pub status: str
+}
 
 @derive(aws.Query, Default)
 pub struct VerifySMSSandboxPhoneNumberInput {

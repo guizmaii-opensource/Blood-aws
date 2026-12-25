@@ -714,7 +714,7 @@ pub fn rest_request(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts) -> aws.R
 /// can be retried is an error document S3 sent after answering 200.
 priv fn decoded<O: aws.RestOutput>(resp: aws.HttpResponse) -> O fails { aws.Error } {
     try { O.unbind(resp)? } catch {
-        aws.Error { kind, code, message, retryable, .. } => fail aws.Error { kind, code, message, status: resp.status, request_id: request_id(resp), retryable },
+        aws.Error { kind, code, message, retryable, headers, body, .. } => fail aws.Error { kind, code, message, status: resp.status, request_id: request_id(resp), retryable, headers, body },
     }
 }
 

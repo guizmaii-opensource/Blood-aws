@@ -51,7 +51,7 @@ priv fn query_output<O: aws.Xml>(api: aws.Api, operation: str, resp: aws.HttpRes
 /// The same, and a failure to read the answer says which answer it was.
 priv fn query_decoded<O: aws.Xml>(api: aws.Api, operation: str, resp: aws.HttpResponse) -> O fails { aws.Error } {
     try { query_output<O>(api, operation, resp)? } catch {
-        aws.Error { kind, code, message, retryable, .. } => fail aws.Error { kind, code, message, status: resp.status, request_id: request_id(resp), retryable },
+        aws.Error { kind, code, message, retryable, headers, body, .. } => fail aws.Error { kind, code, message, status: resp.status, request_id: request_id(resp), retryable, headers, body },
     }
 }
 

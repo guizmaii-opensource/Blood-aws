@@ -112,3 +112,226 @@ pub const VALIDATION_EXCEPTION: str = "ValidationException"
 
 /// Indicates that the one-time password (OTP) used for verification is invalid.
 pub const VERIFICATION_EXCEPTION: str = "VerificationException"
+
+/// The errors the model of SNS names, each with its structure: what the service sends with the
+/// error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    AuthorizationErrorException(aws.sns.AuthorizationErrorException),
+    BatchEntryIdsNotDistinctException(aws.sns.BatchEntryIdsNotDistinctException),
+    BatchRequestTooLongException(aws.sns.BatchRequestTooLongException),
+    ConcurrentAccessException(aws.sns.ConcurrentAccessException),
+    EmptyBatchRequestException(aws.sns.EmptyBatchRequestException),
+    EndpointDisabledException(aws.sns.EndpointDisabledException),
+    FilterPolicyLimitExceededException(aws.sns.FilterPolicyLimitExceededException),
+    InternalErrorException(aws.sns.InternalErrorException),
+    InvalidBatchEntryIdException(aws.sns.InvalidBatchEntryIdException),
+    InvalidParameterException(aws.sns.InvalidParameterException),
+    InvalidParameterValueException(aws.sns.InvalidParameterValueException),
+    InvalidSecurityException(aws.sns.InvalidSecurityException),
+    InvalidStateException(aws.sns.InvalidStateException),
+    KMSAccessDeniedException(aws.sns.KMSAccessDeniedException),
+    KMSDisabledException(aws.sns.KMSDisabledException),
+    KMSInvalidStateException(aws.sns.KMSInvalidStateException),
+    KMSNotFoundException(aws.sns.KMSNotFoundException),
+    KMSOptInRequired(aws.sns.KMSOptInRequired),
+    KMSThrottlingException(aws.sns.KMSThrottlingException),
+    NotFoundException(aws.sns.NotFoundException),
+    OptedOutException(aws.sns.OptedOutException),
+    PlatformApplicationDisabledException(aws.sns.PlatformApplicationDisabledException),
+    ReplayLimitExceededException(aws.sns.ReplayLimitExceededException),
+    ResourceNotFoundException(aws.sns.ResourceNotFoundException),
+    StaleTagException(aws.sns.StaleTagException),
+    SubscriptionLimitExceededException(aws.sns.SubscriptionLimitExceededException),
+    TagLimitExceededException(aws.sns.TagLimitExceededException),
+    TagPolicyException(aws.sns.TagPolicyException),
+    ThrottledException(aws.sns.ThrottledException),
+    TooManyEntriesInBatchRequestException(aws.sns.TooManyEntriesInBatchRequestException),
+    TopicLimitExceededException(aws.sns.TopicLimitExceededException),
+    UserErrorException(aws.sns.UserErrorException),
+    ValidationException(aws.sns.ValidationException),
+    VerificationException(aws.sns.VerificationException),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "AuthorizationError" => {
+            let members = aws.internal.error_xml<aws.sns.AuthorizationErrorException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .AuthorizationErrorException(members)
+        },
+        "BatchEntryIdsNotDistinct" => {
+            let members = aws.internal.error_xml<aws.sns.BatchEntryIdsNotDistinctException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .BatchEntryIdsNotDistinctException(members)
+        },
+        "BatchRequestTooLong" => {
+            let members = aws.internal.error_xml<aws.sns.BatchRequestTooLongException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .BatchRequestTooLongException(members)
+        },
+        "ConcurrentAccess" => {
+            let members = aws.internal.error_xml<aws.sns.ConcurrentAccessException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ConcurrentAccessException(members)
+        },
+        "EmptyBatchRequest" => {
+            let members = aws.internal.error_xml<aws.sns.EmptyBatchRequestException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EmptyBatchRequestException(members)
+        },
+        "EndpointDisabled" => {
+            let members = aws.internal.error_xml<aws.sns.EndpointDisabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .EndpointDisabledException(members)
+        },
+        "FilterPolicyLimitExceeded" => {
+            let members = aws.internal.error_xml<aws.sns.FilterPolicyLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .FilterPolicyLimitExceededException(members)
+        },
+        "InternalError" => {
+            let members = aws.internal.error_xml<aws.sns.InternalErrorException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InternalErrorException(members)
+        },
+        "InvalidBatchEntryId" => {
+            let members = aws.internal.error_xml<aws.sns.InvalidBatchEntryIdException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidBatchEntryIdException(members)
+        },
+        "InvalidParameter" => {
+            let members = aws.internal.error_xml<aws.sns.InvalidParameterException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidParameterException(members)
+        },
+        "ParameterValueInvalid" => {
+            let members = aws.internal.error_xml<aws.sns.InvalidParameterValueException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidParameterValueException(members)
+        },
+        "InvalidSecurity" => {
+            let members = aws.internal.error_xml<aws.sns.InvalidSecurityException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidSecurityException(members)
+        },
+        "InvalidState" => {
+            let members = aws.internal.error_xml<aws.sns.InvalidStateException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidStateException(members)
+        },
+        "KMSAccessDenied" => {
+            let members = aws.internal.error_xml<aws.sns.KMSAccessDeniedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSAccessDeniedException(members)
+        },
+        "KMSDisabled" => {
+            let members = aws.internal.error_xml<aws.sns.KMSDisabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSDisabledException(members)
+        },
+        "KMSInvalidState" => {
+            let members = aws.internal.error_xml<aws.sns.KMSInvalidStateException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSInvalidStateException(members)
+        },
+        "KMSNotFound" => {
+            let members = aws.internal.error_xml<aws.sns.KMSNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSNotFoundException(members)
+        },
+        "KMSOptInRequired" => {
+            let members = aws.internal.error_xml<aws.sns.KMSOptInRequired>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSOptInRequired(members)
+        },
+        "KMSThrottling" => {
+            let members = aws.internal.error_xml<aws.sns.KMSThrottlingException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .KMSThrottlingException(members)
+        },
+        "NotFound" => {
+            let members = aws.internal.error_xml<aws.sns.NotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .NotFoundException(members)
+        },
+        "OptedOut" => {
+            let members = aws.internal.error_xml<aws.sns.OptedOutException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .OptedOutException(members)
+        },
+        "PlatformApplicationDisabled" => {
+            let members = aws.internal.error_xml<aws.sns.PlatformApplicationDisabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PlatformApplicationDisabledException(members)
+        },
+        "ReplayLimitExceeded" => {
+            let members = aws.internal.error_xml<aws.sns.ReplayLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ReplayLimitExceededException(members)
+        },
+        "ResourceNotFound" => {
+            let members = aws.internal.error_xml<aws.sns.ResourceNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceNotFoundException(members)
+        },
+        "StaleTag" => {
+            let members = aws.internal.error_xml<aws.sns.StaleTagException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .StaleTagException(members)
+        },
+        "SubscriptionLimitExceeded" => {
+            let members = aws.internal.error_xml<aws.sns.SubscriptionLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SubscriptionLimitExceededException(members)
+        },
+        "TagLimitExceeded" => {
+            let members = aws.internal.error_xml<aws.sns.TagLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TagLimitExceededException(members)
+        },
+        "TagPolicy" => {
+            let members = aws.internal.error_xml<aws.sns.TagPolicyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TagPolicyException(members)
+        },
+        "Throttled" => {
+            let members = aws.internal.error_xml<aws.sns.ThrottledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ThrottledException(members)
+        },
+        "TooManyEntriesInBatchRequest" => {
+            let members = aws.internal.error_xml<aws.sns.TooManyEntriesInBatchRequestException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TooManyEntriesInBatchRequestException(members)
+        },
+        "TopicLimitExceeded" => {
+            let members = aws.internal.error_xml<aws.sns.TopicLimitExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .TopicLimitExceededException(members)
+        },
+        "UserError" => {
+            let members = aws.internal.error_xml<aws.sns.UserErrorException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .UserErrorException(members)
+        },
+        "ValidationException" => {
+            let members = aws.internal.error_xml<aws.sns.ValidationException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .ValidationException(members)
+        },
+        "VerificationException" => {
+            let members = aws.internal.error_xml<aws.sns.VerificationException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .VerificationException(members)
+        },
+        _ => .Unknown,
+    }
+}

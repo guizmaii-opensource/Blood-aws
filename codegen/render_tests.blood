@@ -98,6 +98,9 @@ pub struct Dup {
 }
 
 @derive(std.Json, Default)
+pub struct ErrorDetail {}
+
+@derive(std.Json, Default)
 pub struct GetThingRequest {
     @std.Json(rename: "Id", default: true)
     pub id: str
@@ -115,6 +118,15 @@ pub struct GetThingResult {
     pub sparse: Option<Map<str, Option<i32>>> = .None
     @std.Json(rename: "Types", default: true)
     pub types: Vec<ThingType>
+}
+
+/// The thing does not exist.
+@derive(std.Json, Default)
+pub struct NoSuchThing {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
+    @std.Json(rename: "Detail", omit_empty: true)
+    pub detail: Option<ErrorDetail> = .None
 }
 
 @derive(std.Json, Default)
@@ -259,6 +271,12 @@ pub struct SendThingResult {
     pub sent_at: aws.Timestamp
     @std.Json(rename: "Node", omit_empty: true)
     pub node: Option<Node> = .None
+}
+
+@derive(std.Json, Default)
+pub struct Throttled {
+    @std.Json(rename: "message", omit_empty: true)
+    pub message: Option<str> = .None
 }
 
 /// The value of a union member that carries no data. On the wire it is an empty object.
@@ -416,6 +434,37 @@ namespace aws.samplequeue.error
 pub const NO_SUCH_THING: str = "NoSuchThing"
 
 pub const THROTTLED: str = "Throttled"
+
+/// The errors the model of Sample Queue names, each with its structure: what the service sends with
+/// the error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    NoSuchThing(aws.samplequeue.NoSuchThing),
+    Throttled(aws.samplequeue.Throttled),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "NoSuchThing" => {
+            let members = aws.internal.error_json<aws.samplequeue.NoSuchThing>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .NoSuchThing(members)
+        },
+        "Throttled" => {
+            let members = aws.internal.error_json<aws.samplequeue.Throttled>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .Throttled(members)
+        },
+        _ => .Unknown,
+    }
+}
 "#
 }
 
@@ -673,11 +722,11 @@ test "documentation cannot leave its comment" {
     let e = ConstDef { name: "ODD", value: "a\"b\\c$$d\ne", doc: "" }
     let plan_with_error = sample_plan()
     plan_with_error.errors = [e]
-    assert render_errors(plan_with_error).ends_with("pub const ODD: str = \"a\\\"b\\\\c$$$$d\\ne\"\n")
+    assert render_errors(plan_with_error).contains("\npub const ODD: str = \"a\\\"b\\\\c$$$$d\\ne\"\n")
 }
 
 test "the summary counts what was generated and names what was skipped" {
-    assert summary(sample_plan()) == "aws.samplequeue: service SampleQueue (Sample Queue 2020-01-01), protocol awsJson1_1, 6 operations, 15 structures, 4 enums, 2 errors, 1 skipped (Tail)"
+    assert summary(sample_plan()) == "aws.samplequeue: service SampleQueue (Sample Queue 2020-01-01), protocol awsJson1_1, 6 operations, 18 structures, 4 enums, 2 errors, 1 skipped (Tail)"
     assert counted(0, "enum", "enums") == "0 enums"
     assert counted(1, "enum", "enums") == "1 enum"
     assert counted(2, "enum", "enums") == "2 enums"

@@ -59,6 +59,8 @@ priv fn xml_error_in(resp: aws.HttpResponse, root: aws.xml.Node) -> aws.Error {
         status: resp.status,
         request_id: id,
         retryable: throttled(resp.status, code) || transient(resp.status, code),
+        headers: resp.headers.clone(),
+        body: resp.body.clone(),
     }
 }
 
@@ -77,6 +79,8 @@ priv fn xml_error(resp: aws.HttpResponse) -> aws.Error {
                 status: resp.status,
                 request_id: request_id(resp),
                 retryable: throttled(resp.status, code) || transient(resp.status, code),
+                headers: resp.headers.clone(),
+                body: resp.body.clone(),
             }
         },
     }

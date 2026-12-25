@@ -101,3 +101,148 @@ pub const SESSION_DURATION_ESCALATION_EXCEPTION: str = "SessionDurationEscalatio
 /// Add a signer of that type to the provider, or ask your administrator to add one, and then retry
 /// the request.
 pub const SIGNER_NOT_CONFIGURED_EXCEPTION: str = "SignerNotConfiguredException"
+
+/// The errors the model of STS names, each with its structure: what the service sends with the
+/// error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    ExpiredTokenException(aws.sts.ExpiredTokenException),
+    ExpiredTradeInTokenException(aws.sts.ExpiredTradeInTokenException),
+    IDPCommunicationErrorException(aws.sts.IDPCommunicationErrorException),
+    IDPRejectedClaimException(aws.sts.IDPRejectedClaimException),
+    InsufficientSessionLifetimeException(aws.sts.InsufficientSessionLifetimeException),
+    InvalidAttestationDocumentException(aws.sts.InvalidAttestationDocumentException),
+    InvalidAuthorizationMessageException(aws.sts.InvalidAuthorizationMessageException),
+    InvalidContextAssertionException(aws.sts.InvalidContextAssertionException),
+    InvalidIdentityTokenException(aws.sts.InvalidIdentityTokenException),
+    InvalidSubjectCredentialsException(aws.sts.InvalidSubjectCredentialsException),
+    InvalidWorkloadIdentityConfigurationException(aws.sts.InvalidWorkloadIdentityConfigurationException),
+    JWTPayloadSizeExceededException(aws.sts.JWTPayloadSizeExceededException),
+    MalformedCertificateSigningRequestException(aws.sts.MalformedCertificateSigningRequestException),
+    MalformedPolicyDocumentException(aws.sts.MalformedPolicyDocumentException),
+    OutboundWebIdentityFederationDisabledException(aws.sts.OutboundWebIdentityFederationDisabledException),
+    PackedPolicyTooLargeException(aws.sts.PackedPolicyTooLargeException),
+    RegionDisabledException(aws.sts.RegionDisabledException),
+    RegionalSignerUnavailableException(aws.sts.RegionalSignerUnavailableException),
+    ResourceNotFoundException(aws.sts.ResourceNotFoundException),
+    SessionDurationEscalationException(aws.sts.SessionDurationEscalationException),
+    SignerNotConfiguredException(aws.sts.SignerNotConfiguredException),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "ExpiredTokenException" => {
+            let members = aws.internal.error_xml<aws.sts.ExpiredTokenException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ExpiredTokenException(members)
+        },
+        "ExpiredTradeInTokenException" => {
+            let members = aws.internal.error_xml<aws.sts.ExpiredTradeInTokenException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ExpiredTradeInTokenException(members)
+        },
+        "IDPCommunicationError" => {
+            let members = aws.internal.error_xml<aws.sts.IDPCommunicationErrorException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .IDPCommunicationErrorException(members)
+        },
+        "IDPRejectedClaim" => {
+            let members = aws.internal.error_xml<aws.sts.IDPRejectedClaimException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .IDPRejectedClaimException(members)
+        },
+        "InsufficientSessionLifetime" => {
+            let members = aws.internal.error_xml<aws.sts.InsufficientSessionLifetimeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InsufficientSessionLifetimeException(members)
+        },
+        "InvalidAttestationDocument" => {
+            let members = aws.internal.error_xml<aws.sts.InvalidAttestationDocumentException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .InvalidAttestationDocumentException(members)
+        },
+        "InvalidAuthorizationMessageException" => {
+            let members = aws.internal.error_xml<aws.sts.InvalidAuthorizationMessageException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidAuthorizationMessageException(members)
+        },
+        "InvalidContextAssertion" => {
+            let members = aws.internal.error_xml<aws.sts.InvalidContextAssertionException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidContextAssertionException(members)
+        },
+        "InvalidIdentityToken" => {
+            let members = aws.internal.error_xml<aws.sts.InvalidIdentityTokenException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidIdentityTokenException(members)
+        },
+        "InvalidSubjectCredentials" => {
+            let members = aws.internal.error_xml<aws.sts.InvalidSubjectCredentialsException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InvalidSubjectCredentialsException(members)
+        },
+        "InvalidWorkloadIdentityConfiguration" => {
+            let members = aws.internal.error_xml<aws.sts.InvalidWorkloadIdentityConfigurationException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .InvalidWorkloadIdentityConfigurationException(members)
+        },
+        "JWTPayloadSizeExceededException" => {
+            let members = aws.internal.error_xml<aws.sts.JWTPayloadSizeExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .JWTPayloadSizeExceededException(members)
+        },
+        "MalformedCertificateSigningRequestException" => {
+            let members = aws.internal.error_xml<aws.sts.MalformedCertificateSigningRequestException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .MalformedCertificateSigningRequestException(members)
+        },
+        "MalformedPolicyDocument" => {
+            let members = aws.internal.error_xml<aws.sts.MalformedPolicyDocumentException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .MalformedPolicyDocumentException(members)
+        },
+        "OutboundWebIdentityFederationDisabledException" => {
+            let members = aws.internal.error_xml<aws.sts.OutboundWebIdentityFederationDisabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .OutboundWebIdentityFederationDisabledException(members)
+        },
+        "PackedPolicyTooLarge" => {
+            let members = aws.internal.error_xml<aws.sts.PackedPolicyTooLargeException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .PackedPolicyTooLargeException(members)
+        },
+        "RegionDisabledException" => {
+            let members = aws.internal.error_xml<aws.sts.RegionDisabledException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RegionDisabledException(members)
+        },
+        "RegionalSignerUnavailableException" => {
+            let members = aws.internal.error_xml<aws.sts.RegionalSignerUnavailableException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .RegionalSignerUnavailableException(members)
+        },
+        "ResourceNotFoundException" => {
+            let members = aws.internal.error_xml<aws.sts.ResourceNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceNotFoundException(members)
+        },
+        "SessionDurationEscalationException" => {
+            let members = aws.internal.error_xml<aws.sts.SessionDurationEscalationException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SessionDurationEscalationException(members)
+        },
+        "SignerNotConfiguredException" => {
+            let members = aws.internal.error_xml<aws.sts.SignerNotConfiguredException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .SignerNotConfiguredException(members)
+        },
+        _ => .Unknown,
+    }
+}

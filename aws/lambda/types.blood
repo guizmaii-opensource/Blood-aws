@@ -176,6 +176,18 @@ pub struct AliasConfiguration {
     pub revision_id: Option<str> = .None
 }
 
+/// Lambda couldn't create the alias because your Amazon Web Services account has exceeded the
+/// maximum number of aliases allowed per Lambda function. For more information, see Lambda quotas.
+@derive(aws.RestOutput, Default)
+pub struct AliasLimitExceededException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
 /// The traffic-shifting configuration of a Lambda function alias.
 @derive(Default)
 pub struct AliasRoutingConfiguration {
@@ -312,6 +324,17 @@ pub struct CallbackTimedOutDetails {
     pub error: EventError
 }
 
+/// The callback ID token has either expired or the callback associated with the token has already
+/// been closed.
+@derive(aws.RestOutput, Default)
+pub struct CallbackTimeoutException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.RestInput, Default)
 pub struct CancelDurableExecutionJobRequest {
     /// The name or ARN of the Lambda durable function.
@@ -375,6 +398,17 @@ pub struct CapacityProviderConfig {
     /// Configuration for Lambda-managed instances used by the capacity provider.
     @std.Json(rename: "LambdaManagedInstancesCapacityProviderConfig", default: true)
     pub lambda_managed_instances_capacity_provider_config: LambdaManagedInstancesCapacityProviderConfig
+}
+
+/// The maximum number of capacity providers for your account has been exceeded. For more
+/// information, see Lambda quotas
+@derive(aws.RestOutput, Default)
+pub struct CapacityProviderLimitExceededException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
 }
 
 /// The capacity provider's Amazon CloudWatch Logs configuration settings.
@@ -578,6 +612,44 @@ pub struct CheckpointUpdatedExecutionState {
     pub next_marker: Option<str> = .None
 }
 
+/// The Lambda function couldn't be invoked because its code artifact user has been deleted. Wait
+/// for Lambda to provision a new code artifact user, or update the function's code package to
+/// recreate it.
+@derive(aws.RestOutput, Default)
+pub struct CodeArtifactUserDeletedException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The Lambda function couldn't be invoked because provisioning of its code artifact user failed.
+/// Update the function's code package or check the Lambda function's State and StateReasonCode for
+/// additional context.
+@derive(aws.RestOutput, Default)
+pub struct CodeArtifactUserFailedException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The Lambda function couldn't be invoked because its code artifact user is still being
+/// provisioned. Wait for the function's State to become Active and try the request again.
+@derive(aws.RestOutput, Default)
+pub struct CodeArtifactUserPendingException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
 /// Details about a Code signing configuration.
 @derive(std.Json, Default)
 pub struct CodeSigningConfig {
@@ -603,6 +675,15 @@ pub struct CodeSigningConfig {
     pub last_modified: str
 }
 
+/// The specified code signing configuration does not exist.
+@derive(aws.RestOutput, Default)
+pub struct CodeSigningConfigNotFoundException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
 /// Code signing configuration policies specify the validation failure action for signature mismatch
 /// or expiry.
 @derive(std.Json, Default)
@@ -613,6 +694,27 @@ pub struct CodeSigningPolicies {
     /// metric (SignatureValidationErrors) and also stores the warning in the CloudTrail log.
     @std.Json(rename: "UntrustedArtifactOnDeployment", omit_empty: true)
     pub untrusted_artifact_on_deployment: Option<CodeSigningPolicy> = .None
+}
+
+/// Your Amazon Web Services account has exceeded its maximum total code size. For more information,
+/// see Lambda quotas.
+@derive(aws.RestOutput, Default)
+pub struct CodeStorageExceededException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The code signature failed one or more of the validation checks for signature mismatch or expiry,
+/// and the code signing policy is set to ENFORCE. Lambda blocks the deployment.
+@derive(aws.RestOutput, Default)
+pub struct CodeVerificationFailedException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
 }
 
 @derive(std.Json, aws.RestOutput, Default)
@@ -1347,6 +1449,18 @@ pub struct DurableConfig {
     pub execution_timeout: Option<i32> = .None
 }
 
+/// The durable execution with the specified name has already been started. Each durable execution
+/// name must be unique within the function. Use a different name or check the status of the
+/// existing execution.
+@derive(aws.RestOutput, Default)
+pub struct DurableExecutionAlreadyStartedException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
 /// A summary of a job, including its ID, status, type, start and end times, function version, and
 /// whether it's a dry run. To get the job's details, call GetDurableExecutionJob.
 @derive(std.Json, Default)
@@ -1375,6 +1489,100 @@ pub struct DurableExecutionJob {
     /// stopping them.
     @std.Json(rename: "DryRun", omit_empty: true)
     pub dry_run: Option<bool> = .None
+}
+
+/// Need additional permissions to configure VPC settings.
+@derive(aws.RestOutput, Default)
+pub struct EC2AccessDeniedException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Amazon EC2 throttled Lambda during Lambda function initialization using the execution role
+/// provided for the function.
+@derive(aws.RestOutput, Default)
+pub struct EC2ThrottledException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda received an unexpected Amazon EC2 client exception while setting up for the Lambda
+/// function.
+@derive(aws.RestOutput, Default)
+pub struct EC2UnexpectedException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+    @aws.Http(body: "EC2ErrorCode")
+    pub ec2_error_code: Option<str> = .None
+}
+
+/// An error occurred when reading from or writing to a connected file system.
+@derive(aws.RestOutput, Default)
+pub struct EFSIOException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The Lambda function couldn't make a network connection to the configured file system.
+@derive(aws.RestOutput, Default)
+pub struct EFSMountConnectivityException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The Lambda function couldn't mount the configured file system due to a permission or
+/// configuration issue.
+@derive(aws.RestOutput, Default)
+pub struct EFSMountFailureException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The Lambda function made a network connection to the configured file system, but the mount
+/// operation timed out.
+@derive(aws.RestOutput, Default)
+pub struct EFSMountTimeoutException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda couldn't create an elastic network interface in the VPC, specified as part of Lambda
+/// function configuration, because the limit for network interfaces has been reached. For more
+/// information, see Lambda quotas.
+@derive(aws.RestOutput, Default)
+pub struct ENILimitReachedException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda couldn't invoke the Lambda function because the elastic network interface (ENI)
+/// configured for its VPC connection isn't ready yet. Wait a few moments and try the request again.
+/// For more information about VPC configuration, see Configuring a Lambda function to access
+/// resources in a VPC.
+@derive(aws.RestOutput, Default)
+pub struct ENINotReadyException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
 }
 
 /// A function's environment variable settings. You can use environment variables to adjust your
@@ -2296,6 +2504,17 @@ pub struct FunctionVersionsByCapacityProviderListItem {
     pub state: State
 }
 
+/// The maximum number of function versions that can be associated with a single capacity provider
+/// has been exceeded. For more information, see Lambda quotas.
+@derive(aws.RestOutput, Default)
+pub struct FunctionVersionsPerCapacityProviderLimitExceededException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.RestInput, Default)
 pub struct GetAccountSettingsRequest {}
 
@@ -2980,6 +3199,75 @@ pub struct InstanceRequirements {
     pub excluded_instance_types: Option<Vec<str>> = .None
 }
 
+/// The code signature failed the integrity check. If the integrity check fails, then Lambda blocks
+/// deployment, even if the code signing policy is set to WARN.
+@derive(aws.RestOutput, Default)
+pub struct InvalidCodeSignatureException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// One of the parameters in the request is not valid.
+@derive(aws.RestOutput, Default)
+pub struct InvalidParameterValueException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The request body could not be parsed as JSON, or a request header is invalid. For example, the
+/// 'x-amzn-RequestId' header is not a valid UUID string.
+@derive(aws.RestOutput, Default)
+pub struct InvalidRequestContentException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The runtime or runtime version specified is not supported.
+@derive(aws.RestOutput, Default)
+pub struct InvalidRuntimeException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The security group ID provided in the Lambda function VPC configuration is not valid.
+@derive(aws.RestOutput, Default)
+pub struct InvalidSecurityGroupIDException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The subnet ID provided in the Lambda function VPC configuration is not valid.
+@derive(aws.RestOutput, Default)
+pub struct InvalidSubnetIDException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda could not unzip the deployment package.
+@derive(aws.RestOutput, Default)
+pub struct InvalidZipFileException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
 /// Details about a function invocation that completed.
 @derive(std.Json, Default)
 pub struct InvocationCompletedDetails {
@@ -3177,6 +3465,46 @@ impl aws.EventUnion for InvokeWithResponseStreamResponseEvent {
     fn error_code(name: str) -> str {
         name.clone()
     }
+}
+
+/// Lambda couldn't decrypt the environment variables because KMS access was denied. Check the
+/// Lambda function's KMS permissions.
+@derive(aws.RestOutput, Default)
+pub struct KMSAccessDeniedException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda couldn't decrypt the environment variables because the KMS key used is disabled. Check
+/// the Lambda function's KMS key settings.
+@derive(aws.RestOutput, Default)
+pub struct KMSDisabledException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda couldn't decrypt the environment variables because the state of the KMS key used is not
+/// valid for Decrypt. Check the function's KMS key settings.
+@derive(aws.RestOutput, Default)
+pub struct KMSInvalidStateException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda couldn't decrypt the environment variables because the KMS key was not found. Check the
+/// function's KMS key settings.
+@derive(aws.RestOutput, Default)
+pub struct KMSNotFoundException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
 }
 
 /// Specific access configuration settings that tell Lambda how to authenticate with your schema
@@ -3850,6 +4178,29 @@ pub struct LoggingConfig {
     pub log_group: Option<str> = .None
 }
 
+/// The Lambda function doesn't support the invocation mode requested. For example, calling Invoke
+/// with InvocationType=RequestResponse on a function configured for asynchronous-only invocation,
+/// or vice versa. For more information about invocation types, see Invoking Lambda functions.
+@derive(aws.RestOutput, Default)
+pub struct ModeNotSupportedException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The function has no published versions available.
+@derive(aws.RestOutput, Default)
+pub struct NoPublishedVersionException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
 /// A destination for events that failed processing. For more information, see Adding a destination.
 @derive(std.Json, Default)
 pub struct OnFailure {
@@ -3999,6 +4350,26 @@ pub struct PauseDurableExecutionRequest {
 @derive(aws.RestOutput, Default)
 pub struct PauseDurableExecutionResponse {}
 
+/// The permissions policy for the resource is too large. For more information, see Lambda quotas.
+@derive(aws.RestOutput, Default)
+pub struct PolicyLengthExceededException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The RevisionId provided does not match the latest RevisionId for the Lambda function or alias.
+@derive(aws.RestOutput, Default)
+pub struct PreconditionFailedException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
 /// Configuration for tag propagation to managed resources launched by the capacity provider.
 @derive(std.Json, Default)
 pub struct PropagateTags {
@@ -4040,6 +4411,15 @@ pub struct ProvisionedConcurrencyConfigListItem {
     pub last_modified: Option<str> = .None
 }
 
+/// The specified configuration does not exist.
+@derive(aws.RestOutput, Default)
+pub struct ProvisionedConcurrencyConfigNotFoundException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
 /// The provisioned mode configuration for the event source. Use Provisioned Mode to customize the
 /// minimum and maximum number of event pollers for your event source.
 @derive(std.Json, Default)
@@ -4062,6 +4442,18 @@ pub struct ProvisionedPollerConfig {
     /// in a group cannot exceed 2000.
     @std.Json(rename: "PollerGroupName", omit_empty: true)
     pub poller_group_name: Option<str> = .None
+}
+
+/// The resource-based policy you tried to add to the Lambda resource would grant public access to
+/// it, which isn't allowed.
+@derive(aws.RestOutput, Default)
+pub struct PublicPolicyException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.RestInput, Default)
@@ -4330,6 +4722,18 @@ pub struct PutRuntimeManagementConfigResponse {
     pub runtime_version_arn: Option<str> = .None
 }
 
+/// Lambda has detected your function being invoked in a recursive loop with other Amazon Web
+/// Services resources and stopped your function's invocation.
+@derive(aws.RestOutput, Default)
+pub struct RecursiveInvocationException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.RestInput, Default)
 pub struct RemoveLayerVersionPermissionRequest {
     /// The name or Amazon Resource Name (ARN) of the layer. If you specify only the layer name, it
@@ -4365,6 +4769,16 @@ pub struct RemovePermissionRequest {
     pub revision_id: Option<str> = .None
 }
 
+/// The request payload exceeded the Invoke request body JSON input quota. For more information, see
+/// Lambda quotas.
+@derive(aws.RestOutput, Default)
+pub struct RequestTooLargeException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
 /// Details about the resolved Amazon S3 object that contains a function's deployment package.
 @derive(std.Json, Default)
 pub struct ResolvedS3Object {
@@ -4377,6 +4791,49 @@ pub struct ResolvedS3Object {
     /// The version of the deployment package object.
     @std.Json(rename: "S3ObjectVersion", omit_empty: true)
     pub s3_object_version: Option<str> = .None
+}
+
+/// The resource already exists, or another operation is in progress.
+@derive(aws.RestOutput, Default)
+pub struct ResourceConflictException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The operation conflicts with the resource's availability. For example, you tried to update an
+/// event source mapping in the CREATING state, or you tried to delete an event source mapping
+/// currently UPDATING.
+@derive(aws.RestOutput, Default)
+pub struct ResourceInUseException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The resource specified in the request does not exist.
+@derive(aws.RestOutput, Default)
+pub struct ResourceNotFoundException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The function is inactive and its VPC connection is no longer available. Wait for the VPC
+/// connection to reestablish and try again.
+@derive(aws.RestOutput, Default)
+pub struct ResourceNotReadyException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.RestInput, Default)
@@ -4410,6 +4867,17 @@ pub struct RetryDetails {
     pub next_attempt_delay_seconds: Option<i32> = .None
 }
 
+/// The runtime alias for your function is no longer available. Update your function to use an
+/// available runtime alias.
+@derive(aws.RestOutput, Default)
+pub struct RuntimeAliasDeletedException {
+    /// Indicates the exception type for a deleted runtime alias.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
 /// The ARN of the runtime and any errors that occured.
 @derive(std.Json, Default)
 pub struct RuntimeVersionConfig {
@@ -4419,6 +4887,17 @@ pub struct RuntimeVersionConfig {
     /// Error response when Lambda is unable to retrieve the runtime version for a function.
     @std.Json(rename: "Error", omit_empty: true)
     pub error: Option<RuntimeVersionError> = .None
+}
+
+/// The runtime version used by your function is no longer available. Update your function to use an
+/// available runtime version or runtime alias.
+@derive(aws.RestOutput, Default)
+pub struct RuntimeVersionDeletedException {
+    /// Indicates the exception type for a deleted runtime version.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
 }
 
 /// Any error returned when the runtime version information for the function could not be retrieved.
@@ -4439,6 +4918,41 @@ pub struct S3FilesConfig {
     /// S3 Files feature "direct Amazon S3 bucket reads" for the highest throughput.
     @std.Json(rename: "DirectS3Read", omit_empty: true)
     pub direct_s3_read: Option<DirectS3Read> = .None
+}
+
+/// The Lambda function couldn't make a network connection to the configured S3 Files access point.
+@derive(aws.RestOutput, Default)
+pub struct S3FilesMountConnectivityException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The Lambda function couldn't mount the configured S3 Files access point due to a permission or
+/// configuration issue.
+@derive(aws.RestOutput, Default)
+pub struct S3FilesMountFailureException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The Lambda function made a network connection to the configured S3 Files access point, but the
+/// mount operation timed out.
+@derive(aws.RestOutput, Default)
+pub struct S3FilesMountTimeoutException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
 }
 
 /// (Amazon SQS only) The scaling configuration for the event source. To remove the configuration,
@@ -4513,6 +5027,38 @@ pub struct SendDurableExecutionCallbackSuccessRequest {
 @derive(aws.RestOutput, Default)
 pub struct SendDurableExecutionCallbackSuccessResponse {}
 
+/// The request payload exceeded the maximum allowed size for serialized request entities.
+@derive(aws.RestOutput, Default)
+pub struct SerializedRequestEntityTooLargeException {
+    /// The error type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+/// The Lambda service encountered an internal error.
+@derive(aws.RestOutput, Default)
+pub struct ServiceException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// The request would exceed a service quota. For more information about Lambda service quotas, see
+/// Lambda quotas. To request a quota increase, see Requesting a quota increase in the Service
+/// Quotas User Guide.
+@derive(aws.RestOutput, Default)
+pub struct ServiceQuotaExceededException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
 /// The function's Lambda SnapStart setting. Set ApplyOn to PublishedVersions to create a snapshot
 /// of the initialized execution environment when you publish a function version.
 @derive(std.Json, Default)
@@ -4521,6 +5067,40 @@ pub struct SnapStart {
     /// you publish a function version.
     @std.Json(rename: "ApplyOn", omit_empty: true)
     pub apply_on: Option<SnapStartApplyOn> = .None
+}
+
+/// The afterRestore() runtime hook encountered an error. For more information, check the Amazon
+/// CloudWatch logs.
+@derive(aws.RestOutput, Default)
+pub struct SnapStartException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda is initializing your function. You can invoke the function when the function state
+/// becomes Active.
+@derive(aws.RestOutput, Default)
+pub struct SnapStartNotReadyException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
+/// Lambda couldn't regenerate the SnapStart snapshot for the function. SnapStart-enabled functions
+/// periodically regenerate snapshots when their underlying runtime or dependencies change; this
+/// regeneration failed. Wait for Lambda to retry, or update the function's configuration to trigger
+/// a new snapshot. For more information, see Lambda SnapStart.
+@derive(aws.RestOutput, Default)
+pub struct SnapStartRegenerationFailureException {
+    /// The exception type.
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    /// The exception message.
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
 }
 
 /// The function's SnapStart setting.
@@ -4534,6 +5114,15 @@ pub struct SnapStartResponse {
     /// whether SnapStart is activated for the specified function version.
     @std.Json(rename: "OptimizationStatus", omit_empty: true)
     pub optimization_status: Option<SnapStartOptimizationStatus> = .None
+}
+
+/// Lambda couldn't restore the snapshot within the timeout limit.
+@derive(aws.RestOutput, Default)
+pub struct SnapStartTimeoutException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
 }
 
 /// To secure and define access to your event source, you can specify the authentication protocol,
@@ -4704,6 +5293,16 @@ pub struct StopDurableExecutionsByFunctionResponse {
     pub start_timestamp: aws.Timestamp
 }
 
+/// Lambda couldn't set up VPC access for the Lambda function because one or more configured subnets
+/// has no available IP addresses.
+@derive(aws.RestOutput, Default)
+pub struct SubnetIPAddressLimitReachedException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "Message")
+    pub message: Option<str> = .None
+}
+
 @derive(aws.RestInput, Default)
 pub struct TagResourceRequest {
     /// The resource's Amazon Resource Name (ARN). Note: Lambda does not support adding tags to
@@ -4785,6 +5384,20 @@ pub struct TenancyConfig {
     pub tenant_isolation_mode: TenantIsolationMode
 }
 
+/// The request throughput limit was exceeded. For more information, see Lambda quotas.
+@derive(aws.RestOutput, Default)
+pub struct TooManyRequestsException {
+    /// The number of seconds the caller should wait before retrying.
+    @aws.Http(header: "Retry-After")
+    pub retry_after_seconds: Option<str> = .None
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+    @aws.Http(body: "Reason")
+    pub reason: Option<ThrottleReason> = .None
+}
+
 /// Contains trace headers for the Lambda durable execution.
 @derive(std.Json, Default)
 pub struct TraceHeader {
@@ -4808,6 +5421,15 @@ pub struct TracingConfigResponse {
     /// The tracing mode.
     @std.Json(rename: "Mode", omit_empty: true)
     pub mode: Option<TracingMode> = .None
+}
+
+/// The content type of the Invoke request body is not JSON.
+@derive(aws.RestOutput, Default)
+pub struct UnsupportedMediaTypeException {
+    @aws.Http(body: "Type")
+    pub r#type: Option<str> = .None
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.RestInput, Default)

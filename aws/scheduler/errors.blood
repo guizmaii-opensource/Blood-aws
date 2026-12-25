@@ -18,3 +18,58 @@ pub const THROTTLING_EXCEPTION: str = "ThrottlingException"
 
 /// The input fails to satisfy the constraints specified by an Amazon Web Services service.
 pub const VALIDATION_EXCEPTION: str = "ValidationException"
+
+/// The errors the model of Scheduler names, each with its structure: what the service sends with
+/// the error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    ConflictException(aws.scheduler.ConflictException),
+    InternalServerException(aws.scheduler.InternalServerException),
+    ResourceNotFoundException(aws.scheduler.ResourceNotFoundException),
+    ServiceQuotaExceededException(aws.scheduler.ServiceQuotaExceededException),
+    ThrottlingException(aws.scheduler.ThrottlingException),
+    ValidationException(aws.scheduler.ValidationException),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "ConflictException" => {
+            let members = aws.internal.error_rest<aws.scheduler.ConflictException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .ConflictException(members)
+        },
+        "InternalServerException" => {
+            let members = aws.internal.error_rest<aws.scheduler.InternalServerException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .InternalServerException(members)
+        },
+        "ResourceNotFoundException" => {
+            let members = aws.internal.error_rest<aws.scheduler.ResourceNotFoundException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .ResourceNotFoundException(members)
+        },
+        "ServiceQuotaExceededException" => {
+            let members = aws.internal.error_rest<aws.scheduler.ServiceQuotaExceededException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .ServiceQuotaExceededException(members)
+        },
+        "ThrottlingException" => {
+            let members = aws.internal.error_rest<aws.scheduler.ThrottlingException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .ThrottlingException(members)
+        },
+        "ValidationException" => {
+            let members = aws.internal.error_rest<aws.scheduler.ValidationException>(e)
+            members.message = aws.internal.error_message_text(members.message, e)
+            .ValidationException(members)
+        },
+        _ => .Unknown,
+    }
+}

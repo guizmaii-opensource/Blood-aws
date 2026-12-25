@@ -39,6 +39,13 @@ pub struct CapacityProviderStrategyItem {
     pub base: Option<i32> = .None
 }
 
+/// Updating or deleting the resource can cause an inconsistent state.
+@derive(aws.RestOutput, Default)
+pub struct ConflictException {
+    @aws.Http(body: "Message")
+    pub message: str
+}
+
 @derive(aws.RestInput, Default)
 pub struct CreateScheduleGroupInput {
     /// The name of the schedule group that you are creating.
@@ -364,6 +371,13 @@ pub struct GetScheduleOutput {
     pub action_after_completion: Option<ActionAfterCompletion> = .None
 }
 
+/// Unexpected error encountered while processing the request.
+@derive(aws.RestOutput, Default)
+pub struct InternalServerException {
+    @aws.Http(body: "Message")
+    pub message: str
+}
+
 /// The templated target type for the Amazon Kinesis PutRecord API operation.
 @derive(std.Json, Default)
 pub struct KinesisParameters {
@@ -492,6 +506,13 @@ pub struct PlacementStrategy {
     pub field: Option<str> = .None
 }
 
+/// The request references a resource which does not exist.
+@derive(aws.RestOutput, Default)
+pub struct ResourceNotFoundException {
+    @aws.Http(body: "Message")
+    pub message: str
+}
+
 /// A RetryPolicy object that includes information about the retry policy settings, including the
 /// maximum age of an event, and the maximum number of times EventBridge Scheduler will try to
 /// deliver the event to a target.
@@ -572,6 +593,13 @@ pub struct ScheduleSummary {
     /// The schedule's target details.
     @std.Json(rename: "Target", omit_empty: true)
     pub target: Option<TargetSummary> = .None
+}
+
+/// The request exceeds a service quota.
+@derive(aws.RestOutput, Default)
+pub struct ServiceQuotaExceededException {
+    @aws.Http(body: "Message")
+    pub message: str
 }
 
 /// The templated target type for the Amazon SQS SendMessage API operation. Contains the message
@@ -673,6 +701,13 @@ pub struct TargetSummary {
     pub arn: str
 }
 
+/// The request was denied due to request throttling.
+@derive(aws.RestOutput, Default)
+pub struct ThrottlingException {
+    @aws.Http(body: "Message")
+    pub message: str
+}
+
 @derive(aws.RestInput, Default)
 pub struct UntagResourceInput {
     /// The Amazon Resource Name (ARN) of the schedule group from which you are removing tags.
@@ -746,4 +781,11 @@ pub struct UpdateScheduleOutput {
     /// The Amazon Resource Name (ARN) of the schedule that you updated.
     @aws.Http(body: "ScheduleArn")
     pub schedule_arn: str
+}
+
+/// The input fails to satisfy the constraints specified by an Amazon Web Services service.
+@derive(aws.RestOutput, Default)
+pub struct ValidationException {
+    @aws.Http(body: "Message")
+    pub message: str
 }

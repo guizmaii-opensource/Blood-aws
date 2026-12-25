@@ -46,3 +46,94 @@ pub const THROTTLING_EXCEPTION: str = "ThrottlingException"
 /// The input fails to satisfy the constraints specified by Amazon Bedrock. For troubleshooting this
 /// error, see ValidationError in the Amazon Bedrock User Guide
 pub const VALIDATION_EXCEPTION: str = "ValidationException"
+
+/// The errors the model of Bedrock Runtime names, each with its structure: what the service sends
+/// with the error beside its code. `of` tells which one an `aws.Error` is.
+pub enum Modeled {
+    AccessDeniedException(aws.bedrockruntime.AccessDeniedException),
+    ConflictException(aws.bedrockruntime.ConflictException),
+    InternalServerException(aws.bedrockruntime.InternalServerException),
+    ModelErrorException(aws.bedrockruntime.ModelErrorException),
+    ModelNotReadyException(aws.bedrockruntime.ModelNotReadyException),
+    ModelStreamErrorException(aws.bedrockruntime.ModelStreamErrorException),
+    ModelTimeoutException(aws.bedrockruntime.ModelTimeoutException),
+    ResourceNotFoundException(aws.bedrockruntime.ResourceNotFoundException),
+    ServiceQuotaExceededException(aws.bedrockruntime.ServiceQuotaExceededException),
+    ServiceUnavailableException(aws.bedrockruntime.ServiceUnavailableException),
+    ThrottlingException(aws.bedrockruntime.ThrottlingException),
+    ValidationException(aws.bedrockruntime.ValidationException),
+    /// None of them: an error the service has and its model does not, or a failure that is
+    /// no answer of the service, as `aws.Error.kind` says.
+    Unknown,
+}
+
+/// Which error of the model `e` is, with the members the answer of the service gave it. The code
+/// decides, so an error with no answer to read, as a test makes one from a code alone, is its
+/// variant with nothing set but the message. Every operation still fails with `aws.Error`, which
+/// has the message, the status and the request id.
+pub fn of(e: aws.Error) -> Modeled {
+    if e.kind != .Service { return .Unknown }
+    match e.code {
+        "AccessDeniedException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.AccessDeniedException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .AccessDeniedException(members)
+        },
+        "ConflictException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ConflictException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ConflictException(members)
+        },
+        "InternalServerException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.InternalServerException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .InternalServerException(members)
+        },
+        "ModelErrorException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ModelErrorException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ModelErrorException(members)
+        },
+        "ModelNotReadyException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ModelNotReadyException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ModelNotReadyException(members)
+        },
+        "ModelStreamErrorException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ModelStreamErrorException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ModelStreamErrorException(members)
+        },
+        "ModelTimeoutException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ModelTimeoutException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ModelTimeoutException(members)
+        },
+        "ResourceNotFoundException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ResourceNotFoundException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ResourceNotFoundException(members)
+        },
+        "ServiceQuotaExceededException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ServiceQuotaExceededException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ServiceQuotaExceededException(members)
+        },
+        "ServiceUnavailableException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ServiceUnavailableException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ServiceUnavailableException(members)
+        },
+        "ThrottlingException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ThrottlingException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ThrottlingException(members)
+        },
+        "ValidationException" => {
+            let members = aws.internal.error_rest<aws.bedrockruntime.ValidationException>(e)
+            members.message = aws.internal.error_message(members.message, e)
+            .ValidationException(members)
+        },
+        _ => .Unknown,
+    }
+}

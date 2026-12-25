@@ -1,0 +1,326 @@
+/// The errors of the model as the generated packages tell them: a call fails with `aws.Error`
+/// as ever, and the `error.of` of the package says which error of the model it is and reads
+/// its members from the answer the error kept. One service for each protocol, through the
+/// derived `Live` layers and the fakes of the other `generated_*_tests.blood` files, and once
+/// through the real `aws.Call.Live`.
+namespace aws.codegen
+
+/// The call did not fail: these tests are about one that does.
+priv fn went_through() -> aws.Error {
+    aws.Error { kind: .Serialization, code: "Test", message: "the call went through" }
+}
+
+priv fn dynamo_text(value: Option<aws.dynamodb.AttributeValue>) -> str {
+    match value {
+        .Some(.S(text)) => text.clone(),
+        .Some(.N(number)) => "number ${number}",
+        _ => "something else",
+    }
+}
+
+priv fn put_order() -> aws.dynamodb.PutItemInput {
+    let item: Map<str, aws.dynamodb.AttributeValue> = []
+    let _ = item.insert("pk", aws.dynamodb.AttributeValue.S("order-1"))
+    aws.dynamodb.PutItemInput { table_name: "orders", item, condition_expression: .Some("attribute_not_exists(pk)") }
+}
+
+test "awsJson1_0: DynamoDB's ConditionalCheckFailedException comes with the item that was there" {
+    let w = wire(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"message\":\"The conditional request failed\",\"Item\":{\"pk\":{\"S\":\"order-1\"},\"total\":{\"N\":\"42\"}}}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let failed = try aws.dynamodb.DynamoDb.put_item(put_order())
+        let .Err(e) = failed else { fail went_through() }
+        // The failure is the `aws.Error` it always was.
+        assert e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION) && e.status == 400 && !e.retryable
+        assert e.message == "The conditional request failed"
+        match aws.dynamodb.error.of(e) {
+            .ConditionalCheckFailedException(failure) => {
+                assert failure.message == .Some("The conditional request failed")
+                let item = failure.item ?? []
+                assert item.len() == 2
+                assert dynamo_text(item.get_cloned("pk")) == "order-1"
+                assert dynamo_text(item.get_cloned("total")) == "number 42"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "awsJson1_0: DynamoDB's TransactionCanceledException says why each item was refused" {
+    let w = wire(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#TransactionCanceledException\",\"Message\":\"Transaction cancelled, please refer cancellation reasons for specific reasons [None, ConditionalCheckFailed]\",\"CancellationReasons\":[{\"Code\":\"None\"},{\"Code\":\"ConditionalCheckFailed\",\"Message\":\"The conditional request failed\",\"Item\":{\"pk\":{\"S\":\"order-2\"}}}]}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let failed = try aws.dynamodb.DynamoDb.transact_write_items(aws.dynamodb.TransactWriteItemsInput { transact_items: [] })
+        let .Err(e) = failed else { fail went_through() }
+        match aws.dynamodb.error.of(e) {
+            .TransactionCanceledException(failure) => {
+                let reasons = failure.cancellation_reasons ?? []
+                assert reasons.len() == 2
+                assert reasons[0].code == .Some("None") && reasons[0].item is .None
+                assert reasons[1].code == .Some("ConditionalCheckFailed")
+                assert dynamo_text((reasons[1].item ?? []).get_cloned("pk")) == "order-2"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "an error the model does not name, and a failure that is no answer, are Unknown" {
+    let w = wire(400, "{\"__type\":\"com.amazon.coral.service#AccessDeniedException\",\"Message\":\"User is not authorized\"}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let failed = try aws.dynamodb.DynamoDb.put_item(put_order())
+        let .Err(e) = failed else { fail went_through() }
+        assert e.code == "AccessDeniedException"
+        assert aws.dynamodb.error.of(e) is .Unknown
+    }
+    // The code of an error of the model on a failure the service did not answer with.
+    let lost = aws.Error { kind: .Transport, code: aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION, message: "no answer" }
+    assert aws.dynamodb.error.of(lost) is .Unknown
+}
+
+test "an error a test makes with a code alone is its variant, with no member set but the message" {
+    let made = aws.Error { kind: .Service, code: aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION, message: "made up" }
+    match aws.dynamodb.error.of(made) {
+        .ConditionalCheckFailedException(failure) => assert failure.item is .None && failure.message == .Some("made up"),
+        _ => assert false,
+    }
+    // And one whose answer is not what the model describes.
+    let odd = aws.Error { kind: .Service, code: aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION, message: "", body: std.bytes.of_str("{\"Item\":7}") }
+    match aws.dynamodb.error.of(odd) {
+        .ConditionalCheckFailedException(failure) => assert failure.item is .None && failure.message is .None,
+        _ => assert false,
+    }
+}
+
+test "restJson1: Lambda's TooManyRequestsException has a member from a header and members from the body" {
+    let w = rest_wire(429, [
+        aws.Header { name: "x-amzn-ErrorType", value: "TooManyRequestsException:http://internal.amazon.com/coral/com.amazonaws.awsgirapi/" },
+        aws.Header { name: "Retry-After", value: "3" },
+        aws.Header { name: "x-amzn-RequestId", value: "e7c4e4f2-5a51-4d1f-9d0a-1d7f1a2b3c4d" },
+    ], "{\"Type\":\"User\",\"message\":\"Rate Exceeded.\",\"Reason\":\"ReservedFunctionConcurrentInvocationLimitExceeded\"}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let failed = try aws.lambda.Lambda.invoke(aws.lambda.InvocationRequest { function_name: "resize" })
+        let .Err(e) = failed else { fail went_through() }
+        assert e.is(aws.lambda.error.TOO_MANY_REQUESTS_EXCEPTION) && e.status == 429 && e.retryable
+        assert e.request_id == "e7c4e4f2-5a51-4d1f-9d0a-1d7f1a2b3c4d"
+        match aws.lambda.error.of(e) {
+            .TooManyRequestsException(failure) => {
+                assert failure.retry_after_seconds == .Some("3")
+                assert failure.r#type == .Some("User")
+                assert failure.message == .Some("Rate Exceeded.")
+                assert failure.reason == .Some(aws.lambda.ThrottleReason.RESERVED_FUNCTION_CONCURRENT_INVOCATION_LIMIT_EXCEEDED)
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "restJson1: a message the service spells its own way is the message of the structure too" {
+    // Lambda's model calls the member `Message` here, and this answer says `message`.
+    let w = rest_wire(502, [aws.Header { name: "x-amzn-ErrorType", value: "KMSAccessDeniedException" }], "{\"Type\":\"User\",\"message\":\"Lambda was unable to decrypt the environment variables\"}")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let failed = try aws.lambda.Lambda.invoke(aws.lambda.InvocationRequest { function_name: "resize" })
+        let .Err(e) = failed else { fail went_through() }
+        match aws.lambda.error.of(e) {
+            .KMSAccessDeniedException(failure) => {
+                assert failure.r#type == .Some("User")
+                assert failure.message == .Some("Lambda was unable to decrypt the environment variables")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+priv fn get_archived() -> aws.s3.GetObjectRequest {
+    aws.s3.GetObjectRequest { bucket: "my-bucket", key: "archive/2019.tar" }
+}
+
+test "restXml: S3's InvalidObjectState says where the object is stored" {
+    // Amazon S3 sends the `Error` element as the document itself.
+    let w = rest_wire(403, [aws.Header { name: "x-amz-request-id", value: "4442587FB7D0A2F9" }], """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Error>
+          <Code>InvalidObjectState</Code>
+          <Message>The operation is not valid for the object's storage class</Message>
+          <StorageClass>GLACIER</StorageClass>
+          <AccessTier>ARCHIVE_ACCESS</AccessTier>
+          <RequestId>4442587FB7D0A2F9</RequestId>
+          <HostId>Uuag1LuByRx9e6j5Onimru9pO4ZVKnJ2Qz7/C1NPcfTWAtRPfTaOFg==</HostId>
+        </Error>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let failed = try aws.s3.S3.get_object(get_archived())
+        let .Err(e) = failed else { fail went_through() }
+        assert e.is(aws.s3.error.INVALID_OBJECT_STATE) && e.status == 403
+        match aws.s3.error.of(e) {
+            .InvalidObjectState(failure) => {
+                assert failure.storage_class == .Some(aws.s3.StorageClass.GLACIER)
+                assert failure.access_tier == .Some(aws.s3.IntelligentTieringAccessTier.ARCHIVE_ACCESS)
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "restXml: S3's NoSuchKey is its variant, and so is the NotFound of an answer without a body" {
+    let w = rest_wire(404, [], "<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message><Key>archive/2019.tar</Key><RequestId>4442587FB7D0A2F9</RequestId></Error>")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let failed = try aws.s3.S3.get_object(get_archived())
+        let .Err(e) = failed else { fail went_through() }
+        assert aws.s3.error.of(e) is .NoSuchKey(_)
+    }
+    // The answer to a `HEAD` request has no body: the status names the error.
+    let bare = rest_wire(404, [], "")
+    defer rest_hang_up(move bare)
+    provide { RestFake(bare), aws.s3.S3.Live } {
+        let failed = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: "my-bucket", key: "archive/2019.tar" })
+        let .Err(e) = failed else { fail went_through() }
+        assert e.code == "NotFound"
+        assert aws.s3.error.of(e) is .NotFound(_)
+    }
+}
+
+test "restXml: an error S3 sends after answering 200 has its members too" {
+    let w = rest_wire(200, [], "<Error><Code>InvalidObjectState</Code><Message>The operation is not valid for the object's storage class</Message><StorageClass>DEEP_ARCHIVE</StorageClass></Error>")
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.s3.S3.Live } {
+        let copied = try aws.s3.S3.copy_object(aws.s3.CopyObjectRequest { bucket: "my-bucket", key: "copy.tar", copy_source: "my-bucket/archive/2019.tar" })
+        let .Err(e) = copied else { fail went_through() }
+        assert e.status == 200
+        match aws.s3.error.of(e) {
+            .InvalidObjectState(failure) => assert failure.storage_class == .Some(aws.s3.StorageClass.DEEP_ARCHIVE) && failure.access_tier is .None,
+            _ => assert false,
+        }
+    }
+}
+
+test "awsQuery: IAM's NoSuchEntity is the variant of its shape, with the message of the answer" {
+    // The model calls the shape `NoSuchEntityException`, its code `NoSuchEntity` and its
+    // member `message`; the service writes `Message`.
+    let w = rest_wire(404, [], """
+        <ErrorResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/">
+          <Error>
+            <Type>Sender</Type>
+            <Code>NoSuchEntity</Code>
+            <Message>The role with name deploy cannot be found.</Message>
+          </Error>
+          <RequestId>2d1e5b0b-6b1f-4f0a-9c6e-0d9c5b1a7e11</RequestId>
+        </ErrorResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.iam.Iam.Live } {
+        let failed = try aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: "deploy" })
+        let .Err(e) = failed else { fail went_through() }
+        assert e.is(aws.iam.error.NO_SUCH_ENTITY_EXCEPTION) && e.request_id == "2d1e5b0b-6b1f-4f0a-9c6e-0d9c5b1a7e11"
+        match aws.iam.error.of(e) {
+            .NoSuchEntityException(failure) => assert failure.message == .Some("The role with name deploy cannot be found."),
+            _ => assert false,
+        }
+    }
+}
+
+test "awsQuery: a member of an STS error beside its message is read from the Error element" {
+    let w = rest_wire(400, [], """
+        <ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <Error>
+            <Type>Sender</Type>
+            <Code>InvalidAttestationDocument</Code>
+            <Message>The attestation document cannot be parsed</Message>
+            <reason>cannotParse</reason>
+          </Error>
+          <RequestId>4d0cf5ec-892a-4d3f-84e4-30e9987d9bdd</RequestId>
+        </ErrorResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.sts.Sts.Live } {
+        let failed = try aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})
+        let .Err(e) = failed else { fail went_through() }
+        match aws.sts.error.of(e) {
+            .InvalidAttestationDocumentException(failure) => {
+                assert failure.message == "The attestation document cannot be parsed"
+                assert failure.reason == aws.sts.invalidAttestationDocumentReason.CANNOT_PARSE
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "rpcv2Cbor: an EventBridgeV2 error is read from the CBOR map of its answer" {
+    let missing: Vec<u8> = []
+    aws.cbor.put_map(mut missing, 2)
+    cbor_pair(mut missing, "__type", "com.amazonaws.eventbridgev2#ResourceNotFoundException")
+    cbor_pair(mut missing, "Message", "Event bus orders does not exist.")
+    let w = cbor_wire(404, missing)
+    defer rest_hang_up(move w)
+    provide { CborFake(w), aws.eventbridgev2.EventBridgeV2.Live } {
+        let failed = try aws.eventbridgev2.EventBridgeV2.describe_event_bus(aws.eventbridgev2.DescribeEventBusRequest { event_bus_arn: ORDERS_BUS })
+        let .Err(e) = failed else { fail went_through() }
+        match aws.eventbridgev2.error.of(e) {
+            .ResourceNotFoundException(failure) => assert failure.message == .Some("Event bus orders does not exist."),
+            _ => assert false,
+        }
+    }
+}
+
+test "an error that ends a stream of events has its members too" {
+    let w = stream_wire([], [
+        stream_exception("modelStreamErrorException", "{\"message\":\"The model failed in the middle of its answer.\",\"originalStatusCode\":500,\"originalMessage\":\"boom\"}"),
+    ])
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.bedrockruntime.BedrockRuntime.Live } {
+        let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(bedrock_asks("Why is the sky blue?"))?
+        defer answer.close()
+        let ended = try answer.next()
+        let .Err(e) = ended else { fail went_through() }
+        match aws.bedrockruntime.error.of(e) {
+            .ModelStreamErrorException(failure) => {
+                assert failure.original_status_code == .Some(500)
+                assert failure.original_message == .Some("boom")
+                assert failure.message == .Some("The model failed in the middle of its answer.")
+            },
+            _ => assert false,
+        }
+        // The stream stays ended by the same error, members and all.
+        let again = try answer.next()
+        let .Err(same) = again else { fail went_through() }
+        assert aws.bedrockruntime.error.of(same) is .ModelStreamErrorException(_)
+    }
+}
+
+/// A transport that answers every request with one response, and a signer that signs nothing:
+/// what is under the real `aws.Call.Live`.
+priv layer Refusing(status: u16, body: str): aws.Transport, aws.Signer {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        aws.HttpResponse { status, headers: [aws.Header { name: "x-amzn-RequestId", value: "req-${req.method}" }], body: std.bytes.of_str(body) }
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let headers = req.headers.clone()
+        headers.push(aws.Header { name: "x-signed-for", value: "${signing_region}/${signing_name}" })
+        aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+}
+
+test "the members of an error come through aws.Call.Live and the layers above it" {
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        Refusing(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"message\":\"The conditional request failed\",\"Item\":{\"pk\":{\"S\":\"order-1\"}}}"),
+        aws.Call.Live(in_region("eu-west-1")),
+        aws.Call.Retry(aws.RetryPolicy {}),
+        aws.dynamodb.DynamoDb.Live,
+    } {
+        let failed = try aws.dynamodb.DynamoDb.put_item(put_order())
+        let .Err(e) = failed else { fail went_through() }
+        assert e.request_id == "req-POST"
+        match aws.dynamodb.error.of(e) {
+            .ConditionalCheckFailedException(failure) => assert dynamo_text((failure.item ?? []).get_cloned("pk")) == "order-1",
+            _ => assert false,
+        }
+    }
+}

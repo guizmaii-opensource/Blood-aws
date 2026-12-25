@@ -995,6 +995,26 @@ impl std.Json for TenantIsolationMode {
 }
 
 @derive(aws.HttpValue, Eq, Default)
+pub struct ThrottleReason {
+    pub value: str
+}
+
+pub const ThrottleReason.CONCURRENT_INVOCATION_LIMIT_EXCEEDED: ThrottleReason = ThrottleReason { value: "ConcurrentInvocationLimitExceeded" }
+pub const ThrottleReason.FUNCTION_INVOCATION_RATE_LIMIT_EXCEEDED: ThrottleReason = ThrottleReason { value: "FunctionInvocationRateLimitExceeded" }
+pub const ThrottleReason.RESERVED_FUNCTION_CONCURRENT_INVOCATION_LIMIT_EXCEEDED: ThrottleReason = ThrottleReason { value: "ReservedFunctionConcurrentInvocationLimitExceeded" }
+pub const ThrottleReason.RESERVED_FUNCTION_INVOCATION_RATE_LIMIT_EXCEEDED: ThrottleReason = ThrottleReason { value: "ReservedFunctionInvocationRateLimitExceeded" }
+pub const ThrottleReason.CALLER_RATE_LIMIT_EXCEEDED: ThrottleReason = ThrottleReason { value: "CallerRateLimitExceeded" }
+pub const ThrottleReason.CONCURRENT_SNAPSHOT_CREATE_LIMIT_EXCEEDED: ThrottleReason = ThrottleReason { value: "ConcurrentSnapshotCreateLimitExceeded" }
+pub const ThrottleReason.CONCURRENT_JOB_LIMIT_EXCEEDED: ThrottleReason = ThrottleReason { value: "ConcurrentJobLimitExceeded" }
+
+impl std.Json for ThrottleReason {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.value, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> ThrottleReason fails { std.json.Bad } { ThrottleReason.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ThrottleReason fails { std.json.Bad } { ThrottleReason { value: std.Json.from_json_at(bytes, mut at, depth)? } }
+    fn absent() -> ThrottleReason fails { std.json.Bad } { ThrottleReason { value: std.Json.absent()? } }
+}
+
+@derive(aws.HttpValue, Eq, Default)
 pub struct TracingMode {
     pub value: str
 }

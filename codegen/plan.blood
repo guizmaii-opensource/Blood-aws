@@ -142,6 +142,14 @@ priv struct ExceptionDef {
     priv status: u16
 }
 
+/// An error of the model as `error.of` tells it: the variant of `error.Modeled` it is, the code
+/// the service calls it by, and the structure that holds its members.
+priv struct ModeledDef {
+    priv variant: str
+    priv code: str
+    priv ty: str
+}
+
 /// A string constant: an enum value or an error code.
 priv struct ConstDef {
     priv name: str
@@ -284,6 +292,12 @@ priv struct Plan {
     priv enums: Vec<EnumDef>
     /// Sorted by error shape name.
     priv errors: Vec<ConstDef>
+    /// The errors whose structure is written, in the same order: the variants of
+    /// `error.Modeled`.
+    priv modeled: Vec<ModeledDef> = []
+    /// How much of `structs` and `enums` only an error leads to: the types and the members
+    /// no operation of the service names, so `@derive(aws.Client)` does not look at them.
+    priv error_size: u64 = 0
 }
 
 /// How many operations of the model `p` generates, not skipped. The variant of an operation
@@ -1399,6 +1413,44 @@ priv fn answers_bytes(model: Model, id: str) -> bool {
     false
 }
 
+/// Adds the places of the errors `ids` of the operation `by` to `ats`, each once.
+priv fn note_error_roots(model: Model, ids: Vec<str>, by: str, mut seen: Set<u64>, mut ats: Vec<u64>) fails { Error } {
+    for id in ids {
+        let .Some(at) = find_shape(model, id) else { fail missing(id, by) }
+        if seen.insert(at) { ats.push(at) }
+    }
+}
+
+/// Why the structure of the error at `at` is not written; empty when it is. Such an error
+/// keeps its code and has no variant in `error.Modeled`: no operation is lost to what one of
+/// its errors holds, and neither is the model.
+priv fn error_reason(model: Model, at: u64, protocol: str, dropped: Set<u64>) -> str fails { Error } {
+    let shape = model.shapes[at]
+    if shape.kind != .Structure { return "it is not a structure" }
+    if protocol == "restJson1" {
+        let reason = rest_role_reason(model, shape.id, "error", false)
+        if !reason.is_empty() { return reason }
+    }
+    let held = reach(model, [at], dropped)?
+    if is_cbor(protocol) {
+        let checked = try check_cbor(model, held)
+        if checked is .Err(e) { return e.message.clone() }
+    }
+    if protocol == "restXml" || is_query(protocol) {
+        for i in 0..model.shapes.len() {
+            if !held[i] { continue }
+            let part = model.shapes[i]
+            if part.kind != .Structure && part.kind != .Union { continue }
+            for m in part.members {
+                if payload_kind(model, m.target) != "data" { continue }
+                let checked = try check_xml_member(model, part, m)
+                if checked is .Err(e) { return e.message.clone() }
+            }
+        }
+    }
+    ""
+}
+
 /// Decides what to generate for `model`, which was read from the file called `source`.
 priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     if model.services.is_empty() { fail refuse("it defines no service") }
@@ -1474,6 +1526,9 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     // The event stream each generated operation is sent, whose member is no field of the input.
     let sends: Vec<Option<StreamAt>> = []
     let dropped: Set<u64> = []
+    // The errors of the generated operations, each once, in the order the operations name them.
+    let error_seen: Set<u64> = []
+    let error_roots: Vec<u64> = []
     let http2_events = traits.http2_events.contains(protocol)
     for at in op_ats {
         let op = model.shapes[at]
@@ -1505,6 +1560,9 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
                 // The output no longer leads to the events: they are types all the same.
                 roots.push(found.union)
             }
+            note_error_roots(model, op.errors, op.id, mut error_seen, mut error_roots)?
+            if stream is .Some(found) { note_error_roots(model, exception_ids(model, found.union), op.id, mut error_seen, mut error_roots)? }
+            note_error_roots(model, service_shape.errors, op.id, mut error_seen, mut error_roots)?
             push_shape(model, op.input, op.id, mut roots)?
             push_shape(model, op.output, op.id, mut roots)?
             if query {
@@ -1527,8 +1585,27 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         }
         reasons.push(reason)
     }
+    // What the operations reach, and beside it what only their errors do: the structure of
+    // each error, which travels as an answer does. A restJson1 error is read as an output is,
+    // since a member of it can travel in a header; in XML its members are the children of
+    // one element, as those of any structure in a body are.
+    let reached_ops = reach(model, roots, dropped)?
+    if cbor { check_cbor(model, reached_ops)? }
+    let error_typed = falses(model.shapes.len())
+    for at in error_roots {
+        if !error_reason(model, at, protocol, dropped)?.is_empty() { continue }
+        error_typed[at] = true
+        roots.push(at)
+        if query { answered_roots.push(at) }
+        if xml { inner_roots.push(at) }
+        if protocol == "restJson1" {
+            is_output[at] = true
+            for m in model.shapes[at].members {
+                push_shape(model, m.target, model.shapes[at].id, mut inner_roots)?
+            }
+        }
+    }
     let reached = reach(model, roots, dropped)?
-    if cbor { check_cbor(model, reached)? }
     let in_body = if rest { reach(model, inner_roots, dropped)? } else if query { reach(model, answered_roots, dropped)? } else { reached.clone() }
     let sent = if query { reach(model, sent_roots, dropped)? } else { falses(model.shapes.len()) }
 
@@ -1546,6 +1623,15 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         }
     }
     typed = sorted_by_name(model, move typed)
+    // What only an error leads to is named last, so that no type an operation reaches is
+    // called otherwise for it.
+    let named: Vec<u64> = []
+    for at in typed {
+        if reached_ops[at] { named.push(at) }
+    }
+    for at in typed {
+        if !reached_ops[at] { named.push(at) }
+    }
     let names: Vec<str> = Vec.with_capacity<str>(model.shapes.len())
     for _ in 0..model.shapes.len() {
         names.push("")
@@ -1556,7 +1642,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     if needs_unit {
         let _ = taken.insert(UNIT_TYPE.clone())
     }
-    for at in typed {
+    for at in named {
         let name = unique_type(model.shapes[at].name, taken)
         let _ = taken.insert(name.clone())
         names[at] = name
@@ -1565,10 +1651,13 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let breaks = break_cycles(model, reached)
     let structs: Vec<StructDef> = []
     let enums: Vec<EnumDef> = []
+    let error_size: u64 = 0
     for at in typed {
+        if !reached_ops[at] { error_size += 1 }
         if model.shapes[at].kind == .Enum {
             enums.push(enum_def(model, names, at, sent[at], query && in_body[at]))
         } else {
+            if !reached_ops[at] { error_size += model.shapes[at].members.len() }
             let role = Role {
                 times,
                 json_names: protocol == "restJson1",
@@ -1756,6 +1845,18 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         let _ = error_consts.insert(name.clone())
         errors.push(ConstDef { name, value: error_code(shape, protocol == "awsQuery"), doc: shape.doc.clone() })
     }
+    // A code names one variant: a second error the service calls the same has none.
+    let modeled: Vec<ModeledDef> = []
+    let variants: Set<str> = ["Unknown", "Self"]
+    let codes: Set<str> = []
+    for at in error_ats {
+        let shape = model.shapes[at]
+        let code = error_code(shape, protocol == "awsQuery")
+        if !error_typed[at] || !codes.insert(code.clone()) { continue }
+        let variant = unique_variant(variant_name(shape.name), variants)
+        let _ = variants.insert(variant.clone())
+        modeled.push(ModeledDef { variant, code, ty: names[at].clone() })
+    }
 
     // The rule set ends in `}`: the table goes in as its last member.
     let endpoint_rules = traits.endpoint_rules.clone()
@@ -1783,5 +1884,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         structs,
         enums,
         errors,
+        modeled,
+        error_size,
     }
 }

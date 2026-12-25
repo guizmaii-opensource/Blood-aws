@@ -886,6 +886,27 @@ test "the remaining snippets, against scripted answers" {
     }
 }
 
+// #region test-error-members
+/// A fake gives an error its members by giving it the body of the answer.
+test "a conditional put that is refused hands back the item that was there" {
+    let conflict = aws.Error {
+        kind: .Service,
+        code: aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION,
+        message: "The conditional request failed",
+        status: 400,
+        body: std.bytes.of_str("{\"Item\":{\"pk\":{\"S\":\"language#blood\"},\"year\":{\"N\":\"2026\"}}}"),
+    }
+    provide { Scripted([.Err(conflict), ok("{}")]), aws.dynamodb.DynamoDb.Live } {
+        let item: Map<str, aws.dynamodb.AttributeValue> = []
+        let _ = item.insert("pk", aws.dynamodb.AttributeValue.S("language#blood"))
+        let there = put_unless_there("languages", item)?
+        assert (there ?? []).len() == 2
+        // The second answer of the script is a success: nothing was there.
+        assert put_unless_there("languages", item)? is .None
+    }
+}
+// #endregion test-error-members
+
 test "one function, two services, one fake under both" {
     provide {
         Scripted([with_headers(200, [aws.Header { name: "ETag", value: "\"abc\"" }], ""), ok("{\"MessageId\":\"m-1\"}")]),

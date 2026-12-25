@@ -630,6 +630,9 @@ impl aws.EventUnion for Events {
     }
 }
 
+@derive(aws.RestOutput, Default)
+pub struct Gone {}
+
 @derive(std.Json, Default)
 pub struct Line {
     @std.Json(rename: "Text", default: true)
@@ -640,6 +643,18 @@ pub struct Line {
 pub struct ListenResult {
     @aws.Http(header: "x-session")
     pub session: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+pub struct Lost {
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
+}
+
+@derive(aws.RestOutput, Default)
+pub struct NoSuchThing {
+    @aws.Http(body: "message")
+    pub message: Option<str> = .None
 }
 
 @derive(aws.RestInput, aws.RestOutput, Default)
@@ -763,7 +778,7 @@ impl std.Json for Mode {
 }
 
 test "the summary of a REST service names its protocol" {
-    assert summary(rest_plan()) == "aws.shelfstore: service ShelfStore (Shelf Store 2021-01-01), protocol restJson1, 7 operations, 15 structures, 1 enum, 3 errors, 2 skipped (Attach, Untracked)"
+    assert summary(rest_plan()) == "aws.shelfstore: service ShelfStore (Shelf Store 2021-01-01), protocol restJson1, 7 operations, 18 structures, 1 enum, 3 errors, 2 skipped (Attach, Untracked)"
 }
 
 test "a REST input marks its idempotency token, wherever it travels" {
