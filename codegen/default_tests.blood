@@ -172,6 +172,86 @@ test "a default that is not what its type can hold is left out" {
     assert default_init(.Integer, "i32", "") == ""
 }
 
+test "a default that is not written and is not zero has a reason, and zero has none" {
+    // Written: nothing to say.
+    assert default_dropped(.Integer, "i32", "3128") == ""
+    assert default_dropped(.Double, "f64", "2.5") == ""
+    assert default_dropped(.Integer, "i32", "") == ""
+    // The zero value: the field starts at it anyway.
+    assert default_dropped(.Integer, "i32", "0") == ""
+    assert default_dropped(.Integer, "i32", "-0") == ""
+    assert default_dropped(.Double, "f64", "0.0") == ""
+    assert default_dropped(.Boolean, "bool", "false") == ""
+    assert default_dropped(.String, "str", "\"\"") == ""
+    assert default_dropped(.Enum, "Mode", "\"\"") == ""
+    assert default_dropped(.Timestamp, "aws.Timestamp", "0") == ""
+    assert default_dropped(.Blob, "aws.Blob", "\"\"") == ""
+    assert default_dropped(.List, "Vec<str>", "[]") == ""
+    assert default_dropped(.Map, "Map<str, str>", "{}") == ""
+
+    // A number that is not plain digits.
+    assert default_dropped(.Integer, "i32", "1e3") == "`1e3` is not an integer written as digits"
+    assert default_dropped(.Integer, "i32", "1.5") == "`1.5` is not an integer written as digits"
+    assert default_dropped(.Integer, "i32", "\"7\"") == "`\"7\"` is not an integer written as digits"
+    assert default_dropped(.Double, "f64", "1e3") == "`1e3` is not a number written as digits, with a fraction at most"
+    assert default_dropped(.Double, "f64", "\"NaN\"") == "`\"NaN\"` is not a number written as digits, with a fraction at most"
+    // A number its type cannot hold: written as it is, it would not compile.
+    assert default_init(.Byte, "i8", "127") == "127" && default_init(.Byte, "i8", "128") == ""
+    assert default_dropped(.Byte, "i8", "128") == "`128` does not fit `i8`"
+    assert default_init(.Short, "i16", "-32768") == "-32768"
+    assert default_dropped(.Short, "i16", "-32769") == "`-32769` does not fit `i16`"
+    assert default_init(.Integer, "i32", "2147483647") == "2147483647"
+    assert default_dropped(.Integer, "i32", "2147483648") == "`2147483648` does not fit `i32`"
+    assert default_init(.Long, "i64", "9223372036854775807") == "9223372036854775807"
+    assert default_init(.Long, "i64", "9223372036854775808") == ""
+    assert default_dropped(.Long, "i64", "9223372036854775808") == "`9223372036854775808` does not fit `i64`"
+    assert default_init(.Float, "f32", "340282340000000000000000000000000000000") == "340282340000000000000000000000000000000.0"
+    assert default_dropped(.Float, "f32", "3402823500000000000000000000000000000000") == "`3402823500000000000000000000000000000000` does not fit `f32`"
+    // The wrong type.
+    assert default_dropped(.Boolean, "bool", "1") == "`1` is no boolean"
+    assert default_dropped(.String, "str", "7") == "`7` is no string"
+    // The kinds that keep their zero value.
+    assert default_dropped(.Timestamp, "aws.Timestamp", "1") == "the default of a timestamp is not written"
+    assert default_dropped(.Timestamp, "aws.Timestamp", "\"1985-04-12T23:20:50Z\"") == "the default of a timestamp is not written"
+    assert default_dropped(.Blob, "aws.Blob", "\"YWJj\"") == "the default of a blob is not written"
+    assert default_dropped(.Document, "std.json.Value", "{\"a\":1}") == "the default of a document is not written"
+    assert default_dropped(.List, "Vec<str>", "[\"a\"]") == "the default of a list is not written"
+    // A long one is cut.
+    assert default_dropped(.String, "str", "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]") == "`[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,...` is no string"
+}
+
+test "the report of the generator names each default it did not write" {
+    // The model as it is: a timestamp, a blob and a document with a default.
+    let p = defaults_plan("awsJson1_0")
+    assert summary(p) == "aws.defaults: service Defaults (Defaults 2020-01-01), protocol awsJson1_0, 1 operation, 2 structures, 1 enum, 0 errors, 0 skipped, 3 defaults not written (Endpoint.Since: the default of a timestamp is not written; Endpoint.Data: the default of a blob is not written; Endpoint.Extra: the default of a document is not written)"
+
+    // A float with an exponent, and a number its type cannot hold: the fields start at zero,
+    // and the report says so.
+    let text = std.text.replace(DEFAULTS_MODEL, "\"smithy.api#default\": 2.5", "\"smithy.api#default\": 1e30")
+    text = std.text.replace(text, "\"smithy.api#default\": 3128", "\"smithy.api#default\": 4294967296")
+    let .Ok(odd) = plan_text(text) else {
+        assert false
+        return
+    }
+    assert init_of(odd, "Proxy", "Scale") == "-" && init_of(odd, "Endpoint", "Port") == "-"
+    assert std.text.contains(render_struct(the_struct(odd, "Endpoint")), "    @std.Json(rename: \"Port\", default: true)\n    pub port: i32\n")
+    let said = summary(odd)
+    assert std.text.contains(said, ", 0 skipped, 5 defaults not written (Endpoint.Port: `4294967296` does not fit `i32`; Endpoint.Since: ")
+    // The model's `1e30` is kept as the JSON reader writes it back.
+    assert said.ends_with("; Proxy.Scale: `1e+30` is not a number written as digits, with a fraction at most)")
+
+    // A member that is not required is not sent, whatever its default: nothing to report.
+    let optional = std.text.replace(DEFAULTS_MODEL, "\"smithy.api#default\": 9", "\"smithy.api#default\": 9e9")
+    let .Ok(quiet) = plan_text(optional) else {
+        assert false
+        return
+    }
+    assert std.text.contains(summary(quiet), ", 3 defaults not written (Endpoint.Since: ")
+
+    // A model without such a default says nothing more than before.
+    assert !std.text.contains(summary(sample_plan()), "not written")
+}
+
 test "the types file writes the default as the initializer of the field" {
     let text = render_struct(the_struct(defaults_plan("awsJson1_0"), "Endpoint"))
     // The JSON deriver takes the initializer for a member that is missing; `default: true`

@@ -135,7 +135,7 @@ pub fn event_exception(protocol: str, code: str, modeled: u16, payload: [u8], re
         request_id: request_id.clone(),
         retryable: throttled(modeled, name) || transient(modeled, name),
         // The payload is the structure of the error: `error.of` reads its members from it.
-        body: std.slice.to_vec(payload),
+        body: error_body_of(payload),
     }
 }
 

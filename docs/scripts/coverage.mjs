@@ -128,11 +128,10 @@ function readModel(path) {
       return Boolean(trait && trait.required)
     }).length,
     // The members that are required and have a default other than the zero value of their
-    // type: the generated structure starts them at that default. An error's structure is
-    // left out: the generator writes none for it, an error being a code and a message.
+    // type: the generated structure starts them at that default. The structure of an error
+    // counts as any other does: the generator writes it, for `error.of` to read.
     nonZeroDefaults: Object.values(shapes).reduce((count, shape) => {
       if (shape.type !== 'structure') return count
-      if (shape.traits && 'smithy.api#error' in shape.traits) return count
       for (const member of Object.values(shape.members || {})) {
         const memberTraits = member.traits || {}
         if (!('smithy.api#required' in memberTraits) || 'smithy.api#clientOptional' in memberTraits) continue
@@ -232,10 +231,14 @@ function refusal(reason) {
   return { kind: 'other', detail: reason }
 }
 
-/** `aws.sqs: service Sqs (SQS 2012-11-05), protocol awsJson1_0, 23 operations, ...`. */
+/**
+ * `aws.sqs: service Sqs (SQS 2012-11-05), protocol awsJson1_0, 23 operations, ...`. The line
+ * may end with the defaults of the model that the generator did not write, which no model
+ * of AWS has today: that part is read past. The name of an operation holds no parenthesis.
+ */
 function parseSummary(line, where) {
   const m =
-    /^(\S+): service (\S+) \((.*) (\S+)\), protocol (\S+), (\d+) operations?, (\d+) structures?, (\d+) enums?, (\d+) errors?, (\d+) skipped(?: \((.*)\))?$/.exec(
+    /^(\S+): service (\S+) \((.*) (\S+)\), protocol (\S+), (\d+) operations?, (\d+) structures?, (\d+) enums?, (\d+) errors?, (\d+) skipped(?: \(([^)]*)\))?(?:, \d+ defaults? not written \(.*\))?$/.exec(
       line,
     )
   if (!m) fail(`${where}: cannot read the generator's summary line: ${line}`)

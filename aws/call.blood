@@ -456,7 +456,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         // An error comes whole. A transport that hands one over open all the same is not left
         // holding it: nobody would read the rest.
         if resp.stream != 0 { Transport.close(resp.stream) }
-        fail aws.internal.error_of(req.api.protocol, resp)
+        fail aws.internal.error_of(req.api.protocol, move resp)
     }
 
     fn token() -> str fails { Error } {

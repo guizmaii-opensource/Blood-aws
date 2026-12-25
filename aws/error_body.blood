@@ -1,0 +1,33 @@
+/// What `aws.Error` keeps of the answer that carried an error. Every protocol builds its
+/// service errors here, so the bound on `aws.Error.body` is written once.
+namespace aws.internal
+
+/// The body an error keeps: `body` itself, moved, or nothing when it is longer than
+/// `aws.ERROR_BODY_MAX`. Half a document is worse than none: it would not decode.
+pub fn error_body(move body: Vec<u8>) -> Vec<u8> {
+    if body.len() > aws.ERROR_BODY_MAX { return [] }
+    body
+}
+
+/// The same for bytes that are only lent, as the payload of an event is: they are copied
+/// only when they are kept.
+pub fn error_body_of(body: [u8]) -> Vec<u8> {
+    if body.len() > aws.ERROR_BODY_MAX { return [] }
+    std.slice.to_vec(body)
+}
+
+/// The failure of a call the service answered with an error. The response is taken, not
+/// copied: its headers and its body move into the error.
+pub fn service_error(code: str, message: str, request_id: str, move resp: aws.HttpResponse) -> aws.Error {
+    let aws.HttpResponse { status, headers, body, .. } = resp
+    aws.Error {
+        kind: .Service,
+        code: code.clone(),
+        message: message.clone(),
+        status,
+        request_id: request_id.clone(),
+        retryable: throttled(status, code) || transient(status, code),
+        headers,
+        body: error_body(move body),
+    }
+}

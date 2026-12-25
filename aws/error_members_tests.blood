@@ -20,6 +20,37 @@ priv struct SlowDownError {
     priv retry_after: Option<i32> = .None
     @aws.Http(body: "quotaCode")
     priv quota_code: Option<str> = .None
+    @aws.Http(body: "limit")
+    priv limit: Option<i32> = .None
+}
+
+/// An error with a member the model gives a default value, as the `ValidationException` of
+/// agentregistry has.
+@derive(std.Json, Default)
+priv struct ReasonError {
+    @std.Json(rename: "reason")
+    priv reason: str = "FieldValidationFailed"
+}
+
+/// The same error in a REST service, with a member in a header beside it.
+@derive(aws.RestOutput, Default)
+priv struct ReasonRestError {
+    @aws.Http(header: "Retry-After")
+    priv retry_after: Option<i32> = .None
+    @aws.Http(body: "reason")
+    priv reason: str = "FieldValidationFailed"
+}
+
+/// A JSON error body of `size` bytes, a `pad` member making up the length.
+priv fn padded_error(size: u64) -> Vec<u8> {
+    let head = "{\"message\":\"m\",\"quotaCode\":\"L-1\",\"pad\":\""
+    let body = std.bytes.of_str(head)
+    while body.len() + 2 < size {
+        body.push(0x61)
+    }
+    body.push(0x22)
+    body.push(0x7d)
+    body
 }
 
 @derive(aws.Xml, Default)
@@ -126,6 +157,70 @@ test "an answer that cannot be read leaves every member unset, and nothing fails
     assert aws.internal.error_message(.None, page) is .None
     assert aws.internal.error_message_text("", made) == "made by a test"
     assert aws.internal.error_message_text("read", made) == "read"
+}
+
+test "one member of the body that cannot be read does not cost the members in the headers" {
+    let e = aws.internal.error_of("restJson1", HttpResponse {
+        status: 429,
+        headers: [Header { name: "x-amzn-ErrorType", value: "ThrottlingException" }, Header { name: "Retry-After", value: "3" }],
+        body: std.bytes.of_str("{\"quotaCode\":\"q\",\"limit\":\"ten\"}"),
+    })
+    let members = aws.internal.error_rest<SlowDownError>(e)
+    assert members.retry_after == .Some(3)
+    // The body is read whole or not at all: `limit` is no number, so `quotaCode` is lost too.
+    assert members.quota_code is .None && members.limit is .None
+
+    // A header that cannot be read leaves every member unset, as before.
+    let odd = Error { kind: .Service, code: "ThrottlingException", message: "", status: 429, headers: [Header { name: "Retry-After", value: "soon" }], body: std.bytes.of_str("{\"quotaCode\":\"q\"}") }
+    let none = aws.internal.error_rest<SlowDownError>(odd)
+    assert none.retry_after is .None && none.quota_code is .None
+}
+
+test "a member with a model default reads as that default when the body cannot be read, but in REST" {
+    let read = Error { kind: .Service, code: "ValidationException", message: "", body: std.bytes.of_str("{\"reason\":\"Other\"}") }
+    assert aws.internal.error_json<ReasonError>(read).reason == "Other"
+    // Smithy's rule for a member the answer does not have, kept for a body that is no JSON.
+    let absent = Error { kind: .Service, code: "ValidationException", message: "", body: std.bytes.of_str("{}") }
+    assert aws.internal.error_json<ReasonError>(absent).reason == "FieldValidationFailed"
+    let page = Error { kind: .Service, code: "ValidationException", message: "", body: std.bytes.of_str("<html>") }
+    assert aws.internal.error_json<ReasonError>(page).reason == "FieldValidationFailed"
+
+    // A REST error is read one member at a time, as a REST output is: a member the body
+    // does not have is the zero value, and so it is for a body that cannot be read.
+    assert aws.internal.error_rest<ReasonRestError>(read).reason == "Other"
+    assert aws.internal.error_rest<ReasonRestError>(absent).reason == ""
+    assert aws.internal.error_rest<ReasonRestError>(page).reason == ""
+    // Only an answer of which not even the headers can be read is the structure's default.
+    let odd = Error { kind: .Service, code: "ValidationException", message: "", headers: [Header { name: "Retry-After", value: "soon" }], body: std.bytes.of_str("{}") }
+    assert aws.internal.error_rest<ReasonRestError>(odd).reason == "FieldValidationFailed"
+}
+
+test "an error keeps a body of at most ERROR_BODY_MAX bytes, and none of a longer one" {
+    assert ERROR_BODY_MAX == 1048576
+    let headers: Vec<Header> = [Header { name: "x-amzn-ErrorType", value: "ThrottlingException" }, Header { name: "Retry-After", value: "7" }]
+
+    let most = aws.internal.error_of("restJson1", HttpResponse { status: 429, headers: headers.clone(), body: padded_error(ERROR_BODY_MAX) })
+    assert most.body.len() == ERROR_BODY_MAX && most.message == "m"
+    let kept = aws.internal.error_rest<SlowDownError>(most)
+    assert kept.retry_after == .Some(7) && kept.quota_code == .Some("L-1")
+
+    // One byte more: the code, the message and the headers are those of the answer, and the
+    // structure has the member of the header alone.
+    let long = aws.internal.error_of("restJson1", HttpResponse { status: 429, headers: headers.clone(), body: padded_error(ERROR_BODY_MAX + 1) })
+    assert long.is("ThrottlingException") && long.message == "m" && long.status == 429 && long.retryable
+    assert long.body.is_empty() && long.headers.len() == 2
+    let cut = aws.internal.error_rest<SlowDownError>(long)
+    assert cut.retry_after == .Some(7) && cut.quota_code is .None
+
+    // The same bound in every protocol, and for the error that ends a stream of events.
+    let big = padded_error(ERROR_BODY_MAX + 1)
+    assert aws.internal.error_of("awsJson1_0", HttpResponse { status: 400, body: big.clone() }).body.is_empty()
+    assert aws.internal.error_of("rpcv2Cbor", HttpResponse { status: 400, body: big.clone() }).body.is_empty()
+    let page = aws.internal.error_of("awsQuery", HttpResponse { status: 503, body: big.clone() })
+    assert page.is("ServiceUnavailable") && page.body.is_empty()
+    assert aws.internal.event_exception("restJson1", "ThrottlingException", 429, big, "r").body.is_empty()
+    assert aws.internal.event_exception("restJson1", "ThrottlingException", 429, padded_error(64), "r").body.len() == 64
+    assert aws.internal.error_body_of(big).is_empty()
 }
 
 test "a failure made on this side keeps no answer" {

@@ -64,15 +64,16 @@ which holds the structure of the error, and `Unknown`.
   an error is read as an output is, so a member that travels in a header is read too:
   `retry_after_seconds` of Lambda's `TooManyRequestsException` is the `Retry-After` header.
 - **Reading never fails.** `of` returns a value, with no `fails`. A body that cannot be read, or
-  that is not what the model describes, gives the variant of the code with no member set.
+  that is not what the model describes, gives the variant of the code with no member of the body
+  set.
 - **The message of the structure is the message of the error.** A service may spell the member
   another way than its model does, `message` for `Message`. A text member of the body that the
   model calls `message` or `errorMessage`, in any case, takes `e.message` when it was not read.
 - **An error that ends a stream of events has its members too.** Its `body` is the payload of the
   message that carried it. See [below](#in-a-stream).
 
-What is not read is said under [Limits](/project/limits#errors): a member that travels in a header
-of an awsJson or rpcv2Cbor error stays unset.
+What is not read is said under [Limits](/project/limits#errors-left): a member that travels in a
+header of an awsJson or rpcv2Cbor error stays unset, and a body of more than 1 MiB is not kept.
 
 Match `Modeled` with an arm for `_`: AWS adds errors to its models over time, and a client generated
 from a newer model has more variants.

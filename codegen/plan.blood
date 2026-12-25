@@ -20,6 +20,10 @@ priv struct Field {
     /// not the zero value of its type, as written: `3128`, `true`, `Mode { value: "PUBLIC" }`.
     /// Empty otherwise: the member then starts at that zero value.
     priv init: str = ""
+    /// Why the model's default is not written, for a required member whose default is not
+    /// the zero value and has no initializer (`default_dropped`): a number with an exponent,
+    /// the default of a timestamp. The member starts at zero. Empty for every other member.
+    priv default_dropped: str = ""
     /// A float, or a list or a map of floats: in a JSON body it travels through
     /// `aws.JsonFloat`, since `std.Json` has no way to write one that is no number.
     priv float: bool = false
@@ -563,25 +567,46 @@ priv fn is_plain_number(text: str, fraction: bool) -> bool {
     digits > 0 && dots <= 1 && !text.ends_with(".")
 }
 
+/// Whether the integer `text`, written as digits, is one the type `ty` can hold.
+priv fn int_fits(text: str, ty: str) -> bool {
+    let .Some(value) = (try std.json.decode<i64>(text)).ok() else { return false }
+    match ty {
+        "i8" => value >= -128 && value <= 127,
+        "i16" => value >= -32768 && value <= 32767,
+        "i32" => value >= std.i32.MIN.to_i64() && value <= std.i32.MAX.to_i64(),
+        _ => true,
+    }
+}
+
+/// The same for a float: a number of more digits than the type has room for is infinite.
+priv fn float_fits(value: f64, ty: str) -> bool {
+    if !std.f64.is_finite(value) { return false }
+    ty != "f32" || std.f64.abs(value) <= std.f32.MAX.to_f64()
+}
+
 /// What a required member whose model default is `default` (JSON, as `Member.default` holds
 /// it) starts at, as an initializer of its field; empty where that is the zero value of its
 /// type, which the field starts at without one. `ty` is the member's type as written.
 ///
 /// A list and a map can only default to empty, which is their zero value. A timestamp, a
-/// blob and a document keep the zero value whatever the model says: the models of AWS give
-/// none of them a default that is anything else.
+/// blob and a document keep the zero value whatever the model says, and so does a number
+/// that is not written as plain digits or that its type cannot hold: the models of AWS give
+/// none of them such a default. Empty for those too: `default_dropped` says which case it
+/// is, so that the report of the generator names the member.
 priv fn default_init(kind: Kind, ty: str, default: str) -> str {
     if default.is_empty() { return "" }
     match kind {
         .Boolean => if default == "true" { "true" } else { "" },
         .Byte | .Short | .Integer | .IntEnum | .Long | .BigInteger => {
             if !is_plain_number(default, false) || default == "0" || default == "-0" { return "" }
+            // Written as it is, a number too large would not compile.
+            if !int_fits(default, ty) { return "" }
             default.clone()
         },
         .Float | .Double | .BigDecimal => {
             if !is_plain_number(default, true) { return "" }
             let value: f64 = (try std.json.decode<f64>(default)).ok() ?? 0.0
-            if value == 0.0 { return "" }
+            if value == 0.0 || !float_fits(value, ty) { return "" }
             // A float literal has a fraction.
             if std.text.contains(default, ".") { default.clone() } else { "${default}.0" }
         },
@@ -590,6 +615,44 @@ priv fn default_init(kind: Kind, ty: str, default: str) -> str {
             if value.is_empty() { return "" }
             if kind == .Enum { "${ty} { value: ${string_literal(value)} }" } else { string_literal(value) }
         },
+        _ => "",
+    }
+}
+
+/// A default as a report shows it: the start of a long one.
+priv fn shown_default(default: str) -> str {
+    if default.len() <= 40 { return "`${default}`" }
+    "`${default[0..std.text.floor_char_boundary(default, 40)]}...`"
+}
+
+/// Why the model default `default` of a required member is not written, where `default_init`
+/// gave no initializer for it and the default is not the zero value of the type: the member
+/// then starts at zero, and is sent as zero, although the model says otherwise. Empty when
+/// nothing was lost. The generator says it in its report (`summary`), beside the operations
+/// it skipped, so that a model that brings such a default does not pass unnoticed.
+priv fn default_dropped(kind: Kind, ty: str, default: str) -> str {
+    if default.is_empty() || !default_init(kind, ty, default).is_empty() { return "" }
+    match kind {
+        .Boolean => if default == "false" { "" } else { "${shown_default(default)} is no boolean" },
+        .Byte | .Short | .Integer | .IntEnum | .Long | .BigInteger => {
+            if default == "0" || default == "-0" { return "" }
+            if !is_plain_number(default, false) { return "${shown_default(default)} is not an integer written as digits" }
+            "${shown_default(default)} does not fit `${ty}`"
+        },
+        .Float | .Double | .BigDecimal => {
+            if !is_plain_number(default, true) { return "${shown_default(default)} is not a number written as digits, with a fraction at most" }
+            let value: f64 = (try std.json.decode<f64>(default)).ok() ?? 0.0
+            if value == 0.0 { "" } else { "${shown_default(default)} does not fit `${ty}`" }
+        },
+        .String | .Enum => if (try std.json.decode<str>(default)).ok() is .Some(_) { "" } else { "${shown_default(default)} is no string" },
+        .Timestamp => {
+            let zero = is_plain_number(default, true) && ((try std.json.decode<f64>(default)).ok() ?? 1.0) == 0.0
+            if zero { "" } else { "the default of a timestamp is not written" }
+        },
+        .Blob => if default == "\"\"" { "" } else { "the default of a blob is not written" },
+        .Document => "the default of a document is not written",
+        .List => if default == "[]" { "" } else { "the default of a list is not written" },
+        .Map => if default == "{}" { "" } else { "the default of a map is not written" },
         _ => "",
     }
 }
@@ -1171,6 +1234,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
         // An optional member stays unset, and is not sent, whatever default its model has:
         // the service applies it.
         let init = if required && kind_at(model, m.target) is .Some(kind) { default_init(kind, ty, m.default) } else { "" }
+        let default_dropped = if required && kind_at(model, m.target) is .Some(kind) { default_dropped(kind, ty, m.default) } else { "" }
         fields.push(Field {
             name,
             variant,
@@ -1180,6 +1244,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
             required,
             document,
             init,
+            default_dropped,
             doc: m.doc.clone(),
             place: m.http_place.clone(),
             place_name,

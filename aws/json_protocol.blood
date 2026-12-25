@@ -105,7 +105,7 @@ priv fn body_str(c: std.json.Cursor, key: str) -> str {
 
 /// The error an awsJson or restJson response carries: the code from `x-amzn-errortype` or the
 /// body's `__type`, the message from the body.
-priv fn json_error(resp: aws.HttpResponse) -> aws.Error {
+priv fn json_error(move resp: aws.HttpResponse) -> aws.Error {
     let c = std.json.Cursor.new(resp.body)
     let raw = resp.header("x-amzn-errortype") ?? ""
     if raw.is_empty() { raw = body_str(c, "__type") }
@@ -117,21 +117,13 @@ priv fn json_error(resp: aws.HttpResponse) -> aws.Error {
     let message = body_str(c, "message")
     if message.is_empty() { message = body_str(c, "Message") }
     if message.is_empty() { message = body_str(c, "errorMessage") }
-    aws.Error {
-        kind: .Service,
-        code: code.clone(),
-        message,
-        status: resp.status,
-        request_id: request_id(resp),
-        retryable: throttled(resp.status, code) || transient(resp.status, code),
-        headers: resp.headers.clone(),
-        body: resp.body.clone(),
-    }
+    service_error(code, message, request_id(resp), move resp)
 }
 
-/// Turns an error response into the failure of its call.
-pub fn error_of(protocol: str, resp: aws.HttpResponse) -> aws.Error {
-    if protocol == "restXml" || protocol == "awsQuery" || protocol == "ec2Query" { return xml_error(resp) }
-    if protocol == "rpcv2Cbor" { return cbor_error(resp) }
-    json_error(resp)
+/// Turns an error response into the failure of its call. The response is taken: what the
+/// error keeps of it is moved, not copied.
+pub fn error_of(protocol: str, move resp: aws.HttpResponse) -> aws.Error {
+    if protocol == "restXml" || protocol == "awsQuery" || protocol == "ec2Query" { return xml_error(move resp) }
+    if protocol == "rpcv2Cbor" { return cbor_error(move resp) }
+    json_error(move resp)
 }

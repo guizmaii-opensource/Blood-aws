@@ -543,7 +543,11 @@ priv fn xml_document(resp: aws.HttpResponse) -> aws.xml.Node fails { aws.Error }
             message: "the response body is not the XML the model describes: ${reason} at byte ${at}",
         },
     }
-    if root.name == "Error" && root.has_child("Code") { fail xml_error_in(resp, root) }
+    // The response is only lent here, so what the error keeps of it is copied: the body only
+    // when it is short enough to be kept.
+    if root.name == "Error" && root.has_child("Code") {
+        fail xml_error_in(aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), body: error_body_of(resp.body) }, root)
+    }
     root
 }
 

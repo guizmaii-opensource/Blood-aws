@@ -44,44 +44,26 @@ priv fn status_code_name(status: u16) -> str {
     }
 }
 
-/// The failure an error document describes.
-priv fn xml_error_in(resp: aws.HttpResponse, root: aws.xml.Node) -> aws.Error {
+/// The failure an error document describes: `root` is the document the body of `resp` is.
+priv fn xml_error_in(move resp: aws.HttpResponse, root: aws.xml.Node) -> aws.Error {
     let code = error_text(root, "Code").trim()
     if code.is_empty() { code = status_code_name(resp.status) }
     let id = request_id(resp)
     if id.is_empty() { id = error_text(root, "RequestId").trim() }
     // ec2Query spells it its own way.
     if id.is_empty() { id = (root.child_text("RequestID") ?? "").trim() }
-    aws.Error {
-        kind: .Service,
-        code: code.clone(),
-        message: error_text(root, "Message"),
-        status: resp.status,
-        request_id: id,
-        retryable: throttled(resp.status, code) || transient(resp.status, code),
-        headers: resp.headers.clone(),
-        body: resp.body.clone(),
-    }
+    service_error(code, error_text(root, "Message"), id, move resp)
 }
 
 /// The error a restXml, awsQuery or ec2Query response carries: the code and the message of
 /// its error document, or for a response without one a code that names its status.
-priv fn xml_error(resp: aws.HttpResponse) -> aws.Error {
+priv fn xml_error(move resp: aws.HttpResponse) -> aws.Error {
     let parsed = try aws.xml.parse(resp.body)
     match parsed {
-        .Ok(root) => xml_error_in(resp, root),
+        .Ok(root) => xml_error_in(move resp, root),
         .Err(_) => {
-            let code = status_code_name(resp.status)
-            aws.Error {
-                kind: .Service,
-                code: code.clone(),
-                message: if blank(resp.body) { "" } else { std.text.from_utf8_lossy(resp.body) },
-                status: resp.status,
-                request_id: request_id(resp),
-                retryable: throttled(resp.status, code) || transient(resp.status, code),
-                headers: resp.headers.clone(),
-                body: resp.body.clone(),
-            }
+            let message = if blank(resp.body) { "" } else { std.text.from_utf8_lossy(resp.body) }
+            service_error(status_code_name(resp.status), message, request_id(resp), move resp)
         },
     }
 }

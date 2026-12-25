@@ -47,8 +47,18 @@ pub struct Error {
     /// stream of events with an error. The members of an error of the model are read from it
     /// and from `headers` by the `error.of` of the service's package
     /// (`aws.dynamodb.error.of(e)`). Empty for an error made on this side.
+    ///
+    /// At most `ERROR_BODY_MAX` bytes are kept. A longer body is not kept at all, since the
+    /// start of one would decode to nonsense: `body` is then empty, `code` and `message` are
+    /// still those the service sent, and `error.of` gives the structure with the members that
+    /// travel in headers and nothing else.
     pub body: Vec<u8> = []
 }
+
+/// The most bytes of an error response that `Error.body` keeps: 1 MiB. An error lives as long
+/// as the program holds it, in a log line or a retry, and a service decides how long its body
+/// is.
+pub const ERROR_BODY_MAX: u64 = 1048576
 
 /// One line for logs and for `main`'s last `catch`.
 pub fn Error.describe(e: Error) -> str {

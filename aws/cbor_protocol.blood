@@ -146,7 +146,7 @@ priv fn cbor_text(v: aws.cbor.Value, key: str) -> str {
 /// body is not a CBOR map that names a shape, is known by its status alone: `ServiceUnavailable`
 /// for 503. Neither a `code` member nor the `X-Amzn-ErrorType` header names the error in
 /// this protocol.
-priv fn cbor_error(resp: aws.HttpResponse) -> aws.Error {
+priv fn cbor_error(move resp: aws.HttpResponse) -> aws.Error {
     let code = ""
     let message = ""
     if speaks_cbor(resp) {
@@ -161,14 +161,5 @@ priv fn cbor_error(resp: aws.HttpResponse) -> aws.Error {
         }
     }
     if code.is_empty() { code = status_code_name(resp.status) }
-    aws.Error {
-        kind: .Service,
-        code: code.clone(),
-        message,
-        status: resp.status,
-        request_id: request_id(resp),
-        retryable: throttled(resp.status, code) || transient(resp.status, code),
-        headers: resp.headers.clone(),
-        body: resp.body.clone(),
-    }
+    service_error(code, message, request_id(resp), move resp)
 }

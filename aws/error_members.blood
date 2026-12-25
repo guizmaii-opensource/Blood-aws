@@ -5,6 +5,24 @@
 /// None of them fails: the code has already said which error it is, and a structure whose
 /// members cannot be read, or an error a test made with a code and no body, is that error
 /// with no member set.
+///
+/// A body is read whole or not at all. The readers are the ones that read an output, and
+/// they stop at the first member that is not what the model says, so one such member
+/// leaves every member of the body unset. The members that travel in headers are read
+/// apart from it (`error_rest`).
+///
+/// "Unset" is what `std.Default` gives, and for a member the model gives a default value
+/// that is this value, not zero. It is Smithy's rule for a member the answer does not have,
+/// and a body that cannot be read is taken as a body without members: that is accepted, not
+/// an oversight. So such a member says what the service sent only when the body was read;
+/// where that matters, look at `aws.Error.body`.
+///
+/// A REST error is the exception, as a REST output is (`docs/project/limits.md`, defaults):
+/// its body is read one member at a time, and a member the body does not have is the zero
+/// value of its type, whatever the model's default. The `reason` of the
+/// `ValidationException` of agentregistry, whose default is `"FieldValidationFailed"`, is
+/// empty when the answer has none and when its body cannot be read; it is that default
+/// only when not even the headers could be read.
 namespace aws.internal
 
 /// An error of an awsJson service: its members are those of the JSON object the body is.
@@ -19,9 +37,16 @@ pub fn error_json<T: std.Json + std.Default>(e: aws.Error) -> T {
 
 /// An error of a REST service whose structure says where each member travels: in the body,
 /// or in a header of the response, as `Retry-After` does.
+///
+/// When the answer cannot be read with its body, it is read again without it, so one member
+/// of the body that is not what the model says does not cost the members in the headers.
+/// A header that cannot be read still leaves every member unset.
 pub fn error_rest<T: aws.RestOutput + std.Default>(e: aws.Error) -> T {
     let read = try aws.RestOutput.unbind<T>(aws.HttpResponse { status: e.status, headers: e.headers.clone(), body: e.body.clone() })
-    match read {
+    if read is .Ok(members) { return members }
+    if e.body.is_empty() { return std.Default.default() }
+    let headed = try aws.RestOutput.unbind<T>(aws.HttpResponse { status: e.status, headers: e.headers.clone(), body: [] })
+    match headed {
         .Ok(members) => members,
         .Err(_) => std.Default.default(),
     }

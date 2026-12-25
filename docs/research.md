@@ -654,7 +654,8 @@ Known gaps in what is generated, beyond the protocols:
   cannot be sent back.
 - A required member missing from a response decodes as its zero value, not as an error. On
   the branch of 0.5.0, in no release, it decodes as the model's default where the model
-  gives one that is not the zero value, except as a member of a REST output itself.
+  gives one that is not the zero value, except as a member of a REST output itself or of a
+  REST error.
 
 ## What Blood made easy, and what it made hard
 

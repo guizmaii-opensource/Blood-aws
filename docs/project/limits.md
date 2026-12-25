@@ -351,6 +351,15 @@ What is left:
 - **An event this client does not know is passed over.** A stream of events does not hand it over
   as `Unknown`: [`next`](/guide/streams#what-can-come-down-a-stream) waits for the next event.
 - **An answer that sets several members is not refused.** It is read as one of them.
+- **`std.json.encode` on a value that holds an `Unknown` gives no JSON.** A generated type has the
+  public `impl` of `std.Json`, and it is there for the SDK's own way of sending, which checks. The
+  text `std.json.encode(value)` returns for such a value holds a mark between two NUL bytes where
+  the union would be, with the reason it cannot be sent. Check a value you encode yourself for
+  `Unknown` first.
+- **In awsQuery and ec2Query a variant whose structure sets no member is not sent.** A form has a
+  pair for each member that is set and none for the structure, so the request goes out as it would
+  without the union. That is the protocol's own limit. No awsQuery or ec2Query model has such a
+  variant today.
 
 In 0.4.0 and the releases before it a union is a structure of optional members. Nothing checks that
 exactly one is set, and a member this client does not know is skipped: the value is then read with
@@ -383,20 +392,27 @@ A required member starts at Blood's zero value, `0`, `false` or `""`, unless the
 something else. On the branch of 0.5.0, in no release, the generator reads that default and writes
 it as the initializer of the field, `pub port: i32 = 3128` for Device Farm's `DeviceProxy`:
 {{ $n($t.required_members_with_default) }} members in {{ $t.services_with_such_defaults }} services,
-of which 21 are string enums, 2 floats, 2 integers, 2 booleans and 1 a long. Such a member has the
+of which 23 are string enums, 2 floats, 2 integers, 2 booleans and 1 a long. Such a member has the
 model's default in a structure built with `default()` and in a literal that does not name it, and
 it is sent. A JSON structure whose answer leaves the member out is read with that default too.
 
-What is left: a member of the output of a REST operation itself, which is read from the body one
-member at a time, is still read as the zero value when the answer leaves it out. That is 4 of those
-members: `status` of DataZone's `CreateDataProductOutput`, `CreateDataProductRevisionOutput` and
-`GetDataProductOutput`, and `costScaleFactor` of Deadline Cloud's `GetFarmResponse`. A timestamp, a
-blob and a document keep the zero value whatever the model says; today's models give none of them
-another default on a required member.
+What is left: a member of the output of a REST operation itself, or of an error of a REST service,
+which is read from the body one member at a time, is still read as the zero value when the answer
+leaves it out. That is 6 of those members: `status` of DataZone's `CreateDataProductOutput`,
+`CreateDataProductRevisionOutput` and `GetDataProductOutput`, `costScaleFactor` of Deadline Cloud's
+`GetFarmResponse`, and `reason` of the `ValidationException` of `aws.agentregistry` and of
+`aws.agentregistrycontrol`. A timestamp, a blob and a document keep the zero value whatever the
+model says, and so does a number written with an exponent or one its type cannot hold; today's
+models give none of them such a default on a required member, and the generator names in its
+summary line each one it did not write, should a model bring one.
 
-In 0.4.0 and the releases before it the generator does not read the defaults: every required member
-starts at the zero value, and a structure built with `default()` carries the zero where the model
-wanted its default.
+### From 0.4.0 to the branch {#defaults-upgrading}
+
+A required member with a model default is sent with that default where 0.4.0 sent the zero value.
+Code that built a structure without naming such a member sends something else than it did:
+`assignment_required` of the `PutApplicationAssignmentConfigurationRequest` of AWS Single Sign-On
+Admin (`aws.ssoadmin`) is `true` when the literal does not name it, and was `false`. Name the
+member to send the zero value.
 
 ## One error type {#errors}
 
@@ -450,6 +466,11 @@ So the errors are told after the fact, from the one `aws.Error`, and no calling 
   rpcv2Cbor the members are read from the body alone, and the 28 error members that today's models
   bind to a header in 19 services of those protocols stay unset: 27 of them are the
   `Retry-After` header, and one is a `Location`. `e.headers` still has the header.
+- **A body is read whole or not at all.** One member that is not what the model says leaves every
+  member of the body unset. In restJson1 the members that travel in headers are still read.
+- **An error keeps at most 1 MiB of its body** (`aws.ERROR_BODY_MAX`). A longer body is not kept at
+  all, since the start of one would not decode: `e.body` is empty, the code and the message are
+  those of the answer, and `error.of` gives the members of the headers and no other.
 - **`Unknown` holds nothing.** An error the model does not name is `Unknown`, and so is every
   failure that is no answer of the service. The `aws.Error` has the code, the message and the
   response.
@@ -466,7 +487,7 @@ as before. Two things are worth knowing:
   change a message, drops `headers` and `body`, and `error.of` then finds no member. Start from
   `e.clone()` and set the field that changes.
 - An `aws.Error` of a service is larger: it holds the headers and the body of the error response,
-  and `clone()` copies them.
+  at most 1 MiB of body, and `clone()` copies them.
 
 ## What still blocks {#blocking}
 

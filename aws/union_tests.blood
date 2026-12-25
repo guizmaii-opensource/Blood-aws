@@ -265,6 +265,25 @@ test "a union in a form is the pairs of its member under its key" {
     assert w.finish() == "Shape.Sizes.member.1=1&Shape.Sizes.member.2=2&Other.Note.Text=a%20b&More.member.1.Text=x&More.member.2.Ratio=0.5"
 }
 
+test "in a form a variant whose structure writes no pair is not sent, as the protocol has it" {
+    // awsQuery and ec2Query have no pair for a structure, only for its members: one with no
+    // member set leaves no trace, whether it is a member or the variant of a union. The
+    // request goes out as it would without the union, and nothing is refused.
+    for ec2 in [false, true] {
+        let w = aws.query.Writer.new(ec2)
+        UnAsk.to_query(UnAsk { shape: .Note(UnNote {}), other: .Some(.Note(UnNote {})) }, "", mut w)
+        assert w.refused() == ""
+        assert w.finish() == ""
+    }
+    // The other formats do say it.
+    assert std.json.encode(UnShape.Note(UnNote {})) == "{\"Note\":{}}"
+    let x = aws.xml.Writer.new()
+    x.open("Ask")
+    UnAsk.to_xml(UnAsk { shape: .Note(UnNote {}) }, mut x)
+    assert x.refused() == ""
+    assert x.finish().contains("<Shape><Note></Note></Shape>")
+}
+
 test "an Unknown leaves a mark in what is written, which says why it cannot be sent" {
     assert aws.internal.json_refused(std.json.encode(UnShape.Text("a"))) == ""
     assert aws.internal.json_refused(std.json.encode(UnShape.Unknown("Colour"))) == UN_NEW
@@ -288,6 +307,36 @@ test "an Unknown leaves a mark in what is written, which says why it cannot be s
     let form = aws.query.Writer.new(true)
     UnAsk.to_query(UnAsk { shape: .Text("a"), more: .Some([.Unknown("Colour")]) }, "", mut form)
     assert form.refused() == UN_NEW
+}
+
+test "the name of an Unknown is shown without control characters, and cut at 64 bytes" {
+    // The name is the service's choice: what a response said goes into a message and a log.
+    let odd = "Col\nour\0\r\u{1b}[31m\u{7f}\u{85}\u{2028}x"
+    let said = "the member `Col?our???[31m???x` of the union `UnShape` is one this client does not know: it cannot be sent"
+    assert aws.internal.unknown_event("UnShape", odd).message == said
+    assert aws.internal.json_refused(std.json.encode(UnShape.Unknown(odd.clone()))) == said
+    let body: Vec<u8> = []
+    UnShape.to_cbor(UnShape.Unknown(odd.clone()), mut body)
+    assert aws.internal.cbor_refused(body) == said
+    let form = aws.query.Writer.new(true)
+    UnAsk.to_query(UnAsk { shape: .Unknown(odd.clone()) }, "", mut form)
+    assert form.refused() == said
+
+    // 64 bytes are shown whole; a longer name is cut, at a character, and says so.
+    let whole = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl"
+    assert whole.len() == 64
+    assert aws.internal.unknown_event("U", whole).message == "the member `${whole}` of the union `U` is one this client does not know: it cannot be sent"
+    assert aws.internal.unknown_event("U", "${whole}m").message == "the member `${whole}...` of the union `U` is one this client does not know: it cannot be sent"
+    // `é` is two bytes and would straddle the 64th: it is left out whole.
+    let split = "${whole[0..63]}\u{e9}tail"
+    assert aws.internal.unknown_event("U", split).message == "the member `${whole[0..63]}...` of the union `U` is one this client does not know: it cannot be sent"
+
+    // The call fails with the same message.
+    provide { Call.Offline } {
+        let failed = try aws.internal.call_json_unit<UnAsk>(ev_api("awsJson1_0"), "Ask", "", "", UnAsk { shape: .Unknown(odd) })
+        assert failed is .Err(e) && e.code == "InvalidRequest" && e.message == said
+        ()
+    }
 }
 
 test "a call whose input holds an Unknown fails before anything is sent" {

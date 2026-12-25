@@ -616,6 +616,13 @@ priv fn render_union_xml(d: StructDef) -> str {
 
 /// `impl aws.Query` for a union: the pairs of the variant under the union's key, laid out
 /// as `@derive(aws.Query)` lays the member of a structure out.
+///
+/// A form has only the pairs of the values that are set: a variant whose structure writes no
+/// pair, because none of its members is set or it has none, writes nothing, and the request
+/// goes out as it would without the union. That is the protocol's own limit, not a choice
+/// made here: awsQuery and ec2Query write a structure as the pairs of its members and have
+/// no pair for the structure itself, and a member structure that is empty is sent the same
+/// way. So it is not refused, as an `Unknown` is.
 priv fn render_union_query(d: StructDef) -> str {
     let out = "\nimpl aws.Query for ${d.name} {\n"
     out.push("    fn to_query(x: Self, key: str, mut w: aws.query.Writer) {\n")
@@ -973,7 +980,8 @@ priv fn counted(n: u64, one: str, many: str) -> str {
     if n == 1 { "1 ${one}" } else { "${n} ${many}" }
 }
 
-/// One line about what was generated.
+/// One line about what was generated, and what was not: the operations that were skipped
+/// and the defaults of the model that no field starts at.
 priv fn summary(p: Plan) -> str {
     let skipped: Vec<str> = []
     for op in p.ops {
@@ -989,5 +997,16 @@ priv fn summary(p: Plan) -> str {
     out.push(counted(p.errors.len(), "error", "errors"))
     out.push(", ${skipped.len()} skipped")
     if !skipped.is_empty() { out.push(" (${join_names(skipped)})") }
+    // A default that is not written is said here, where a skipped operation is: the member
+    // starts at zero although its model says otherwise, and nothing else would tell.
+    let dropped: Vec<str> = []
+    for d in p.structs {
+        for f in d.fields {
+            if !f.default_dropped.is_empty() { dropped.push("${d.name}.${f.wire}: ${f.default_dropped}") }
+        }
+    }
+    if !dropped.is_empty() {
+        out.push(", ${counted(dropped.len(), "default", "defaults")} not written (${std.text.join(dropped, "; ")})")
+    }
     out
 }

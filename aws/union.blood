@@ -9,10 +9,28 @@
 /// fails with what the mark says before anything goes out.
 namespace aws.internal
 
+/// The most bytes of a member's name that a refusal shows.
+priv const SHOWN_NAME_MAX: u64 = 64
+
+/// A member's name as a message may show it. The name of an `Unknown` was chosen by the
+/// service that sent it, and the message it goes into ends up in logs: so a control
+/// character becomes `?`, and a long name is cut and ends in `...`.
+priv fn shown_name(name: str) -> str {
+    let end = if name.len() > SHOWN_NAME_MAX { std.text.floor_char_boundary(name, SHOWN_NAME_MAX) } else { name.len() }
+    let shown = ""
+    for c in std.text.chars(name[0..end]) {
+        // C0, DEL, C1, and the two line separators a terminal or a log reader may honour.
+        let control = c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0x2028 || c == 0x2029
+        if control { shown.push("?") } else { std.text.push_char(mut shown, c) }
+    }
+    if end < name.len() { shown.push("...") }
+    shown
+}
+
 /// Why a value of the union `union` that is `Unknown(name)` cannot be sent.
 priv fn union_refusal(union: str, name: str) -> str {
     if name.is_empty() { return "a value of the union `${union}` has no member set: there is nothing to send" }
-    "the member `${name}` of the union `${union}` is one this client does not know: it cannot be sent"
+    "the member `${shown_name(name)}` of the union `${union}` is one this client does not know: it cannot be sent"
 }
 
 /// The failure of a call whose input holds a union that cannot be sent.
@@ -42,10 +60,10 @@ pub fn json_float_one<T: aws.JsonFloat>(mut out: [u8], mut at: u64, key: str, va
 }
 
 /// In JSON the mark is the reason between two NUL bytes: no JSON holds a NUL as it is, so
-/// `json_refused` cannot take anything else for one.
+/// `json_refused` cannot take anything else for one. The reason itself holds none: a NUL in
+/// the name is a control character, which `union_refusal` does not let through.
 pub fn json_unknown(mut out: [u8], mut at: u64, union: str, name: str) {
-    let shown = if name.contains("\0") { "?" } else { name.clone() }
-    std.json.put(mut out, mut at, "\0${union_refusal(union, shown)}\0")
+    std.json.put(mut out, mut at, "\0${union_refusal(union, name)}\0")
 }
 
 /// The reason in the first mark `json_unknown` left in `text`; empty when it left none.

@@ -74,8 +74,8 @@ decision: what an instant is. Today it is [a number of nanoseconds](/project/lim
 - **Done:** the [defaults of the models](/project/limits#defaults). A required member whose model
   gives it a default other than the zero value starts at that default:
   {{ $n($t.required_members_with_default) }} members in {{ $t.services_with_such_defaults }}
-  services. Left: 4 of them are members of the output of a REST operation, and are still read as the
-  zero value when an answer leaves them out;
+  services. Left: 6 of them are members of the output of a REST operation or of an error of a REST
+  service, and are still read as the zero value when an answer leaves them out;
 - **Done:** [NaN and the infinities in a JSON body](/project/limits#floats), written and read as
   the strings Smithy names them by;
 - **Done:** [unions](/project/limits#unions). A union is an `enum` with one variant for each member,
