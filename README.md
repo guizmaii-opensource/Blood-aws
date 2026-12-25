@@ -125,7 +125,7 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
 - **Endpoints from the models.** Each client carries the endpoint rule set of its service, and
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket.
-- **Tested.** 595 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **Tested.** 607 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and ten example programs against
   AWS Emulator on every push.
 
@@ -373,9 +373,8 @@ only reads, with real credentials would close that gap.
   compile this.
 - **Streams go one way.** An answer can be read as it arrives. What a program sends is whole
   in memory, an S3 object included, and the 11 operations that send a stream of events, or
-  receive one over HTTP/2, are not generated. No stream of events has met a service yet: the
-  one operation that was tried against AWS Emulator, S3 `SelectObjectContent`, is not served
-  there.
+  receive one over HTTP/2, are not generated. The events of a stream have met AWS Emulator
+  for one service, Amazon Bedrock Runtime; for the others they have met scripted servers.
 - **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points,
   and no presigned URLs.
 - **S3 is the plain path**: no flexible checksums, no directory buckets, no transfer manager.

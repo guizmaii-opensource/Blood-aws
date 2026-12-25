@@ -84,6 +84,9 @@ What reading as it arrives does not do:
   call again until its response has begun, and never after: a download that breaks in the middle
   fails the read, and starting again is the caller's.
 - **An event is whole in memory**, and so is the answer of a streamed call that did not succeed.
+- **A layer has to pass the reading on.** Through a layer of your own that wraps `aws.Call` or
+  `aws.Transport` and does not end in `..`, every answer comes whole, as in 0.2.0:
+  [Streams](/guide/streams#whole-through-a-layer) says why, and what to change.
 
 An answer that is held whole has a limit. One larger than {{ $size($facts.shim.max_body_bytes) }}, or
 one whose headers come to more than {{ $size($facts.shim.max_headers_bytes) }}, fails with a

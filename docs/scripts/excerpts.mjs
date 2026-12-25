@@ -181,6 +181,7 @@ export const SOURCES = {
     decl('aws/lambda/types.blood', 'struct', 'InvokeWithResponseStreamResponseEvent'),
     impl('aws/lambda/types.blood', 'aws.EventUnion', 'InvokeWithResponseStreamResponseEvent'),
   ],
+  'generated-event-errors.blood': [impl('aws/bedrockruntime/types.blood', 'aws.EventUnion', 'ResponseStream')],
   'generated-token-json.blood': [comment('aws/dynamodb/service.blood'), service('aws/dynamodb/service.blood', ['transact_write_items'])],
   'generated-token-rest.blood': [decl('aws/scheduler/types.blood', 'struct', 'CreateScheduleGroupInput')],
   'generated-query.blood': [decl('aws/sns/types.blood', 'struct', 'Tag'), decl('aws/sts/types.blood', 'struct', 'GetCallerIdentityResponse')],

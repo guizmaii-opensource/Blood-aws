@@ -83,7 +83,8 @@ Code that reads [an answer as it arrives](/guide/streams) is tested with the sam
 ### Under the real client
 
 A fake `aws.Call` answers whole, as it does for any other call, and the client reads that answer from
-memory, piece by piece:
+memory, piece by piece. The client does not even ask for more: a layer that does not say that it
+`streams` is asked for whole answers.
 
 <<< @/../examples/guide_tests.blood#test-stream-call{blood}
 
@@ -113,14 +114,14 @@ asks it for nothing.
 ### A response that comes open
 
 To test what your code does with a stream that is slow, a fake `aws.Call` hands its response over
-the way a transport does. `send` answers with `stream` set and no body; the client then asks `read`
-for each piece, and calls `close` when it is done. A `read` that fails as `Timeout` is a wait that
-ran out:
+the way a transport does. It says that it `streams`; `send` then answers with `stream` set and no
+body, the client asks `read` for each piece, and calls `close` when it is done. A `read` that fails
+as `Timeout` is a wait that ran out:
 
 <<< @/../examples/guide_tests.blood#test-open-call{blood}
 
-`read` and `close` have bodies in the declaration of `aws.Call`, which is why the fakes above this one
-do without them.
+`streams`, `read` and `close` have bodies in the declaration of `aws.Call`, which is why the fakes
+above this one do without them.
 
 ## The environment
 

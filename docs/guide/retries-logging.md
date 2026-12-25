@@ -85,8 +85,11 @@ Among wrapping layers, the one written last is outermost. Whether `Logged` is wr
 ## Your own layer
 
 A wrapping layer implements `send` and leaves the other operations of `aws.Call` to the layer
-underneath with `..`: `token`, and the two that read and close a response that is still open. This
-one reports every call to a service of your own:
+underneath with `..`: `token`, the two that read and close a response that is still open, and
+`streams`, which says whether one may be asked for. A layer without the `..` compiles all the same,
+since those three have bodies in `aws.Call`; every call through it is then
+[answered whole](/guide/streams#whole-through-a-layer). This one reports every call to a service of
+your own:
 
 <<< @/../examples/guide.blood#own-layer{blood}
 
@@ -99,7 +102,9 @@ A layer can change the request too. This one adds a header to every call, before
 <<< @/../examples/guide.blood#own-header{blood}
 
 Things a layer of this shape can do: count calls, measure them, trace them, refuse some operations in
-a test environment, record requests, or cache answers that never change.
+a test environment, record requests, or cache answers that never change. Only a whole answer is one
+to keep: a response that came back open (`stream` is not 0) belongs to the one caller that reads it
+and closes it.
 
 ### What a layer cannot see
 

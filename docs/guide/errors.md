@@ -96,10 +96,14 @@ failure is then that of the read, `next()` or `read()`, and it is an `aws.Error`
   success, and `request_id` is that of the response.
 - A connection that breaks inside a body fails the read as `ConnectionError`, and a wait for more
   that runs out as `Timeout`, after which [the read can be asked again](/guide/streams#waiting).
+  Both carry the `request_id` of the response, and no status.
 - An event that cannot be read fails as `MalformedEvent`, a `Serialization` error.
 
-`retryable` is set as for any error, and says whether making the call again can succeed.
-`aws.Call.Retry` does not do it: it sends a call again only until its response has begun.
+`retryable` says whether making the call again can succeed, as for any error. An error the service
+sends in a stream comes without a status, so the client goes by the one the model gives that error:
+Bedrock's `internalServerException`, a 500 in the model, is as retryable in a stream as it is in the
+answer of a call. `aws.Call.Retry` does not make the call again: it sends one again only until its
+response has begun.
 
 ## Your own failures
 
