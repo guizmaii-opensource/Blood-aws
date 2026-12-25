@@ -92,9 +92,18 @@ function that streams its response:
 | `answer.rest()` | Every event that is left, in memory, and the answer closed, whether that succeeds or fails |
 | `answer.close()` | Closes the answer. It is linear too |
 
-An event is the union of the model as the generator writes every union: a structure of optional
-members, of which the service sets one. So a loop over a stream is a chain of
-`if event.member is .Some(x)`.
+An event is the union of the model as the generator writes
+[every union](/guide/calling-services#unions): an `enum` with one variant for each event. So a loop
+over a stream is a `match`, or `if event is .PayloadChunk(chunk)` for one event alone. The `enum` has
+the variant `Unknown` as every union has, and a `match` needs an arm for it, or `_`. A stream does
+not hand it over: an event this client does not know is [passed over](#what-can-come-down-a-stream).
+
+::: warning The branch of 0.5.0, in no release
+The code on this page is in the form of the branch of 0.5.0. In 0.4.0 and the releases before it an
+event is a structure of optional members, of which the service sets one, and a loop over a stream is
+a chain of `if event.payload_chunk is .Some(chunk)`. An event that is sent is built the same way:
+`AudioStream { audio_event: .Some(event) }` where the branch has `AudioStream.AudioEvent(event)`.
+:::
 
 The same with a model on Amazon Bedrock, which answers `ConverseStream` a few words at a time:
 
@@ -266,8 +275,10 @@ The test is in the package `aws` itself, so it writes `Duplex`, `Call` and `Erro
 program writes `aws.Duplex`, `aws.Call` and `aws.Error`.
 
 **What is sent** is the union of the model for the events of the input, as the generator writes
-every union: a structure of optional members, of which the program sets one. A value with no member
-set is no event: `send` fails as `InvalidRequest`, and nothing goes out.
+[every union](/guide/calling-services#unions): an `enum` with one variant for each event, of which the
+program writes one. An `Unknown` is no event: `send` fails as `InvalidRequest`, and nothing goes
+out. In 0.4.0 the union is a structure of optional members, and a value with no member set fails the
+same way.
 
 **Two things have to be closed**: the call, and the `aws.Events` that `answer` returns. Both are
 linear, and a `defer` right after each covers every way out. Closing either ends the exchange, for

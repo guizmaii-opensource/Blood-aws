@@ -100,6 +100,11 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
 }
 ```
 
+This is the form of 0.4.0, where a union of a model, such as the events here, is a
+structure of optional members. On the branch of 0.5.0, in no release, a union is an `enum`:
+the event is read with `if event is .ContentBlockDelta(block)`, and its text, a union too,
+with `if block.delta is .Text(piece)`.
+
 A request body does not have to be whole before it is sent either. This copies an object of
 any size from one bucket to another, with a piece of it in memory at a time:
 
@@ -419,7 +424,8 @@ only reads, with real credentials would close that gap.
 - **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points,
   and no presigned URLs.
 - **S3 is the plain path**: no flexible checksums, no directory buckets, no transfer manager.
-- **No pagination helpers or waiters.** A union is a structure of optional members. Every
+- **No pagination helpers or waiters.** A union is a structure of optional members in 0.4.0;
+  on the branch of 0.5.0, in no release, it is an `enum` with a variant for each member. Every
   operation fails with one `aws.Error`, matched by code.
 - **No futures.** A call returns when AWS has answered. The wait keeps no worker of Blood's
   pool, but signing and resolving credentials do.

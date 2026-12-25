@@ -56,7 +56,7 @@ it: see [Limits](/project/limits#defaults).
 | list | `Vec<T>` |
 | map | `Map<str, V>` |
 | structure | a structure of the same name |
-| union | a structure of optional members |
+| union | an `enum` with one variant for each member, and `Unknown`, on the branch of 0.5.0; a structure of optional members in 0.4.0: see [Unions](#unions) |
 | enum, or a string with the older `enum` trait | a structure with one `value`, and a constant for each value |
 | intEnum | `i32` |
 
@@ -74,12 +74,30 @@ The `impl` under the constants says that the enum travels as its `value`.
 
 ### Unions
 
-A union is a structure in which every member is optional. Set the one you mean, and read the one that
-is set:
+::: warning The branch of 0.5.0, in no release
+What follows is the form of the branch of 0.5.0. In 0.4.0 and the releases before it a union is a
+structure in which every member is optional: `aws.dynamodb.AttributeValue { s: .Some(text) }` to
+build one, `if value.s is .Some(s)` to read one, and nothing checks that exactly one member is set.
+:::
+
+A union is an `enum` with one variant for each member, which carries the member's value. A variant is
+called as the member is in the model, with a capital first letter. Write the one you mean, and read
+the one it is with a `match`:
 
 <<< @/../examples/guide.blood#call-union{blood}
 
-Nothing checks that exactly one member is set.
+Every union has one more variant, `Unknown(str)`. AWS adds members to its unions over time, and a
+client generated before that must still read the answer: a member it does not know is read as
+`Unknown`, with the name of the member. Its content is not kept. `Unknown("")` is a union of which
+no member is set, and what `Default` gives.
+
+An `Unknown` cannot be sent. A call whose input holds one fails before anything goes out, with
+`aws.Error { kind: .Config, code: "InvalidRequest" }`. So a value that was read as `Unknown` cannot
+be written back.
+
+A member that carries no data is a variant that holds the empty structure `Unit` of the package:
+`.Idle(Unit {})`. [Generated packages](/reference/generated-packages#unions) shows what the generator
+writes.
 
 ### Lists and maps
 
@@ -118,7 +136,8 @@ goes whole.
 ### Structures that hold themselves
 
 A structure cannot hold itself directly, so where the model has a cycle the generator puts one member
-behind `aws.Boxed<T>`: one `T` on the heap, written and read as the `T` it is.
+behind `aws.Boxed<T>`: one `T` on the heap, written and read as the `T` it is. The value of a union's
+variant can be behind one too.
 
 <<< @/../examples/guide.blood#call-boxed{blood}
 

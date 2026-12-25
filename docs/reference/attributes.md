@@ -132,9 +132,15 @@ A generated input, and the service operation that uses it:
 
 <<< @/.vitepress/excerpts/generated-xml.blood
 
-A union is a structure whose members are all optional, with the same attributes:
+On the branch of 0.5.0, in no release, a union is an `enum` and takes no attribute. The derivers
+take no enum whose variants carry values, so the generator writes the `impl aws.Xml` of a union out
+under it, with the names of the members in it: see
+[Generated packages](/reference/generated-packages#unions).
 
 <<< @/.vitepress/excerpts/generated-union.blood
+
+In 0.4.0 and the releases before it a union is a structure whose members are all optional, with the
+same attributes as the structure above.
 
 ## `aws.Query` {#query}
 

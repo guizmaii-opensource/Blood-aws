@@ -263,7 +263,7 @@ function measurePackage(root, name) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
   }
-  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, floatJson: 0, floatMembers: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
+  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, unions: 0, wideJson: 0, floatJson: 0, floatMembers: 0, events: [], streamed: [], uploaded: [], duplex: [], http2: [], reasons: new Map() }
   for (const file of readdirSync(dir).sort()) {
     // The sources alone: `.blood` is also the name of the directory Blood kept its cache in, up to 0.0.22.
     if (!file.endsWith('.blood') || statSync(join(dir, file)).isDirectory()) continue
@@ -279,6 +279,10 @@ function measurePackage(root, name) {
       out.writtenOut = /^pub fn \w+\.api\(\) -> aws\.Api \{$/m.test(service)
       Object.assign(out, streamsOf(service, join(dir, file)))
     }
+    // A union is an `enum` whose variants carry values, and types.blood has no other enum: a
+    // string enum of the model is a structure in enums.blood. The report counts the unions
+    // among the structures.
+    if (file === 'types.blood') out.unions += (text.toString('utf8').match(/^pub enum \w+ \{$/gm) ?? []).length
     // A structure too wide for `@derive(std.Json)` has its `impl std.Json` written out, under
     // a comment that says so.
     out.wideJson += (text.toString('utf8').match(/^\/\/ \d+ members are more than `@derive\(std\.Json\)` expands\.$/gm) ?? []).length
@@ -400,6 +404,7 @@ function main() {
       if (measured.auth !== 'sigv4') entry.auth = measured.auth
       if (measured.unsigned > 0) entry.unsigned = measured.unsigned
       if (measured.writtenOut) entry.written_out = true
+      if (measured.unions > 0) entry.unions = measured.unions
       if (measured.wideJson > 0) entry.wide_json = measured.wideJson
       if (measured.floatJson > 0) entry.float_json = measured.floatJson
       if (measured.floatMembers > 0) entry.float_members = measured.floatMembers
@@ -443,7 +448,11 @@ function main() {
     services_with_skipped: 0,
     refused_services: 0,
     refused_operations: 0,
+    // The structures and the unions together, as the generator's report counts them.
     structures: 0,
+    // The unions among them, and the services that have one.
+    unions: 0,
+    services_with_unions: 0,
     enums: 0,
     errors: 0,
     shapes: modelStats.shapes,
@@ -532,6 +541,10 @@ function main() {
       if (s.written_out) {
         totals.written_out_clients += 1
         writtenOut.clients.push({ model: s.model, title: s.title, operations: s.generated })
+      }
+      if (s.unions) {
+        totals.unions += s.unions
+        totals.services_with_unions += 1
       }
       if (s.wide_json) {
         totals.wide_json_structures += s.wide_json

@@ -118,6 +118,8 @@ export function clients() {
       title: titled ? titled[1] : service.name,
       service,
       structures: count(`aws/${dir}/types.blood`, /^pub struct /gm),
+      // A union is an `enum` with a value in each variant; types.blood has no other enum.
+      unions: count(`aws/${dir}/types.blood`, /^pub enum /gm),
       enums: count(`aws/${dir}/enums.blood`, /^pub struct /gm),
       errors: count(`aws/${dir}/errors.blood`, /^pub const /gm),
       lines: linesOf(sources),
@@ -248,6 +250,7 @@ export function repoFacts() {
       rules_bytes: c.rules ? c.rules.bytes : 0,
       skipped: c.service.skipped.length,
       structures: c.structures,
+      unions: c.unions,
       enums: c.enums,
       errors: c.errors,
       lines: c.lines,

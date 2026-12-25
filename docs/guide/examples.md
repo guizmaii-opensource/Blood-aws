@@ -22,6 +22,15 @@ wiring. CI builds all of them and runs them against AWS Emulator on every push.
 | [`examples.bedrock.main`](#bedrock) | Answers read as a stream of events: a model on Amazon Bedrock | No. Against AWS itself its two calls to a model are paid for |
 | [`examples.eventbridgev2.main`](#eventbridgev2) | An rpcv2Cbor service: the operation in the path, CBOR in the body | Creates and deletes the event bus `blood-aws-example` |
 
+::: warning The sources are those of the branch of 0.5.0
+The sources quoted on this page are the files of the repository as they are on the branch of 0.5.0,
+which is in no release. There a union is an `enum`: `.S(value)` in the DynamoDB program, and
+`match event { .ContentBlockDelta(block) => ... }` in the Bedrock one. In 0.4.0 a union is a
+structure of optional members: `AttributeValue { s: .Some(value) }` and
+`if event.content_block_delta is .Some(block)`. See
+[From 0.4.0 to the branch](/project/limits#unions-upgrading).
+:::
+
 ## Running them
 
 Against AWS Emulator, all of them or some:

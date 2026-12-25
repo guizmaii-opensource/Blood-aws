@@ -331,7 +331,47 @@ the releases too.
 
 ## Unions {#unions}
 
-A union is a structure of optional members; nothing checks that exactly one is set.
+On the branch of 0.5.0, in no release, a union is an `enum`: one variant for each member, which
+carries the member's value, and `Unknown(str)`. That holds in the seven protocols and in the streams
+of events, read and sent: {{ $n($t.unions) }} unions in {{ $t.services_with_unions }} services. A
+value is one member and no more, and the compiler checks it.
+[Calling services](/guide/calling-services#unions) is the guide, and
+[Generated packages](/reference/generated-packages#unions) shows what is written.
+
+What is left:
+
+- **A member this client does not know loses its content.** AWS adds members to its unions over
+  time. A member that the model this client was generated from does not have is read as
+  `Unknown(name)`, with the name it has on the wire and nothing of its value.
+- **An `Unknown` cannot be sent.** A call whose input holds one fails before anything goes out, with
+  `aws.Error { kind: .Config, code: "InvalidRequest" }`, and the message names the union and the
+  member. So a program that reads a value and writes it back fails, clearly, where the value holds a
+  member this client does not know: a client generated from a newer model is the way out.
+  `Unknown("")`, a union of which no member is set, is what `Default` gives and fails the same way.
+- **An event this client does not know is passed over.** A stream of events does not hand it over
+  as `Unknown`: [`next`](/guide/streams#what-can-come-down-a-stream) waits for the next event.
+- **An answer that sets several members is not refused.** It is read as one of them.
+
+In 0.4.0 and the releases before it a union is a structure of optional members. Nothing checks that
+exactly one is set, and a member this client does not know is skipped: the value is then read with
+no member set.
+
+### From 0.4.0 to the branch {#unions-upgrading}
+
+Code that builds or reads a union changes with the branch:
+
+| | 0.4.0 | The branch of 0.5.0 |
+|---|---|---|
+| Build | `AttributeValue { s: .Some(v) }` | `AttributeValue.S(v)`, or `.S(v)` where the type is known |
+| Read one member | `if value.s is .Some(s) { ... }` | `if value is .S(s) { ... }` |
+| Read several | a chain of `if value.member is .Some(x)` | a `match`, with an arm for `.Unknown(name)` or `_` |
+| Read an event | `if event.content_block_delta is .Some(b) { ... }` | `match event { .ContentBlockDelta(b) => ..., _ => () }` |
+| Send an event | `AudioStream { audio_event: .Some(e) }` | `AudioStream.AudioEvent(e)` |
+| A member without data | a member of the type `Unit`, set to `.Some(Unit {})` | `.Member(Unit {})` |
+| No member set | `AttributeValue {}` | `AttributeValue.Unknown("")`, which cannot be sent |
+
+A variant is called as the member is in the model, with a capital first letter: `s` is `S`,
+`contentBlockDelta` is `ContentBlockDelta`, and `NULL` stays `NULL`.
 
 ## Defaults of the models {#defaults}
 

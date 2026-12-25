@@ -412,8 +412,10 @@ whatever the model says, since the client makes the one a caller leaves out.
 reads a Smithy model and writes the package above. Its choices, briefly:
 
 - A structure member is `Option<T>` unless the model marks it required, and a union is a
-  structure of optional members. AWS adds members and union variants to live services, so a
-  client must tolerate ones it does not know.
+  structure of optional members in 0.4.0. AWS adds members and union variants to live
+  services, so a client must tolerate ones it does not know. On the branch of 0.5.0, in no
+  release, a union is an `enum` with one variant for each member and `Unknown(str)`, which
+  is what a member the client does not know is read as.
 - A string enum is an open newtype with named constants, not a closed `enum`, for the same
   reason.
 - A generated structure never derives `Copy`, even when every member copies today: a model
@@ -633,15 +635,21 @@ titled `odb`. The derivers of this project run with a budget of their own, so a 
 two thousand members derives `aws.Cbor`.
 
 Width is no longer the only reason to write a structure's JSON out. On the branch of 0.5.0,
-in no release, a JSON structure with a float among its members is written out too, 1,188
-structures in 174 services: `std.json` writes a float that is NaN or infinite as `null`
+in no release, a JSON structure with a float among its members is written out too, 1,165
+structures in 168 services, the unions aside: `std.json` writes a float that is NaN or infinite as `null`
 where Smithy wants the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and its
 `impl std.Json` for `f32` and `f64` cannot be replaced from a package. The float members go
 through a trait of the runtime, `aws.JsonFloat` (`aws/json_float.blood`).
 
 Known gaps in what is generated, beyond the protocols:
 
-- A union is a structure of optional members. Nothing checks that exactly one is set.
+- In 0.4.0 a union is a structure of optional members, and nothing checks that exactly one is
+  set. On the branch of 0.5.0, in no release, it is an `enum`: 1,360 unions in 178 services,
+  of which 32 are the events of a stream that is read and 7 of one that is sent. Blood's
+  derivers take no enum whose variants carry values, so the generator writes the `impl` of
+  each format out, and the generated lines go from 1,675,193 to 1,728,574. A member the
+  client does not know is read as `Unknown` with its name and without its content, and
+  cannot be sent back.
 - A required member missing from a response decodes as its zero value, not as an error. On
   the branch of 0.5.0, in no release, it decodes as the model's default where the model
   gives one that is not the zero value, except as a member of a REST output itself.

@@ -195,7 +195,13 @@ export const SOURCES = {
   'generated-json.blood': [decl('aws/sqs/types.blood', 'struct', 'ListQueuesRequest')],
   'generated-rest.blood': [decl('aws/scheduler/types.blood', 'struct', 'GetScheduleInput')],
   'generated-xml.blood': [decl('aws/s3/types.blood', 'struct', 'Tag')],
-  'generated-union.blood': [decl('aws/s3/types.blood', 'struct', 'AnalyticsFilter')],
+  // A union is an `enum`. The derivers take no enum whose variants carry values, so the generator
+  // writes the `impl`s out after it: `generated-union-impls.blood` shows them for the same union.
+  'generated-union.blood': [decl('aws/s3/types.blood', 'enum', 'AnalyticsFilter')],
+  'generated-union-impls.blood': [
+    impl('aws/s3/types.blood', 'std.Default', 'AnalyticsFilter'),
+    impl('aws/s3/types.blood', 'aws.Xml', 'AnalyticsFilter'),
+  ],
   'generated-enum.blood': [stringEnum('aws/dynamodb/enums.blood', 'BillingMode')],
   'generated-rest-enum.blood': [stringEnum('aws/scheduler/enums.blood', 'ScheduleState')],
   'generated-service-json.blood': [comment('aws/sqs/service.blood'), service('aws/sqs/service.blood', ['send_message'])],
@@ -212,11 +218,11 @@ export const SOURCES = {
     service('aws/bedrockruntime/service.blood', ['invoke_model_with_bidirectional_stream']),
   ],
   'generated-event-input.blood': [
-    decl('aws/bedrockruntime/types.blood', 'struct', 'InvokeModelWithBidirectionalStreamInput'),
+    decl('aws/bedrockruntime/types.blood', 'enum', 'InvokeModelWithBidirectionalStreamInput'),
     impl('aws/bedrockruntime/types.blood', 'aws.EventInput', 'InvokeModelWithBidirectionalStreamInput'),
   ],
   'generated-event-union.blood': [
-    decl('aws/lambda/types.blood', 'struct', 'InvokeWithResponseStreamResponseEvent'),
+    decl('aws/lambda/types.blood', 'enum', 'InvokeWithResponseStreamResponseEvent'),
     impl('aws/lambda/types.blood', 'aws.EventUnion', 'InvokeWithResponseStreamResponseEvent'),
   ],
   'generated-event-errors.blood': [impl('aws/bedrockruntime/types.blood', 'aws.EventUnion', 'ResponseStream')],

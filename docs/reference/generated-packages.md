@@ -178,25 +178,60 @@ In all of them:
   the zero value has that default as its initializer, `pub port: i32 = 3128`. A literal may leave it
   out. See [Limits](/project/limits#defaults);
 - a list is a `Vec`, a map a `Map<str, V>`;
-- a union is a structure whose members are all optional;
-- a member that would make a structure hold itself is behind `aws.Boxed<T>`.
-
-<<< @/.vitepress/excerpts/generated-union.blood
+- a union is an `enum` on the branch of 0.5.0, and a structure whose members are all optional in
+  0.4.0: see [Unions](#unions);
+- a member that would make a structure hold itself is behind `aws.Boxed<T>`, and so is the value of
+  a variant that would make a union hold itself.
 
 <<< @/.vitepress/excerpts/boxed.blood
 
+### Unions {#unions}
+
+On the branch of 0.5.0, in no release, a union is an `enum`: one variant for each member, which
+carries the member's value, and `Unknown`.
+
+<<< @/.vitepress/excerpts/generated-union.blood
+
+- A variant is called as the member is in the model, with a capital first letter: `s3Location` is
+  `S3Location`, and `NULL` stays `NULL`.
+- A member that carries no data (`smithy.api#Unit`) is a variant that holds the empty structure
+  `Unit` of the package: `.Idle(Unit {})`.
+- `Unknown(str)` is what a member this client does not know is read as, with the name of the member.
+  Its content is not kept. `Unknown("")` is a union of which no member is set, and what `Default`
+  gives.
+- An `Unknown` cannot be sent. A call whose input holds one fails before anything goes out, with
+  `aws.Error { kind: .Config, code: "InvalidRequest" }`.
+
+Blood's derivers take no enum whose variants carry values. So nothing is derived for a union: the
+generator writes out `impl std.Default`, and the `impl` of each format the union travels in,
+`std.Json`, `aws.Cbor`, `aws.Xml` or `aws.Query`, with the functions of
+<SourceLink path="aws/union.blood" />. These are the two of the union above:
+
+<<< @/.vitepress/excerpts/generated-union-impls.blood
+
+On today's models that is {{ $n($t.unions) }} unions in {{ $t.services_with_unions }} services. The
+generator's summary line, and `structures` in the coverage data, count the unions among the
+structures.
+
+In 0.4.0 and the releases before it a union is a structure whose members are all optional, with the
+derives and attributes of any other structure, and nothing checks that exactly one member is set.
+[Limits](/project/limits#unions) says what changes for a caller.
+
 ### The events of a stream {#events}
 
-The union of the events an operation answers with is a structure like any other union, without the
-members that are errors, and with no trait of a protocol derived for it: an event does not travel
-in a document, each travels in a message of its own. What reads one is written out under the
-structure, an `impl` of [`aws.EventUnion`](/reference/api/events#aws-EventUnion):
+The union of the events an operation answers with is an `enum` like any other [union](#unions),
+without the members that are errors, and with no `impl` of a protocol's format: an event does not
+travel in a document, each travels in a message of its own.
+What reads one is written out under the `enum`, an `impl` of
+[`aws.EventUnion`](/reference/api/events#aws-EventUnion). This is the form of the branch of 0.5.0; in
+0.4.0 the union is a structure of optional members, and `of_event` sets one of them.
 
 <<< @/.vitepress/excerpts/generated-event-union.blood
 
 `of_event` is given the name the message carries and its payload, and answers `.None` for a name it
-does not know, which `aws.Events` passes over. A member that is a blob or a text is the payload as
-it is; a structure is read from it in the protocol of the service.
+does not know, which `aws.Events` passes over: an event this client does not know is not handed over
+as `Unknown`. A member that is a blob or a text is the payload as it is; a structure is read from it
+in the protocol of the service.
 
 #### The events a program sends {#sent-events}
 
@@ -206,9 +241,10 @@ same way, and what writes one into a message is an `impl` of
 
 <<< @/.vitepress/excerpts/generated-event-input.blood
 
-`to_message` gives the message of the member that is set: its name, what its payload is, and the
-payload, a structure in JSON, or a blob or a text as it is. A value with no member set is no event,
-and fails. A union that is both sent and read gets both `impl`s.
+`to_message` gives the message of the variant: its name, what its payload is, and the payload, a
+structure in JSON, or a blob or a text as it is. An `Unknown` is no event, and fails as
+`InvalidRequest`. In 0.4.0 a value with no member set fails the same way. A union that is both sent
+and read gets both `impl`s.
 
 A stream that the model lets end with errors says two more things about them, as the one of Bedrock
 Runtime's `InvokeModelWithResponseStream` does:
@@ -310,7 +346,9 @@ a structure of a JSON body with a float among its members, or a list or a map of
 go through the trait `aws.JsonFloat` of <SourceLink path="aws/json_float.blood" />, which writes and
 reads the strings `"NaN"`, `"Infinity"` and `"-Infinity"`; the other members are written and read as
 before. That is {{ $n($t.float_json_structures) }} structures in
-{{ $t.services_with_float_json }} services. The input or the output of a REST operation derives no
+{{ $t.services_with_float_json }} services. A union with a float among its members is not counted:
+every union has its `impl` [written out](#unions), and a float in it goes through `aws.JsonFloat`
+too. The input or the output of a REST operation derives no
 `std.Json`: a float among the members of its JSON body is marked `@aws.Http(float: true)` instead,
 {{ $n($t.float_body_members) }} members in {{ $t.services_with_float_body_members }} services.
 [Limits](/project/limits#floats) says what a caller sees.

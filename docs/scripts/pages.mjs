@@ -241,6 +241,7 @@ function clientPage(client) {
     `<div><span>API version</span><code>${escapeHtml(api.version || '')}</code></div>`,
     `<div><span>Operations</span><b>${number(operationCount)}</b></div>`,
     `<div><span>Structures</span><b>${number(client.structures)}</b></div>`,
+    `<div><span>Unions</span><b>${number(client.unions)}</b></div>`,
     `<div><span>Enums</span><b>${number(client.enums)}</b></div>`,
     `<div><span>Error codes</span><b>${number(client.errors)}</b></div>`,
     '</div>',
@@ -260,6 +261,14 @@ function clientPage(client) {
     `- A function that calls it says \`needs { ${pkg}.${service.name} } fails { aws.Error }\`, and an operation is a function of the service: \`${pkg}.${service.name}.${first ? first.fn : 'operation'}(...)\`. [Calling services](../guide/calling-services) shows how requests are built and answers read.`,
     '',
   )
+  if (client.unions > 0) {
+    out.push(
+      `The ${plural(client.unions, 'union')} of this package ${client.unions === 1 ? 'is an `enum`' : 'are `enum`s'}, with a variant for each member and \`Unknown\`: ` +
+        'that is the form of the branch of 0.5.0, which is in no release. In 0.4.0 a union is a structure of optional members. ' +
+        'See [Unions](../project/limits#unions).',
+      '',
+    )
+  }
   const own = users.find((e) => e.name === client.dir)
   const others = users.filter((e) => e !== own)
   if (own) {
