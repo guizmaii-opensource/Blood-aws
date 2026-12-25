@@ -47,6 +47,13 @@
  *     and the variable that would turn off the verification of a proxy;
  *   - the default credential chain: keys in the environment, nothing at all, the container
  *     endpoint reached through a proxy;
+ *   - the token of an IAM Identity Center session: read from a cache under a home directory of
+ *     this program's, renewed with a CreateToken that a server here answers (early, when it has
+ *     expired, once for many callers, not again within the minute of a refusal), written back,
+ *     and refused with a call to log in when it cannot be had; no secret in any message;
+ *   - the chain of a profile that names an IAM Identity Center role, in both forms, or an
+ *     `aws login` session: which provider sets out and to which host, the renewal before it,
+ *     and what comes first (keys in the environment, static keys in the profile);
  *   - calls abandoned at their deadline, each with the runtime stopped right after: waiting for
  *     a connection, for a response, for credentials, for a signature;
  *   - a busy pool: a long row of callers that left before the connection came free, a caller
@@ -93,6 +100,7 @@
 #include <strings.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -159,6 +167,9 @@ size_t blood_aws_result_body_len(const void *);
 size_t blood_aws_result_copy_headers(const void *, uint8_t *, size_t);
 size_t blood_aws_result_copy_body(const void *, uint8_t *, size_t);
 void blood_aws_result_free(void *);
+int32_t blood_aws_sso_token_get(uint64_t, uint64_t, uint8_t *, size_t, size_t *, uint64_t *, uint8_t *, size_t, size_t *);
+int32_t blood_aws_sso_look_in(
+    uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 size_t blood_aws_error_text(int32_t, uint8_t *, size_t);
 
 static int s_failures = 0;
@@ -3144,6 +3155,680 @@ static void s_check_credential_chain(struct server *server) {
     unsetenv("AWS_CONTAINER_CREDENTIALS_FULL_URI");
 }
 
+/* ---- IAM Identity Center: the token of a session, its renewal, and the chain of a profile ---- */
+
+/*
+ * Stands in for two peers: SSO OIDC, whose CreateToken renews a token (POST /token), and a proxy
+ * that is asked for a tunnel (CONNECT). It keeps the first line of every request and the body of
+ * the last one, answers one request on a connection and closes it. A tunnel is refused: what
+ * the check wants to know is who asked for one, and to where.
+ */
+struct sso_fake {
+    int fd;
+    uint16_t port;
+    pthread_t thread;
+    pthread_mutex_t lock; /* guards the fields below */
+    int answer;           /* 0: a new token and a new refresh token. 1: 400, invalid_grant. 2: a new token alone. */
+    int tokens;           /* how many requests for a token there have been */
+    char lines[1024];     /* the first lines, each ended by a line feed */
+    char body[1024];      /* the body of the last request for a token */
+};
+
+static void s_sso_fake_serve(struct sso_fake *fake, int fd) {
+    char head[4096];
+    size_t have = 0;
+    char *end = NULL;
+    while (end == NULL && have < sizeof(head) - 1) {
+        ssize_t n = recv(fd, head + have, sizeof(head) - 1 - have, 0);
+        if (n <= 0) {
+            return;
+        }
+        have += (size_t)n;
+        head[have] = '\0';
+        end = strstr(head, "\r\n\r\n");
+    }
+    if (end == NULL) {
+        return;
+    }
+    size_t head_len = (size_t)(end - head) + 4;
+    size_t body_len = 0;
+    const char *length = strcasestr(head, "content-length:");
+    if (length != NULL && length < end) {
+        body_len = (size_t)strtoul(length + 15, NULL, 10);
+    }
+    char body[sizeof(fake->body)];
+    size_t body_have = have - head_len;
+    if (body_len >= sizeof(body) || body_have > body_len) {
+        return;
+    }
+    memcpy(body, head + head_len, body_have);
+    if (!s_recv_all(fd, (uint8_t *)body + body_have, body_len - body_have)) {
+        return;
+    }
+    body[body_len] = '\0';
+
+    size_t line_len = (size_t)(strstr(head, "\r\n") - head);
+    bool token = s_starts(head, "POST /token ");
+    pthread_mutex_lock(&fake->lock);
+    size_t at = strlen(fake->lines);
+    if (at + line_len + 2 < sizeof(fake->lines)) {
+        memcpy(fake->lines + at, head, line_len);
+        fake->lines[at + line_len] = '\n';
+        fake->lines[at + line_len + 1] = '\0';
+    }
+    int answer = fake->answer;
+    int nth = 0;
+    if (token) {
+        nth = ++fake->tokens;
+        memcpy(fake->body, body, body_len + 1);
+    }
+    pthread_mutex_unlock(&fake->lock);
+
+    char document[256];
+    int status = 200;
+    if (!token) {
+        status = 403;
+        document[0] = '\0';
+    } else if (answer == 1) {
+        status = 400;
+        snprintf(document, sizeof(document), "{\"error\":\"invalid_grant\",\"error_description\":\"SECRET-DESCRIPTION\"}");
+    } else if (answer == 2) {
+        snprintf(document, sizeof(document), "{\"accessToken\":\"SECRET-RENEWED-%d\",\"tokenType\":\"Bearer\",\"expiresIn\":3600}", nth);
+    } else {
+        snprintf(
+            document, sizeof(document),
+            "{\"accessToken\":\"SECRET-RENEWED-%d\",\"tokenType\":\"Bearer\",\"expiresIn\":3600,"
+            "\"refreshToken\":\"SECRET-REFRESH-%d\"}",
+            nth, nth);
+    }
+    char reply[512];
+    snprintf(
+        reply, sizeof(reply),
+        "HTTP/1.1 %d %s\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: %zu\r\n\r\n%s", status,
+        status == 200 ? "OK" : status == 400 ? "Bad Request" : "Forbidden", strlen(document), document);
+    (void)s_send_all(fd, reply, strlen(reply));
+}
+
+static void *s_sso_fake_loop(void *arg) {
+    struct sso_fake *fake = arg;
+    for (;;) {
+        int fd = accept(fake->fd, NULL, NULL);
+        if (fd < 0) {
+            return NULL;
+        }
+        s_sso_fake_serve(fake, fd);
+        shutdown(fd, SHUT_RDWR);
+        close(fd);
+    }
+}
+
+static void s_sso_fake_start(struct sso_fake *fake) {
+    memset(fake, 0, sizeof(*fake));
+    pthread_mutex_init(&fake->lock, NULL);
+    fake->fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(addr);
+    if (fake->fd < 0 || bind(fake->fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fake->fd, 64) != 0 ||
+        getsockname(fake->fd, (struct sockaddr *)&addr, &len) != 0) {
+        perror("sso fake");
+        exit(2);
+    }
+    fake->port = ntohs(addr.sin_port);
+    pthread_create(&fake->thread, NULL, s_sso_fake_loop, fake);
+}
+
+static void s_sso_fake_stop(struct sso_fake *fake) {
+    shutdown(fake->fd, SHUT_RDWR);
+    close(fake->fd);
+    pthread_join(fake->thread, NULL);
+}
+
+/* What the fake has seen so far, and a clean slate for the next check. */
+static int s_sso_fake_take(struct sso_fake *fake, int answer, char *lines, size_t lines_cap, char *body, size_t body_cap) {
+    pthread_mutex_lock(&fake->lock);
+    int tokens = fake->tokens;
+    if (lines != NULL) {
+        snprintf(lines, lines_cap, "%s", fake->lines);
+    }
+    if (body != NULL) {
+        snprintf(body, body_cap, "%s", fake->body);
+    }
+    fake->tokens = 0;
+    fake->lines[0] = '\0';
+    fake->body[0] = '\0';
+    fake->answer = answer;
+    pthread_mutex_unlock(&fake->lock);
+    return tokens;
+}
+
+static void s_write_file(const char *path, const char *text) {
+    FILE *file = fopen(path, "w");
+    if (file == NULL || fputs(text, file) < 0 || fclose(file) != 0) {
+        perror(path);
+        exit(2);
+    }
+}
+
+static void s_read_file(const char *path, char *out, size_t cap) {
+    out[0] = '\0';
+    FILE *file = fopen(path, "r");
+    if (file != NULL) {
+        size_t n = fread(out, 1, cap - 1, file);
+        out[n] = '\0';
+        fclose(file);
+    }
+}
+
+/* 2026-01-31T12:00:00Z for the moment `from_now` seconds away. */
+static void s_stamp(long from_now, char *out, size_t cap) {
+    time_t when = time(NULL) + from_now;
+    struct tm parts;
+    gmtime_r(&when, &parts);
+    strftime(out, cap, "%Y-%m-%dT%H:%M:%SZ", &parts);
+}
+
+/*
+ * A cache file as `aws sso login` leaves it: a token that expires `expires` seconds from now.
+ * With `registration` not 0 it can be renewed, with a client registration that expires that
+ * many seconds from now. Every secret in it is spelled SECRET, so that a message that gives one
+ * away is easy to tell.
+ */
+static void s_sso_cache_write(const char *path, long expires, long registration) {
+    char at[32], registered[32], text[768];
+    s_stamp(expires, at, sizeof(at));
+    s_stamp(registration, registered, sizeof(registered));
+    if (registration == 0) {
+        snprintf(
+            text, sizeof(text),
+            "{\"startUrl\": \"https://check.awsapps.com/start\", \"region\": \"us-east-1\", "
+            "\"accessToken\": \"SECRET-CACHED\", \"expiresAt\": \"%s\"}",
+            at);
+    } else {
+        snprintf(
+            text, sizeof(text),
+            "{\"startUrl\": \"https://check.awsapps.com/start\", \"region\": \"us-east-1\", "
+            "\"accessToken\": \"SECRET-CACHED\", \"expiresAt\": \"%s\", \"clientId\": \"client-of-the-check\", "
+            "\"clientSecret\": \"SECRET-CLIENT\", \"registrationExpiresAt\": \"%s\", "
+            "\"refreshToken\": \"SECRET-REFRESH-0\", \"kept\": [1, \"as it was\"]}",
+            at, registered);
+    }
+    s_write_file(path, text);
+}
+
+struct sso_asked {
+    int32_t code;
+    char token[128];
+    uint64_t expires;
+    char err[512];
+};
+
+static struct sso_asked s_sso_ask(uint64_t rt, uint64_t timeout_ms) {
+    struct sso_asked asked;
+    memset(&asked, 0, sizeof(asked));
+    size_t token_len = 0, err_len = 0;
+    asked.code = blood_aws_sso_token_get(
+        rt, timeout_ms, (uint8_t *)asked.token, sizeof(asked.token) - 1, &token_len, &asked.expires,
+        (uint8_t *)asked.err, sizeof(asked.err) - 1, &err_len);
+    asked.token[token_len] = '\0';
+    asked.err[err_len] = '\0';
+    return asked;
+}
+
+static void *s_sso_ask_thread(void *arg) {
+    struct sso_asked *asked = arg;
+    uint64_t rt = asked->expires;
+    *asked = s_sso_ask(rt, 10000);
+    return NULL;
+}
+
+struct chain_asked {
+    int32_t code;
+    char key[128];
+    char account[64];
+    char err[512];
+};
+
+static struct chain_asked s_chain_ask(uint64_t rt, uint64_t timeout_ms) {
+    struct chain_asked asked;
+    memset(&asked, 0, sizeof(asked));
+    uint8_t sk[128], tok[128];
+    size_t key_len = 0, sk_len = 0, tok_len = 0, account_len = 0, err_len = 0;
+    asked.code = blood_aws_credentials_get(
+        rt, timeout_ms, (uint8_t *)asked.key, sizeof(asked.key) - 1, &key_len, sk, sizeof(sk), &sk_len, tok, sizeof(tok),
+        &tok_len, (uint8_t *)asked.account, sizeof(asked.account) - 1, &account_len, (uint8_t *)asked.err,
+        sizeof(asked.err) - 1, &err_len);
+    asked.key[key_len] = '\0';
+    asked.account[account_len] = '\0';
+    asked.err[err_len] = '\0';
+    return asked;
+}
+
+#define SSO_CONFIG_SESSION                                                                                             \
+    "[profile dev]\nsso_session = my-sso\nsso_account_id = 111122223333\nsso_role_name = Reader\n"                    \
+    "[sso-session my-sso]\nsso_region = us-east-1\nsso_start_url = https://check.awsapps.com/start\n"
+
+/* The environment is only changed while no runtime runs, as for the chain above. */
+static void s_check_sso(void) {
+    char home[] = "/tmp/blood-aws-sso-XXXXXX";
+    if (mkdtemp(home) == NULL) {
+        perror("mkdtemp");
+        exit(2);
+    }
+    char config[128], cache_dir[128], cache[192], old_cache[192], other[160], path[192], text[2048];
+    snprintf(config, sizeof(config), "%s/config", home);
+    snprintf(path, sizeof(path), "%s/.aws", home);
+    mkdir(path, 0700);
+    snprintf(path, sizeof(path), "%s/.aws/sso", home);
+    mkdir(path, 0700);
+    snprintf(cache_dir, sizeof(cache_dir), "%s/.aws/sso/cache", home);
+    mkdir(cache_dir, 0700);
+    /* The names are the SHA-1 of the session's name and of the start URL, from Python's hashlib. */
+    snprintf(cache, sizeof(cache), "%s/0ad374308c5a4e22f723adf10145eafad7c4031c.json", cache_dir);
+    snprintf(old_cache, sizeof(old_cache), "%s/0d8b32d9559e214e893a5fbab8c6e1c4340bfbf2.json", cache_dir);
+    snprintf(other, sizeof(other), "%s/elsewhere", home);
+    mkdir(other, 0700);
+
+    setenv("HOME", home, 1);
+    setenv("AWS_CONFIG_FILE", config, 1);
+    setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/credentials", 1);
+    setenv("AWS_EC2_METADATA_DISABLED", "true", 1);
+    setenv("AWS_PROFILE", "dev", 1);
+    unsetenv("AWS_ACCESS_KEY_ID");
+    unsetenv("AWS_SECRET_ACCESS_KEY");
+    unsetenv("AWS_SESSION_TOKEN");
+    unsetenv("AWS_WEB_IDENTITY_TOKEN_FILE");
+    unsetenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
+    unsetenv("AWS_CONTAINER_CREDENTIALS_FULL_URI");
+    unsetenv("AWS_LOGIN_CACHE_DIRECTORY");
+    unsetenv("AWS_ENDPOINT_URL");
+    unsetenv("AWS_ENDPOINT_URL_SSO");
+    unsetenv("AWS_ENDPOINT_URL_SIGNIN");
+    s_clear_proxy_variables();
+    s_write_file(config, SSO_CONFIG_SESSION);
+
+    struct sso_fake fake;
+    s_sso_fake_start(&fake);
+    char oidc[64], lines[1024], body[1024];
+    snprintf(oidc, sizeof(oidc), "http://127.0.0.1:%u/token", (unsigned)fake.port);
+
+    /* A token that holds for an hour is handed out as it is, with its expiry, and nobody is asked. */
+    uint64_t rt = s_runtime();
+    CHECK(blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, (const uint8_t *)oidc, strlen(oidc)) == 0, "look_in");
+    s_sso_cache_write(cache, 3600, 86400);
+    time_t now = time(NULL);
+    struct sso_asked asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0 && strcmp(asked.token, "SECRET-CACHED") == 0, "a cached token: code %d: %s", asked.code, asked.err);
+    CHECK(
+        asked.expires >= (uint64_t)now + 3598 && asked.expires <= (uint64_t)now + 3602, "its expiry: %llu, now %llu",
+        (unsigned long long)asked.expires, (unsigned long long)now);
+    CHECK(s_sso_fake_take(&fake, 0, NULL, 0, NULL, 0) == 0, "a token that holds was renewed");
+
+    /* No file: said, with what to run. */
+    unlink(cache);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(
+        asked.code == -4 && asked.token[0] == '\0' && strstr(asked.err, "is not in the cache") != NULL &&
+            strstr(asked.err, "`my-sso`") != NULL && strstr(asked.err, "run `aws sso login --profile dev`") != NULL,
+        "no cache file: code %d: %s", asked.code, asked.err);
+
+    /* A file that is not a token. */
+    s_write_file(cache, "{\"accessToken\": \"SECRET-CACHED\"}");
+    asked = s_sso_ask(rt, 5000);
+    CHECK(
+        asked.code == -4 && strstr(asked.err, "cannot be understood") != NULL && strstr(asked.err, "aws sso login") != NULL &&
+            strstr(asked.err, "SECRET") == NULL,
+        "a cache file without an expiry: code %d: %s", asked.code, asked.err);
+
+    /* Expired, and nothing to renew it with: refused, and nobody is asked. */
+    s_sso_cache_write(cache, -60, 0);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(
+        asked.code == -4 && asked.token[0] == '\0' && strstr(asked.err, "expired at 20") != NULL &&
+            strstr(asked.err, "could not be renewed") == NULL &&
+            strstr(asked.err, "run `aws sso login --profile dev`") != NULL && strstr(asked.err, "SECRET") == NULL,
+        "an expired token: code %d: %s", asked.code, asked.err);
+    /* Expired, with a refresh token whose client registration has expired too: the same. */
+    s_sso_cache_write(cache, -60, -30);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(
+        asked.code == -4 && strstr(asked.err, "the registration of its client has expired too") != NULL &&
+            strstr(asked.err, "aws sso login") != NULL,
+        "an expired registration: code %d: %s", asked.code, asked.err);
+    CHECK(s_sso_fake_take(&fake, 0, NULL, 0, NULL, 0) == 0, "a token that cannot be renewed was asked for");
+
+    /* Expired, with a refresh token: renewed with CreateToken, and the answer written to the cache. */
+    s_sso_cache_write(cache, -60, 86400);
+    now = time(NULL);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0 && strcmp(asked.token, "SECRET-RENEWED-1") == 0, "a renewed token: code %d: %s", asked.code, asked.err);
+    CHECK(
+        asked.expires >= (uint64_t)now + 3598 && asked.expires <= (uint64_t)now + 3605, "the expiry of a renewed token: %llu",
+        (unsigned long long)asked.expires);
+    CHECK(s_sso_fake_take(&fake, 0, lines, sizeof(lines), body, sizeof(body)) == 1, "one renewal: %s", lines);
+    CHECK(strcmp(lines, "POST /token HTTP/1.1\n") == 0, "what SSO OIDC was asked: %s", lines);
+    CHECK(
+        strstr(body, "\"grantType\":\"refresh_token\"") != NULL && strstr(body, "\"clientId\":\"client-of-the-check\"") != NULL &&
+            strstr(body, "\"clientSecret\":\"SECRET-CLIENT\"") != NULL &&
+            strstr(body, "\"refreshToken\":\"SECRET-REFRESH-0\"") != NULL,
+        "the body of CreateToken: %s", body);
+    s_read_file(cache, text, sizeof(text));
+    CHECK(
+        strstr(text, "\"accessToken\":\"SECRET-RENEWED-1\"") != NULL && strstr(text, "\"refreshToken\":\"SECRET-REFRESH-1\"") != NULL &&
+            strstr(text, "SECRET-CACHED") == NULL && strstr(text, "SECRET-REFRESH-0") == NULL &&
+            strstr(text, "\"clientSecret\":\"SECRET-CLIENT\"") != NULL && strstr(text, "\"kept\":[1,\"as it was\"]") != NULL &&
+            strstr(text, "\"startUrl\":\"https://check.awsapps.com/start\"") != NULL,
+        "the cache after a renewal: %s", text);
+    char stamp[32];
+    s_stamp(3600, stamp, sizeof(stamp));
+    stamp[15] = '\0'; /* to the ten minutes: 2026-01-31T12:0 */
+    CHECK(strstr(text, "\"expiresAt\":\"20") != NULL && strstr(text, stamp) != NULL, "expiresAt after a renewal: %s (%s)", text, stamp);
+    struct stat status;
+    CHECK(stat(cache, &status) == 0 && (status.st_mode & 0777) == 0600, "the cache file is its owner's alone: %o", (unsigned)(status.st_mode & 0777));
+    int entries = 0;
+    DIR *dir = opendir(cache_dir);
+    for (struct dirent *entry = dir == NULL ? NULL : readdir(dir); entry != NULL; entry = readdir(dir)) {
+        entries += entry->d_name[0] != '.';
+    }
+    if (dir != NULL) {
+        closedir(dir);
+    }
+    CHECK(entries == 1, "files in the cache directory after a renewal: %d", entries);
+    /* The next call reads the file the renewal wrote, and asks nobody. */
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0 && strcmp(asked.token, "SECRET-RENEWED-1") == 0, "the token after its renewal: code %d", asked.code);
+    CHECK(s_sso_fake_take(&fake, 2, NULL, 0, NULL, 0) == 0, "renewed twice");
+
+    /* A token that holds for five more minutes is renewed early, one that holds for twenty is not.
+     * An answer without a refresh token leaves a cache without one. */
+    s_sso_cache_write(cache, 1200, 86400);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0 && strcmp(asked.token, "SECRET-CACHED") == 0, "twenty minutes left: code %d: %s", asked.code, asked.err);
+    CHECK(s_sso_fake_take(&fake, 2, NULL, 0, NULL, 0) == 0, "renewed with twenty minutes left");
+    s_sso_cache_write(cache, 300, 86400);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0 && strcmp(asked.token, "SECRET-RENEWED-1") == 0, "five minutes left: code %d: %s", asked.code, asked.err);
+    CHECK(s_sso_fake_take(&fake, 1, NULL, 0, NULL, 0) == 1, "not renewed with five minutes left");
+    s_read_file(cache, text, sizeof(text));
+    CHECK(
+        strstr(text, "refreshToken") == NULL && strstr(text, "SECRET-RENEWED-1") != NULL,
+        "the cache after an answer without a refresh token: %s", text);
+    blood_aws_runtime_free(rt);
+
+    /* A renewal that is refused. A token that still holds is handed out as it is, and the next
+     * call within the minute does not ask again. */
+    rt = s_runtime();
+    blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, (const uint8_t *)oidc, strlen(oidc));
+    s_sso_cache_write(cache, 300, 86400);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0 && strcmp(asked.token, "SECRET-CACHED") == 0, "a refused early renewal: code %d: %s", asked.code, asked.err);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0 && strcmp(asked.token, "SECRET-CACHED") == 0, "after a refused early renewal: code %d", asked.code);
+    CHECK(s_sso_fake_take(&fake, 1, NULL, 0, NULL, 0) == 1, "a refused renewal was not tried exactly once");
+    /* Once it has expired, the call fails with the reason of that renewal, and still asks nobody. */
+    s_sso_cache_write(cache, -60, 86400);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(
+        asked.code == -4 && asked.token[0] == '\0' && strstr(asked.err, "expired at 20") != NULL &&
+            strstr(asked.err, "could not be renewed: IAM Identity Center answered 400, invalid_grant") != NULL &&
+            strstr(asked.err, "run `aws sso login --profile dev`") != NULL && strstr(asked.err, "SECRET") == NULL,
+        "expired within the minute of a refused renewal: code %d: %s", asked.code, asked.err);
+    CHECK(s_sso_fake_take(&fake, 1, NULL, 0, NULL, 0) == 0, "asked again within the minute");
+    blood_aws_runtime_free(rt);
+
+    /* The same on a runtime that has not tried yet: asked once, refused, said. The file is as it was. */
+    rt = s_runtime();
+    blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, (const uint8_t *)oidc, strlen(oidc));
+    asked = s_sso_ask(rt, 5000);
+    CHECK(
+        asked.code == -4 && strstr(asked.err, "could not be renewed: IAM Identity Center answered 400, invalid_grant") != NULL &&
+            strstr(asked.err, "SECRET") == NULL,
+        "a refused renewal of an expired token: code %d: %s", asked.code, asked.err);
+    CHECK(s_sso_fake_take(&fake, 0, NULL, 0, NULL, 0) == 1, "a refused renewal of an expired token was not tried once");
+    s_read_file(cache, text, sizeof(text));
+    CHECK(strstr(text, "SECRET-CACHED") != NULL && strstr(text, "SECRET-REFRESH-0") != NULL, "the cache after a refused renewal: %s", text);
+    blood_aws_runtime_free(rt);
+
+    /* SSO OIDC cannot be reached: said with the address, and nothing else of the request. */
+    rt = s_runtime();
+    blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, B("http://127.0.0.1:1/token"));
+    asked = s_sso_ask(rt, 5000);
+    CHECK(
+        asked.code == -4 && strstr(asked.err, "could not be renewed: ") != NULL && strstr(asked.err, "aws sso login") != NULL &&
+            strstr(asked.err, "SECRET") == NULL,
+        "a renewal nobody answers: code %d: %s", asked.code, asked.err);
+    blood_aws_runtime_free(rt);
+
+    /* Many callers at once and an expired token: one renewal, and every caller has the new token. */
+    rt = s_runtime();
+    blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, (const uint8_t *)oidc, strlen(oidc));
+    s_sso_cache_write(cache, -60, 86400);
+    enum { callers = 8 };
+    pthread_t threads[callers];
+    struct sso_asked each[callers];
+    for (int i = 0; i < callers; ++i) {
+        each[i].expires = rt;
+        pthread_create(&threads[i], NULL, s_sso_ask_thread, &each[i]);
+    }
+    for (int i = 0; i < callers; ++i) {
+        pthread_join(threads[i], NULL);
+        CHECK(each[i].code == 0 && strcmp(each[i].token, "SECRET-RENEWED-1") == 0, "caller %d: code %d: %s%s", i, each[i].code, each[i].err, each[i].token);
+    }
+    CHECK(s_sso_fake_take(&fake, 0, NULL, 0, NULL, 0) == 1, "many callers renewed more than once");
+    blood_aws_runtime_free(rt);
+
+    /* The other places a check can name: a config file, a profile and a cache directory. */
+    rt = s_runtime();
+    snprintf(path, sizeof(path), "%s/other-config", home);
+    s_write_file(
+        path, "[profile dev]\nregion = eu-west-1\n[profile second]\nsso_session = my-sso\n"
+              "[sso-session my-sso]\nsso_region = cn-north-1\nsso_start_url = https://check.awsapps.com/start\n");
+    blood_aws_sso_look_in(rt, (const uint8_t *)path, strlen(path), B("second"), (const uint8_t *)other, strlen(other), NULL, 0);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(
+        asked.code == -4 && strstr(asked.err, "is not in the cache") != NULL && strstr(asked.err, "--profile second") != NULL,
+        "another cache directory, empty: code %d: %s", asked.code, asked.err);
+    snprintf(text, sizeof(text), "%s/0ad374308c5a4e22f723adf10145eafad7c4031c.json", other);
+    s_sso_cache_write(text, 3600, 0);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0 && strcmp(asked.token, "SECRET-CACHED") == 0, "another cache directory: code %d: %s", asked.code, asked.err);
+    unlink(text);
+    /* A profile that names no session has no bearer token, whatever else it has. */
+    blood_aws_sso_look_in(rt, (const uint8_t *)path, strlen(path), B("dev"), NULL, 0, NULL, 0);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == -4 && strstr(asked.err, "profile `dev` names no sso_session") != NULL, "no sso_session: code %d: %s", asked.code, asked.err);
+    blood_aws_sso_look_in(rt, (const uint8_t *)path, strlen(path), B("third"), NULL, 0, NULL, 0);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == -4 && strstr(asked.err, "has no profile `third`") != NULL, "no such profile: code %d: %s", asked.code, asked.err);
+    blood_aws_sso_look_in(rt, B("/nonexistent/config"), NULL, 0, NULL, 0, NULL, 0);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == -4 && strstr(asked.err, "/nonexistent/config could not be read") != NULL, "no config file: code %d: %s", asked.code, asked.err);
+    s_write_file(path, "[profile dev]\nsso_session = gone\n");
+    blood_aws_sso_look_in(rt, (const uint8_t *)path, strlen(path), NULL, 0, NULL, 0, NULL, 0);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == -4 && strstr(asked.err, "names the sso-session `gone`") != NULL, "no such session: code %d: %s", asked.code, asked.err);
+    s_write_file(path, "[profile dev]\nsso_session = my-sso\n[sso-session my-sso]\nsso_start_url = https://check.awsapps.com/start\n");
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == -4 && strstr(asked.err, "lacks sso_region") != NULL, "a session without a region: code %d: %s", asked.code, asked.err);
+    s_write_file(
+        path, "[profile dev]\nsso_session = my-sso\nsso_region = eu-west-1\n"
+              "[sso-session my-sso]\nsso_region = us-east-1\nsso_start_url = https://check.awsapps.com/start\n");
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == -4 && strstr(asked.err, "different values") != NULL, "a profile that disagrees with its session: code %d: %s", asked.code, asked.err);
+    blood_aws_runtime_free(rt);
+    unlink(path);
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == -9 && asked.token[0] == '\0', "a token asked of a closed runtime: code %d", asked.code);
+    CHECK(blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, NULL, 0) == -9, "look_in on a closed runtime");
+    CHECK(s_crt_threads_settled() == 0, "threads left after the tokens: %d", s_crt_threads());
+
+    /*
+     * The chain of a profile that names an IAM Identity Center role. The CRT's provider calls
+     * GetRoleCredentials over TLS at portal.sso.<region>.amazonaws.com, which no server of this
+     * program can be. What can be seen is that it sets out: with a proxy named, it asks the
+     * proxy for a tunnel to that host (before it reads the token: it connects first). The fake
+     * refuses the tunnel, and with a token that holds the chain fails with the CRT's reason, not
+     * with a call to log in.
+     */
+    char proxy[64];
+    snprintf(proxy, sizeof(proxy), "http://127.0.0.1:%u", (unsigned)fake.port);
+    setenv("https_proxy", proxy, 1);
+    s_sso_cache_write(cache, 3600, 86400);
+    rt = s_runtime_with(1, 2000, 8);
+    blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, (const uint8_t *)oidc, strlen(oidc));
+    struct chain_asked chain = s_chain_ask(rt, 20000);
+    s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0);
+    CHECK(
+        chain.code == -4 && s_starts(chain.err, "IAM Identity Center gave no credentials for the role of the profile") &&
+            strstr(chain.err, "aws sso login") == NULL && strstr(chain.err, "SECRET") == NULL,
+        "an SSO profile whose endpoint refuses: code %d: %s", chain.code, chain.err);
+    CHECK(
+        s_starts(lines, "CONNECT portal.sso.us-east-1.amazonaws.com:443 HTTP/1.1\n") && strstr(lines, "POST") == NULL,
+        "what the chain of an SSO profile asked for: %s", lines);
+    blood_aws_runtime_free(rt);
+
+    /* An expired token that can be renewed: the chain fails, the token is renewed, and the chain
+     * sets out once more. */
+    s_sso_cache_write(cache, -60, 86400);
+    rt = s_runtime_with(1, 2000, 8);
+    blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, (const uint8_t *)oidc, strlen(oidc));
+    chain = s_chain_ask(rt, 20000);
+    int renewals = s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0);
+    CHECK(
+        chain.code == -4 && s_starts(chain.err, "IAM Identity Center gave no credentials for the role of the profile") &&
+            strstr(chain.err, "SECRET") == NULL,
+        "an SSO profile with an expired token that renews: code %d: %s", chain.code, chain.err);
+    CHECK(
+        renewals == 1 && strstr(lines, "POST /token HTTP/1.1\nCONNECT portal.sso.us-east-1.amazonaws.com:443 HTTP/1.1\n") != NULL,
+        "the renewal, and then the role: %d renewals: %s", renewals, lines);
+    s_read_file(cache, text, sizeof(text));
+    CHECK(strstr(text, "SECRET-RENEWED-1") != NULL, "the cache after the chain renewed: %s", text);
+    blood_aws_runtime_free(rt);
+
+    /* An expired token that cannot be renewed: the call says to log in, and SSO OIDC is not asked.
+     * Signing fails the same way, as a failure of the credentials. */
+    s_sso_cache_write(cache, -60, 0);
+    rt = s_runtime_with(1, 2000, 8);
+    blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, (const uint8_t *)oidc, strlen(oidc));
+    uint64_t began = s_now_ms();
+    chain = s_chain_ask(rt, 20000);
+    CHECK(
+        chain.code == -4 && chain.key[0] == '\0' && strstr(chain.err, "`my-sso`") != NULL && strstr(chain.err, "expired at 20") != NULL &&
+            strstr(chain.err, "run `aws sso login --profile dev`") != NULL && strstr(chain.err, "SECRET") == NULL,
+        "an SSO profile with an expired token: code %d: %s", chain.code, chain.err);
+    CHECK(s_now_ms() - began < 5000, "an expired token took %llu ms to say", (unsigned long long)(s_now_ms() - began));
+    uint8_t err[512];
+    size_t err_len = 0;
+    int32_t code = 0;
+    void *signed_req = blood_aws_sign(
+        rt, B("GET"), B("https://example.amazonaws.com/"), NULL, 0, NULL, 0, B("us-east-1"), B("service"), SUITE_TIME,
+        NULL, 0, NULL, 0, NULL, 0, 20000, &code, err, sizeof(err) - 1, &err_len);
+    err[err_len] = '\0';
+    CHECK(
+        signed_req == NULL && code == -4 && strstr((char *)err, "run `aws sso login --profile dev`") != NULL,
+        "signing with an expired SSO token: code %d: %s", code, err);
+    unlink(cache);
+    chain = s_chain_ask(rt, 20000);
+    CHECK(
+        chain.code == -4 && strstr(chain.err, "is not in the cache") != NULL && strstr(chain.err, "run `aws sso login --profile dev`") != NULL,
+        "an SSO profile without a cached token: code %d: %s", chain.code, chain.err);
+    CHECK(s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0) == 0 && strstr(lines, "POST") == NULL, "a renewal without a refresh token: %s", lines);
+    blood_aws_runtime_free(rt);
+
+    /* Keys in the environment come first, as in the default chain. */
+    s_sso_cache_write(cache, 3600, 0);
+    setenv("AWS_ACCESS_KEY_ID", SUITE_KEY, 1);
+    setenv("AWS_SECRET_ACCESS_KEY", SUITE_SECRET, 1);
+    rt = s_runtime_with(1, 2000, 8);
+    chain = s_chain_ask(rt, 20000);
+    CHECK(chain.code == 0 && strcmp(chain.key, SUITE_KEY) == 0, "the environment before an SSO profile: code %d: %s", chain.code, chain.err);
+    CHECK(s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0) == 0 && lines[0] == '\0', "keys in the environment, and somebody was asked: %s", lines);
+    blood_aws_runtime_free(rt);
+    unsetenv("AWS_ACCESS_KEY_ID");
+    unsetenv("AWS_SECRET_ACCESS_KEY");
+
+    /* The form without an sso-session: the token is cached under the start URL, and never renewed. */
+    s_write_file(
+        config, "[profile dev]\nsso_start_url = https://check.awsapps.com/start\nsso_region = eu-west-1\n"
+                "sso_account_id = 111122223333\nsso_role_name = Reader\n");
+    unlink(cache);
+    s_sso_cache_write(old_cache, 3600, 0);
+    rt = s_runtime_with(1, 2000, 8);
+    chain = s_chain_ask(rt, 20000);
+    s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0);
+    CHECK(
+        chain.code == -4 && s_starts(chain.err, "IAM Identity Center gave no credentials for the role of the profile"),
+        "an SSO profile of the old form: code %d: %s", chain.code, chain.err);
+    CHECK(s_starts(lines, "CONNECT portal.sso.eu-west-1.amazonaws.com:443 HTTP/1.1\n"), "what the old form asked for: %s", lines);
+    blood_aws_runtime_free(rt);
+    s_sso_cache_write(old_cache, -60, 86400);
+    rt = s_runtime_with(1, 2000, 8);
+    blood_aws_sso_look_in(rt, NULL, 0, NULL, 0, NULL, 0, (const uint8_t *)oidc, strlen(oidc));
+    chain = s_chain_ask(rt, 20000);
+    CHECK(
+        chain.code == -4 && strstr(chain.err, "the IAM Identity Center token of profile `dev` expired at 20") != NULL &&
+            strstr(chain.err, "run `aws sso login --profile dev`") != NULL && strstr(chain.err, "SECRET") == NULL,
+        "the old form with an expired token: code %d: %s", chain.code, chain.err);
+    /* That form gives no bearer token. */
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == -4 && strstr(asked.err, "names no sso_session") != NULL, "a bearer token of the old form: code %d: %s", asked.code, asked.err);
+    CHECK(s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0) == 0 && strstr(lines, "POST") == NULL, "the old form was renewed: %s", lines);
+    blood_aws_runtime_free(rt);
+    unlink(old_cache);
+
+    /* Settings that are not complete: said as that, with the CRT's reason. */
+    s_write_file(config, "[profile dev]\nsso_session = my-sso\nsso_account_id = 111122223333\n"
+                         "[sso-session my-sso]\nsso_region = us-east-1\nsso_start_url = https://check.awsapps.com/start\n");
+    s_sso_cache_write(cache, 3600, 0);
+    rt = s_runtime_with(1, 2000, 8);
+    chain = s_chain_ask(rt, 20000);
+    CHECK(
+        chain.code == -4 && strstr(chain.err, "AWS_AUTH_CREDENTIALS_PROVIDER_SSO_SOURCE_FAILURE") != NULL,
+        "an SSO profile without a role: code %d: %s", chain.code, chain.err);
+    blood_aws_runtime_free(rt);
+    unlink(cache);
+
+    /* Static keys in the profile come before its SSO settings: the default chain, as before. */
+    s_write_file(
+        config, "[profile dev]\naws_access_key_id = AKIDPROFILE\naws_secret_access_key = profile-secret\n"
+                "sso_session = my-sso\nsso_account_id = 111122223333\nsso_role_name = Reader\n"
+                "[sso-session my-sso]\nsso_region = us-east-1\nsso_start_url = https://check.awsapps.com/start\n");
+    rt = s_runtime_with(1, 2000, 8);
+    chain = s_chain_ask(rt, 20000);
+    CHECK(chain.code == 0 && strcmp(chain.key, "AKIDPROFILE") == 0, "static keys before SSO settings: code %d: %s", chain.code, chain.err);
+    CHECK(s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0) == 0 && lines[0] == '\0', "static keys, and somebody was asked: %s", lines);
+    blood_aws_runtime_free(rt);
+
+    /* A profile of `aws login`: the CRT's login provider sets out, for the sign-in endpoint of the
+     * region. It connects before it reads its cache too, so the refused tunnel is what it fails of. */
+    s_write_file(config, "[profile dev]\nlogin_session = arn:aws:iam::111122223333:user/check\nregion = us-east-1\n");
+    rt = s_runtime_with(1, 2000, 8);
+    chain = s_chain_ask(rt, 20000);
+    CHECK(
+        chain.code == -4 && s_starts(chain.err, "the `aws login` session of the profile (login_session) gave no credentials: "),
+        "a login profile: code %d: %s", chain.code, chain.err);
+    s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0);
+    CHECK(s_starts(lines, "CONNECT us-east-1.signin.aws.amazon.com:443 HTTP/1.1\n"), "what a login profile asked for: %s", lines);
+    blood_aws_runtime_free(rt);
+
+    s_clear_proxy_variables();
+    unsetenv("AWS_PROFILE");
+    unsetenv("HOME");
+    setenv("AWS_CONFIG_FILE", "/nonexistent/config", 1);
+    s_sso_fake_stop(&fake);
+    unlink(config);
+    rmdir(other);
+    rmdir(cache_dir);
+    snprintf(path, sizeof(path), "%s/.aws/sso", home);
+    rmdir(path);
+    snprintf(path, sizeof(path), "%s/.aws", home);
+    rmdir(path);
+    CHECK(rmdir(home) == 0, "files left in %s", home);
+    CHECK(s_crt_threads_settled() == 0, "threads left after the SSO profiles: %d", s_crt_threads());
+}
+
 /* ---- a busy pool: one connection, and callers that wait for it ---- */
 
 struct waiting_call {
@@ -5427,6 +6112,7 @@ int main(void) {
     s_check_proxies(&answering);
     s_check_no_local_port();
     s_check_credential_chain(&answering);
+    s_check_sso();
     s_check_busy_pool(&answering);
     s_check_one_connection_in_a_row(&answering);
     s_check_refused_in_a_row(&answering);

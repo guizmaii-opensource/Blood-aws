@@ -1127,7 +1127,8 @@ pub layer Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock } {
 /// An operation that takes no authentication is sent as it is either way.
 ///
 /// The token is the caller's to find: `aws.bearer_token_from_env` reads the variable the AWS
-/// SDKs read. It is sent as it is, only over HTTPS, and never refreshed.
+/// SDKs read. It is sent as it is, only over HTTPS, and never refreshed. For a token that is
+/// asked for at each call, see `Call.Bearer.WithProvider`.
 pub layer Call.Bearer(signing_name: str, token: str): Call needs { Call } {
     fn send(req: Request) -> HttpResponse fails { Error } {
         if req.api.signing_name != signing_name || req.api.auth == AUTH_NONE { return Call.send(req)? }
@@ -1150,6 +1151,43 @@ pub layer Call.Bearer(signing_name: str, token: str): Call needs { Call } {
         let authorized = req.clone()
         authorized.api.auth = AUTH_BEARER
         authorized.headers.push(Header { name: "authorization", value: "Bearer ${token}" })
+        Call.begin_events(authorized)?
+    }
+    ..
+}
+
+/// `Call.Bearer` with a token that is asked for: each call of the service that signs as
+/// `signing_name` gets the token `TokenProvider.token()` gives at that moment, so a provider
+/// that renews its token is followed. A provider that has none fails the call with its own
+/// error, and nothing is sent. Provide it after `Call.Live`, and after the provider:
+///
+/// ```blood
+/// provide { aws.crt.Native, aws.crt.Live(options), aws.Call.Live(config), aws.Call.Bearer.WithProvider("codecatalyst"), aws.codecatalyst.CodeCatalyst.Live } { ... }
+/// ```
+///
+/// `aws.crt.Live` provides the token of the IAM Identity Center session of the profile.
+pub layer Call.Bearer.WithProvider(signing_name: str): Call needs { Call, TokenProvider } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        if req.api.signing_name != signing_name || req.api.auth == AUTH_NONE { return Call.send(req)? }
+        let authorized = req.clone()
+        authorized.api.auth = AUTH_BEARER
+        authorized.headers.push(Header { name: "authorization", value: "Bearer ${TokenProvider.token()?}" })
+        Call.send(authorized)?
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        if req.api.signing_name != signing_name || req.api.auth == AUTH_NONE { return Call.begin(req)? }
+        let authorized = req.clone()
+        authorized.api.auth = AUTH_BEARER
+        authorized.headers.push(Header { name: "authorization", value: "Bearer ${TokenProvider.token()?}" })
+        Call.begin(authorized)?
+    }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        if req.api.signing_name != signing_name || req.api.auth == AUTH_NONE { return Call.begin_events(req)? }
+        let authorized = req.clone()
+        authorized.api.auth = AUTH_BEARER
+        authorized.headers.push(Header { name: "authorization", value: "Bearer ${TokenProvider.token()?}" })
         Call.begin_events(authorized)?
     }
     ..

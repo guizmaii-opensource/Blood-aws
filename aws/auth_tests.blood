@@ -191,3 +191,93 @@ test "the bearer token of a service comes from the variable the AWS SDKs read" {
         assert failure<str>(try bearer_token_from_env("bedrock")) == "credentials NoToken: AWS_BEARER_TOKEN_BEDROCK is not set"
     }
 }
+
+priv fn new_turn(first: u64) -> std.sync.Mutex<u64> {
+    std.sync.Mutex.new(first)
+}
+
+/// A token provider whose token is another one each time it is asked: `turn-1`, `turn-2`,
+/// and so on. From `gone_at` on it has none left.
+priv layer Turning(gone_at: u64): TokenProvider {
+    let turn: std.sync.Mutex<u64> = new_turn(gone_at)
+
+    fn token() -> str fails { Error } {
+        // The count starts at `gone_at`: the state of a layer is made of its parameters as they are.
+        let n = turn.with { mut t =>
+            t += 1
+            t
+        }
+        let asked = n - gone_at
+        if asked >= gone_at {
+            fail Error { kind: .Credentials, code: "NoToken", message: "the session has ended: sign in again" }
+        }
+        "turn-${asked}"
+    }
+}
+
+test "Call.Bearer.WithProvider asks for the token at each call" {
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Turning(3), Call.Bearer.WithProvider("vault"), Vault.Live } {
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        let sent = TapeCtl.sent()
+        assert sent.len() == 2
+        assert (sent[0].header("authorization") ?? "") == "Bearer turn-1"
+        assert (sent[1].header("authorization") ?? "") == "Bearer turn-2"
+        assert sent[0].header("x-signed-for") is .None
+        assert TapeCtl.signed() == 0
+        // A provider that has no token fails the call with its own error, and nothing is sent.
+        assert failure<EchoOutput>(try Vault.open(EchoInput { message: "ping" })) == "credentials NoToken: the session has ended: sign in again"
+        assert TapeCtl.sent().len() == 2
+    }
+}
+
+test "Call.Bearer.WithProvider asks for no token where none is sent" {
+    // Another service, and an operation that takes no authentication: the provider is not
+    // asked, so the first token is still to come afterwards.
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), Turning(9), Call.Bearer.WithProvider("vault"), Demo.Live, Vault.Live, Door.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        Door.enter()?
+        assert Vault.knock(EchoInput { message: "ping" })?.message == "pong"
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        let sent = TapeCtl.sent()
+        assert sent.len() == 4
+        assert (sent[0].header("x-signed-for") ?? "") == "eu-west-1/demo" && sent[0].header("authorization") is .None
+        assert (sent[1].header("x-signed-for") ?? "") == "eu-west-1/door" && sent[1].header("authorization") is .None
+        assert sent[2].header("authorization") is .None
+        assert (sent[3].header("authorization") ?? "") == "Bearer turn-1"
+    }
+    // The token is only sent over HTTPS, as with `Call.Bearer`.
+    let plain = Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566" }
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(plain), TokenProvider.Static("secret-token"), Call.Bearer.WithProvider("vault"), Vault.Live } {
+        assert failure<EchoOutput>(try Vault.open(EchoInput { message: "ping" })) == "config InvalidEndpoint: a bearer token is only sent over HTTPS, and http://127.0.0.1:4566/ is not"
+        assert TapeCtl.sent().is_empty()
+    }
+}
+
+test "TokenProvider.Static serves its token, to an upload and to a stream of events too" {
+    provide { std.sys.Random.Fixed, Taped(pong()), Call.Live(eu()), TokenProvider.Static("fixed-token"), Call.Bearer.WithProvider("vault"), Vault.Live } {
+        assert TokenProvider.token()? == "fixed-token"
+        assert Vault.open(EchoInput { message: "ping" })?.message == "pong"
+        assert (TapeCtl.sent()[0].header("authorization") ?? "") == "Bearer fixed-token"
+    }
+    provide { std.sys.Random.Fixed, Taker(true, 200, "", 0), Call.Live(Config { region_name: "eu-west-1", endpoint_url: "https://store.example" }), TokenProvider.Static("fixed-token"), Call.Bearer.WithProvider("store") } {
+        assert store("store", false, StoreAsk { bucket: "logs", key: "a" }, UploadOptions {}, ["abc"])? == "yes after 3 bytes"
+        assert (TakerCtl.begun()[0].header("authorization") ?? "") == "Bearer fixed-token"
+    }
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape_of_ticks(), 0),
+        Call.Live(Config { region_name: "eu-west-1" }),
+        TokenProvider.Static("fixed-token"),
+        Call.Bearer.WithProvider("demo"),
+    } {
+        let call = talk(AUTH_SIGV4)?
+        defer call.close()
+        call.send(tick(4))?
+        call.end()?
+        assert find_header(TalkerCtl.begun()[0].headers, "authorization") == .Some("Bearer fixed-token")
+    }
+}

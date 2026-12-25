@@ -22,7 +22,8 @@
 /// readable when the response is there, and the task waits on that with `std.sys.Poll`, a wait
 /// Blood's scheduler knows about. The worker is free for other tasks meanwhile, and a timeout or
 /// a cancellation around the call ends the wait, and the exchange with it. Signing and resolving
-/// credentials are still one blocking call each, with a deadline.
+/// credentials are still one blocking call each, with a deadline. So is asking for the bearer
+/// token of an IAM Identity Center session, which waits the same way while a token is renewed.
 ///
 /// A request that asks for its response as it arrives (`aws.HttpRequest.streamed`) gets it that
 /// way when it is a success: the head first, and then the body piece by piece, each piece waited
@@ -229,6 +230,18 @@ pub shareable extern service Native {
         mut err_buf: [u8],
         mut err_len: std.ffi.CSize,
     ) -> i32 = "blood_aws_credentials_identity"
+
+    priv fn sso_token_get(
+        runtime: u64,
+        timeout_ms: u64,
+        mut token: [u8],
+        mut token_len: std.ffi.CSize,
+        mut expires_s: u64,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> i32 = "blood_aws_sso_token_get"
+
+    priv fn sso_look_in(runtime: u64, config_file: [u8], profile: [u8], cache_dir: [u8], oidc_url: [u8]) -> i32 = "blood_aws_sso_look_in"
 
     priv fn result_status(result: std.ffi.MutPtr<u8>) -> u32 = "blood_aws_result_status"
 
@@ -962,6 +975,12 @@ pub fn Runtime.sign_with_chain(
 /// The credentials the default provider chain resolves: environment, shared config and
 /// credentials files, web identity, ECS and EC2 instance metadata, in that order.
 ///
+/// A profile that names a role of IAM Identity Center (`sso_account_id`, `sso_role_name`) or a
+/// session of `aws login` (`login_session`), and holds no keys and no `role_arn`, is resolved
+/// by the CRT's provider for it, after the environment. The token of an IAM Identity Center
+/// session that has expired is renewed first where `aws sso login` left the means to. A
+/// session that gives no credentials fails the call: nothing is looked for further down.
+///
 /// The buffers the keys cross the boundary in are wiped before this returns. The value it
 /// returns is the caller's to look after.
 pub fn Runtime.credentials(rt: Runtime, timeout_ms: u64) -> aws.Credentials needs { Native } fails { aws.Error } {
@@ -1045,6 +1064,43 @@ priv fn identity_on(h: Handle, timeout_ms: u64) -> Identity needs { Native } fai
     }
 }
 
+/// The bearer token of the IAM Identity Center session that the profile names, as
+/// `Live` provides it.
+///
+/// The buffer the token crosses the boundary in is wiped before this returns.
+priv fn sso_token_on(h: Handle, timeout_ms: u64) -> str needs { Native } fails { aws.Error } {
+    let token = std.Vec.zeroed_u8(KEY_CAP)
+    defer {
+        std.Vec.zeroize(mut token)
+    }
+    let token_len = std.ffi.CSize.from_u64(0)
+    let expires_s: u64 = 0
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let code = Native.sso_token_get(
+        h.id,
+        timeout_ms,
+        mut token.slice_mut(0, KEY_CAP),
+        mut token_len,
+        mut expires_s,
+        mut err_buf.slice_mut(0, ERR_CAP),
+        mut err_len,
+    )
+    if code != 0 {
+        fail token_failure(code, err_text(err_buf, err_len.to_u64(), "no bearer token was found"))
+    }
+    std.text.from_utf8_lossy(token[0..token_len.to_u64()])
+}
+
+/// What a failed lookup of a bearer token means to `aws`: no token, where a lookup of
+/// credentials says no credentials.
+priv fn token_failure(code: i32, message: str) -> aws.Error {
+    if code == ERR_CREDENTIALS || code == ERR_TIMEOUT {
+        return aws.Error { kind: .Credentials, code: "NoToken", message: message.clone() }
+    }
+    failure(code, message, false)
+}
+
 /// The CRT's name and description of one of its error codes, as in `AWS_ERROR_SUCCESS: Success.`
 pub fn error_text(code: i32) -> str needs { Native } {
     let out = std.Vec.zeroed_u8(ERR_CAP)
@@ -1060,7 +1116,15 @@ pub fn error_text(code: i32) -> str needs { Native } {
 /// Express is signed with the session `aws.Call.S3Express` hands over. A response that was
 /// asked for as it arrives is handed over open, and read in pieces; one that is still open when
 /// the block of the layer ends is closed with the runtime.
-pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error } {
+///
+/// It is an `aws.TokenProvider` too, for `aws.Call.Bearer.WithProvider`: the token of the IAM
+/// Identity Center session the profile names (`sso_session`), read from the cache of
+/// `aws sso login` at each call. A token that expires within fifteen minutes is renewed with
+/// the session's refresh token and written back to that cache, as the AWS CLI does. A token
+/// that has expired and cannot be renewed fails the call as `NoToken`, with a message that
+/// says to run `aws sso login`. The call blocks its worker like a lookup of credentials, for
+/// `Options.credentials_timeout_ms` at most.
+pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider, aws.TokenProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error } {
     let handle: Handle = open_handle(options)?
     defer close_handle(handle)
 
@@ -1147,6 +1211,12 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
 
     fn credentials() -> aws.Credentials fails { aws.Error } {
         credentials_on(handle, options.credentials_timeout_ms)?
+    }
+
+    // The token of the IAM Identity Center session of the profile. Like the credentials, it is
+    // had in one blocking call, which `credentials_timeout_ms` bounds.
+    fn token() -> str fails { aws.Error } {
+        sso_token_on(handle, options.credentials_timeout_ms)?
     }
 }
 

@@ -43,14 +43,18 @@
 #include <aws/auth/signing_config.h>
 #include <aws/auth/signing_result.h>
 #include <aws/cal/ecc.h>
+#include <aws/cal/hash.h>
 #include <aws/common/atomics.h>
 #include <aws/common/byte_buf.h>
 #include <aws/common/clock.h>
 #include <aws/common/condition_variable.h>
 #include <aws/common/date_time.h>
 #include <aws/common/device_random.h>
+#include <aws/common/encoding.h>
 #include <aws/common/environment.h>
 #include <aws/common/error.h>
+#include <aws/common/file.h>
+#include <aws/common/json.h>
 #include <aws/common/mutex.h>
 #include <aws/common/shutdown_types.h>
 #include <aws/common/string.h>
@@ -68,6 +72,7 @@
 #include <aws/io/socket.h>
 #include <aws/io/stream.h>
 #include <aws/io/tls_channel_handler.h>
+#include <aws/sdkutils/aws_profile.h>
 
 #include <stdarg.h>
 #include <inttypes.h>
@@ -431,6 +436,19 @@ struct ba_runtime {
     uint32_t connect_timeout_ms;
     uint32_t max_connections;
     uint32_t proxy_from_env;
+    uint64_t id;    /* the number it is open under: a request the runtime makes itself is started with it */
+    int chain_kind; /* BA_CHAIN_*: what `provider` was built as */
+    /* The refresh of the token of an IAM Identity Center session: one at a time for a runtime. */
+    struct aws_mutex sso_lock; /* guards the three fields below */
+    struct aws_condition_variable sso_cv;
+    bool sso_refreshing;
+    uint64_t sso_next_attempt_ns; /* a reading of s_now_ns: no refresh is tried before it */
+    char sso_last_failure[160];   /* why the last refresh failed, for whoever is refused meanwhile */
+    /* blood_aws_sso_look_in: where the session and its token are looked for, NULL for the usual place. */
+    struct aws_string *sso_config_file;
+    struct aws_string *sso_profile;
+    struct aws_string *sso_cache_dir;
+    struct aws_string *sso_oidc_url;
 };
 
 /* Guards the three variables below, and keeps a starting runtime apart from the final join. */
@@ -511,6 +529,7 @@ static uint64_t s_open_add(struct ba_runtime *rt) {
     entry->rt = rt;
     aws_mutex_lock(&s_open_lock);
     entry->id = ++s_last_id;
+    rt->id = entry->id;
     entry->next = s_open;
     s_open = entry;
     aws_mutex_unlock(&s_open_lock);
@@ -556,6 +575,12 @@ static void s_runtime_destroy(struct ba_runtime *rt) {
     if (rt->provider != NULL) {
         aws_credentials_provider_release(rt->provider);
     }
+    aws_string_destroy(rt->sso_config_file);
+    aws_string_destroy(rt->sso_profile);
+    aws_string_destroy(rt->sso_cache_dir);
+    aws_string_destroy(rt->sso_oidc_url);
+    aws_mutex_clean_up(&rt->sso_lock);
+    aws_condition_variable_clean_up(&rt->sso_cv);
     if (rt->tls_ctx != NULL) {
         aws_tls_ctx_release(rt->tls_ctx);
     }
@@ -727,6 +752,8 @@ uint64_t blood_aws_runtime_new(
     }
     rt->alloc = alloc;
     aws_mutex_init(&rt->lock);
+    aws_mutex_init(&rt->sso_lock);
+    aws_condition_variable_init(&rt->sso_cv);
     rt->connect_timeout_ms = connect_timeout_ms == 0 ? 10000 : connect_timeout_ms;
     rt->max_connections = max_connections == 0 ? 16 : max_connections;
     rt->proxy_from_env = proxy_from_env;
@@ -3555,12 +3582,952 @@ uint64_t blood_aws_clock_ns(void) {
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* IAM Identity Center (SSO): the session a profile names, its cached token, and its refresh   */
+/* ------------------------------------------------------------------------------------------ */
+
+/*
+ * `aws sso login` leaves the token of a session in ~/.aws/sso/cache/<sha1 of its name>.json: the
+ * access token, when it expires and, for a session that can be renewed, a refresh token with
+ * the client registration it belongs to. The access token is what a service that takes a bearer
+ * token is sent, and what the CRT's SSO credentials provider trades for the keys of a role.
+ *
+ * aws-c-auth reads that file (aws_token_provider_new_sso_session, in a header it does not
+ * install) and refuses a token that has expired. It does not renew one: "TODO: Refresh token if
+ * it is within refresh window and refreshble", token_provider_sso_session.c, v1.2.1. So the
+ * reading is done again here, on the CRT's public functions, with the renewal the AWS SDKs do:
+ * CreateToken of SSO OIDC with the grant type refresh_token, and the answer written back to the
+ * cache, where the CRT's provider, the AWS CLI and the other SDKs find it. The steps and the
+ * numbers are botocore's (tokens.py, SSOTokenProvider and DeferredRefreshableToken, 1.45.8).
+ *
+ * Nothing here puts a token, a refresh token or a client secret into a message.
+ */
+
+/* What the credential chain of a runtime is built as (ba_runtime.chain_kind). */
+#define BA_CHAIN_DEFAULT 0 /* the CRT's default chain */
+#define BA_CHAIN_SSO 1     /* the environment, then the IAM Identity Center role of the profile */
+#define BA_CHAIN_LOGIN 2   /* the environment, then the `aws login` session of the profile */
+
+/* A token that expires within this many seconds is renewed before it is handed out
+ * (SSOTokenProvider._REFRESH_WINDOW). */
+#define BA_SSO_EARLY_S ((int64_t)15 * 60)
+
+/* After a renewal that failed, none is tried for this long (DeferredRefreshableToken._attempt_timeout). */
+#define BA_SSO_ATTEMPT_NS ((uint64_t)60 * 1000 * 1000 * 1000)
+
+/* The wall clock in seconds since 1970: what `expiresAt` is compared with. */
+static int64_t s_wall_s(void) {
+    uint64_t now = 0;
+    aws_sys_clock_get_ticks(&now);
+    return (int64_t)(now / 1000000000ull);
+}
+
+static struct aws_byte_cursor s_string_cur(const struct aws_string *text) {
+    struct aws_byte_cursor none;
+    AWS_ZERO_STRUCT(none);
+    return text == NULL ? none : aws_byte_cursor_from_string(text);
+}
+
+/* The value of `name` in `profile`, which may be NULL. NULL when it is not set. */
+static const struct aws_string *s_profile_value(
+    struct aws_allocator *alloc,
+    const struct aws_profile *profile,
+    const char *name) {
+
+    if (profile == NULL) {
+        return NULL;
+    }
+    struct aws_string *key = aws_string_new_from_c_str(alloc, name);
+    if (key == NULL) {
+        return NULL;
+    }
+    const struct aws_profile_property *property = aws_profile_get_property(profile, key);
+    aws_string_destroy(key);
+    return property == NULL ? NULL : aws_profile_property_get_value(property);
+}
+
+/*
+ * What the profile the environment selects asks of the chain. The profile provider of aws-c-auth
+ * v1.2.1 knows static keys, role_arn and credential_process, and leaves the rest undone ("TODO:
+ * SSO (priority 9), legacy SSO (priority 10), and login (priority 11) credentials providers are
+ * not yet supported within the profile credentials provider", credentials_provider_profile.c).
+ * This is that step, in the order that comment gives: static keys and role_arn first, which stay
+ * with the default chain, then an IAM Identity Center role (sso_account_id or sso_role_name: the
+ * two settings botocore takes as the sign, credentials.py SSOProvider), then login_session, and
+ * credential_process last, with the default chain again.
+ *
+ * Read as the profile provider reads: the config file and the credentials file, merged. For a
+ * login profile *login_session is the session's name, for the caller to destroy.
+ */
+static int s_chain_kind(struct ba_runtime *rt, struct aws_string **login_session) {
+    *login_session = NULL;
+    struct aws_byte_cursor none;
+    AWS_ZERO_STRUCT(none);
+    struct aws_string *config_path = aws_get_config_file_path(rt->alloc, &none);
+    struct aws_string *credentials_path = aws_get_credentials_file_path(rt->alloc, &none);
+    struct aws_string *name = aws_get_profile_name(rt->alloc, &none);
+    struct aws_profile_collection *config =
+        config_path == NULL ? NULL : aws_profile_collection_new_from_file(rt->alloc, config_path, AWS_PST_CONFIG);
+    struct aws_profile_collection *credentials =
+        credentials_path == NULL
+            ? NULL
+            : aws_profile_collection_new_from_file(rt->alloc, credentials_path, AWS_PST_CREDENTIALS);
+    struct aws_profile_collection *merged =
+        config == NULL && credentials == NULL
+            ? NULL
+            : aws_profile_collection_new_from_merge(rt->alloc, config, credentials);
+    const struct aws_profile *profile =
+        merged == NULL || name == NULL ? NULL : aws_profile_collection_get_profile(merged, name);
+
+    int kind = BA_CHAIN_DEFAULT;
+    bool has_keys = s_profile_value(rt->alloc, profile, "aws_access_key_id") != NULL ||
+                    s_profile_value(rt->alloc, profile, "aws_secret_access_key") != NULL;
+    if (profile != NULL && !has_keys && s_profile_value(rt->alloc, profile, "role_arn") == NULL) {
+        const struct aws_string *session = s_profile_value(rt->alloc, profile, "login_session");
+        if (s_profile_value(rt->alloc, profile, "sso_account_id") != NULL ||
+            s_profile_value(rt->alloc, profile, "sso_role_name") != NULL) {
+            kind = BA_CHAIN_SSO;
+        } else if (session != NULL) {
+            *login_session = aws_string_new_from_string(rt->alloc, session);
+            kind = *login_session == NULL ? BA_CHAIN_DEFAULT : BA_CHAIN_LOGIN;
+        }
+    }
+
+    aws_profile_collection_release(merged);
+    aws_profile_collection_release(credentials);
+    aws_profile_collection_release(config);
+    aws_string_destroy(name);
+    aws_string_destroy(credentials_path);
+    aws_string_destroy(config_path);
+    return kind;
+}
+
+/* The IAM Identity Center session of a profile, and where its token is cached. */
+struct ba_sso_session {
+    struct aws_string *profile;    /* the profile's name */
+    struct aws_string *name;       /* the sso-session; NULL for a profile that names none (the old form) */
+    struct aws_string *region;     /* sso_region */
+    struct aws_string *token_path; /* the cache file */
+};
+
+static void s_sso_session_clean_up(struct ba_sso_session *session) {
+    aws_string_destroy(session->profile);
+    aws_string_destroy(session->name);
+    aws_string_destroy(session->region);
+    aws_string_destroy(session->token_path);
+    AWS_ZERO_STRUCT(*session);
+}
+
+/* <cache directory>/<sha1 of `key`, in hexadecimal>.json, as aws_construct_sso_token_path builds it. */
+static struct aws_string *s_sso_token_path(struct ba_runtime *rt, const struct aws_string *key) {
+    struct aws_string *path = NULL;
+    struct aws_byte_buf text;
+    struct aws_byte_buf digest;
+    AWS_ZERO_STRUCT(text);
+    AWS_ZERO_STRUCT(digest);
+    struct aws_string *home = NULL;
+    struct aws_byte_cursor slash = aws_byte_cursor_from_c_str("/");
+    struct aws_byte_cursor json = aws_byte_cursor_from_c_str(".json");
+    struct aws_byte_cursor key_cursor = aws_byte_cursor_from_string(key);
+
+    if (aws_byte_buf_init(&text, rt->alloc, 256) || aws_byte_buf_init(&digest, rt->alloc, AWS_SHA1_LEN)) {
+        goto done;
+    }
+    if (rt->sso_cache_dir != NULL) {
+        struct aws_byte_cursor dir = aws_byte_cursor_from_string(rt->sso_cache_dir);
+        if (aws_byte_buf_append_dynamic(&text, &dir)) {
+            goto done;
+        }
+    } else {
+        struct aws_byte_cursor under_home = aws_byte_cursor_from_c_str("/.aws/sso/cache");
+        home = aws_get_home_directory(rt->alloc);
+        if (home == NULL) {
+            goto done;
+        }
+        struct aws_byte_cursor home_cursor = aws_byte_cursor_from_string(home);
+        if (aws_byte_buf_append_dynamic(&text, &home_cursor) || aws_byte_buf_append_dynamic(&text, &under_home)) {
+            goto done;
+        }
+    }
+    if (aws_byte_buf_append_dynamic(&text, &slash) || aws_sha1_compute(rt->alloc, &key_cursor, &digest, 0)) {
+        goto done;
+    }
+    struct aws_byte_cursor digest_cursor = aws_byte_cursor_from_buf(&digest);
+    if (aws_hex_encode_append_dynamic(&digest_cursor, &text) || aws_byte_buf_append_dynamic(&text, &json)) {
+        goto done;
+    }
+    aws_normalize_directory_separator(&text);
+    path = aws_string_new_from_buf(rt->alloc, &text);
+
+done:
+    aws_string_destroy(home);
+    aws_byte_buf_clean_up(&digest);
+    aws_byte_buf_clean_up(&text);
+    return path;
+}
+
+/*
+ * The session of the selected profile: BA_OK with *out filled, for s_sso_session_clean_up, or
+ * BA_ERR_CREDENTIALS with what is missing. With `with_old_form`, a profile that names no
+ * sso_session and has sso_start_url and sso_region of its own is taken too: its token is cached
+ * under the start URL, and cannot be renewed. That form gives credentials and no bearer token
+ * (botocore tokens.py: a profile without sso_session has no SSO token provider).
+ *
+ * What is asked of the settings is what aws-c-auth asks (token_provider_sso_session.c,
+ * token_provider_sso_profile.c), so that this reads the file the CRT's provider reads.
+ */
+static int32_t s_sso_session_load(
+    struct ba_runtime *rt,
+    bool with_old_form,
+    struct ba_sso_session *out,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    AWS_ZERO_STRUCT(*out);
+    int32_t code = BA_ERR_CREDENTIALS;
+    struct aws_byte_cursor config_override = s_string_cur(rt->sso_config_file);
+    struct aws_byte_cursor profile_override = s_string_cur(rt->sso_profile);
+    struct aws_string *config_path = aws_get_config_file_path(rt->alloc, &config_override);
+    struct aws_string *name = aws_get_profile_name(rt->alloc, &profile_override);
+    struct aws_profile_collection *config = NULL;
+    if (config_path == NULL || name == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "no IAM Identity Center session: the config file or the profile could not be named");
+        goto done;
+    }
+    const char *profile_text = aws_string_c_str(name);
+    const char *path_text = aws_string_c_str(config_path);
+    config = aws_profile_collection_new_from_file(rt->alloc, config_path, AWS_PST_CONFIG);
+    if (config == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "no IAM Identity Center session: the config file %s could not be read", path_text);
+        goto done;
+    }
+    const struct aws_profile *profile = aws_profile_collection_get_profile(config, name);
+    if (profile == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "no IAM Identity Center session: %s has no profile `%s`", path_text, profile_text);
+        goto done;
+    }
+
+    const struct aws_string *session_name = s_profile_value(rt->alloc, profile, "sso_session");
+    const struct aws_string *profile_region = s_profile_value(rt->alloc, profile, "sso_region");
+    const struct aws_string *profile_url = s_profile_value(rt->alloc, profile, "sso_start_url");
+    const struct aws_string *region = NULL;
+    const struct aws_string *cached_under = NULL;
+    if (session_name != NULL) {
+        const struct aws_profile *section =
+            aws_profile_collection_get_section(config, AWS_PROFILE_SECTION_TYPE_SSO_SESSION, session_name);
+        const char *session_text = aws_string_c_str(session_name);
+        if (section == NULL) {
+            s_set_err(
+                err_buf, err_cap, err_len, "profile `%s` names the sso-session `%s`, and %s has no such section",
+                profile_text, session_text, path_text);
+            goto done;
+        }
+        region = s_profile_value(rt->alloc, section, "sso_region");
+        const struct aws_string *url = s_profile_value(rt->alloc, section, "sso_start_url");
+        if (region == NULL || url == NULL) {
+            s_set_err(
+                err_buf, err_cap, err_len, "the sso-session `%s` of profile `%s` lacks %s", session_text, profile_text,
+                region == NULL ? "sso_region" : "sso_start_url");
+            goto done;
+        }
+        if ((profile_region != NULL && !aws_string_eq(profile_region, region)) ||
+            (profile_url != NULL && !aws_string_eq(profile_url, url))) {
+            s_set_err(
+                err_buf, err_cap, err_len,
+                "profile `%s` and its sso-session `%s` give different values for sso_region or sso_start_url",
+                profile_text, session_text);
+            goto done;
+        }
+        cached_under = session_name;
+        out->name = aws_string_new_from_string(rt->alloc, session_name);
+    } else if (with_old_form && profile_region != NULL && profile_url != NULL) {
+        region = profile_region;
+        cached_under = profile_url;
+    } else if (with_old_form) {
+        s_set_err(
+            err_buf, err_cap, err_len,
+            "profile `%s` names no sso_session, and lacks sso_start_url or sso_region for the form without one",
+            profile_text);
+        goto done;
+    } else {
+        s_set_err(
+            err_buf, err_cap, err_len,
+            "profile `%s` names no sso_session: a bearer token comes from the IAM Identity Center session of a profile",
+            profile_text);
+        goto done;
+    }
+
+    out->profile = aws_string_new_from_string(rt->alloc, name);
+    out->region = aws_string_new_from_string(rt->alloc, region);
+    out->token_path = s_sso_token_path(rt, cached_under);
+    if (out->profile == NULL || out->region == NULL || out->token_path == NULL ||
+        (session_name != NULL && out->name == NULL)) {
+        s_set_err(err_buf, err_cap, err_len, "the cache file of the IAM Identity Center session could not be named");
+        s_sso_session_clean_up(out);
+        code = BA_ERR_INTERNAL;
+        goto done;
+    }
+    code = BA_OK;
+
+done:
+    aws_profile_collection_release(config);
+    aws_string_destroy(name);
+    aws_string_destroy(config_path);
+    return code;
+}
+
+/* A cached token, as read. The cursors point into `root`. */
+struct ba_sso_token {
+    struct aws_json_value *root;
+    struct aws_byte_cursor access_token;
+    int64_t expires_s; /* expiresAt, in seconds since 1970 */
+    /* What a renewal takes. `renewable` says all four are there. */
+    bool renewable;
+    struct aws_byte_cursor client_id;
+    struct aws_byte_cursor client_secret;
+    struct aws_byte_cursor refresh_token;
+    int64_t registration_expires_s;
+};
+
+static void s_sso_token_clean_up(struct ba_sso_token *token) {
+    aws_json_value_destroy(token->root);
+    AWS_ZERO_STRUCT(*token);
+}
+
+/* The member `name` of `object` when it is a string that is not empty. */
+static bool s_json_text(const struct aws_json_value *object, const char *name, struct aws_byte_cursor *out) {
+    struct aws_json_value *value = aws_json_value_get_from_object_c_str(object, name);
+    return value != NULL && aws_json_value_is_string(value) && aws_json_value_get_string(value, out) == AWS_OP_SUCCESS &&
+           out->len > 0;
+}
+
+/* The member `name` of `object` when it is a time, in the format aws_sso_token_new_from_file reads. */
+static bool s_json_time(const struct aws_json_value *object, const char *name, int64_t *out) {
+    struct aws_byte_cursor text;
+    struct aws_date_time when;
+    if (!s_json_text(object, name, &text) ||
+        aws_date_time_init_from_str_cursor(&when, &text, AWS_DATE_FORMAT_ISO_8601) != AWS_OP_SUCCESS) {
+        return false;
+    }
+    *out = (int64_t)aws_date_time_as_epoch_secs(&when);
+    return true;
+}
+
+#define BA_SSO_FILE_OK 0
+#define BA_SSO_FILE_ABSENT 1  /* no file, or one that cannot be read */
+#define BA_SSO_FILE_INVALID 2 /* not JSON, or without accessToken or expiresAt */
+
+/* Reads the cache file `path`: BA_SSO_FILE_OK with *out filled, for s_sso_token_clean_up. */
+static int s_sso_token_load(struct aws_allocator *alloc, const struct aws_string *path, struct ba_sso_token *out) {
+    AWS_ZERO_STRUCT(*out);
+    struct aws_byte_buf contents;
+    AWS_ZERO_STRUCT(contents);
+    if (aws_byte_buf_init_from_file(&contents, alloc, aws_string_c_str(path)) != AWS_OP_SUCCESS) {
+        return BA_SSO_FILE_ABSENT;
+    }
+    out->root = aws_json_value_new_from_string(alloc, aws_byte_cursor_from_buf(&contents));
+    aws_byte_buf_clean_up_secure(&contents);
+    if (out->root == NULL || !aws_json_value_is_object(out->root) ||
+        !s_json_text(out->root, "accessToken", &out->access_token) ||
+        !s_json_time(out->root, "expiresAt", &out->expires_s)) {
+        s_sso_token_clean_up(out);
+        return BA_SSO_FILE_INVALID;
+    }
+    out->renewable = s_json_text(out->root, "refreshToken", &out->refresh_token) &&
+                     s_json_text(out->root, "clientId", &out->client_id) &&
+                     s_json_text(out->root, "clientSecret", &out->client_secret) &&
+                     s_json_time(out->root, "registrationExpiresAt", &out->registration_expires_s);
+    return BA_SSO_FILE_OK;
+}
+
+/* `when` as 2026-01-31T12:00:00Z, the form the AWS CLI and botocore write `expiresAt` in. */
+static void s_time_text(int64_t when, char *out, size_t cap) {
+    struct aws_date_time date;
+    aws_date_time_init_epoch_secs(&date, (double)when);
+    struct aws_byte_buf text = aws_byte_buf_from_empty_array(out, cap - 1);
+    if (aws_date_time_to_utc_time_str(&date, AWS_DATE_FORMAT_ISO_8601, &text) != AWS_OP_SUCCESS) {
+        text.len = 0;
+    }
+    out[text.len] = '\0';
+}
+
+/*
+ * Puts `text` in the file `path`, which only its owner may read. It is written under another
+ * name first and then given this one: whoever reads meanwhile finds the old token or the new
+ * one, never a part of one (botocore's JSONFileCache does the same). On Windows the old file is
+ * removed before the new one takes its name, and for that moment there is none.
+ */
+static int s_write_private_file(struct aws_allocator *alloc, const struct aws_string *path, struct aws_byte_cursor text) {
+    int result = AWS_OP_ERR;
+    uint64_t random = 0;
+    char suffix[40];
+    struct aws_byte_buf name;
+    AWS_ZERO_STRUCT(name);
+    struct aws_string *beside = NULL;
+    struct aws_byte_cursor path_cursor = aws_byte_cursor_from_string(path);
+    if (aws_device_random_u64(&random) != AWS_OP_SUCCESS) {
+        return AWS_OP_ERR;
+    }
+    snprintf(suffix, sizeof(suffix), ".%016" PRIx64 ".tmp", random);
+    struct aws_byte_cursor suffix_cursor = aws_byte_cursor_from_c_str(suffix);
+    if (aws_byte_buf_init_copy_from_cursor(&name, alloc, path_cursor) ||
+        aws_byte_buf_append_dynamic(&name, &suffix_cursor) ||
+        (beside = aws_string_new_from_buf(alloc, &name)) == NULL) {
+        goto done;
+    }
+#if defined(_WIN32)
+    FILE *file = aws_fopen(aws_string_c_str(beside), "wb");
+    if (file == NULL) {
+        goto done;
+    }
+    bool written = fwrite(text.ptr, 1, text.len, file) == text.len;
+    written = fclose(file) == 0 && written;
+    if (written && aws_file_delete(path) == AWS_OP_SUCCESS &&
+        aws_directory_or_file_move(beside, path) == AWS_OP_SUCCESS) {
+        result = AWS_OP_SUCCESS;
+    } else {
+        aws_file_delete(beside);
+    }
+#else
+    int fd = open(aws_string_c_str(beside), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        goto done;
+    }
+    bool written = true;
+    size_t at = 0;
+    while (written && at < text.len) {
+        ssize_t n = write(fd, text.ptr + at, text.len - at);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        written = n > 0;
+        at += written ? (size_t)n : 0;
+    }
+    written = fsync(fd) == 0 && written;
+    written = close(fd) == 0 && written;
+    if (written && rename(aws_string_c_str(beside), aws_string_c_str(path)) == 0) {
+        result = AWS_OP_SUCCESS;
+    } else {
+        unlink(aws_string_c_str(beside));
+    }
+#endif
+
+done:
+    aws_string_destroy(beside);
+    aws_byte_buf_clean_up(&name);
+    return result;
+}
+
+/*
+ * The host name of SSO OIDC ends as the partition of the region does. The model's rule is
+ * https://oidc.{Region}.{PartitionResult#dnsSuffix} (sso-oidc-2019-06-10.json); the partitions
+ * and their prefixes are the table of aws-c-auth, credentials_utils.c, v1.2.1, which the CRT's
+ * own SSO provider builds portal.sso.<region>.<suffix> from.
+ */
+static const char *s_dns_suffix(const struct aws_string *region) {
+    static const char *const table[][2] = {
+        {"cn-", "amazonaws.com.cn"},  {"eusc-", "amazonaws.eu"},      {"us-iso-", "c2s.ic.gov"},
+        {"us-isob-", "sc2s.sgov.gov"}, {"eu-isoe-", "cloud.adc-e.uk"}, {"us-isof-", "csp.hci.ic.gov"},
+    };
+    struct aws_byte_cursor name = aws_byte_cursor_from_string(region);
+    for (size_t i = 0; i < AWS_ARRAY_SIZE(table); ++i) {
+        struct aws_byte_cursor prefix = aws_byte_cursor_from_c_str(table[i][0]);
+        if (aws_byte_cursor_starts_with(&name, &prefix)) {
+            return table[i][1];
+        }
+    }
+    return "amazonaws.com";
+}
+
+/* A region is letters, digits and hyphens: anything else in sso_region would be part of a host name. */
+static bool s_is_region(const struct aws_string *region) {
+    struct aws_byte_cursor name = aws_byte_cursor_from_string(region);
+    for (size_t i = 0; i < name.len; ++i) {
+        uint8_t c = name.ptr[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) {
+            return false;
+        }
+    }
+    return name.len > 0 && name.len <= 63;
+}
+
+/* Sets the member `name` of `object` to the string `value`, in place of what it was. */
+static int s_json_set_text(
+    struct aws_allocator *alloc,
+    struct aws_json_value *object,
+    const char *name,
+    struct aws_byte_cursor value) {
+
+    struct aws_json_value *text = aws_json_value_new_string(alloc, value);
+    if (text == NULL) {
+        return AWS_OP_ERR;
+    }
+    if (aws_json_value_has_key_c_str(object, name)) {
+        aws_json_value_remove_from_object_c_str(object, name);
+    }
+    if (aws_json_value_add_to_object_c_str(object, name, text) != AWS_OP_SUCCESS) {
+        aws_json_value_destroy(text);
+        return AWS_OP_ERR;
+    }
+    return AWS_OP_SUCCESS;
+}
+
+/*
+ * Renews the token of `session` with the refresh token of `held`, and writes the answer to the
+ * cache file: BA_OK when the file holds a new token. Anything else comes with `why`, a few words
+ * that hold no secret. The caller is the only one renewing (ba_runtime.sso_refreshing).
+ *
+ * The request is CreateToken of SSO OIDC (POST /token, not signed: `smithy.api#auth: []` in the
+ * model), with the four members botocore sends. It goes out as any request of this runtime does:
+ * over its pools, and through the proxy the environment names. Of the answer, accessToken and
+ * expiresIn are taken, and refreshToken when there is one; a cache file keeps its other members,
+ * and loses its refresh token when the answer brings none, as with botocore.
+ */
+static int32_t s_sso_renew(
+    struct ba_runtime *rt,
+    const struct ba_sso_session *session,
+    const struct ba_sso_token *held,
+    uint64_t deadline,
+    char *why,
+    size_t why_cap) {
+
+    int32_t code = BA_ERR_CREDENTIALS;
+    struct aws_json_value *ask = NULL;
+    struct aws_json_value *answer = NULL;
+    struct aws_json_value *renewed = NULL;
+    struct ba_result *result = NULL;
+    struct aws_byte_buf body;
+    struct aws_byte_buf file;
+    AWS_ZERO_STRUCT(body);
+    AWS_ZERO_STRUCT(file);
+    char url[256];
+    static const char headers[] = "content-type\napplication/json\n";
+    uint8_t err[BA_MESSAGE_CAP];
+    size_t err_len = 0;
+    snprintf(why, why_cap, "out of memory");
+
+    if (rt->sso_oidc_url != NULL) {
+        snprintf(url, sizeof(url), "%s", aws_string_c_str(rt->sso_oidc_url));
+    } else if (s_is_region(session->region)) {
+        snprintf(url, sizeof(url), "https://oidc.%s.%s/token", aws_string_c_str(session->region), s_dns_suffix(session->region));
+    } else {
+        snprintf(why, why_cap, "sso_region is not the name of a region");
+        goto done;
+    }
+
+    ask = aws_json_value_new_object(rt->alloc);
+    if (ask == NULL || aws_byte_buf_init(&body, rt->alloc, 1024) ||
+        s_json_set_text(rt->alloc, ask, "grantType", aws_byte_cursor_from_c_str("refresh_token")) ||
+        s_json_set_text(rt->alloc, ask, "clientId", held->client_id) ||
+        s_json_set_text(rt->alloc, ask, "clientSecret", held->client_secret) ||
+        s_json_set_text(rt->alloc, ask, "refreshToken", held->refresh_token) || aws_byte_buf_append_json_string(ask, &body)) {
+        goto done;
+    }
+
+    int64_t left = s_left_ns(deadline);
+    if (left <= 0) {
+        snprintf(why, why_cap, "no time was left for it");
+        code = BA_ERR_TIMEOUT;
+        goto done;
+    }
+    uint64_t timeout_ms = (uint64_t)left / 1000000ull;
+    int32_t sent = BA_OK;
+    void *call = s_http_start(
+        rt, rt->id, (const uint8_t *)"POST", 4, (const uint8_t *)url, strlen(url), (const uint8_t *)headers,
+        sizeof(headers) - 1, body.buffer, body.len, timeout_ms == 0 ? 1 : timeout_ms, 0, 0, false, NULL, &sent, err,
+        sizeof(err), &err_len);
+    if (call != NULL) {
+        (void)blood_aws_http_wait(call, 0);
+        result = blood_aws_http_take(call, &sent, err, sizeof(err), &err_len);
+        blood_aws_http_drop(call);
+    }
+    if (result == NULL) {
+        /* The shim's own words for a request that failed: a host, a reason, never a body. */
+        snprintf(why, why_cap, "%.*s", (int)err_len, (const char *)err);
+        code = sent == BA_ERR_TIMEOUT ? BA_ERR_TIMEOUT : BA_ERR_CREDENTIALS;
+        goto done;
+    }
+
+    answer = aws_json_value_new_from_string(rt->alloc, aws_byte_cursor_from_buf(&result->body));
+    if (result->status != 200) {
+        /* An OAuth error is a short word, as in invalid_grant. Only such a word is passed on. */
+        struct aws_byte_cursor word;
+        AWS_ZERO_STRUCT(word);
+        bool plain = answer != NULL && aws_json_value_is_object(answer) && s_json_text(answer, "error", &word) && word.len <= 48;
+        for (size_t i = 0; plain && i < word.len; ++i) {
+            plain = (word.ptr[i] >= 'a' && word.ptr[i] <= 'z') || word.ptr[i] == '_';
+        }
+        if (plain) {
+            snprintf(why, why_cap, "IAM Identity Center answered %u, %.*s", (unsigned)result->status, (int)word.len, (const char *)word.ptr);
+        } else {
+            snprintf(why, why_cap, "IAM Identity Center answered %u", (unsigned)result->status);
+        }
+        goto done;
+    }
+    struct aws_byte_cursor access_token;
+    struct aws_byte_cursor refresh_token;
+    double expires_in = 0;
+    struct aws_json_value *lasts = answer == NULL ? NULL : aws_json_value_get_from_object_c_str(answer, "expiresIn");
+    if (answer == NULL || !aws_json_value_is_object(answer) || !s_json_text(answer, "accessToken", &access_token) ||
+        lasts == NULL || !aws_json_value_is_number(lasts) || aws_json_value_get_number(lasts, &expires_in) != AWS_OP_SUCCESS ||
+        !(expires_in > 0) || expires_in > 366.0 * 24 * 3600) {
+        snprintf(why, why_cap, "the answer of IAM Identity Center has no accessToken or no expiresIn");
+        goto done;
+    }
+
+    char expires_at[AWS_DATE_TIME_STR_MAX_LEN];
+    s_time_text(s_wall_s() + (int64_t)expires_in, expires_at, sizeof(expires_at));
+    renewed = aws_json_value_duplicate(held->root);
+    snprintf(why, why_cap, "out of memory");
+    if (renewed == NULL || expires_at[0] == '\0' || aws_byte_buf_init(&file, rt->alloc, 2048) ||
+        s_json_set_text(rt->alloc, renewed, "accessToken", access_token) ||
+        s_json_set_text(rt->alloc, renewed, "expiresAt", aws_byte_cursor_from_c_str(expires_at))) {
+        goto done;
+    }
+    aws_json_value_remove_from_object_c_str(renewed, "refreshToken");
+    if ((s_json_text(answer, "refreshToken", &refresh_token) && s_json_set_text(rt->alloc, renewed, "refreshToken", refresh_token)) ||
+        aws_byte_buf_append_json_string(renewed, &file)) {
+        goto done;
+    }
+    if (s_write_private_file(rt->alloc, session->token_path, aws_byte_cursor_from_buf(&file)) != AWS_OP_SUCCESS) {
+        snprintf(why, why_cap, "the new token could not be written to %s", aws_string_c_str(session->token_path));
+        goto done;
+    }
+    why[0] = '\0';
+    code = BA_OK;
+
+done:
+    if (result != NULL) {
+        s_result_destroy(result);
+    }
+    aws_json_value_destroy(renewed);
+    aws_json_value_destroy(answer);
+    aws_json_value_destroy(ask);
+    aws_byte_buf_clean_up_secure(&file);
+    aws_byte_buf_clean_up_secure(&body);
+    return code;
+}
+
+static bool s_sso_not_renewing(void *user_data) {
+    return !((struct ba_runtime *)user_data)->sso_refreshing;
+}
+
+/* How a caller that cannot be given a token is told to get one. */
+static void s_sso_set_login_err(
+    const struct ba_sso_session *session,
+    const char *what,
+    const char *why,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    const char *profile = aws_string_c_str(session->profile);
+    if (session->name != NULL) {
+        s_set_err(
+            err_buf, err_cap, err_len, "the token of the IAM Identity Center session `%s` (profile `%s`) %s%s%s: run `aws sso login --profile %s`",
+            aws_string_c_str(session->name), profile, what, why[0] == '\0' ? "" : ", and could not be renewed: ", why,
+            profile);
+    } else {
+        s_set_err(
+            err_buf, err_cap, err_len, "the IAM Identity Center token of profile `%s` %s%s%s: run `aws sso login --profile %s`",
+            profile, what, why[0] == '\0' ? "" : ", and could not be renewed: ", why, profile);
+    }
+}
+
+/*
+ * The token of the session the selected profile names, renewed first when that is due. BA_OK
+ * with a token that has not expired: appended to `token_out` and its expiry in *expires_out,
+ * where those are not NULL. BA_ERR_CREDENTIALS when there is none to be had, with a message
+ * that says to run `aws sso login`, BA_ERR_TIMEOUT when the deadline passed while another
+ * caller renewed.
+ *
+ * A renewal is due for a token that has expired and, with `early`, for one that expires within
+ * BA_SSO_EARLY_S. It takes a refresh token and a client registration that has not expired. One
+ * caller renews and the others wait for it, then read the file again. After a renewal that
+ * failed, none is tried for BA_SSO_ATTEMPT_NS: until then a token that still holds is handed
+ * out as it is, and one that has expired is refused with the reason of that failure.
+ * *renewed_out says whether this call wrote a new token.
+ */
+static int32_t s_sso_token(
+    struct ba_runtime *rt,
+    uint64_t deadline,
+    bool early,
+    bool with_old_form,
+    struct aws_byte_buf *token_out,
+    uint64_t *expires_out,
+    bool *renewed_out,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    if (renewed_out != NULL) {
+        *renewed_out = false;
+    }
+    struct ba_sso_session session;
+    int32_t code = s_sso_session_load(rt, with_old_form, &session, err_buf, err_cap, err_len);
+    if (code != BA_OK) {
+        return code;
+    }
+
+    char why[sizeof(rt->sso_last_failure)];
+    why[0] = '\0';
+    bool tried = false;
+    for (;;) {
+        struct ba_sso_token held;
+        int read = s_sso_token_load(rt->alloc, session.token_path, &held);
+        if (read != BA_SSO_FILE_OK) {
+            s_sso_set_login_err(
+                &session, read == BA_SSO_FILE_ABSENT ? "is not in the cache" : "is cached in a file that cannot be understood",
+                "", err_buf, err_cap, err_len);
+            code = BA_ERR_CREDENTIALS;
+            break;
+        }
+        int64_t now = s_wall_s();
+        int64_t left = held.expires_s - now;
+        bool due = left <= 0 || (early && left < BA_SSO_EARLY_S);
+        bool can = held.renewable && held.registration_expires_s > now && session.name != NULL;
+
+        if (due && can && !tried) {
+            aws_mutex_lock(&rt->sso_lock);
+            if (rt->sso_refreshing) {
+                /* Another caller is at it: wait, and look at what it left in the file. */
+                bool over = s_wait_until(&rt->sso_cv, &rt->sso_lock, deadline, s_sso_not_renewing, rt);
+                aws_mutex_unlock(&rt->sso_lock);
+                s_sso_token_clean_up(&held);
+                if (!over) {
+                    s_set_err(err_buf, err_cap, err_len, "timed out waiting for the token of the IAM Identity Center session to be renewed");
+                    code = BA_ERR_TIMEOUT;
+                    break;
+                }
+                continue;
+            }
+            if (s_now_ns() < rt->sso_next_attempt_ns) {
+                snprintf(why, sizeof(why), "%s", rt->sso_last_failure);
+                aws_mutex_unlock(&rt->sso_lock);
+            } else {
+                rt->sso_refreshing = true;
+                aws_mutex_unlock(&rt->sso_lock);
+                int32_t renewal = s_sso_renew(rt, &session, &held, deadline, why, sizeof(why));
+                aws_mutex_lock(&rt->sso_lock);
+                rt->sso_refreshing = false;
+                rt->sso_next_attempt_ns = renewal == BA_OK ? 0 : s_now_ns() + BA_SSO_ATTEMPT_NS;
+                snprintf(rt->sso_last_failure, sizeof(rt->sso_last_failure), "%s", why);
+                aws_condition_variable_notify_all(&rt->sso_cv);
+                aws_mutex_unlock(&rt->sso_lock);
+                tried = true;
+                if (renewed_out != NULL && renewal == BA_OK) {
+                    *renewed_out = true;
+                }
+                /* Read again either way: after a failure another program may have renewed it. */
+                s_sso_token_clean_up(&held);
+                continue;
+            }
+        }
+
+        if (left <= 0) {
+            char when[AWS_DATE_TIME_STR_MAX_LEN];
+            char what[AWS_DATE_TIME_STR_MAX_LEN + 32];
+            s_time_text(held.expires_s, when, sizeof(when));
+            snprintf(what, sizeof(what), "expired at %s", when);
+            if (why[0] == '\0' && !can && held.renewable && session.name != NULL) {
+                snprintf(why, sizeof(why), "the registration of its client has expired too");
+            }
+            s_sso_set_login_err(&session, what, why, err_buf, err_cap, err_len);
+            code = BA_ERR_CREDENTIALS;
+        } else {
+            code = BA_OK;
+            if (token_out != NULL && aws_byte_buf_append_dynamic_secure(token_out, &held.access_token) != AWS_OP_SUCCESS) {
+                s_set_err(err_buf, err_cap, err_len, "out of memory");
+                code = BA_ERR_INTERNAL;
+            }
+            if (expires_out != NULL) {
+                *expires_out = (uint64_t)held.expires_s;
+            }
+        }
+        s_sso_token_clean_up(&held);
+        break;
+    }
+    s_sso_session_clean_up(&session);
+    return code;
+}
+
+/*
+ * The bearer token of the IAM Identity Center session that the selected profile names
+ * (AWS_PROFILE, or `default`): what `aws sso login` cached, renewed first when it has expired or
+ * is about to (s_sso_token). BA_OK copies it to `token` and puts the second it expires at, since
+ * 1970, in *expires_s. `timeout_ms` bounds the renewal; 0 means 30 seconds.
+ *
+ * A blocking call, as blood_aws_credentials_get is: it reads the config file and the cache file,
+ * and when a renewal is due it waits here for the answer of SSO OIDC.
+ */
+int32_t blood_aws_sso_token_get(
+    uint64_t runtime,
+    uint64_t timeout_ms,
+    uint8_t *token,
+    size_t token_cap,
+    size_t *token_len,
+    uint64_t *expires_s,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    s_set_err(err_buf, err_cap, err_len, "%s", "");
+    if (token_len == NULL) {
+        return BA_ERR_INVALID_ARG;
+    }
+    *token_len = 0;
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
+        s_set_err(err_buf, err_cap, err_len, "%s", BA_CLOSED_TEXT);
+        return BA_ERR_CLOSED;
+    }
+    uint64_t deadline = s_now_ns() + s_timeout_ns(timeout_ms, 30000);
+    struct aws_byte_buf found;
+    AWS_ZERO_STRUCT(found);
+    int32_t code = BA_ERR_INTERNAL;
+    if (aws_byte_buf_init(&found, open->rt->alloc, 2048) == AWS_OP_SUCCESS) {
+        code = s_sso_token(open->rt, deadline, true, false, &found, expires_s, NULL, err_buf, err_cap, err_len);
+    } else {
+        s_set_err(err_buf, err_cap, err_len, "out of memory");
+    }
+    s_leave(open);
+    if (code == BA_OK) {
+        if (found.len > token_cap || token == NULL) {
+            s_set_err(err_buf, err_cap, err_len, "the token is longer than its buffer");
+            code = BA_ERR_INTERNAL;
+        } else {
+            memcpy(token, found.buffer, found.len);
+            *token_len = found.len;
+        }
+    }
+    aws_byte_buf_clean_up_secure(&found);
+    return code;
+}
+
+/*
+ * For the checks of this file and the tests of the Blood package: where blood_aws_sso_token_get
+ * and the renewal look, in place of the environment. An empty value leaves the usual place:
+ * `config_file` for AWS_CONFIG_FILE or ~/.aws/config, `profile` for AWS_PROFILE or `default`,
+ * `cache_dir` for ~/.aws/sso/cache, `oidc_url` for https://oidc.<sso_region>.<suffix>/token.
+ * The credential chain is not told: the CRT's SSO provider finds its files by the environment.
+ * To be called before the runtime is used from a second thread: nothing guards these four.
+ */
+int32_t blood_aws_sso_look_in(
+    uint64_t runtime,
+    const uint8_t *config_file,
+    size_t config_file_len,
+    const uint8_t *profile,
+    size_t profile_len,
+    const uint8_t *cache_dir,
+    size_t cache_dir_len,
+    const uint8_t *oidc_url,
+    size_t oidc_url_len) {
+
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
+        return BA_ERR_CLOSED;
+    }
+    struct ba_runtime *rt = open->rt;
+    const struct aws_byte_cursor given[4] = {
+        s_cur(config_file, config_file_len), s_cur(profile, profile_len), s_cur(cache_dir, cache_dir_len),
+        s_cur(oidc_url, oidc_url_len)};
+    struct aws_string **kept[4] = {&rt->sso_config_file, &rt->sso_profile, &rt->sso_cache_dir, &rt->sso_oidc_url};
+    int32_t code = BA_OK;
+    for (size_t i = 0; i < 4; ++i) {
+        aws_string_destroy(*kept[i]);
+        *kept[i] = given[i].len == 0 ? NULL : aws_string_new_from_cursor(rt->alloc, &given[i]);
+        if (given[i].len != 0 && *kept[i] == NULL) {
+            code = BA_ERR_INTERNAL;
+        }
+    }
+    s_leave(open);
+    return code;
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* Credentials                                                                                  */
 /* ------------------------------------------------------------------------------------------ */
 
 /*
+ * The chain of a profile that names an IAM Identity Center role (BA_CHAIN_SSO) or an `aws login`
+ * session (BA_CHAIN_LOGIN): the environment first, as in the default chain, and then that
+ * session, with the CRT's provider for it. NULL with an error raised.
+ *
+ * Nothing comes after the session. Where the profile says how to sign in, a session that gives
+ * no credentials is the answer, with its reason: the metadata service of an instance is not
+ * asked instead, which on a laptop is a wait of seconds for an answer that says nothing of the
+ * session. botocore stops there too (credentials.py, SSOProvider.load raises).
+ *
+ * Both providers cache nothing, so the pair is wrapped as the default chain wraps its own:
+ * credentials are kept until they are about to expire, and for a quarter of an hour at most
+ * (DEFAULT_CREDENTIAL_PROVIDER_REFRESH_MS in credentials_provider_default_chain.c).
+ *
+ * The SSO provider reads the cached token each time it is asked and calls GetRoleCredentials at
+ * portal.sso.<sso_region>. The login provider calls CreateOAuth2Token at signin.<region> each
+ * time it is asked, and writes the refresh token it gets back to ~/.aws/login/cache.
+ */
+static struct aws_credentials_provider *s_session_chain(
+    struct ba_runtime *rt,
+    const struct proxy_env_var_settings *proxy_env,
+    const struct aws_string *login_session) {
+
+    struct aws_credentials_provider *members[2] = {NULL, NULL};
+    struct aws_credentials_provider *chain = NULL;
+    struct aws_credentials_provider *cached = NULL;
+    int error = AWS_ERROR_SUCCESS;
+
+    struct aws_credentials_provider_environment_options environment_options;
+    AWS_ZERO_STRUCT(environment_options);
+    members[0] = aws_credentials_provider_new_environment(rt->alloc, &environment_options);
+    if (members[0] != NULL && rt->chain_kind == BA_CHAIN_SSO) {
+        struct aws_credentials_provider_sso_options sso_options;
+        AWS_ZERO_STRUCT(sso_options);
+        sso_options.bootstrap = rt->bootstrap;
+        sso_options.tls_ctx = rt->tls_ctx;
+        sso_options.proxy_ev_settings = proxy_env;
+        members[1] = aws_credentials_provider_new_sso(rt->alloc, &sso_options);
+    } else if (members[0] != NULL) {
+        struct aws_credentials_provider_login_options login_options;
+        AWS_ZERO_STRUCT(login_options);
+        login_options.login_session = s_string_cur(login_session);
+        login_options.bootstrap = rt->bootstrap;
+        login_options.tls_ctx = rt->tls_ctx;
+        login_options.proxy_ev_settings = proxy_env;
+        members[1] = aws_credentials_provider_new_login(rt->alloc, &login_options);
+    }
+    if (members[0] != NULL && members[1] != NULL) {
+        struct aws_credentials_provider_chain_options chain_options;
+        AWS_ZERO_STRUCT(chain_options);
+        chain_options.providers = members;
+        chain_options.provider_count = 2;
+        chain = aws_credentials_provider_new_chain(rt->alloc, &chain_options);
+    }
+    if (chain != NULL) {
+        struct aws_credentials_provider_cached_options cached_options;
+        AWS_ZERO_STRUCT(cached_options);
+        cached_options.source = chain;
+        cached_options.refresh_time_in_milliseconds = 15 * 60 * 1000;
+        cached = aws_credentials_provider_new_cached(rt->alloc, &cached_options);
+    }
+    if (cached == NULL) {
+        error = aws_last_error();
+    }
+    /* Each holds what it was built from: these were the references of this function. */
+    aws_credentials_provider_release(chain);
+    aws_credentials_provider_release(members[1]);
+    aws_credentials_provider_release(members[0]);
+    if (cached == NULL) {
+        aws_raise_error(error);
+    }
+    return cached;
+}
+
+/*
  * The default chain: environment, profile files, web identity, the container endpoint, IMDS. NULL
  * with an error raised.
+ *
+ * A profile that names an IAM Identity Center role or an `aws login` session gets the chain of
+ * s_session_chain instead: the CRT's default chain has no member for either (s_chain_kind).
  *
  * What the chain fetches itself (from STS, from the container endpoint, from IMDS) follows the
  * proxy variables exactly when the runtime's requests do; left unset, the chain would connect
@@ -3573,13 +4540,18 @@ static struct aws_credentials_provider *s_provider(struct ba_runtime *rt) {
         struct proxy_env_var_settings proxy_env;
         AWS_ZERO_STRUCT(proxy_env);
         proxy_env.env_var_type = rt->proxy_from_env ? AWS_HPEV_ENABLE : AWS_HPEV_DISABLE;
+        struct aws_string *login_session = NULL;
+        rt->chain_kind = s_chain_kind(rt, &login_session);
 
         struct aws_credentials_provider_chain_default_options options;
         AWS_ZERO_STRUCT(options);
         options.bootstrap = rt->bootstrap;
         options.tls_ctx = rt->tls_ctx;
         options.proxy_ev_settings = &proxy_env;
-        rt->provider = aws_credentials_provider_new_chain_default(rt->alloc, &options);
+        rt->provider = rt->chain_kind == BA_CHAIN_DEFAULT
+                           ? aws_credentials_provider_new_chain_default(rt->alloc, &options)
+                           : s_session_chain(rt, &proxy_env, login_session);
+        aws_string_destroy(login_session);
     }
     struct aws_credentials_provider *provider = rt->provider;
     aws_mutex_unlock(&rt->lock);
@@ -3644,7 +4616,7 @@ static int32_t s_copy_field(struct aws_byte_cursor value, uint8_t *out, size_t o
  * A wait that runs out leaves the small ba_creds_call behind and nothing else: the chain's late
  * answer, if one ever comes, lets it go.
  */
-static int32_t s_resolve(
+static int32_t s_resolve_once(
     struct ba_runtime *rt,
     uint64_t deadline,
     const char *timeout_text,
@@ -3692,6 +4664,73 @@ static int32_t s_resolve(
     }
     aws_mutex_unlock(&call->lock);
     s_creds_call_release(call);
+    return code;
+}
+
+/*
+ * s_resolve_once, and what a profile that signs in through a session adds to it.
+ *
+ * The CRT's SSO provider refuses a cached token that has expired and renews none. So when the
+ * chain of an IAM Identity Center profile gives no credentials, the token is looked at here
+ * (s_sso_token): one that has expired is renewed where the session allows it, and the chain is
+ * asked once more; one that cannot be renewed fails the call with a message that says to run
+ * `aws sso login`. Where the token holds, the CRT's reason stands: the network, or a role the
+ * session may not take.
+ *
+ * The token is looked at after the chain has failed, not before it is asked: credentials that
+ * the chain still holds are good until they expire themselves, whatever became of the token
+ * they were had with. The CRT's provider connects to portal.sso before it reads the token, so
+ * an expired token costs that connection first, and a machine without a network its timeout.
+ */
+static int32_t s_resolve(
+    struct ba_runtime *rt,
+    uint64_t deadline,
+    const char *timeout_text,
+    struct aws_credentials **out,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    int32_t code = s_resolve_once(rt, deadline, timeout_text, out, err_buf, err_cap, err_len);
+    if (code != BA_ERR_CREDENTIALS) {
+        return code;
+    }
+    aws_mutex_lock(&rt->lock);
+    int kind = rt->chain_kind;
+    aws_mutex_unlock(&rt->lock);
+    if (kind == BA_CHAIN_DEFAULT) {
+        return code;
+    }
+    char reason[BA_MESSAGE_CAP];
+    size_t reason_len = err_buf == NULL || err_len == NULL ? 0 : *err_len;
+    if (reason_len > 0) {
+        memcpy(reason, err_buf, reason_len);
+    }
+    if (kind == BA_CHAIN_LOGIN) {
+        s_set_err(
+            err_buf, err_cap, err_len,
+            "the `aws login` session of the profile (login_session) gave no credentials: %.*s", (int)reason_len, reason);
+        return code;
+    }
+    bool renewed = false;
+    int32_t token = s_sso_token(rt, deadline, false, true, NULL, NULL, &renewed, err_buf, err_cap, err_len);
+    if (token != BA_OK) {
+        return token;
+    }
+    if (renewed) {
+        code = s_resolve_once(rt, deadline, timeout_text, out, err_buf, err_cap, err_len);
+        if (code != BA_ERR_CREDENTIALS) {
+            return code;
+        }
+        reason_len = err_buf == NULL || err_len == NULL ? 0 : *err_len;
+        if (reason_len > 0) {
+            memcpy(reason, err_buf, reason_len);
+        }
+    }
+    s_set_err(
+        err_buf, err_cap, err_len,
+        "IAM Identity Center gave no credentials for the role of the profile (sso_account_id, sso_role_name): %.*s",
+        (int)reason_len, reason);
     return code;
 }
 

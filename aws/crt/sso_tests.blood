@@ -1,0 +1,135 @@
+namespace aws.crt
+
+/// The name of the cache file of the session `my-sso`: the SHA-1 of the name, from Python's
+/// `hashlib`.
+priv const MY_SSO_CACHE: str = "0ad374308c5a4e22f723adf10145eafad7c4031c.json"
+
+priv const SSO_CONFIG: str = "[profile dev]\nsso_session = my-sso\n[sso-session my-sso]\nsso_region = us-east-1\nsso_start_url = https://check.awsapps.com/start\n"
+
+/// A cache file as `aws sso login` leaves it. With `renewable`, it holds a refresh token and
+/// the registration of its client.
+priv fn sso_cache(expires_at: str, renewable: bool) -> Vec<u8> {
+    let rest = if renewable {
+        ", \"clientId\": \"client-of-the-test\", \"clientSecret\": \"SECRET-CLIENT\", \"registrationExpiresAt\": \"2099-01-01T00:00:00Z\", \"refreshToken\": \"SECRET-REFRESH\""
+    } else {
+        ""
+    }
+    std.bytes.of_str("{\"startUrl\": \"https://check.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"SECRET-CACHED\", \"expiresAt\": \"${expires_at}\"${rest}}")
+}
+
+/// Points the runtime of `h` at a config file, a profile and a cache directory of the test's,
+/// and at `oidc_url` in place of SSO OIDC.
+priv fn look_in(h: Handle, config_file: str, cache_dir: str, oidc_url: str) needs { Native } {
+    assert Native.sso_look_in(h.id, config_file, "dev", cache_dir, oidc_url) == 0
+}
+
+/// Answers one request the way CreateToken of SSO OIDC does, and returns the request.
+priv fn renew_once(listener: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let conn = std.sys.Net.accept(listener)?
+    let asked = try renew(conn)
+    std.sys.Net.close(move conn) ?? ()
+    asked?
+}
+
+priv fn renew(conn: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let seen = std.bytes.Bytes.new()
+    loop {
+        let text = std.text.from_utf8_lossy(seen.view_of())
+        let head_end = try std.text.find(text, "\r\n\r\n")
+        if head_end is .Ok(end) {
+            if seen.len() >= end + 4 + content_length(text[0..end]) { break }
+        }
+        if std.sys.Net.recv_upto(conn, mut seen, 4096)? == 0 { break }
+    }
+    let answer = "{\"accessToken\":\"SECRET-RENEWED\",\"tokenType\":\"Bearer\",\"expiresIn\":3600,\"refreshToken\":\"SECRET-NEXT\"}"
+    std.sys.Net.send(conn, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: ${answer.len()}\r\n\r\n${answer}")?
+    std.text.from_utf8_lossy(seen.view_of())
+}
+
+/// Opens a runtime that looks where the test says, asks it for the token and closes it.
+priv fn token_once(config_file: str, cache_dir: str, oidc_url: str) -> str needs { Native } fails { aws.Error } {
+    let handle: Handle = open_handle(Options { proxy_from_env: false })?
+    defer close_handle(handle)
+    look_in(handle, config_file, cache_dir, oidc_url)
+    sso_token_on(handle, 5000)?
+}
+
+test "the token of an IAM Identity Center session is read from its cache" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, Native } {
+        let dir = std.r#test.TempDir.with_prefix("blood-aws-sso")?
+        defer dir.close_quiet()
+        let config = dir.join("config")?
+        let cache = dir.join(MY_SSO_CACHE)?
+        std.sys.Fs.write(config, std.bytes.of_str(SSO_CONFIG))?
+
+        // Nothing cached yet: no token, and what to run.
+        let absent = try token_once(config, dir.path(), "")
+        assert absent is .Err(e) && e.kind == .Credentials && e.code == "NoToken" && !e.retryable && std.text.contains(e.message, "is not in the cache") && std.text.contains(e.message, "run `aws sso login --profile dev`")
+
+        std.sys.Fs.write(cache, sso_cache("2099-01-01T00:00:00Z", false))?
+        assert token_once(config, dir.path(), "")? == "SECRET-CACHED"
+
+        // Expired, and nothing to renew it with. The message holds no part of the file.
+        std.sys.Fs.write(cache, sso_cache("2020-01-01T00:00:00Z", false))?
+        let expired = try token_once(config, dir.path(), "")
+        assert expired is .Err(e) && e.code == "NoToken" && std.text.contains(e.message, "the token of the IAM Identity Center session `my-sso` (profile `dev`) expired at 2020-01-01T00:00:00Z") && std.text.contains(e.message, "run `aws sso login --profile dev`") && !std.text.contains(e.message, "SECRET")
+    }
+}
+
+test "an expired token of an IAM Identity Center session is renewed, and the cache with it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks, Native } {
+        let dir = std.r#test.TempDir.with_prefix("blood-aws-sso")?
+        defer dir.close_quiet()
+        let config = dir.join("config")?
+        let cache = dir.join(MY_SSO_CACHE)?
+        let cache_dir = dir.path()
+        std.sys.Fs.write(config, std.bytes.of_str(SSO_CONFIG))?
+        std.sys.Fs.write(cache, sso_cache("2020-01-01T00:00:00Z", true))?
+
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let oidc = "http://127.0.0.1:${port}/token"
+
+        // The call waits inside the shim, so the task that plays SSO OIDC is another one.
+        let (token, asked) = scope {
+            let caller: std.tasks.Task<str, aws.Error> = fork { token_once(config, cache_dir, oidc)? }
+            let asked = try renew_once(listener)
+            (std.tasks.Task.join(move caller), asked)
+        }
+        assert token? == "SECRET-RENEWED"
+        let request = asked?
+        assert std.text.starts_with(request, "POST /token HTTP/1.1\r\n")
+        assert std.text.contains(request, "\"grantType\":\"refresh_token\"") && std.text.contains(request, "\"clientId\":\"client-of-the-test\"")
+        assert std.text.contains(request, "\"clientSecret\":\"SECRET-CLIENT\"") && std.text.contains(request, "\"refreshToken\":\"SECRET-REFRESH\"")
+
+        let kept = std.sys.Fs.read_text(cache)?
+        assert std.text.contains(kept, "\"accessToken\":\"SECRET-RENEWED\"") && std.text.contains(kept, "\"refreshToken\":\"SECRET-NEXT\"")
+        assert std.text.contains(kept, "\"clientSecret\":\"SECRET-CLIENT\"") && !std.text.contains(kept, "SECRET-CACHED")
+        // The next runtime finds the renewed token, and has nobody to ask: the listener is closed
+        // to it, at an address nothing answers.
+        assert token_once(config, cache_dir, "http://127.0.0.1:1/token")? == "SECRET-RENEWED"
+    }
+}
+
+test "what a failed lookup of a bearer token becomes" {
+    let none = token_failure(ERR_CREDENTIALS, "expired")
+    assert none.kind == .Credentials && none.code == "NoToken" && !none.retryable && none.message == "expired"
+    // Out of time while the token was renewed: no token, and not a call to send again.
+    let late = token_failure(ERR_TIMEOUT, "late")
+    assert late.kind == .Credentials && late.code == "NoToken" && !late.retryable
+    let closed = token_failure(ERR_CLOSED, "closed")
+    assert closed.kind == .Config && closed.code == "RuntimeClosed"
+}
+
+test "Live answers for a bearer token: the session's, or none" {
+    // What this machine's profile holds is not the test's to say. Without a session the answer
+    // is `NoToken`, and it is never another failure.
+    provide { std.sys.Clock.Live, std.sys.Poll.Live, Native, Live(Options { proxy_from_env: false }) } {
+        let asked = try aws.TokenProvider.token()
+        match asked {
+            .Ok(token) => assert !token.is_empty(),
+            .Err(e) => assert e.kind == .Credentials && e.code == "NoToken" && !e.message.is_empty(),
+        }
+    }
+}
