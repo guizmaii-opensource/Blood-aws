@@ -159,6 +159,16 @@ export const SOURCES = {
     decl('aws/http.blood', 'struct', 'HttpResponse'),
   ],
   'transport.blood': [decl('aws/http.blood', 'service', 'Transport'), decl('aws/sigv4.blood', 'service', 'Signer')],
+  // A request body that is written piece by piece.
+  'upload-options.blood': [decl('aws/upload.blood', 'struct', 'UploadOptions')],
+  'upload-example.blood': [comment('examples/s3.blood'), decl('examples/s3.blood', 'fn', 'write_as_it_comes')],
+  // What a fake is sent of an upload, as the runtime's own tests pin it down.
+  'test-upload-whole.blood': [
+    comment('aws/upload_tests.blood'),
+    decl('aws/upload_tests.blood', 'fn', 'store'),
+    () => testSource(read('aws/upload_tests.blood'), 'a transport that takes a body whole is sent the pieces at the end, in one request'),
+  ],
+  'test-upload-pieces.blood': [comment('aws/upload_tests.blood'), decl('aws/upload_tests.blood', 'layer', 'Taker')],
   'boxed.blood': [decl('aws/boxed.blood', 'struct', 'Boxed')],
   'client-deriver.blood': [decl('aws/client.blood', 'trait', 'api'), decl('aws/client.blood', 'trait', 'op'), decl('aws/client.blood', 'trait', 'Client')],
   'crt-options.blood': [decl('aws/crt/crt.blood', 'struct', 'Options'), decl('aws/crt/crt.blood', 'fn', 'Options.from_env')],
@@ -176,6 +186,10 @@ export const SOURCES = {
   'generated-service-rest.blood': [comment('aws/scheduler/service.blood'), service('aws/scheduler/service.blood', ['create_schedule_group'])],
   'generated-service-xml.blood': [comment('aws/s3/service.blood'), service('aws/s3/service.blood', ['put_object', 'delete_objects'])],
   'generated-service-stream.blood': [comment('aws/s3/service.blood'), service('aws/s3/service.blood', ['get_object', 'get_object_stream'])],
+  'generated-service-upload.blood': [
+    comment('aws/s3/service.blood'),
+    service('aws/s3/service.blood', ['put_object', 'put_object_upload', 'write_get_object_response_upload']),
+  ],
   'generated-service-events.blood': [comment('aws/bedrockruntime/service.blood'), service('aws/bedrockruntime/service.blood', ['converse_stream'])],
   'generated-event-union.blood': [
     decl('aws/lambda/types.blood', 'struct', 'InvokeWithResponseStreamResponseEvent'),
@@ -300,6 +314,7 @@ export const TABLES = {
     },
   },
   'crt-options.md': { file: 'aws/crt/crt.blood', struct: 'Options' },
+  'upload-options.md': { file: 'aws/upload.blood', struct: 'UploadOptions' },
   'keys-api.md': {
     file: 'aws/call.blood',
     struct: 'Api',

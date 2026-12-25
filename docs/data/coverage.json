@@ -23,8 +23,8 @@
     "required_members_with_default": 30,
     "services_with_such_defaults": 17,
     "model_bytes": 186716630,
-    "generated_lines": 1627860,
-    "generated_bytes": 86610908,
+    "generated_lines": 1628094,
+    "generated_bytes": 86628046,
     "endpoint_rule_sets": 459,
     "endpoint_tests": 14917,
     "generated_endpoint_tests": 14917,
@@ -38,7 +38,9 @@
     "event_stream_operations": 22,
     "services_with_event_streams": 13,
     "streamed_variants": 29,
-    "services_with_streamed_variants": 21
+    "services_with_streamed_variants": 21,
+    "upload_variants": 14,
+    "services_with_upload_variants": 10
   },
   "protocols": [
     {
@@ -486,6 +488,92 @@
         "package": "aws.workmailmessageflow",
         "functions": [
           "get_raw_message_content_stream"
+        ]
+      }
+    ],
+    "uploaded": [
+      {
+        "model": "cloudsearch-domain",
+        "title": "Amazon CloudSearch Domain",
+        "package": "aws.cloudsearchdomain",
+        "functions": [
+          "upload_documents_upload"
+        ]
+      },
+      {
+        "model": "codeartifact",
+        "title": "CodeArtifact",
+        "package": "aws.codeartifact",
+        "functions": [
+          "publish_package_version_upload"
+        ]
+      },
+      {
+        "model": "ebs",
+        "title": "Amazon Elastic Block Store",
+        "package": "aws.ebs",
+        "functions": [
+          "put_snapshot_block_upload"
+        ]
+      },
+      {
+        "model": "glacier",
+        "title": "Amazon Glacier",
+        "package": "aws.glacier",
+        "functions": [
+          "upload_archive_upload",
+          "upload_multipart_part_upload"
+        ]
+      },
+      {
+        "model": "lambda",
+        "title": "AWS Lambda",
+        "package": "aws.lambda",
+        "functions": [
+          "invoke_async_upload"
+        ]
+      },
+      {
+        "model": "lex-runtime-service",
+        "title": "Amazon Lex Runtime Service",
+        "package": "aws.lexruntimeservice",
+        "functions": [
+          "post_content_upload"
+        ]
+      },
+      {
+        "model": "lex-runtime-v2",
+        "title": "Amazon Lex Runtime V2",
+        "package": "aws.lexruntimev2",
+        "functions": [
+          "recognize_utterance_upload"
+        ]
+      },
+      {
+        "model": "mediastore-data",
+        "title": "AWS Elemental MediaStore Data Plane",
+        "package": "aws.mediastoredata",
+        "functions": [
+          "put_object_upload"
+        ]
+      },
+      {
+        "model": "omics",
+        "title": "Amazon Omics",
+        "package": "aws.omics",
+        "functions": [
+          "upload_read_set_part_upload"
+        ]
+      },
+      {
+        "model": "s3",
+        "title": "Amazon Simple Storage Service",
+        "package": "aws.s3",
+        "functions": [
+          "put_object_upload",
+          "put_object_annotation_upload",
+          "upload_part_upload",
+          "write_get_object_response_upload"
         ]
       }
     ]
@@ -2155,6 +2243,9 @@
       ],
       "operations": 3,
       "status": "generated",
+      "upload_functions": [
+        "upload_documents_upload"
+      ],
       "package": "aws.cloudsearchdomain",
       "service": "CloudSearchDomain",
       "generated": 3,
@@ -2335,6 +2426,9 @@
       "status": "generated",
       "streamed_functions": [
         "get_package_version_asset_stream"
+      ],
+      "upload_functions": [
+        "publish_package_version_upload"
       ],
       "package": "aws.codeartifact",
       "service": "Codeartifact",
@@ -3505,6 +3599,9 @@
       "streamed_functions": [
         "get_snapshot_block_stream"
       ],
+      "upload_functions": [
+        "put_snapshot_block_upload"
+      ],
       "package": "aws.ebs",
       "service": "Ebs",
       "generated": 6,
@@ -4213,6 +4310,10 @@
       "status": "generated",
       "streamed_functions": [
         "get_job_output_stream"
+      ],
+      "upload_functions": [
+        "upload_archive_upload",
+        "upload_multipart_part_upload"
       ],
       "package": "aws.glacier",
       "service": "Glacier",
@@ -5192,6 +5293,9 @@
       "event_functions": [
         "invoke_with_response_stream"
       ],
+      "upload_functions": [
+        "invoke_async_upload"
+      ],
       "package": "aws.lambda",
       "service": "Lambda",
       "generated": 99,
@@ -5329,6 +5433,9 @@
         "post_content_stream",
         "put_session_stream"
       ],
+      "upload_functions": [
+        "post_content_upload"
+      ],
       "package": "aws.lexruntimeservice",
       "service": "LexRuntimeService",
       "generated": 5,
@@ -5351,6 +5458,9 @@
       "streamed_functions": [
         "put_session_stream",
         "recognize_utterance_stream"
+      ],
+      "upload_functions": [
+        "recognize_utterance_upload"
       ],
       "package": "aws.lexruntimev2",
       "service": "LexRuntimeV2",
@@ -5897,6 +6007,9 @@
       "status": "generated",
       "streamed_functions": [
         "get_object_stream"
+      ],
+      "upload_functions": [
+        "put_object_upload"
       ],
       "package": "aws.mediastoredata",
       "service": "MediaStoreData",
@@ -6461,6 +6574,9 @@
       "streamed_functions": [
         "get_read_set_stream",
         "get_reference_stream"
+      ],
+      "upload_functions": [
+        "upload_read_set_part_upload"
       ],
       "package": "aws.omics",
       "service": "Omics",
@@ -7666,6 +7782,12 @@
         "get_object_annotation_stream",
         "get_object_torrent_stream",
         "get_part_stream"
+      ],
+      "upload_functions": [
+        "put_object_upload",
+        "put_object_annotation_upload",
+        "upload_part_upload",
+        "write_get_object_response_upload"
       ],
       "package": "aws.s3",
       "service": "S3",

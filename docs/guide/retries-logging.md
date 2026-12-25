@@ -58,6 +58,13 @@ Nor does it put an answer back together that is [read as it arrives](/guide/stre
 sent again until its response has begun. What fails after that fails a read, and the layer leaves
 reads alone: it wraps the sending of a call, and nothing can send half an answer again.
 
+And it does not retry an upload: a call whose body is
+[written piece by piece](/guide/streams#uploads), with an `_upload` function. Such a request is sent
+once. The bytes that went out are not kept, so there is nothing to send again, and the layer passes
+the upload on to the layer underneath. A `write` or a `finish` that fails says whether another
+upload could get past it, in `retryable`, and starting that one is the caller's. The plain
+operation, `put_object` beside `put_object_upload`, has its body in memory and is retried as ever.
+
 ## Logging
 
 `aws.Call.Logged` writes one line for each call through `std.Log`:
@@ -67,7 +74,8 @@ reads alone: it wraps the sending of a call, and nothing can send half an answer
 A call that succeeds is logged at `info` with the message `aws call`, a call that fails at `warn` with
 `aws call failed`. The fields are `service`, `operation`, `status`, `ms` and, for a failure, `code`.
 For an answer that is read as it arrives, the line is written when the response has begun, and `ms`
-is the time to that moment.
+is the time to that moment. A call whose body is [written piece by piece](/guide/streams#uploads)
+does not go through `send`, and this layer writes no line for it.
 
 `std.Log` is a service like any other, so the program decides where the lines go. This layer writes
 them to standard error:
@@ -85,11 +93,12 @@ Among wrapping layers, the one written last is outermost. Whether `Logged` is wr
 ## Your own layer
 
 A wrapping layer implements `send` and leaves the other operations of `aws.Call` to the layer
-underneath with `..`: `token`, the two that read and close a response that is still open, and
-`streams`, which says whether one may be asked for. A layer without the `..` compiles all the same,
-since those three have bodies in `aws.Call`; every call through it is then
-[answered whole](/guide/streams#whole-through-a-layer). This one reports every call to a service of
-your own:
+underneath with `..`: `token`, the two that read and close a response that is still open,
+`streams`, which says whether one may be asked for, and the four of an upload, `uploads`, `begin`,
+`write` and `finish`. A layer without the `..` compiles all the same, since all but `send` and
+`token` have bodies in `aws.Call`; every call through it is then
+[answered whole](/guide/streams#whole-through-a-layer), and every upload
+[sent whole](/guide/streams#upload-layers). This one reports every call to a service of your own:
 
 <<< @/../examples/guide.blood#own-layer{blood}
 
@@ -100,6 +109,11 @@ What it is handed is an `aws.Request`: the call before it has a URL or a signatu
 A layer can change the request too. This one adds a header to every call, before it is signed:
 
 <<< @/../examples/guide.blood#own-header{blood}
+
+Neither of these two sees a call whose body is [written piece by piece](/guide/streams#uploads):
+such a call goes through `begin`, not `send`, and the `..` passes it on untouched. A layer that is
+to count uploads, or to put its header on them, gives `begin` as well, the way `aws.Call.Bearer`
+does (<SourceLink path="aws/call.blood" />).
 
 Things a layer of this shape can do: count calls, measure them, trace them, refuse some operations in
 a test environment, record requests, or cache answers that never change. Only a whole answer is one

@@ -36,6 +36,15 @@ What an operation returns says how its answer is read. A structure is the answer
 output `O` with the events of its stream, each an `E`: see
 [Generated packages](/reference/generated-packages#streams). No attribute says so.
 
+Nor does one say that a request body is written piece by piece. An operation of a REST service that
+takes two parameters, its input structure and an `aws.UploadOptions`, and returns an
+`aws.Upload<O>`, sends the request with what the input says and hands back the upload the body is
+written to; `finish` gives the output `O`, or `aws.NoOutput` for an operation that has none. Its
+`@aws.op` is that of the operation it is a variant of, `name` included: `put_object_upload` says
+`name: "PutObject"`, as `put_object` does. The deriver writes one call for it, to
+`aws.internal.call_rest_upload`. [Generated packages](/reference/generated-packages#uploads) shows
+such declarations, and [Streams](/guide/streams#uploads) what a caller does with one.
+
 ### `@aws.api(...)` on the service {#api}
 
 <!--@include: @/.vitepress/excerpts/keys-api.md-->
@@ -45,6 +54,14 @@ output `O` with the events of its stream, each an `E`: see
 ### `@aws.op(...)` on an operation {#op}
 
 <!--@include: @/.vitepress/excerpts/keys-op.md-->
+
+`unsigned_payload: true` is the model's `aws.auth#unsignedPayload`. It matters to an upload alone:
+the request of an `_upload` function is then signed with `UNSIGNED-PAYLOAD` in place of the hash of
+its body, so the caller need not know that hash before the first byte. The plain operation signs the
+hash of the body it has, with the key or without. A service whose signing name is `s3`, `s3express`,
+`s3-outposts` or `s3-object-lambda` is treated so for every upload, and needs no key.
+
+`checksum: true` does nothing for an upload either way: a `Content-MD5` takes the whole body.
 
 ### What it refuses
 
@@ -56,8 +73,10 @@ client. Among its messages:
 - the protocol is not supported;
 - an operation needs `@aws.op(name: "...")`, and takes one input structure or nothing;
 - an operation of a REST service needs a `method` and a `uri`;
-- a key has no meaning for the service's protocol: `token` on a REST operation, `method` or `checksum`
-  on one that is always a `POST /`;
+- a key has no meaning for the service's protocol: `token` on a REST operation, `method`, `checksum`
+  or `unsigned_payload` on one that is always a `POST /`;
+- an operation that returns an `aws.Upload` does not take exactly its input structure and an
+  `aws.UploadOptions`, or is not in a REST service;
 - an operation whose answer is read as it arrives takes no input, returns an `aws.Streamed` outside
   the two REST protocols, or returns an `aws.Events` in a query protocol.
 

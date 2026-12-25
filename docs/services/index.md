@@ -77,6 +77,18 @@ An answer can be [read as it arrives](/guide/streams) where the model says it is
 
 <CoverageNumbers show="streams" />
 
+## Operations whose body is written piece by piece {#uploads}
+
+A request body can be [written as it comes](/guide/streams#uploads) where the model says that the
+payload of the input is a stream of bytes, in a REST service: request streaming.
+{{ $n($t.upload_variants) }} operations in {{ $t.services_with_upload_variants }} services have a
+second function for it, `<name>_upload`, that returns an `aws.Upload`.
+
+<CoverageNumbers show="uploads" />
+
+An operation that would send a stream of events is not among them: those are
+[skipped](#operations-that-are-skipped).
+
 ## Where these numbers come from
 
 `scripts/generate.sh --all` generates every service and writes a report with one line for each model.

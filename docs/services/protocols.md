@@ -231,7 +231,9 @@ The models also name protocols the runtime does not speak:
   [Idempotency tokens](/guide/idempotency).
 - **Response streaming.** A body that is a stream of bytes can be read piece by piece in the two
   REST protocols, and a stream of events in every protocol that has one: [Streams](/guide/streams).
-  What a program sends is whole in memory: [Limits](/project/limits#streaming).
+- **Request streaming.** A request body that is a stream of bytes can be
+  [written piece by piece](/guide/streams#uploads) in the two REST protocols, the only ones that
+  have such a body. A stream of events cannot be sent: [Limits](/project/limits#streaming).
 
 The tests of each protocol include Smithy's own protocol test cases for awsQuery, ec2Query and
 rpcv2Cbor, and answers recorded in botocore's test suite: see [What is tested](/project/testing).

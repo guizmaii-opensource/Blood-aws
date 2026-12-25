@@ -316,6 +316,11 @@ function clientPage(client) {
     if (events) {
       return `${type(events[1])}, and its <a href="../guide/streams#events">events as they arrive</a>, each a ${type(events[2])}: an <code>aws.Events</code>, which has to be closed`
     }
+    const upload = /^aws\.Upload<([\w.]+)>$/.exec(output)
+    if (upload) {
+      const stored = upload[1] === 'aws.NoOutput' ? '<code>aws.NoOutput</code>, since the operation has no output' : type(upload[1])
+      return `an <code>aws.Upload</code>, which takes the body <a href="../guide/streams#uploads">piece by piece</a> and has to be closed; its <code>finish</code> gives ${stored}`
+    }
     if (output.startsWith('aws.')) throw new Error(`pages.mjs: an operation of ${pkg} returns ${output}, which this script cannot describe`)
     return type(output)
   }
@@ -324,18 +329,21 @@ function clientPage(client) {
   out.push(
     `${plural(service.operations.length, 'operation')}` +
       (service.skipped.length > 0 ? `, and ${plural(service.skipped.length, 'operation')} of the model the generator [leaves out](#skipped)` : '') +
-      '. Each is a function of the service: it takes one request structure, or nothing, and fails with `aws.Error`.',
+      '. Each is a function of the service: it takes one request structure, or nothing, and fails with `aws.Error`.' +
+      (service.operations.some((op) => op.options !== '')
+        ? ' A function whose name ends in `_upload` takes an `aws.UploadOptions` as well: it is the operation before it once more, with its body [written piece by piece](../guide/streams#uploads).'
+        : ''),
     '',
   )
   out.push('<OperationFilter />', '')
   for (const op of service.operations) {
     const errorList = op.errors.map((e) => `<code>${escapeHtml(e)}</code>`).join(' ')
-    const words = [op.fn, op.name, op.input, op.output, op.method, op.uri].join(' ').toLowerCase()
+    const words = [op.fn, op.name, op.input, op.options, op.output, op.method, op.uri].join(' ').toLowerCase()
     out.push(`<section class="op" data-op="${escapeHtml(words)}">`, '')
     out.push(`### ${op.fn} {#${anchor(op.fn)}}`, '')
     out.push('<div class="op-body" v-pre>')
     out.push(
-      `<p class="op-sig"><code>${escapeHtml(`${pkg}.${service.name}.`)}<b>${escapeHtml(op.fn)}</b>(${op.input !== '' ? `<i>${escapeHtml(op.input)}</i>` : ''})` +
+      `<p class="op-sig"><code>${escapeHtml(`${pkg}.${service.name}.`)}<b>${escapeHtml(op.fn)}</b>(${op.input !== '' ? `<i>${escapeHtml(op.input)}</i>` : ''}${op.options !== '' ? `, <i>${escapeHtml(op.options)}</i>` : ''})` +
         `${op.output !== '' ? ` -&gt; <i>${escapeHtml(op.output)}</i>` : ''}</code></p>`,
     )
     if (op.summary !== '') out.push(`<p class="op-doc">${escapeHtml(op.summary)}</p>`)
@@ -349,6 +357,9 @@ function clientPage(client) {
       out.push(`<dt>HTTP</dt><dd><span class="op-method op-post">POST</span> <code>/</code> with a form that starts <code>${escapeHtml(`Action=${op.name}&Version=${api.version}`)}</code></dd>`)
     }
     out.push(`<dt>Request</dt><dd>${op.input !== '' ? `<code>${escapeHtml(`${pkg}.${op.input}`)}</code>` : 'none'}</dd>`)
+    if (op.options !== '') {
+      out.push('<dt>Body</dt><dd>written to the upload piece by piece; <code>aws.UploadOptions</code> says its length and, where the service signs the body, its SHA-256</dd>')
+    }
     out.push(`<dt>Response</dt><dd>${responseOf(pkg, op.output)}</dd>`)
     const token = op.token !== '' ? op.token : tokens.get(op.input) || ''
     if (token !== '') {

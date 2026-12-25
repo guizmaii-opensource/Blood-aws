@@ -1,6 +1,6 @@
 ---
 title: Testing your code
-description: Stub layers, a fake aws.Call under the real clients, answers that arrive in pieces, a virtual clock, fixed randomness, and AWS Emulator.
+description: Stub layers, a fake aws.Call under the real clients, answers that arrive in pieces, bodies that are written in pieces, a virtual clock, fixed randomness, and AWS Emulator.
 ---
 
 # Testing your code
@@ -122,6 +122,62 @@ as `Timeout` is a wait that ran out:
 
 `streams`, `read` and `close` have bodies in the declaration of `aws.Call`, which is why the fakes
 above this one do without them.
+
+## Code that writes a body piece by piece {#uploads}
+
+Code that [writes a request body as it comes](/guide/streams#uploads), with an `_upload` function
+and an `aws.Upload`, is tested with the same fakes too. The snippets of this section are not from
+the examples package: they are tests of the runtime itself, in
+<SourceLink path="aws/upload_tests.blood" />, where `Upload`, `Call` and `Transport` are written
+without their `aws.` and the client is one call into the runtime.
+
+### A fake that only sends
+
+A fake `aws.Call` or `aws.Transport` that gives `send` and nothing else for uploads is sent the body
+whole. The upload asks `uploads()` first, which answers no unless a layer says otherwise, keeps what
+is written to it, and at `finish` makes one ordinary request with the pieces as its body. So the
+fakes above this section work unchanged, and a test asserts the body of the request it was sent.
+
+`Taker(false, ...)` in this test is such a transport, under the real `aws.Call.Live`:
+
+<<< @/.vitepress/excerpts/test-upload-whole.blood
+
+Three things differ from the same upload through `aws.crt`:
+
+- nothing goes out before `finish`, so a `write` cannot fail with an answer of the service;
+- the body is there when the request is signed, so the signer hashes it, and no
+  `aws.UploadOptions.sha256` is needed for a service that would want one;
+- the request goes through `send`, so an `aws.Call.Retry` in the stack retries it like any call.
+
+The checks of the upload itself are the same: a body that is longer or shorter than the length it
+said fails, and so does an input that holds a `body`.
+
+### A fake that takes the pieces
+
+To test what your code does when a service refuses an upload half way, or to assert the request
+before its body, a fake takes the body the way a transport does. It says that it `uploads`; `begin`
+is handed the request without a body and returns a number; `write` is handed each piece, and
+returns `false` to say that the exchange is over before its body; `finish` returns the response,
+whatever its status; and `close` is called with the number when the upload is closed. This
+transport does all of it, and is a signer too, so that a test can read what the signature was told
+of the body:
+
+<<< @/.vitepress/excerpts/test-upload-pieces.blood
+
+When `write` returns `false`, the client asks `finish` for the answer and fails the `write` of your
+code with the error in it. The same file tests an upload that is refused at its end, one that is
+refused after four bytes, and a success that came before the body was whole.
+
+`uploads`, `begin`, `write` and `finish` have bodies in the declarations of `aws.Call` and of
+`aws.Transport`, which is why a fake without them compiles. One that gives `begin` gives all four:
+`begin` is not called while `uploads` says no.
+
+### In place of the client
+
+There is no counterpart of `aws.Streamed.of` here. An `aws.Upload` is made by `aws.Upload.begin`,
+on the `aws.Call` in scope, and by nothing else, so a layer that stands in for the client has no
+upload of its own to answer `put_object_upload` with. Test code that writes an upload under the
+real client, over a fake `aws.Call`.
 
 ## The environment
 

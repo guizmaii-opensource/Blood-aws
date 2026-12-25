@@ -273,7 +273,9 @@ export function parseService(text) {
       if (m) service.skipped.push({ operation: m[1], reason: m[2] })
       doc = []
     } else if (trimmed.startsWith('fn ')) {
-      const m = /^fn ([\w#]+)\((?:\w+: ([^)]+))?\)(?: -> (.+?))? fails \{ aws\.Error \}$/.exec(trimmed)
+      // One input structure or none; an operation whose body is written piece by piece takes
+      // its `aws.UploadOptions` as well.
+      const m = /^fn ([\w#]+)\((?:\w+: ([^,)]+)(?:, \w+: (aws\.UploadOptions))?)?\)(?: -> (.+?))? fails \{ aws\.Error \}$/.exec(trimmed)
       if (!m) throw new Error(`service ${service.name}: cannot read the operation at line ${i + 1}: ${trimmed}`)
       const paragraphs = doc.join('\n').split(/\n\s*\n/)
       const errorsAt = paragraphs.findIndex((p) => p.startsWith('Errors: '))
@@ -288,11 +290,13 @@ export function parseService(text) {
         host_prefix: o.host_prefix || '',
         bucket: o.bucket || '',
         checksum: o.checksum === true,
+        unsigned_payload: o.unsigned_payload === true,
         endpoint_params: o.endpoint_params || '',
         auth: o.auth || '',
         token: o.token === true ? 'in the request' : o.token || '',
         input: m[2] || '',
-        output: m[3] || '',
+        options: m[3] || '',
+        output: m[4] || '',
         doc: prose.join('\n\n').trim(),
         summary: prose.length > 0 ? firstSentence(prose[0]) : '',
         errors,

@@ -39,15 +39,22 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `stream_read` | The next bytes of the body, the end of it, that nothing has come since the last piece, or the failure that ended the exchange. It never waits |
 | `stream_wait` | Wait inside C until there is something to read, or the slice of time it was given has passed: for a reader that has no descriptor |
 | `stream_held` | How many bytes of the body wait to be taken, so that the reader makes room for them |
-| `stream_close` | Close an open response. Before the end of its body that closes its connection |
+| `stream_close` | Close an open response. Before the end of its body that closes its connection. It closes an exchange that `exchange_begin` began as well, by the same number |
+| `exchange_begin` | Start one request whose [body is written afterwards](#uploads), and return at once with a number for the exchange. The headers say how the body travels: with a `Content-Length`, exactly that many bytes; without one, in chunks |
+| `exchange_write` | Hand over the next piece of the body, or say that the body is over. It answers that the piece was taken, that it is not taken now, that the exchange is over before its body, or why the piece is refused. It never waits |
+| `exchange_ready` | Whether a piece would be taken now, or whether the exchange has an answer: what a writer asks when the descriptor has spoken |
+| `exchange_wait` | Wait inside C until a piece would be taken or the exchange has an answer, or the slice of time it was given has passed: for a writer that has no descriptor |
+| `exchange_left_ns` | How long the exchange still waits, in nanoseconds: for a connection, since the last piece went out, or for the answer |
+| `exchange_answer` | The answer of an exchange whose body was written: the whole response, or the head of one that is read as it arrives, under the number the exchange had. Asked before there is an answer, it ends the exchange |
 | `clock_ns` | The clock the shim's deadlines are read from, with which the binding bounds each wait for more of a body |
-| `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given |
+| `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given. It is bound to `blood_aws_sign_as`, which takes what the signature says of the body where the body is not at hand: its SHA-256 in 64 lowercase hex digits, or `UNSIGNED-PAYLOAD`. With neither, it hashes the body it is given |
 | `credentials_get` | Resolve credentials from the default chain |
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
 | `error_text` | The text of an error code |
 
-Three more functions, `blood_aws_runtime_pool_count`, `blood_aws_requests_held` and
-`blood_aws_streams_open`, are there for the shim's own checks. Blood does not bind them.
+Four more functions are there for the shim's own checks, and Blood does not bind them:
+`blood_aws_runtime_pool_count`, `blood_aws_requests_held`, `blood_aws_streams_open`, and
+`blood_aws_sign`, which is `blood_aws_sign_as` for a body that is at hand.
 
 The package's manifest says which symbols may be bound, which C file is compiled, what is linked, and
 where the libraries are looked for:
@@ -146,6 +153,79 @@ A response that is read to its end gave its connection back to the pool when its
 One that is closed before that closes its connection, because the rest of the body is still on its
 way down it.
 
+## A request body, piece by piece {#uploads}
+
+`http_start` copies the whole body of a request. An exchange that `exchange_begin` starts has none
+yet: the request goes out with its headers when a connection is there, and the body is what
+`exchange_write` hands over afterwards. This is what `aws.Transport.begin`, `write` and `finish`
+are made of, and so an [`aws.Upload`](/guide/streams#uploads).
+
+**An exchange is a number from its first moment**, out of the same row as the open responses, and
+for the same reasons. The number names the exchange through the writing of its body, the wait for
+its answer and, where the answer is read as it arrives, the reading of it, until `stream_close`.
+`stream_enter` and `stream_leave` begin and end each write as they do each read, and give the
+descriptor to wait on.
+
+**The headers say how the body is framed.** With a `Content-Length` the body is that many bytes,
+written as they are. Without one the CRT sends chunks, with `Transfer-Encoding: chunked`. A request
+that says both is refused, and so are two lengths that differ.
+
+A write is a call that never waits, and what it answers decides the next step:
+
+1. **Taken.** The piece is copied, handed to the CRT and on its way. The exchange's time starts
+   anew.
+2. **Not now.** There is no connection yet, or the piece before is not on the wire. The descriptor
+   is quiet from that moment until that changes. The task waits on it with `std.sys.Poll`, asks
+   `exchange_ready` when it has spoken, and writes again; where there is no descriptor it waits in
+   `exchange_wait`, inside C, a slice at a time.
+3. **Answered.** The exchange is over before its body: the peer answered early, or the exchange
+   failed. `exchange_answer` says which, and nothing more is written.
+4. **Refused.** A piece after the end, more bytes than the `Content-Length` said, an end before
+   that many, or a piece larger than {{ $size($facts.shim.stream_window_bytes) }}: the caller's
+   mistake, `InvalidRequest`.
+
+The end of a body is said the same way, with a write that carries no piece. A body with a length is
+over with the piece that fills it, and the shim says so with that piece, so the peer can answer
+without waiting for a word more. A body in chunks ends in a chunk of its own.
+
+**One piece is in flight at a time.** The shim holds one piece, of
+{{ $size($facts.shim.stream_window_bytes) }} at most, and takes the next when that one is on the
+wire. A peer that reads slowly therefore slows the writer down instead of filling memory. The
+binding cuts what it is given into pieces of that size. A piece is wiped before it is freed, like
+every body the shim holds.
+
+**The time starts again with each piece.** `timeout_ms` bounds each wait of the exchange, not the
+exchange: the wait for a connection, the wait for a piece to be written, and the wait for the
+answer once the body is whole. The deadline moves when a piece is handed over and when it has gone
+out, so what the caller takes to bring the next piece does not count. A writer whose piece is not
+taken for that long gets a `Timeout` from the binding, which closes the exchange unfinished: a
+body in chunks that was ended there would pass for whole.
+
+**A peer that answers before the body is through ends the exchange.** A service that refuses an
+upload says so at once and does not read on. The CRT ends an exchange when both halves are over, so
+the shim does not wait for it: when a response that says its length is whole while the body is
+still being written, the shim closes the connection, the exchange ends with the answer it has, and
+the rest of the body is never asked for. The next write answers *answered*. A response in chunks, or
+one that ends with its connection, shows as whole only when the CRT says so: the writer goes on
+until the peer has taken the body or closed, and gets the same answer then.
+
+**The answer comes as the answer of any call.** `exchange_answer` hands over a whole response, and
+the exchange is over; or, for an exchange that was begun as *streamed* and answered with a status of
+success, the head of [a response that is read as it arrives](#streams), whose body is read under
+the number of the exchange. Asked before there is an answer, it ends the exchange, as a `Timeout`
+when its time is up and as `Cancelled` when it is not, as `http_take` does. Its message says what
+the exchange was waiting for: a connection, the writing of the body, or the response.
+
+A number that names no exchange of that runtime, because it was closed or never began, is refused,
+which the binding turns into `UploadClosed`. A runtime that is closed ends the exchanges that are
+still open on it. Closing is safe twice.
+
+**Signing comes first.** The request is signed before `exchange_begin`, with no body to hash. `sign`
+is told what the signature says of the body instead: the SHA-256 the caller gave, or
+`UNSIGNED-PAYLOAD`, which is then also sent as `X-Amz-Content-Sha256`, whichever service it is for.
+Anything else is refused. The shim adds no framing of its own to the body: no `aws-chunked`, and no
+trailer.
+
 ## Conventions
 
 - A pointer and a length are a byte slice. Slices are never NUL-terminated and may be empty.
@@ -187,8 +267,8 @@ boundary, the runtime's included; the binding's are the rows made in `aws/crt/cr
 
 `Timeout` and `ConnectionError` are retryable, and nothing else is. A request the caller got wrong
 (`InvalidRequest`, `InvalidHeader`), a response past a limit (`ResponseTooLarge`), a call on a
-runtime that is closed (`RuntimeClosed`) and a read from a response that is (`ResponseClosed`) would
-fail the same way again, and nobody waits for a call that was `Cancelled`. Credentials that are not resolved in time fail as `NoCredentials`, not as
+runtime that is closed (`RuntimeClosed`), a read from a response that is (`ResponseClosed`) and a
+write to a request that is (`UploadClosed`) would fail the same way again, and nobody waits for a call that was `Cancelled`. Credentials that are not resolved in time fail as `NoCredentials`, not as
 `Timeout`.
 
 ## What a request must look like {#requests}
@@ -204,7 +284,9 @@ The shim checks a request before the CRT sees it:
   `https://host/?x=1`.
 - The method is not empty, and neither the method nor the URL holds a line break.
 - A `Content-Length` that the caller writes is the length of the body. A caller need not write one:
-  the shim does.
+  the shim does. For a request whose [body is written afterwards](#uploads) the header is the
+  caller's alone: it says how many bytes will be written, and without it the body goes out in
+  chunks.
 - On its way through a proxy for `http` endpoints, the first colon of the path or query is not
   followed by a slash: see [Limits](/project/limits#proxies).
 
@@ -227,6 +309,7 @@ with user information or a fragment fails the first call.
 |---|---|
 | A response body that is handed over whole | at most {{ $size($facts.shim.max_body_bytes) }}; a larger one fails as `ResponseTooLarge` instead of being buffered. One that is [read as it arrives](#streams) has no limit |
 | What is held of a body that is read as it arrives | at most {{ $size($facts.shim.stream_window_bytes) }}; the peer is not read from beyond that until the reader has taken some |
+| What is held of a request body that is [written piece by piece](#uploads) | one piece, of at most {{ $size($facts.shim.stream_window_bytes) }}; the next is taken when that one is on the wire |
 | A line behind the head of a response that is read as it arrives | no limit: the size of a chunk or a trailer that a server never ends is held as it grows, until the response is closed. The timeout of a read does not close it |
 | The headers of a response | at most {{ $size($facts.shim.max_headers_bytes) }} all together; more fails as `ResponseTooLarge`. Whole lines are counted: one that a server never ends is bounded by the timeout of the request alone |
 | The connection pools of a runtime | at most {{ $n($facts.shim.max_pools) }}: for each scheme, host and port, one for the calls that are answered whole and one for those that may be answered [as a stream](#streams); past that, the pool that was asked for longest ago is given up, and its idle connections close |
@@ -235,7 +318,7 @@ with user information or a fragment fails the first call.
 | Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's event loops, and as long again for its other threads; then leaves them to finish alone |
 | TLS | version 1.2 or later with an endpoint; the connection to an `https://` proxy takes the CRT's defaults, which go down to 1.0 |
 
-The first five are constants at the top of the file. `scripts/check-shim.sh` builds the shim with
+The first six are constants at the top of the file, or follow from one. `scripts/check-shim.sh` builds the shim with
 much smaller ones, so that its checks go past each of them with kilobytes, a handful of servers and
 a second.
 
@@ -481,6 +564,13 @@ It covers:
   its reader from another thread, or asked for by another runtime; a connection that ends inside a
   body; a head that does not come in time; many at once from many threads; and two responses to one
   request, of which the reader never gets a byte of the second;
+- request bodies written piece by piece: with a length, in pieces of every size on one connection,
+  and without one, in chunks; an empty body both ways; an answer that is read as it arrives, under
+  the number the exchange had from its start; what a writer may not do, a piece behind the end and
+  a write to what is no such exchange among it; a server that answers before the body and closes,
+  whose answer is what the exchange ends with; a server that does not read, where the writer is
+  told to wait long before the body is through; a server that never answers; nobody listening; an
+  exchange closed at every moment, and twice; and a runtime that is closed with exchanges open;
 - a body and headers at exactly their limit, and one byte past it;
 - URLs: what is sent for each shape, and what is refused;
 - a `Content-Length` that is not the body's, and an interim response before the real one;

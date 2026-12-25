@@ -77,7 +77,7 @@ const isManifest = (name) => name === 'package.blood'
 export function runtimeSources() {
   const order = [
     'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'http.blood',
-    'stream.blood', 'events.blood', 'eventstream.blood',
+    'stream.blood', 'upload.blood', 'events.blood', 'eventstream.blood',
     'types.blood', 'boxed.blood', 'client.blood', 'json_protocol.blood', 'rest.blood', 'http_value.blood',
     'rest_derive.blood', 'xml.blood', 'xml_value.blood', 'xml_derive.blood', 'xml_protocol.blood', 'sigv4.blood',
   ]

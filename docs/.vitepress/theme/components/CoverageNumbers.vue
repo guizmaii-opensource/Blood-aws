@@ -7,12 +7,13 @@
 //   <CoverageNumbers show="skips" />       why operations are skipped
 //   <CoverageNumbers show="unsupported" /> the protocols nothing is generated for
 //   <CoverageNumbers show="streams" />     the operations whose answer is read as it arrives
+//   <CoverageNumbers show="uploads" />     the operations whose body is written piece by piece
 import { computed } from 'vue'
 import { withBase } from 'vitepress'
 import { data as facts } from '../data/facts.data'
 import { share as shareOf } from '../share'
 
-const props = defineProps<{ show: 'protocols' | 'refusals' | 'skips' | 'unsupported' | 'streams' }>()
+const props = defineProps<{ show: 'protocols' | 'refusals' | 'skips' | 'unsupported' | 'streams' | 'uploads' }>()
 const number = new Intl.NumberFormat('en-US')
 const n = (value: number) => number.format(value)
 const coverage = facts.coverage
@@ -41,6 +42,8 @@ const streaming = computed(() => {
   for (const s of coverage.streams.streamed) row(s).bytes = s.functions
   return [...rows.values()].sort((a, b) => (a.package < b.package ? -1 : 1))
 })
+// One row for each service with an operation whose body is written piece by piece.
+const uploading = computed(() => [...coverage.streams.uploaded].sort((a: any, b: any) => (a.package < b.package ? -1 : 1)))
 const filtered = (protocol: string) => withBase(`/services/?protocol=${encodeURIComponent(protocol)}`)
 </script>
 
@@ -189,6 +192,36 @@ const filtered = (protocol: string) => withBase(`/services/?protocol=${encodeURI
         <th>{{ n(streaming.length) }} services</th>
         <th>{{ n(totals.event_stream_operations) }} operations in {{ n(totals.services_with_event_streams) }} services</th>
         <th>{{ n(totals.streamed_variants) }} operations in {{ n(totals.services_with_streamed_variants) }} services</th>
+      </tr>
+    </tfoot>
+  </table>
+
+  <table v-else-if="props.show === 'uploads'" class="streams">
+    <colgroup>
+      <col style="width: 40%" />
+      <col style="width: 60%" />
+    </colgroup>
+    <thead>
+      <tr>
+        <th>Package</th>
+        <th>A body written piece by piece, to an <code>aws.Upload</code></th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr v-for="s in uploading" :key="s.model">
+        <td>
+          <code>{{ s.package }}</code><br />
+          <span class="title">{{ s.title }}</span>
+        </td>
+        <td class="wrap">
+          <template v-for="(name, at) in s.functions" :key="name"><code>{{ name }}</code><template v-if="at + 1 < s.functions.length">, </template></template>
+        </td>
+      </tr>
+    </tbody>
+    <tfoot>
+      <tr>
+        <th>{{ n(uploading.length) }} services</th>
+        <th>{{ n(totals.upload_variants) }} operations</th>
       </tr>
     </tfoot>
   </table>

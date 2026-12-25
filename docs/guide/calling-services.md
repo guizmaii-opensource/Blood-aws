@@ -108,6 +108,11 @@ does for the object in S3's `GetObject`, the operation has a second function tha
 by piece: see [Streams](/guide/streams). Any other blob comes whole, the payload of Lambda's `Invoke`
 for one.
 
+The same holds for a blob that is sent. Where the model marks the body of a request as a stream of
+bytes, as it does for the object in S3's `PutObject`, the operation has a second function,
+`put_object_upload`, that takes the body [piece by piece](/guide/streams#uploads). Any other blob
+goes whole.
+
 ### Structures that hold themselves
 
 A structure cannot hold itself directly, so where the model has a cycle the generator puts one member

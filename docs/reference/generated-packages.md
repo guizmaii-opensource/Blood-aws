@@ -68,6 +68,39 @@ An operation whose output holds a stream of events is declared once, and returns
 Nothing else says that an answer is read as it arrives: the deriver reads it off the return type.
 [Streams](/guide/streams) is the guide to both.
 
+### Operations whose body is written piece by piece {#uploads}
+
+An operation of a REST service whose input holds a stream of bytes for its payload is declared
+twice as well, with the same attributes: once with the body whole in its input, and once, as
+`<name>_upload`, with the body written afterwards. The second takes an
+[`aws.UploadOptions`](/reference/api/upload#aws-UploadOptions) next to the input and returns an
+[`aws.Upload`](/reference/api/upload#aws-Upload) of the output, or of
+[`aws.NoOutput`](/reference/api/rest#aws-NoOutput) where the operation has none:
+
+<<< @/.vitepress/excerpts/generated-service-upload.blood
+
+Each of the two says in its doc comment where the other is. The plain one gets the line `The body
+goes whole, from memory.`, with the name of its variant. The variant gets a paragraph that names the
+operation it is a variant of and the member of the input that stays unset, `body` here. Where the
+service checks the body against the signature of the request, that paragraph ends in one more
+sentence, which says that `aws.UploadOptions.sha256` is wanted: Lambda's `invoke_async_upload` has
+it, and the three variants above do not, because Amazon S3 takes a body its signature does not cover.
+
+`unsigned_payload: true` is the model's `aws.auth#unsignedPayload`, on both forms of the operation.
+
+A variant is not an operation of the model, and the summary the generator prints of a package does
+not count it. A name that an operation of the model
+has already is not taken: the variant then ends in `_upload_2`.
+
+On today's models there are {{ $n($t.upload_variants) }} such variants, in
+{{ $t.services_with_upload_variants }} services:
+
+<CoverageNumbers show="uploads" />
+
+An operation with a stream of bytes both ways, as Lex Runtime V2 `RecognizeUtterance` has, gets both
+variants, `_stream` and `_upload`. The first has its request body whole, and the second its answer.
+[Streams](/guide/streams#uploads) is the guide.
+
 ### Operations that are left out {#skipped}
 
 An operation the generator leaves out is a comment where it would be, with the reason:

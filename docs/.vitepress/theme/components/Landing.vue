@@ -17,8 +17,8 @@ const missing = computed(() => facts.coverage.protocols.filter((p: any) => p.gen
 const speaking = computed(() => spoken.value.reduce((sum: number, p: any) => sum + p.services, 0))
 // Whether the services without a client are exactly those of the protocols not spoken.
 const onlyMissing = computed(() => missing.value.reduce((sum: number, p: any) => sum + p.services, 0) === totals.refused_services)
-// The operations left out for want of the other half of streaming: the ones that send a stream
-// of events, or receive one over HTTP/2.
+// The operations left out for want of the rest of streaming: the ones that send a stream of
+// events, or receive one over HTTP/2.
 const streams = facts.coverage.skips.filter((s: any) => s.kind.startsWith('event-stream')).reduce((sum: number, s: any) => sum + s.operations, 0)
 const millions = (value: number) => `${(value / 1_000_000).toFixed(2)}M`
 
@@ -107,8 +107,8 @@ const features = computed(() => [
   },
   {
     icon: 'stream',
-    title: 'Response streaming',
-    text: `An object of any size is read piece by piece, and a model's answer from Amazon Bedrock event by event. A slow reader slows the server down instead of filling memory.`,
+    title: 'Streaming, both ways',
+    text: `An object of any size is read piece by piece and written piece by piece, and a model's answer from Amazon Bedrock comes event by event. Whoever is slow slows the other side down instead of filling memory.`,
     href: withBase('/guide/streams'),
     more: 'Streams',
   },
@@ -351,8 +351,9 @@ const mapping = [
               and a later Blood may not compile it.
             </li>
             <li>
-              <b>Streams go one way.</b> An answer can be read as it arrives. What a program sends is whole in memory, and
-              the {{ n(streams) }} operations that send a stream of events, or receive one over HTTP/2, are not generated.
+              <b>No events in a request, and no HTTP/2.</b> An answer can be read as it arrives, and a request body
+              that is a stream of bytes written piece by piece. The {{ n(streams) }} operations that send a stream of events,
+              or receive one over HTTP/2, are not generated.
             </li>
             <li v-if="missing.length > 0">
               <b>{{ n(totals.refused_services) }} services have no client yet</b>{{ onlyMissing ? ': the ones that speak' : ', among them the ones that speak' }}

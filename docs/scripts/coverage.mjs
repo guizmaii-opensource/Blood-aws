@@ -258,7 +258,7 @@ function measurePackage(root, name) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) {
     fail(`the report lists the package ${name}, and there is no ${dir}: pass the report.tsv where scripts/generate.sh --all wrote it`)
   }
-  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, events: [], streamed: [], reasons: new Map() }
+  const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, events: [], streamed: [], uploaded: [], reasons: new Map() }
   for (const file of readdirSync(dir).sort()) {
     // The sources alone: `.blood` is also the name of the directory Blood kept its cache in, up to 0.0.22.
     if (!file.endsWith('.blood') || statSync(join(dir, file)).isDirectory()) continue
@@ -283,7 +283,8 @@ function measurePackage(root, name) {
 
 // What a generated client reads as it arrives, read from the declaration of its service: the
 // operations that answer with events (`-> aws.Events<Output, Events>`), the variants that hand a
-// payload over in pieces (`{operation}_stream`, `-> aws.Streamed<Output>`), and the generator's
+// payload over in pieces (`{operation}_stream`, `-> aws.Streamed<Output>`), the variants that take
+// a body piece by piece (`{operation}_upload`, `-> aws.Upload<Output>`), and the generator's
 // reason next to each operation it left out (`// skipped: Name: reason`).
 function streamsOf(text, path) {
   const block = /^pub shareable service \w+ \{$([\s\S]*?)^\}$/m.exec(text)
@@ -295,6 +296,7 @@ function streamsOf(text, path) {
   return {
     events: named(/^ {4}fn ([\w#]+)\(.*\) -> aws\.Events</gm),
     streamed: named(/^ {4}fn ([\w#]+_stream)\(.*\) -> aws\.Streamed</gm),
+    uploaded: named(/^ {4}fn ([\w#]+_upload)\(.*\) -> aws\.Upload</gm),
     reasons,
   }
 }
@@ -387,6 +389,7 @@ function main() {
       if (measured.wideJson > 0) entry.wide_json = measured.wideJson
       if (measured.events.length > 0) entry.event_functions = measured.events
       if (measured.streamed.length > 0) entry.streamed_functions = measured.streamed
+      if (measured.uploaded.length > 0) entry.upload_functions = measured.uploaded
       entry.protocol = s.protocol
       entry.package = s.package
       entry.service = s.service
@@ -462,10 +465,12 @@ function main() {
     services_with_event_streams: 0,
     streamed_variants: 0,
     services_with_streamed_variants: 0,
+    upload_variants: 0,
+    services_with_upload_variants: 0,
   }
   const auth = { bearer: [], unsigned: [] }
   const writtenOut = { clients: [], json: [] }
-  const streams = { events: [], streamed: [] }
+  const streams = { events: [], streamed: [], uploaded: [] }
   const perProtocol = new Map()
   const perRefusal = new Map()
   const perSkip = new Map()
@@ -512,6 +517,11 @@ function main() {
         totals.streamed_variants += s.streamed_functions.length
         totals.services_with_streamed_variants += 1
         streams.streamed.push({ model: s.model, title: s.title, package: s.package, functions: s.streamed_functions })
+      }
+      if (s.upload_functions) {
+        totals.upload_variants += s.upload_functions.length
+        totals.services_with_upload_variants += 1
+        streams.uploaded.push({ model: s.model, title: s.title, package: s.package, functions: s.upload_functions })
       }
       totals.structures += s.structures
       totals.enums += s.enums

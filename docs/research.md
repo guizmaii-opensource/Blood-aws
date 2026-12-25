@@ -427,6 +427,10 @@ reads a Smithy model and writes the package above. Its choices, briefly:
   `get_object`, that returns an `aws.Streamed`: the output without its payload, and the
   payload piece by piece. One whose answer is a stream of events returns an `aws.Events`,
   which hands over one decoded event at a time.
+- A request body that the model marks as a stream of bytes can be written as it comes. Such
+  an operation has a second function too, `put_object_upload` next to `put_object`, that
+  takes an `aws.UploadOptions` next to the input and returns an `aws.Upload`: the request
+  goes out with what the input says, and the body is written to the upload piece by piece.
 - What the generator cannot get right it does not write: an operation that sends a stream of
   events is skipped, and a model it cannot serve is refused, each with the reason.
 
@@ -584,6 +588,9 @@ above:
 - **32 services answer as they arrive**: 22 operations in 13 services answer with a stream of
   events, and 29 operations in 21 services have a second function that hands the bytes of
   the answer over piece by piece.
+- **14 operations in 10 services take their body as it comes**: each has a second function
+  that the bytes of the request are written to piece by piece, Amazon S3 `PutObject` and
+  `UploadPart` among them.
 - **214 services have idempotency tokens**: 1,047 members of REST inputs (916 in a body, 81 in
   the query, 48 in a header, 2 in the path) and 619 operations of the other protocols (451
   awsJson, 120 awsQuery and ec2Query, 48 rpcv2Cbor).
@@ -758,12 +765,13 @@ arrive. What remains, in rough order of value:
 1. **A request accepted by AWS.** Nothing here has been run with real credentials. Every
    protocol has met AWS's own emulator, rpcv2Cbor last and for one service, EventBridgeV2:
    an emulator is not AWS. A read-only call for each protocol would settle it.
-2. **The other half of streaming.** An answer is read as it arrives, bytes or events. What
-   a program sends is still whole in memory, an S3 object included, and the 11 operations
-   that send a stream of events or need HTTP/2 are skipped (Amazon Transcribe's streaming,
+2. **The rest of streaming.** An answer is read as it arrives, bytes or events, and a
+   request body that is a stream of bytes is written piece by piece. The 11 operations that
+   send a stream of events or need HTTP/2 are skipped (Amazon Transcribe's streaming,
    Bedrock Runtime `InvokeModelWithBidirectionalStream`, Kinesis `SubscribeToShard`). The
-   transport has to take a body piece by piece, sign each event of a stream, and speak
-   HTTP/2, which the CRT does. The CRT also has `aws-c-s3` for parallel transfers.
+   transport has to sign each event of a stream, and speak HTTP/2, which the CRT does. A
+   body that is written piece by piece carries no checksum in a trailer yet. The CRT also
+   has `aws-c-s3` for parallel transfers.
 3. **The rest of endpoint resolution.** SigV4A, which the CRT signs, for Multi-Region
    Access Points, CloudFront KeyValueStore and the global endpoints of EventBridge and SES;
    S3 Express session authentication; the account of the credentials as a parameter of the
@@ -796,7 +804,7 @@ arrive. What remains, in rough order of value:
 Smaller things known to be missing are on the [Limits](project/limits.md) page.
 
 The main risk is Blood itself: pre-alpha, with an FFI and capability model that may change.
-The split used here limits the exposure. The FFI surface is 24 C functions, the generated
+The split used here limits the exposure. The FFI surface is 31 C functions, the generated
 packages contain no logic, and the generator's output format is the only contract between
 them.
 

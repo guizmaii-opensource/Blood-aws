@@ -100,6 +100,27 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
 }
 ```
 
+A request body does not have to be whole before it is sent either. This copies an object of
+any size from one bucket to another, with a piece of it in memory at a time:
+
+```blood
+fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.Error } {
+    let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: from.clone(), key: key.clone() })?
+    defer object.close()
+    let size = (object.output.content_length ?? 0).to_u64()
+    let upload = aws.s3.S3.put_object_upload(
+        aws.s3.PutObjectRequest { bucket: to.clone(), key: key.clone() },
+        aws.UploadOptions { length: .Some(size) },
+    )?
+    defer upload.close()
+    loop {
+        let .Some(piece) = object.next()? else { break }
+        upload.write(piece)?
+    }
+    let _ = upload.finish()?
+}
+```
+
 ## What you get
 
 - **Every AWS service.** A generator written in Blood turns
@@ -113,9 +134,13 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
   events one event at a time: Bedrock `ConverseStream`, Lambda `InvokeWithResponseStream`,
   CloudWatch Logs `StartLiveTail`. A slow reader slows the server down instead of filling
   memory.
+- **Request streaming.** A request body that is a stream of bytes is written piece by piece:
+  an upload to S3 of any size with `put_object_upload`, and the same for 14 operations in 10
+  services. A slow service slows the writer down. Such an upload is sent once, and never
+  retried.
 - **AWS's C runtime underneath.** HTTP, TLS, Signature Version 4 and the default credential
   chain are the AWS Common Runtime, the code under most official AWS SDKs. The whole boundary
-  is one C file, with 24 functions for Blood to call.
+  is one C file, with 31 functions for Blood to call.
 - **Clients made of declarations.** A generated package holds types and a `service`. The
   `aws.Client` deriver writes the client from them at compile time, and does the same for a
   service you declare by hand.
@@ -186,7 +211,7 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 | `examples.sqs.main` | Sends, sends three more in parallel, receives, deletes, matches a typed error | Creates and deletes the queue `blood-aws-example` |
 | `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused | Creates and deletes the table `blood-aws-example` |
 | `examples.scheduler.main` | Creates, reads, updates, lists, tags and deletes a schedule | Creates and deletes the schedule group `blood-aws-example`. Needs an IAM role of that name that EventBridge Scheduler may assume |
-| `examples.s3.main` | Puts, heads and reads an object, a range of it, tags, a copy, a two-part multipart upload read back as it arrives, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
+| `examples.s3.main` | Puts, heads and reads an object, a range of it, tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
 | `examples.iam.main` | Asks STS who is calling; creates, reads, tags, lists and assumes a role, gives it an inline policy, has a second role of that name refused | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
 | `examples.sns.main` | Subscribes a queue to a topic, publishes with message attributes, receives the message from the queue, lists the subscription | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | `examples.ec2.main` | Lists regions and zones; creates a VPC, a subnet and a security group with two ingress rules, finds them by tag and filter | Creates and deletes them. Starts no instance |
@@ -300,7 +325,7 @@ pub shareable service Scheduler {
 
 | Path | Package | What it is |
 |---|---|---|
-| `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, idempotency tokens, a SigV4 signer, bearer tokens, answers read as they arrive, the event-stream codec, errors, configuration, and the derivers |
+| `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, idempotency tokens, a SigV4 signer, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The eleven checked-in clients. Generated: do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
@@ -372,10 +397,14 @@ only reads, with real credentials would close that gap.
 - **Not verified against AWS itself**, as said above.
 - **Blood is early pre-alpha** and makes no compatibility promise. A later Blood may not
   compile this.
-- **Streams go one way.** An answer can be read as it arrives. What a program sends is whole
-  in memory, an S3 object included, and the 11 operations that send a stream of events, or
-  receive one over HTTP/2, are not generated. The events of a stream have met AWS Emulator
-  for one service, Amazon Bedrock Runtime; for the others they have met scripted servers.
+- **No events in a request, and no HTTP/2.** An answer can be read as it arrives, and a
+  request body that is a stream of bytes written piece by piece. The 11 operations that send
+  a stream of events, or receive one over HTTP/2, are not generated. The events of a stream
+  have met AWS Emulator for one service, Amazon Bedrock Runtime; for the others they have met
+  scripted servers.
+- **A body written piece by piece gets no checksum from the client**, in a trailer or
+  otherwise, and is never retried. Amazon S3 wants its length first; a service that signs the
+  body, as Glacier and Lambda do, wants its SHA-256 first.
 - **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points,
   and no presigned URLs.
 - **S3 is the plain path**: no flexible checksums, no directory buckets, no transfer manager.

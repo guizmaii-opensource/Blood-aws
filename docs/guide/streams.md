@@ -1,6 +1,6 @@
 ---
 title: Streams
-description: Reading an answer as it arrives - an object of any size piece by piece, and the events of Bedrock, Lambda and the other services that answer with a stream of them.
+description: Reading an answer as it arrives and writing a request body as it comes - an object of any size piece by piece, both ways, and the events of Bedrock, Lambda and the other services that answer with a stream of them.
 ---
 
 # Streams
@@ -16,8 +16,14 @@ moment, and the generated clients have another:
   {{ $t.services_with_event_streams }} services, Amazon Bedrock's `ConverseStream` and Lambda's
   `InvokeWithResponseStream` among them.
 
-Both read what a service **sends**. What a program sends is whole in memory still: see
-[what is not there](#not-there).
+Both read what a service **sends**. The same holds the other way for one kind of request:
+
+- **A request body of any size.** An operation whose input holds a stream of bytes, Amazon S3
+  `PutObject` first among them, has a second function that takes the body piece by piece:
+  {{ $n($t.upload_variants) }} of them in {{ $t.services_with_upload_variants }} services. Other SDKs
+  call this request streaming, or a streaming upload: see [a request body, piece by piece](#uploads).
+
+Events that a program sends are not there yet: see [what is not there](#not-there).
 
 ## A body, piece by piece {#bytes}
 
@@ -122,6 +128,109 @@ The time to the first event is therefore a wait like any other, with the bound t
 describes. A model that thinks for longer than that before its first word needs a longer
 `request_timeout_ms`.
 
+## A request body, piece by piece {#uploads}
+
+`put_object` takes the object in an `aws.Blob`, whole. `put_object_upload` takes the same request
+with its `body` left unset, and an `aws.UploadOptions`. It sends the request with everything the
+input says, and returns an `aws.Upload<PutObjectOutput>` that the body is written to. This is the
+function of the [S3 example](/guide/examples#s3) that does it, and then reads the object back to
+compare:
+
+<<< @/.vitepress/excerpts/upload-example.blood
+
+| | |
+|---|---|
+| `upload.write(piece)` | Hands over the next bytes of the body. It returns when the transport has taken them |
+| `upload.finish()` | Ends the body, waits for the answer and returns the output of the operation, here a `PutObjectOutput`. An operation without an output gives an `aws.NoOutput`. An upload answers once |
+| `upload.written()` | How many bytes were written so far |
+| `upload.close()` | Closes the upload. Before `finish` that gives the request up, and its connection with it: the service gets no end of the body. After `finish` nothing is lost |
+
+What is in memory is the piece in hand, whatever the size of the body.
+
+**It has to be closed**, as an answer that is read as it arrives has to be, and for the same reason:
+a request under way holds a connection. `aws.Upload` is linear, and `defer upload.close()` right
+after the call covers every way out. **Writing needs `aws.Call`** next to the client, as reading
+does, and an upload stays with the task that has it.
+
+**A slow service slows the writer down.** One piece is on its way at a time, of
+{{ $size($facts.shim.stream_window_bytes) }} at most: `write` cuts a larger one up. The next is taken
+when that one is on the wire, so `write` waits while the connection takes no more, and memory stays
+bounded however slowly the service reads. The task waits on a descriptor, as it does
+[for a response](/reference/shim#waiting), and keeps no worker of Blood's pool meanwhile.
+
+### What the upload is told first {#upload-options}
+
+<<< @/.vitepress/excerpts/upload-options.blood
+
+<!--@include: @/.vitepress/excerpts/upload-options.md-->
+
+**The length.** With `length`, or with a `content_length` in the input, the request goes out with a
+`Content-Length`, and the body is exactly that many bytes. A `write` past them fails as
+`InvalidRequest`, and so does a `finish` before them. Where both are given they have to agree.
+Without a length the body goes out in chunks, with `Transfer-Encoding: chunked`, which not every
+service takes. Amazon S3 wants the length before the body starts: give `length` for S3.
+
+**The signature.** A request is signed before its body is there, so the signature cannot be made of
+the body the usual way. What it says of the body instead depends on the service:
+
+| The service | What is signed | `sha256` |
+|---|---|---|
+| Amazon S3 and what signs like it: the signing names `s3`, `s3express`, `s3-outposts` and `s3-object-lambda` | `UNSIGNED-PAYLOAD`: the signature covers the request and its headers and not the body, which TLS protects on its way | Not needed |
+| An operation whose model says `aws.auth#unsignedPayload`, in any service | The same | Not needed |
+| Any other service signed with Signature Version 4 | The SHA-256 of the body, which the service checks the body against | Required: the hash of the whole body, in 64 lowercase hex digits |
+
+Without the hash where it is required, the call fails before anything is sent, as a `Config` error
+with the code `InvalidRequest`. The doc comment of each `_upload` function says whether its service
+wants it. A hash that is given is what the signature says, for Amazon S3 as well. A service that
+takes a [bearer token](/guide/credentials#bearer) signs nothing, and needs none.
+
+The `body` of the input stays unset: an input that holds one is refused, as `InvalidRequest`. And
+the client sends no `Content-MD5` with an upload, since that takes the whole body: a service that
+wants a checksum is given one in a header of the input.
+
+### When the service answers early {#refused-upload}
+
+A service can answer before the body is through, as one that refuses the upload with a 403 does.
+The upload then ends with that answer: the `write` that finds out fails with the `aws.Error` of the
+service, its code, its status and its request id, and the rest of the body is not sent. A success
+that comes before the body was whole is no success: it fails as `UploadCut`, a `Transport` error.
+
+After a `write` or a `finish` that failed, the upload is over, and `close` is what is left.
+
+### What the layers do with an upload {#upload-layers}
+
+An upload does not go through `send`. `aws.Call` has four operations for it, which `aws.Call.Live`
+hands on to the transport: `uploads`, which says whether a body can be written piece by piece here,
+`begin`, `write` and `finish`.
+
+| Layer | With an upload |
+|---|---|
+| [`aws.Call.Retry`](/guide/retries-logging) | Passes it on. An upload is sent once: the bytes that went out are not kept, so nothing can send them again. A failure says whether another upload could get past it (`retryable`), and starting that one is the caller's. The plain operation, whose body is in memory, is retried as ever |
+| [`aws.Call.Logged`](/guide/retries-logging#logging) | Passes it on, and logs nothing: it logs what goes through `send` |
+| `aws.Call.Bearer` | Puts its token on the request that is begun, as it does on one that is sent |
+| A layer of your own that wraps `send` and ends in `..` | Does not see an upload: the `..` passes `begin`, `write` and `finish` on. To see uploads, give `begin` as well |
+| A layer of your own that does not end in `..` | Gets the body whole, in `send`: see below |
+
+**A layer without `..`**, and a fake in a test that gives `send` alone, answers no to `uploads`:
+the four operations have bodies in the declarations of `aws.Call` and `aws.Transport`, so such a
+layer compiles as it did. The upload then keeps the pieces, and `finish` sends them in one ordinary
+request, through `send`. Nothing breaks, and nothing is saved either: the body is in memory, up to
+{{ $size(1073741824) }}, past which `write` fails as `InvalidRequest`. That request is like any
+other: it is signed over its body, so no `sha256` is needed, and a retry layer may send it again.
+[Testing your code](/guide/testing#uploads) shows a fake of each kind.
+
+### Waiting for an upload {#upload-waiting}
+
+[`request_timeout_ms`](/guide/configuration#timeouts) bounds one wait here too, and not the whole
+upload: the wait for a connection, the wait for a piece to go out, and the wait for the answer once
+the body is whole. The time starts again with each piece that is handed over, and what the program
+takes to bring the next piece does not count. An upload may take hours, as long as it keeps going.
+
+A `write` that the service took nothing of for that long fails as `Timeout`, and the request is
+closed, unfinished. That is the end of the upload, unlike [a read that timed out](#waiting): a body
+in chunks that was ended there would pass for whole. A task that is cancelled fails its `write` or
+its `finish` as `Cancelled`, and `defer` closes the upload on the way out.
+
 ## Waiting {#waiting}
 
 [`request_timeout_ms`](/guide/configuration#timeouts) bounds one wait, not the whole answer: the wait
@@ -176,15 +285,22 @@ Nothing about a fake changes. A fake `aws.Call` answers whole, and the client re
 memory; a fake of the client answers with `aws.Streamed.of` or `aws.Events.of_events`.
 [Testing your code](/guide/testing#streams) shows each.
 
+Nor does it for code that writes a body piece by piece: a fake that gives `send` alone is sent the
+body whole, in one request. See [Testing your code](/guide/testing#uploads).
+
 ## What is not there {#not-there}
 
-- **Sending a stream.** A request body is whole in memory. An object too large for that is uploaded
-  [in parts](/guide/s3#multipart-upload).
 - **Events in a request.** The {{ $n($t.skipped_operations) }} operations that are still left out
   all have an event stream the program would have to send, or one the service sends over HTTP/2 only:
   [Limits](/project/limits#streaming) lists them.
+- **A checksum of a body that is written piece by piece.** The client computes none: no trailer
+  behind the body (`aws-chunked`), and no `x-amz-checksum-*` or `Content-MD5` of its own making.
+  One that the caller knows goes in a header of the input.
+- **A body that is no payload.** Only an operation of a REST service whose input holds a stream of
+  bytes has an `_upload` variant. A document that the client encodes is whole in memory.
 - **An operation without input** has no `_stream` variant.
 - **Putting a broken stream back together.** A download that breaks is started again by the caller,
-  from where it stopped if the service takes a range.
+  from where it stopped if the service takes a range. An upload that breaks is started again from
+  its first byte, or [in parts](/guide/s3#multipart-upload), where only the part is.
 
-[Roadmap](/project/roadmap) has the plan for the first two.
+[Roadmap](/project/roadmap) has the plan for the first.

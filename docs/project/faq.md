@@ -13,7 +13,7 @@ Amazon Web Services or Anomaly. It uses AWS's public API models and AWS's open-s
 ## Can I use it in production?
 
 No. Blood is early pre-alpha and makes no compatibility promise, and this library is young: a
-signed request has not been verified against AWS itself, and what a program sends is whole in memory.
+signed request has not been verified against AWS itself, and a program cannot send a stream of events.
 [Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) the versions between
 here and 1.0.0.
 

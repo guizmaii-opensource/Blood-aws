@@ -31,14 +31,17 @@ CI; the runs against AWS's own emulator, where an example speaks each protocol; 
 
 ### The other half of streaming {#streaming}
 
-*0.4.0.* What a service sends is read as it arrives. What a program sends is whole in memory still:
+*0.4.0.* What a service sends is read as it arrives. Of what a program sends, the first of three
+parts is done on the branch 0.4.0 is being worked on, and is in no release yet:
 
-- a request body written piece by piece, for an upload to Amazon S3 first;
+- **Done:** a request body [written piece by piece](/guide/streams#uploads), for an upload to
+  Amazon S3 first: request streaming, for the {{ $n($t.upload_variants) }} operations whose input
+  holds a stream of bytes;
 - HTTP/2 in the transport, which speaks HTTP/1.1 today;
 - event streams from the program to the service, each event signed in a chain behind the signature
   of the request.
 
-With those, the operations the generator still leaves out can be generated:
+With the other two, the operations the generator still leaves out can be generated:
 
 <CoverageNumbers show="skips" />
 
@@ -63,8 +66,9 @@ generated from the marks in the models: {{ $n($t.paginated_operations) }} pagina
 
 ### The rest of Amazon S3 and of signing
 
-*0.7.0.* Presigned URLs, flexible checksums, a transfer manager, and the two signatures that are
-missing:
+*0.7.0.* Presigned URLs, flexible checksums, a checksum in a trailer behind a body that is
+[written piece by piece](/guide/streams#uploads), a transfer manager, and the two signatures that
+are missing:
 
 - SigV4A, which the CRT signs, for Multi-Region Access Points, CloudFront KeyValueStore and the global
   endpoints of EventBridge and SES;

@@ -71,9 +71,10 @@ Calls made at once are spelled out with `std.tasks.for_n_bounded` or `fork`. See
 
 **No stream type.** zio-aws gives pagination, byte streams and event streams as `ZStream`, with its
 combinators. Here an answer that arrives in pieces is a linear value with a `next()`, read in a loop
-and closed with `defer`: the bytes of a body, or the events of a stream. A paginated operation is
-called in a loop, what a program sends is whole in memory, and the operations that send events are
-not generated. See [Streams](/guide/streams) and [Limits](/project/limits#streaming).
+and closed with `defer`: the bytes of a body, or the events of a stream. A request body that is a
+stream of bytes is a linear value too, an `aws.Upload` with a `write(piece)`, where zio-aws takes a
+`ZStream` of bytes. A paginated operation is called in a loop, and the operations that send events
+are not generated. See [Streams](/guide/streams) and [Limits](/project/limits#streaming).
 
 **One error type, matched by code.** `aws.Error` plays the part of `AwsError`. The generated constants
 (`aws.sqs.error.QUEUE_DOES_NOT_EXIST`) name the codes of each service. See [Errors](/guide/errors).

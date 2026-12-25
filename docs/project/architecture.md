@@ -74,6 +74,16 @@ headers, or in the awsJson and rpcv2Cbor protocols from the first message of the
 the body on as it is asked for it, through `aws.Call.read` and down to the transport. See
 [Streams](/guide/streams).
 
+An operation that returns an `aws.Upload` takes another way from step 2 on. Its request has no body
+yet, so it does not go through `send`: the client asks `aws.Call.uploads()` whether a body can be
+written piece by piece, and on a yes hands the request to `aws.Call.begin`. `aws.Call.Live` resolves
+the endpoint and has the request signed as in step 4, with what the upload says of the body in
+place of its hash, and the transport sends the request and its headers. Each `write` of the caller
+then goes down through `aws.Call.write` to the transport, and `finish` ends the body and brings the
+response back up, where it is decoded as in steps 7 and 8. The wrapping layers of step 3 pass all of
+it on: nothing sends an upload twice. On a no, the upload keeps its pieces and `finish` sends them
+through `send`, steps 2 to 8 as they are. See [Streams](/guide/streams#uploads).
+
 ## The decisions behind it
 
 ### Generated code is declarations only

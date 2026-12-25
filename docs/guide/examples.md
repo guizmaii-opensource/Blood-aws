@@ -122,7 +122,8 @@ there with the AWS CLI. <SourceLink path="examples/scheduler.blood" />
 
 Puts, heads and reads an object and a range of it, tags it, copies it, uploads another in two parts,
 reads that one back [as it arrives](/guide/streams) and compares its SHA-256 with what was sent,
-lists with pagination and deletes in a batch.
+writes a third of 3 MiB [as it comes](/guide/streams#uploads), a piece of 64 KiB at a time, and
+reads it back the same way, lists with pagination and deletes in a batch.
 
 The bucket is deleted at the end with everything in it, so the program refuses a bucket that already
 exists. Bucket names are shared by all of AWS: against the real service, give it a name that no

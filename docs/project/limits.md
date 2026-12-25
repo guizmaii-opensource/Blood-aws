@@ -1,6 +1,6 @@
 ---
 title: Limits
-description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, sending a stream, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
+description: What blood-aws does not do - a request accepted by AWS itself, a protocol that has met only an emulator, signing other than SigV4, sending a stream of events, S3 features, the gaps in endpoint resolution, pagination, typed errors, platforms.
 ---
 
 # Limits
@@ -60,13 +60,15 @@ its service says which, and [Credentials](/guide/credentials#unsigned) shows eac
 - **Finding a bearer token.** `aws.Call.Bearer` sends the token the program gives it and never
   refreshes it. Nothing reads one from an IAM Identity Center session.
 
-## Streams go one way {#streaming}
+## Streams: what is missing {#streaming}
 
-An answer can be read as it arrives: a body of any size, and a stream of events.
-[Streams](/guide/streams) shows both. What a program sends cannot:
+An answer can be read as it arrives: a body of any size, and a stream of events. A request body
+that is a stream of bytes can be [written piece by piece](/guide/streams#uploads): request
+streaming, for the {{ $n($t.upload_variants) }} operations in
+{{ $t.services_with_upload_variants }} services whose model has one, Amazon S3 `PutObject` and
+`UploadPart` among them. [Streams](/guide/streams) shows each. What a program sends cannot be a
+stream of events:
 
-- **A request body is whole in memory**, an S3 object included (`aws.Blob`). An upload too large for
-  that goes [in parts](/guide/s3#multipart-upload).
 - **No events in a request, and none over HTTP/2.** The generator skips the operations it cannot get
   right, {{ $n($t.skipped_operations) }} in {{ $word($t.services_with_skipped) }} services:
 
@@ -78,6 +80,33 @@ An answer can be read as it arrives: a body of any size, and a stream of events.
   `StartSpeechSynthesisStream`, Amazon Q Business `Chat` and Connect Health
   `StartMedicalScribeListeningSession`. Kinesis `SubscribeToShard` only receives, but Kinesis sends
   its events over HTTP/2 alone, and the transport speaks HTTP/1.1.
+
+What writing a body piece by piece does not do:
+
+- **No checksum is computed for it.** The client sends no trailer behind such a body (`aws-chunked`),
+  and no `x-amz-checksum-*` or `Content-MD5` of its own making: all of them take the whole body, or
+  a framing the transport does not write. A checksum the caller knows goes in a header of the input.
+- **A service that signs the body wants its hash first.** Amazon S3, and an operation whose model
+  says `aws.auth#unsignedPayload`, are signed without the body. For any other service the caller
+  gives the SHA-256 of the whole body in `aws.UploadOptions.sha256` before the first byte, which
+  means reading the body twice or knowing its hash from elsewhere. Without it the call fails before
+  anything is sent.
+- **Amazon S3 wants the length first.** Without `aws.UploadOptions.length` a body goes out in
+  chunks, and S3 wants to know the size of a body before it starts.
+- **An upload is sent once.** [`aws.Call.Retry`](/guide/retries-logging) passes it on and never
+  sends it again: the bytes that went out are not kept. The plain operation, whose body is in
+  memory, is retried.
+- **Only a payload is written that way.** An operation has an `_upload` variant when it belongs to
+  a REST service and its input holds a stream of bytes. Every other request body is whole in
+  memory, an `aws.Blob` in a JSON document included.
+- **HTTP/1.1 only**, like every request here.
+- **A layer has to pass the writing on.** Through a layer of your own that wraps `aws.Call` or
+  `aws.Transport` and does not end in `..`, an upload keeps its pieces and sends them whole, up to
+  {{ $size(1073741824) }}: [Streams](/guide/streams#upload-layers) says why.
+- **No test calls an `_upload` function of a generated client against a scripted transport.** The
+  runtime's tests go through a client declared for them, and the binding's through a local server.
+  The one such function that is called is `put_object_upload`, by the
+  [S3 example](/guide/examples#s3), which `scripts/integration.sh` runs against AWS Emulator.
 
 What reading as it arrives does not do:
 
@@ -127,14 +156,18 @@ Not there:
   sent;
 - transfer acceleration;
 - following a redirect to the bucket's region;
-- a transfer manager.
+- a transfer manager;
+- a checksum of a body that is [written piece by piece](#streaming), and such a body without its
+  length.
 
 Access points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the way the
 SDKs do.
 
 `WriteGetObjectResponse`, the answer of an S3 Object Lambda function, is generated and goes to the host
-S3's rules name for it. Its model lets the body travel unsigned, and this client signs a hash of it
-all the same, as it does for every request. No test has sent it to AWS, and AWS Emulator has no Object
+S3's rules name for it. Its model lets the body travel unsigned. `write_get_object_response`, which
+has the body in memory, signs a hash of it all the same, as every request with its body at hand is
+signed; `write_get_object_response_upload`, which is [written the body](/guide/streams#uploads)
+piece by piece, signs without it. No test has sent either to AWS, and AWS Emulator has no Object
 Lambda.
 
 With `aws.Config.endpoint_url` a bucket always goes in the path, the way emulators and most proxies
@@ -200,7 +233,10 @@ Neither has been sent to AWS. The rest of what the SDK for Python adds by hand i
   takes it bare: pass what follows the last slash.
 - **Glacier.** `account_id` is `-` for the account of the credentials. An upload carries the SHA-256
   tree hash of its body in `checksum`, which the caller computes. The SDKs also send the plain
-  SHA-256 of the body in `x-amz-content-sha256`, a header this client sends to Amazon S3 only.
+  SHA-256 of the body in `x-amz-content-sha256`, a header this client sends to Amazon S3, and with a
+  body its signature does not cover, and not to Glacier. `upload_archive_upload` and
+  `upload_multipart_part_upload`, which take the body piece by piece, want that SHA-256 from the
+  caller as well, in `aws.UploadOptions.sha256`, for the signature.
 - **EC2 `RunInstances`.** `user_data` is the Base64 of the script, which the caller encodes.
 - **EC2 `CopySnapshot`, and the copies of RDS across regions.** They take a presigned URL of the
   copy itself, and this client [presigns nothing](#s3).
