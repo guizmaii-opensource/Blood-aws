@@ -46,11 +46,13 @@ pub struct Config {
     /// see `AccountIdEndpointMode`. Without effect with `endpoint_url`.
     pub account_id_endpoint_mode: AccountIdEndpointMode = .Preferred
     /// Which requests are given a checksum of their body that the caller did not ask for.
-    /// `.WhenSupported`: every request of an operation that takes one and whose body is at
-    /// hand, a CRC32 in `x-amz-checksum-crc32`. `.WhenRequired`: none, for a store that speaks
-    /// the protocol of Amazon S3 and refuses such a header. An operation that refuses a request
-    /// without a checksum is sent a CRC32 either way, as the AWS SDKs send it, and a caller who
-    /// names an algorithm is given the checksum of that one.
+    /// `.WhenSupported`: every request of an operation that takes one, a CRC32. It travels in
+    /// the header `x-amz-checksum-crc32` where the body is at hand, and behind a body that is
+    /// written piece by piece, as a trailer, where that body goes over TLS and its signature
+    /// does not cover it (see `aws.Call.Live`). `.WhenRequired`: none, for a store that speaks
+    /// the protocol of Amazon S3 and refuses such a header or such a body. An operation that
+    /// refuses a request without a checksum is sent a CRC32 either way, as the AWS SDKs send
+    /// it, and a caller who names an algorithm is given the checksum of that one.
     pub request_checksums: Checksums = .WhenSupported
     /// Which answers are asked to state a checksum of their body, which the body is then
     /// checked against. `.WhenSupported`: those of every operation that can be asked.

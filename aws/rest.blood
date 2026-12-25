@@ -21,6 +21,8 @@ pub struct RestOp {
     pub bucket: str = ""
     /// The service refuses the request without a checksum of its body. A request that has none
     /// is given a CRC32 (`x-amz-checksum-crc32`), whatever `aws.Config.request_checksums` says.
+    /// A body that is written piece by piece is given it behind its last byte, where
+    /// `aws.Call.Live` sends such a trailer.
     pub checksum: bool = false
     /// The header of the member of the input that names the algorithm of a checksum of the
     /// request body (`x-amz-sdk-checksum-algorithm`), for an operation that takes such a
@@ -721,12 +723,30 @@ priv fn has_checksum(headers: Vec<aws.Header>) -> bool {
 
 /// The request of the operation `op` whose input was bound to `parts`.
 pub fn rest_request(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts) -> aws.Request fails { aws.Error } {
-    request_of(api, op, parts, false)?
+    request_of(api, op, parts, .Held)?
 }
 
-/// `rest_request`, or for `presigned` the request `aws.Call.presign` is given: whoever sends
-/// a presigned request sends a body of their own, so nothing is computed from `parts.body`.
-priv fn request_of(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts, presigned: bool) -> aws.Request fails { aws.Error } {
+/// Where the body of a request is when the request is put together.
+priv enum BodyIs {
+    /// In the input: what is computed from a body is computed from it.
+    Held
+    /// With whoever sends the presigned request (`aws.Call.presign`): nothing is computed.
+    Elsewhere
+    /// Still to come, written piece by piece (`aws.Call.begin`): what is computed from it is
+    /// left to `aws.Call.Live`, which sees the pieces.
+    Later
+}
+
+/// The failure of a request that names an algorithm no checksum is computed for.
+priv fn no_such_checksum(op: aws.RestOp, algorithm: str) -> aws.Error {
+    if std.text.eq_ignore_ascii_case(algorithm, "MD5") {
+        return invalid(op, "this client computes no checksum under the name MD5, as the AWS SDKs compute none: give the MD5 itself in the `Content-MD5` of the input where it has one, name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512, or leave the algorithm unset")
+    }
+    invalid(op, "this client computes no ${algorithm} checksum: give the checksum itself in its member of the input, or name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512")
+}
+
+/// `rest_request` for a body that is where `body` says.
+priv fn request_of(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts, body: BodyIs) -> aws.Request fails { aws.Error } {
     let pattern = op.uri.clone()
     let fixed = ""
     if (try op.uri.find("?")).ok() is .Some(mark) {
@@ -783,17 +803,21 @@ priv fn request_of(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts, presigned
     // a CRC32, named in the header of the algorithm where the operation has one, whatever the
     // settings say: what the AWS SDKs send since 2025, and S3 Express takes no MD5. What is
     // left is the choice of `aws.Call.Live`. A presigned request keeps what its input says,
-    // the name of an algorithm too, and is given nothing that is computed from a body.
+    // the name of an algorithm too, and is given nothing that is computed from a body. A body
+    // that is still to come has all of it left to `aws.Call.Live`, which is told what the
+    // operation takes and requires.
     let wanted = ""
-    if !has_checksum(headers) && !presigned {
+    let required = false
+    if !has_checksum(headers) && !(body is .Elsewhere) {
         let named: Option<str> = if op.checksum_algorithm.is_empty() { .None } else { aws.find_header(headers, op.checksum_algorithm) }
-        if named is .Some(algorithm) {
-            let .Some(value) = aws.checksum.of(algorithm, parts.body) else {
-                if std.text.eq_ignore_ascii_case(algorithm, "MD5") {
-                    fail invalid(op, "this client computes no checksum under the name MD5, as the AWS SDKs compute none: give the MD5 itself in the `Content-MD5` of the input where it has one, name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512, or leave the algorithm unset")
-                }
-                fail invalid(op, "this client computes no ${algorithm} checksum: give the checksum itself in its member of the input, or name one of CRC32, CRC32C, CRC64NVME, SHA1, SHA256 and SHA512")
+        if body is .Later {
+            if named is .Some(algorithm) {
+                if !aws.checksum.known(algorithm) { fail no_such_checksum(op, algorithm) }
             }
+            wanted = op.checksum_algorithm.clone()
+            required = op.checksum
+        } else if named is .Some(algorithm) {
+            let .Some(value) = aws.checksum.of(algorithm, parts.body) else { fail no_such_checksum(op, algorithm) }
             headers.push(aws.Header { name: aws.checksum.header_name(algorithm), value })
         } else if op.checksum {
             if !op.checksum_algorithm.is_empty() { headers.push(aws.Header { name: op.checksum_algorithm.clone(), value: aws.checksum.CRC32 }) }
@@ -817,6 +841,7 @@ priv fn request_of(api: aws.Api, op: aws.RestOp, parts: aws.HttpParts, presigned
         bucket,
         checksum_algorithm: wanted,
         checksum_mode: mode,
+        checksum_required: required,
     }
 }
 
@@ -883,12 +908,12 @@ pub fn call_rest_bare(api: aws.Api, op: aws.RestOp) needs { aws.Call } fails { a
 /// checksum itself to the sender. That is what `generate_presigned_url` of the AWS SDK for
 /// Python does.
 pub fn presign_rest<I: aws.RestInput>(api: aws.Api, op: aws.RestOp, input: I, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
-    aws.Call.presign(request_of(api, op, bound<I>(api, input)?, true)?, expires_s)?
+    aws.Call.presign(request_of(api, op, bound<I>(api, input)?, .Elsewhere)?, expires_s)?
 }
 
 /// `presign_rest` for an operation with no input.
 pub fn presign_rest_empty(api: aws.Api, op: aws.RestOp, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
-    aws.Call.presign(request_of(api, op, new_parts(api, ""), true)?, expires_s)?
+    aws.Call.presign(request_of(api, op, new_parts(api, ""), .Elsewhere)?, expires_s)?
 }
 
 /// The output the response of a REST call carries: `aws.Upload.finish` reads it with this.
@@ -897,15 +922,17 @@ pub fn rest_output<O: aws.RestOutput>(resp: aws.HttpResponse) -> O fails { aws.E
 }
 
 /// An operation whose body is written piece by piece: the request goes out with what `input`
-/// says, and the upload that comes back takes the bytes. The service gets no checksum that
-/// would need the whole body (`RestOp.checksum`): one that wants it is given it in a header of
-/// the input.
+/// says, and the upload that comes back takes the bytes. No checksum is computed here, where
+/// the body is not at hand: `aws.Call.Live` is told what the operation takes and requires
+/// (`Request.checksum_algorithm`, `Request.checksum_required`) and sends the checksum behind
+/// the body, or in a header where the body goes out whole after all.
 pub fn call_rest_upload<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I, options: aws.UploadOptions) -> aws.Upload<O> needs { aws.Call } fails { aws.Error } {
-    let unhashed = aws.RestOp { name: op.name.clone(), method: op.method.clone(), uri: op.uri.clone(), host_prefix: op.host_prefix.clone(), bucket: op.bucket.clone(), checksum: false, unsigned_payload: op.unsigned_payload }
+    // What the operation says of the checksum of an answer is not asked of an upload.
+    let written = aws.RestOp { name: op.name.clone(), method: op.method.clone(), uri: op.uri.clone(), host_prefix: op.host_prefix.clone(), bucket: op.bucket.clone(), checksum: op.checksum, checksum_algorithm: op.checksum_algorithm.clone(), unsigned_payload: op.unsigned_payload }
     let parts = bound<I>(api, input)?
-    // `rest_request` leaves the length to the transport: an upload says it itself.
+    // `request_of` leaves the length to the transport: an upload says it itself.
     let length = aws.find_header(parts.headers, "content-length")
-    let req = rest_request(api, unhashed, parts)?
+    let req = request_of(api, written, parts, .Later)?
     if length is .Some(n) { req.headers.push(aws.Header { name: "content-length", value: n }) }
     aws.Upload.begin<O>(req, options, op.unsigned_payload)?
 }

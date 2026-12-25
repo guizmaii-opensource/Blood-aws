@@ -301,11 +301,17 @@ priv fn canonical_query(query: str) -> str fails { aws.Error } {
     out
 }
 
+/// Whether `payload` is one of the words a signature says of a body it does not cover, which
+/// the service is told in `x-amz-content-sha256`, whichever service it is.
+priv fn names_unhashed_body(payload: str) -> bool {
+    payload == aws.UNSIGNED_PAYLOAD || payload == aws.STREAMING_EVENTS || payload == aws.STREAMING_UNSIGNED_TRAILER
+}
+
 /// What `HttpRequest.payload` may say of a body: its SHA-256 in 64 lowercase hex digits,
-/// `aws.UNSIGNED_PAYLOAD` or `aws.STREAMING_EVENTS`. Anything else is refused, as the CRT layer
-/// refuses it.
+/// `aws.UNSIGNED_PAYLOAD`, `aws.STREAMING_EVENTS` or `aws.STREAMING_UNSIGNED_TRAILER`.
+/// Anything else is refused, as the CRT layer refuses it.
 priv fn said_of_body(payload: str) -> str fails { aws.Error } {
-    if payload == aws.UNSIGNED_PAYLOAD || payload == aws.STREAMING_EVENTS { return payload.clone() }
+    if names_unhashed_body(payload) { return payload.clone() }
     let hex = payload.len() == 64
     if hex {
         for i in 0..payload.len() {
@@ -314,7 +320,7 @@ priv fn said_of_body(payload: str) -> str fails { aws.Error } {
         }
     }
     if !hex {
-        fail aws.Error { kind: .Signing, code: "SigningFailed", message: "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, UNSIGNED-PAYLOAD or STREAMING-AWS4-HMAC-SHA256-EVENTS" }
+        fail aws.Error { kind: .Signing, code: "SigningFailed", message: "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, UNSIGNED-PAYLOAD, STREAMING-AWS4-HMAC-SHA256-EVENTS or STREAMING-UNSIGNED-PAYLOAD-TRAILER" }
     }
     payload.clone()
 }
@@ -415,7 +421,7 @@ priv fn signed_with(req: aws.HttpRequest, creds: aws.Credentials, signing_region
     let payload_hash = if req.payload.is_empty() { std.enc.hex_str(std.crypto.sha256(req.body)) } else { said_of_body(req.payload)? }
     // A service is told of a body its signature does not cover, whichever service it is, and
     // of one whose events are signed one by one.
-    if s3 || payload_hash == aws.UNSIGNED_PAYLOAD || payload_hash == aws.STREAMING_EVENTS { headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() }) }
+    if s3 || names_unhashed_body(payload_hash) { headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() }) }
     headers.push(aws.Header { name: "x-amz-date", value: amz_date.clone() })
     if !creds.session_token.is_empty() {
         headers.push(aws.Header { name: token_header.clone(), value: creds.session_token.clone() })
@@ -519,7 +525,7 @@ priv fn presigned_with(req: aws.HttpRequest, creds: aws.Credentials, signing_reg
     } else {
         said_of_body(req.payload)?
     }
-    if !s3 && (payload_hash == aws.UNSIGNED_PAYLOAD || payload_hash == aws.STREAMING_EVENTS) {
+    if !s3 && names_unhashed_body(payload_hash) {
         headers.push(aws.Header { name: "x-amz-content-sha256", value: payload_hash.clone() })
     }
     let (canonical_headers, signed_headers) = canonical_headers_of(headers)

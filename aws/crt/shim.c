@@ -3913,7 +3913,8 @@ static bool s_should_sign(const struct aws_byte_cursor *name, void *user_data) {
  *
  * `payload` is what the signature says of the body in place of the hash of `body`, for a body
  * that is not at hand when the request is signed: the SHA-256 of it in 64 lowercase hex digits,
- * or UNSIGNED-PAYLOAD for a service that takes a body the signature does not cover. The second
+ * or UNSIGNED-PAYLOAD for a service that takes a body the signature does not cover, or
+ * STREAMING-UNSIGNED-PAYLOAD-TRAILER for such a body that ends with a checksum of itself. A word
  * is said to the service in x-amz-content-sha256, whichever service it is. Empty, the body given
  * is hashed.
  *
@@ -3979,9 +3980,11 @@ static void *s_sign(
         return NULL;
     }
     struct aws_byte_cursor said = s_cur(payload, payload_len);
-    /* A body the signature does not cover, or one whose events are signed one by one: the
-     * service is told which in a header, whichever service it is. */
+    /* A body the signature does not cover, with or without a checksum behind it, or one whose
+     * events are signed one by one: the service is told which in a header, whichever service
+     * it is. */
     const bool unsigned_body = aws_byte_cursor_eq_c_str(&said, "UNSIGNED-PAYLOAD") ||
+                               aws_byte_cursor_eq_c_str(&said, "STREAMING-UNSIGNED-PAYLOAD-TRAILER") ||
                                aws_byte_cursor_eq_c_str(&said, "STREAMING-AWS4-HMAC-SHA256-EVENTS");
     if (payload_len > 0 && !unsigned_body) {
         bool hex = payload_len == 64;
@@ -3993,8 +3996,8 @@ static void *s_sign(
                 err_buf,
                 err_cap,
                 err_len,
-                "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, UNSIGNED-PAYLOAD or "
-                "STREAMING-AWS4-HMAC-SHA256-EVENTS");
+                "what a signature says of a body is its SHA-256 in 64 lowercase hex digits, UNSIGNED-PAYLOAD, "
+                "STREAMING-AWS4-HMAC-SHA256-EVENTS or STREAMING-UNSIGNED-PAYLOAD-TRAILER");
             *out_code = BA_ERR_INVALID_ARG;
             return NULL;
         }

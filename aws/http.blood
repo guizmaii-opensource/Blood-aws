@@ -17,8 +17,9 @@ pub struct HttpRequest {
     pub streamed: bool = false
     /// What a signature says of the body in place of the hash of `body`, for a body that is not
     /// at hand when the request is signed (`Transport.begin`): its SHA-256 in 64 lowercase hex
-    /// digits, or `aws.UNSIGNED_PAYLOAD` for a service that takes a body its signature does not
-    /// cover. Empty for every request whose body is `body`: a signer then hashes that.
+    /// digits, `aws.UNSIGNED_PAYLOAD` for a service that takes a body its signature does not
+    /// cover, or `aws.STREAMING_UNSIGNED_TRAILER` for such a body that ends with a checksum of
+    /// itself. Empty for every request whose body is `body`: a signer then hashes that.
     pub payload: str = ""
     /// The request goes over HTTP/2, or not at all: asked for in the TLS handshake, or spoken
     /// from the first byte where the URL is `http://`. For an exchange that is read and written
@@ -36,6 +37,12 @@ pub const UNSIGNED_PAYLOAD: str = "UNSIGNED-PAYLOAD"
 /// event carries a signature over itself and over the signature before it, and the first one
 /// over the signature of the request (`Signer.sign_event`).
 pub const STREAMING_EVENTS: str = "STREAMING-AWS4-HMAC-SHA256-EVENTS"
+
+/// What a signature says of a body it does not cover and that carries a checksum of itself
+/// behind its last byte: the body travels in the chunks of `aws-chunked`, each with its length
+/// in front, and the checksum is the trailer after the chunk of no bytes (`x-amz-trailer`).
+/// `Call.Live` sends a body that is written piece by piece this way, over TLS.
+pub const STREAMING_UNSIGNED_TRAILER: str = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
 
 pub struct HttpResponse {
     pub status: u16

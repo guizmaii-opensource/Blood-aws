@@ -1661,6 +1661,39 @@ static void s_check_signing(uint64_t rt) {
             headers);
         blood_aws_result_free(unsigned_put);
     }
+    /* A body that ends with its checksum: the signature botocore 1.45.8 puts on a streamed
+     * PutObject of 10 bytes with these keys at this time, over the headers it covers. */
+    void *trailed = blood_aws_sign_as(
+        rt, B("PUT"), B(S3_PUT_URL),
+        B("Host\nexamplebucket.s3.amazonaws.com\ncontent-encoding\naws-chunked\nx-amz-sdk-checksum-algorithm\nCRC32\n"
+          "x-amz-trailer\nx-amz-checksum-crc32\nx-amz-decoded-content-length\n10\n"),
+        NULL, 0, B("STREAMING-UNSIGNED-PAYLOAD-TRAILER"), B("us-east-1"), B("s3"), S3_TIME, B(S3_KEY), B(S3_SECRET), NULL,
+        0, 0, &code, err, sizeof(err), &err_len);
+    CHECK(trailed != NULL && code == 0, "a body with a trailer: code %d: %.*s", code, (int)err_len, err);
+    n = blood_aws_result_copy_headers(trailed, headers, sizeof(headers) - 1);
+    headers[n] = '\0';
+    CHECK(
+        strstr((char *)headers, "x-amz-content-sha256\nSTREAMING-UNSIGNED-PAYLOAD-TRAILER\n") != NULL &&
+            strstr(
+                (char *)headers,
+                "SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;"
+                "x-amz-sdk-checksum-algorithm;x-amz-trailer, "
+                "Signature=d829584e9423bc0169a965835c8140c4d4df960474ebd2cf6acbde1a031cb6d1\n") != NULL,
+        "a body with a trailer: %s",
+        headers);
+    blood_aws_result_free(trailed);
+    /* And a service that is not S3 is told of it in the header too. */
+    void *trailed_elsewhere = blood_aws_sign_as(
+        rt, B("PUT"), B(S3_PUT_URL), B(S3_PUT_HEADERS), NULL, 0, B("STREAMING-UNSIGNED-PAYLOAD-TRAILER"), B("us-east-1"),
+        B("service"), S3_TIME, B(S3_KEY), B(S3_SECRET), NULL, 0, 0, &code, err, sizeof(err), &err_len);
+    CHECK(trailed_elsewhere != NULL && code == 0, "a body with a trailer, service: code %d: %.*s", code, (int)err_len, err);
+    n = blood_aws_result_copy_headers(trailed_elsewhere, headers, sizeof(headers) - 1);
+    headers[n] = '\0';
+    CHECK(
+        strstr((char *)headers, "x-amz-content-sha256\nSTREAMING-UNSIGNED-PAYLOAD-TRAILER\n") != NULL,
+        "a body with a trailer, service: %s",
+        headers);
+    blood_aws_result_free(trailed_elsewhere);
     /* A hash said for a service that is not S3 is signed and stays out of the headers. */
     void *said = blood_aws_sign_as(
         rt, B("PUT"), B(S3_PUT_URL), B(S3_PUT_HEADERS), NULL, 0,
@@ -1679,9 +1712,9 @@ static void s_check_signing(uint64_t rt) {
     blood_aws_result_free(said);
     blood_aws_result_free(hashed);
     /* What is neither a hash nor the word is refused. */
-    const char *bad[4] = {"unsigned-payload", "44ce7dd6", "44CE7DD67C959E0D3524FFAC1771DFBBA87D2B6B4B4E99E42034A8B803F8B072",
-                          "STREAMING-AWS4-HMAC-SHA256-PAYLOAD"};
-    for (int i = 0; i < 4; i++) {
+    const char *bad[5] = {"unsigned-payload", "44ce7dd6", "44CE7DD67C959E0D3524FFAC1771DFBBA87D2B6B4B4E99E42034A8B803F8B072",
+                          "STREAMING-AWS4-HMAC-SHA256-PAYLOAD", "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER"};
+    for (int i = 0; i < 5; i++) {
         void *refused = blood_aws_sign_as(
             rt, B("PUT"), B(S3_PUT_URL), B(S3_PUT_HEADERS), NULL, 0, (const uint8_t *)bad[i], strlen(bad[i]),
             B("us-east-1"), B("s3"), S3_TIME, B(S3_KEY), B(S3_SECRET), NULL, 0, 0, &code, err, sizeof(err), &err_len);

@@ -396,6 +396,39 @@ test "the suite presigned: the signature goes into the query string" {
     assert temporary.url.ends_with("&X-Amz-Security-Token=${token}&X-Amz-Signature=${t.signature}")
 }
 
+// A body that ends with its checksum, as botocore 1.45.8 signs it: a streamed `PutObject` of
+// 10 bytes to `examplebucket` over HTTPS with the keys of the S3 examples, its clock held at
+// 2013-05-24T00:00:00Z. The headers are the ones botocore's signature covers, and the
+// signature is the one it sent.
+test "a body that ends with its checksum is signed as botocore signs it" {
+    let creds = aws.Credentials { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+    let now = std.time.parse_rfc3339("2013-05-24T00:00:00Z")?
+    let req = aws.HttpRequest {
+        method: "PUT",
+        url: "https://examplebucket.s3.amazonaws.com/test%24file.text",
+        headers: [
+            aws.Header { name: "host", value: "examplebucket.s3.amazonaws.com" },
+            aws.Header { name: "content-encoding", value: "aws-chunked" },
+            aws.Header { name: "x-amz-sdk-checksum-algorithm", value: "CRC32" },
+            aws.Header { name: "x-amz-trailer", value: "x-amz-checksum-crc32" },
+            aws.Header { name: "x-amz-decoded-content-length", value: "10" },
+        ],
+        payload: aws.STREAMING_UNSIGNED_TRAILER,
+    }
+    let (signed, t) = sign_traced(req, creds, "us-east-1", "s3", now)?
+    assert t.canonical_request == "PUT\n/test%24file.text\n\ncontent-encoding:aws-chunked\nhost:examplebucket.s3.amazonaws.com\nx-amz-content-sha256:STREAMING-UNSIGNED-PAYLOAD-TRAILER\nx-amz-date:20130524T000000Z\nx-amz-decoded-content-length:10\nx-amz-sdk-checksum-algorithm:CRC32\nx-amz-trailer:x-amz-checksum-crc32\n\ncontent-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-sdk-checksum-algorithm;x-amz-trailer\nSTREAMING-UNSIGNED-PAYLOAD-TRAILER"
+    assert t.authorization == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-sdk-checksum-algorithm;x-amz-trailer, Signature=d829584e9423bc0169a965835c8140c4d4df960474ebd2cf6acbde1a031cb6d1"
+    assert aws.find_header(signed.headers, "x-amz-content-sha256") == .Some("STREAMING-UNSIGNED-PAYLOAD-TRAILER")
+
+    // A service that is not S3 is told as well, as it is told of `UNSIGNED-PAYLOAD`.
+    let other = sign(req, creds, "us-east-1", "service", now)?
+    assert aws.find_header(other.headers, "x-amz-content-sha256") == .Some("STREAMING-UNSIGNED-PAYLOAD-TRAILER")
+    // The word of a trailer that is signed chunk by chunk is none this client says.
+    let chunk_signed = aws.HttpRequest { method: "PUT", url: "https://examplebucket.s3.amazonaws.com/a", payload: "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER" }
+    let refused = try sign(chunk_signed, creds, "us-east-1", "s3", now)
+    assert refused is .Err(e) && e.kind == .Signing && e.code == "SigningFailed"
+}
+
 /// The example of "Authenticating Requests: Using Query Parameters" in the Amazon S3 API
 /// reference: a GET of `test.txt` in `examplebucket`, good for 86400 seconds.
 test "S3 example: a presigned GET Object" {

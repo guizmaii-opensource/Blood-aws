@@ -941,3 +941,32 @@ test "a form escapes its keys and its values, and knows which keys it has" {
     assert w.has("a b") && w.has("e") && !w.has("a") && !w.has("b")
     assert w.finish() == "a%20b=c%26d&e="
 }
+
+test "a value of a form is read back and a pair is taken out, wherever it lies" {
+    let w = aws.query.Writer.new(false)
+    w.pair("Action", "Copy")
+    w.pair("XSourceRegion", "no")
+    w.pair("SourceRegion", "us east/1")
+    w.pair("Last", "z")
+    // The key is matched whole: a key that ends with it is another key.
+    assert w.value("SourceRegion") == .Some("us east/1")
+    assert w.value("Region") is .None
+    assert w.value("Missing") is .None
+    let middle = w.clone()
+    middle.remove("SourceRegion")
+    assert middle.finish() == "Action=Copy&XSourceRegion=no&Last=z"
+    let first = w.clone()
+    first.remove("Action")
+    assert first.finish() == "XSourceRegion=no&SourceRegion=us%20east%2F1&Last=z"
+    let last = w.clone()
+    last.remove("Last")
+    assert last.finish() == "Action=Copy&XSourceRegion=no&SourceRegion=us%20east%2F1"
+    let none = w.clone()
+    none.remove("Missing")
+    assert none.finish() == w.clone().finish()
+    let only = aws.query.Writer.new(false)
+    only.pair("A", "")
+    assert only.value("A") == .Some("")
+    only.remove("A")
+    assert only.finish() == ""
+}

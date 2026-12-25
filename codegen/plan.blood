@@ -266,6 +266,13 @@ priv struct OpDef {
     /// The key of the idempotency token in the input of an awsJson, awsQuery, ec2Query or
     /// rpcv2Cbor operation. A REST input marks the member instead.
     priv token: str = ""
+    /// The key of the member that takes a presigned URL of the operation itself, for one of
+    /// `PRESIGNED_COPIES`: `PreSignedUrl`. Empty for every other operation.
+    priv presigned_url: str = ""
+    /// With `presigned_url`: `SourceRegion` and `DestinationRegion` are members of the model,
+    /// which the service takes. Without them the input is given a `source_region` only the
+    /// client reads.
+    priv sends_regions: bool = false
     /// What the endpoint rules take from the input, and the function that reads it there:
     /// `aws.s3control.endpoint.get_access_point`. Empty when they take nothing.
     priv rule_params: Vec<RuleParam> = []
@@ -1379,6 +1386,78 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
     }
 }
 
+/// The operations that take a presigned URL of themselves, by the `sdkId` of their service
+/// and their name: the copies from one region into another, where the service of the region
+/// the copy is for shows the URL to the region of the source. No trait of the models marks
+/// them. Every AWS SDK lists them by hand, and this is the list of botocore
+/// (`inject_presigned_url_ec2` and `inject_presigned_url_rds` in `handlers.py`). `plan` holds
+/// each against its model (`presigned_copy`), so a model that stops fitting stops the
+/// generator instead of producing a client that fills nothing.
+priv const PRESIGNED_COPIES: [(str, str); 10] = [
+    ("EC2", "CopySnapshot"),
+    ("RDS", "CopyDBClusterSnapshot"),
+    ("RDS", "CopyDBSnapshot"),
+    ("RDS", "CreateDBCluster"),
+    ("RDS", "CreateDBInstanceReadReplica"),
+    ("RDS", "StartDBInstanceAutomatedBackupsReplication"),
+    ("Neptune", "CopyDBClusterSnapshot"),
+    ("Neptune", "CreateDBCluster"),
+    ("DocDB", "CopyDBClusterSnapshot"),
+    ("DocDB", "CreateDBCluster"),
+]
+
+/// The members such an operation names its regions by, in the model or in the client.
+priv const SOURCE_REGION: str = "SourceRegion"
+priv const DESTINATION_REGION: str = "DestinationRegion"
+
+priv fn is_presigned_copy(sdk_id: str, operation: str) -> bool {
+    for (service, name) in PRESIGNED_COPIES {
+        if service == sdk_id && name == operation { return true }
+    }
+    false
+}
+
+/// For the operation `op` of `PRESIGNED_COPIES`: the key of the member that takes the URL in
+/// the form of the request, and whether the model has the two regions as members. Refuses a
+/// model that has no such member, has one region without the other, or calls them by keys the
+/// runtime does not look for.
+priv fn presigned_copy(model: Model, op: Shape, ec2: bool) -> (str, bool) fails { Error } {
+    let .Some(input) = shape_at(model, op.input) else { fail missing(op.input, op.id) }
+    let url = ""
+    let source = false
+    let destination = false
+    for m in input.members {
+        let key = query_name(m, ec2)
+        if std.text.ascii_lower_str(m.name) == "presignedurl" && kind_at(model, m.target) is .Some(.String) { url = key.clone() }
+        if m.name == SOURCE_REGION || key == SOURCE_REGION {
+            if m.name != SOURCE_REGION || key != SOURCE_REGION { fail refuse("`${op.id}` takes a presigned URL of itself, and its member `${m.name}` travels as `${key}`: the client reads the source region from `${SOURCE_REGION}`") }
+            source = true
+        }
+        if m.name == DESTINATION_REGION || key == DESTINATION_REGION {
+            if m.name != DESTINATION_REGION || key != DESTINATION_REGION { fail refuse("`${op.id}` takes a presigned URL of itself, and its member `${m.name}` travels as `${key}`: the client says the region of the copy in `${DESTINATION_REGION}`") }
+            destination = true
+        }
+    }
+    if url.is_empty() { fail refuse("`${op.id}` is listed as an operation that takes a presigned URL of itself, and its input `${op.input}` has no string member `PresignedUrl` or `PreSignedUrl`") }
+    if source != destination { fail refuse("`${op.id}` takes a presigned URL of itself, and its input `${op.input}` has one of `${SOURCE_REGION}` and `${DESTINATION_REGION}` without the other") }
+    (url, source)
+}
+
+/// The member the client adds to the input of an operation of `PRESIGNED_COPIES` whose model
+/// has no `SourceRegion`, as the AWS SDKs add it.
+priv fn source_region_field() -> Field {
+    Field {
+        name: "source_region",
+        member: SOURCE_REGION,
+        wire: SOURCE_REGION,
+        ty: "str",
+        required: false,
+        document: false,
+        doc: "<p>The region the source is in, when that is not the region of the call. The service has no such parameter: this member is the client's, as in the AWS SDKs, and it is not sent. With it, and with <code>PreSignedUrl</code> left unset, the client presigns this operation for the source region and sends the URL in <code>PreSignedUrl</code>, which is what the service wants for a copy from another region.</p>",
+        query: SOURCE_REGION,
+    }
+}
+
 /// Whether `m` is an idempotency token: `smithy.api#idempotencyToken` on a string.
 priv fn is_token(model: Model, m: Member) -> bool {
     m.idempotency_token && kind_at(model, m.target) is .Some(.String)
@@ -2323,6 +2402,26 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         }
         if op.paging.present {
             plan_pages(model, structs, names, protocol, op, paging, mut planned)
+        }
+        if reasons[k].is_empty() && query && is_presigned_copy(traits.sdk_id, op.name) {
+            let (url, regions) = presigned_copy(model, op, protocol == "ec2Query")?
+            if planned.output.is_empty() { fail refuse("`${op.id}` takes a presigned URL of itself and has no output: the client has no call for such an operation") }
+            planned.presigned_url = url
+            planned.sends_regions = regions
+            if !regions {
+                // The member is added to the input of this operation and of no other.
+                for other in 0..op_ats.len() {
+                    if other != k && model.shapes[op_ats[other]].input == op.input {
+                        fail refuse("`${op.id}` takes a presigned URL of itself and shares its input `${op.input}` with `${model.shapes[op_ats[other]].id}`: the client's `source_region` would go to both")
+                    }
+                }
+                let .Some(at) = find_struct(structs, planned.input) else { fail missing(op.input, op.id) }
+                let added = source_region_field()
+                for f in structs[at].fields {
+                    if f.name == added.name { fail refuse("`${op.id}` takes a presigned URL of itself, and its input `${op.input}` has a member `${f.member}` where the client's `source_region` goes") }
+                }
+                structs[at].fields.push(added)
+            }
         }
         if reasons[k].is_empty() && !op.context_paths.is_empty() {
             plan_rule_paths(model, structs, names, op, traits.endpoint_rules, mut planned)

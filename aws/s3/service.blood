@@ -650,7 +650,7 @@ pub shareable service S3 {
     /// closed.
     ///
     /// Errors: `EncryptionTypeMismatch`, `InvalidRequest`, `InvalidWriteOffset`, `TooManyParts`.
-    @aws.op(name: "PutObject", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=PutObject", bucket: "Bucket")
+    @aws.op(name: "PutObject", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=PutObject", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object_upload(input: PutObjectRequest, options: aws.UploadOptions) -> aws.Upload<PutObjectOutput> fails { aws.Error }
 
     /// Uses the acl subresource to set the access control list (ACL) permissions for a new or
@@ -683,7 +683,7 @@ pub shareable service S3 {
     ///
     /// Errors: `AnnotationLimitExceeded`, `AnnotationNameTooLong`, `InvalidAnnotationName`,
     /// `InvalidRequest`, `NoSuchBucket`, `NoSuchKey`, `UnsupportedMediaType`.
-    @aws.op(name: "PutObjectAnnotation", method: "PUT", uri: "/{Bucket}/{Key+}?annotation", bucket: "Bucket")
+    @aws.op(name: "PutObjectAnnotation", method: "PUT", uri: "/{Bucket}/{Key+}?annotation", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn put_object_annotation_upload(input: PutObjectAnnotationRequest, options: aws.UploadOptions) -> aws.Upload<PutObjectAnnotationOutput> fails { aws.Error }
 
     /// Applies a legal hold configuration to the specified object. For more information, see
@@ -782,7 +782,7 @@ pub shareable service S3 {
     /// input says, the bytes are written to the upload piece by piece and are not kept in memory,
     /// and `finish` gives the answer. `body` stays out of the input, and the upload has to be
     /// closed.
-    @aws.op(name: "UploadPart", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPart", bucket: "Bucket")
+    @aws.op(name: "UploadPart", method: "PUT", uri: "/{Bucket}/{Key+}?x-id=UploadPart", bucket: "Bucket", checksum_algorithm: "x-amz-sdk-checksum-algorithm")
     fn upload_part_upload(input: UploadPartRequest, options: aws.UploadOptions) -> aws.Upload<UploadPartOutput> fails { aws.Error }
 
     /// Uploads a part by copying data from an existing object as data source. To specify the data

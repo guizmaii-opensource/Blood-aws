@@ -53,6 +53,46 @@ pub fn Writer.has(w: Writer, key: str) -> bool {
     w.out.starts_with(wanted) || w.out.contains("&${wanted}")
 }
 
+/// Where the pair that was added under exactly `key` is in the body: where it starts, where
+/// its value starts and where that ends. Of several pairs under one key, the first.
+priv fn Writer.span(w: Writer, key: str) -> Option<(u64, u64, u64)> {
+    let wanted = ""
+    std.url.encode_component(mut wanted, key)
+    wanted.push("=")
+    // A pair starts at the start of the body, or behind an `&`.
+    let start: u64 = 0
+    if !w.out.starts_with(wanted) {
+        let .Some(before) = (try w.out.find("&${wanted}")).ok() else { return .None }
+        start = before + 1
+    }
+    let from = start + wanted.len()
+    let end = (try std.text.find_from(w.out, "&", from)).ok() ?? w.out.len()
+    .Some((start, from, end))
+}
+
+/// The value that was added under exactly `key`, or `.None` when there is none.
+pub fn Writer.value(w: Writer, key: str) -> Option<str> {
+    let .Some((_, from, end)) = w.span(key) else { return .None }
+    let value = ""
+    // What `pair` wrote is a percent encoding, so it reads back.
+    if (try std.url.decode_segment(w.out[from..end], mut value)) is .Err(_) { return .None }
+    .Some(value)
+}
+
+/// Takes the pair that was added under exactly `key` out of the body. Nothing changes when
+/// there is none.
+pub fn Writer.remove(mut w: Writer, key: str) {
+    let .Some((start, _, end)) = w.span(key) else { return }
+    // The pair goes with the `&` that joins it to its neighbour.
+    w.out = if end < w.out.len() {
+        "${w.out[0..start]}${w.out[end + 1..]}"
+    } else if start > 0 {
+        w.out[0..start - 1].clone()
+    } else {
+        ""
+    }
+}
+
 /// The body.
 pub fn Writer.finish(move w: Writer) -> str {
     w.out

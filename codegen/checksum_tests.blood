@@ -37,14 +37,15 @@ test "an operation tells the client what the model says of its checksums" {
     assert render_op(the_op(p, "PutRules")).ends_with("    @aws.op(name: \"PutRules\", method: \"PUT\", uri: \"/{Depot}?rules\", checksum: true, checksum_algorithm: \"x-amz-sdk-checksum-algorithm\")\n    fn put_rules(input: PutRulesRequest) fails { aws.Error }\n")
     assert render_op(the_op(p, "GetCrate")).contains("    @aws.op(name: \"GetCrate\", method: \"GET\", uri: \"/{Depot}/{Key+}\", checksum_mode: \"x-amz-sdk-checksum-algorithm\", checksum_answers: \"CRC32 SHA256\")\n    fn get_crate(input: CrateRef) -> GetCrateOutput fails { aws.Error }\n")
     assert render_op(op_named(p, "get_crate_stream")).contains("checksum_mode: \"x-amz-sdk-checksum-algorithm\", checksum_answers: \"CRC32 SHA256\")\n    fn get_crate_stream(")
-    // No checksum is computed of a body that is written piece by piece, so that form says none.
-    assert render_op(op_named(p, "put_crate_upload")).ends_with("    @aws.op(name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\")\n    fn put_crate_upload(input: PutCrateRequest, options: aws.UploadOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error }\n")
+    // The form whose body is written piece by piece says the header of the algorithm, for the
+    // checksum that comes behind such a body.
+    assert render_op(op_named(p, "put_crate_upload")).ends_with("    @aws.op(name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\", checksum_algorithm: \"x-amz-sdk-checksum-algorithm\")\n    fn put_crate_upload(input: PutCrateRequest, options: aws.UploadOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error }\n")
 
     // A client that is written out says the same.
     let written = render_service_as(p, false)
     assert written.contains("aws.internal.call_rest_unit<PutCrateRequest>(Depot.api(), aws.RestOp { name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\", host_prefix: \"\", bucket: \"\", checksum: false, checksum_algorithm: \"x-amz-sdk-checksum-algorithm\" }, input)?")
     assert written.contains("aws.internal.call_rest_stream<CrateRef, GetCrateOutput>(Depot.api(), aws.RestOp { name: \"GetCrate\", method: \"GET\", uri: \"/{Depot}/{Key+}\", host_prefix: \"\", bucket: \"\", checksum: false, checksum_mode: \"x-amz-sdk-checksum-algorithm\", checksum_answers: \"CRC32 SHA256\" }, input)?")
-    assert written.contains("aws.internal.call_rest_upload<PutCrateRequest, aws.NoOutput>(Depot.api(), aws.RestOp { name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\", host_prefix: \"\", bucket: \"\", checksum: false }, input, options)?")
+    assert written.contains("aws.internal.call_rest_upload<PutCrateRequest, aws.NoOutput>(Depot.api(), aws.RestOp { name: \"PutCrate\", method: \"PUT\", uri: \"/{Depot}/{Key+}\", host_prefix: \"\", bucket: \"\", checksum: false, checksum_algorithm: \"x-amz-sdk-checksum-algorithm\" }, input, options)?")
 }
 
 priv fn presign_file(p: Plan) -> str {

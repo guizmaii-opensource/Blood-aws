@@ -57,6 +57,15 @@ pub trait api {}
 /// is sent with a fresh token from `aws.Call.token`. In a REST service the member says so
 /// itself: `@aws.Http(body: "ClientToken", token: true)`.
 ///
+/// `presigned_url` on an operation of an awsQuery or ec2Query service names the key of the
+/// member that takes a presigned URL of the operation itself, for a copy from another region:
+/// `@aws.op(name: "CopyDBSnapshot", presigned_url: "PreSignedUrl")`. Left unset by a caller
+/// who names a source region (`SourceRegion`) other than the region of the call, the member is
+/// sent with a URL the client presigns for the source region (see
+/// `aws.internal.call_query_presigned`). `sends_regions: true` beside it says that
+/// `SourceRegion` and `DestinationRegion` are members the service takes, as `CopySnapshot` of
+/// Amazon EC2 has them; without it `SourceRegion` is a member only the client reads.
+///
 /// `http2: true` on an operation of an awsJson service that answers with events says that
 /// the service sends them over HTTP/2 only, so the call asks for it:
 /// `@aws.op(name: "SubscribeToShard", http2: true)`.
@@ -110,6 +119,7 @@ pub trait op {}
         aws.internal.call_rest_empty, aws.internal.call_rest_bare,
         aws.internal.call_query, aws.internal.call_query_unit,
         aws.internal.call_query_empty, aws.internal.call_query_bare,
+        aws.internal.call_query_presigned,
         aws.internal.call_cbor, aws.internal.call_cbor_unit,
         aws.internal.call_cbor_empty, aws.internal.call_cbor_bare,
         aws.internal.call_rest_stream, aws.internal.call_rest_events,
@@ -227,6 +237,7 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
     let call_query_unit = std.meta.declared_use(s, "aws.internal.call_query_unit")?
     let call_query_empty = std.meta.declared_use(s, "aws.internal.call_query_empty")?
     let call_query_bare = std.meta.declared_use(s, "aws.internal.call_query_bare")?
+    let call_query_presigned = std.meta.declared_use(s, "aws.internal.call_query_presigned")?
     let call_cbor = std.meta.declared_use(s, "aws.internal.call_cbor")?
     let call_cbor_unit = std.meta.declared_use(s, "aws.internal.call_cbor_unit")?
     let call_cbor_empty = std.meta.declared_use(s, "aws.internal.call_cbor_empty")?
@@ -306,6 +317,8 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         let unsigned_payload = false
         let http2 = false
         let token = ""
+        let presigned_url = ""
+        let sends_regions = false
         let op_auth = ""
         let params_fn: Option<std.meta.Def> = .None
         for a in op.attrs {
@@ -326,6 +339,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                     http2 = attr_flag(op_name, arg)?
                 } else if arg.key == "token" {
                     token = attr_text(op_name, arg)?
+                } else if arg.key == "presigned_url" {
+                    presigned_url = attr_text(op_name, arg)?
+                } else if arg.key == "sends_regions" {
+                    sends_regions = attr_flag(op_name, arg)?
                 } else if is_op_key(arg.key) {
                     texts.insert(arg.key.clone(), attr_text(op_name, arg)?)
                 } else {
@@ -374,6 +391,12 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
         }
         if duplex_of is .Some(_) && !rest {
             fail refused(op_name, "`aws.Duplex` sends events as the payload of a REST request: an ${protocol} service has none")
+        }
+        if sends_regions && presigned_url.is_empty() {
+            fail refused(op_name, "`sends_regions` says how the regions of `presigned_url` travel: it has no meaning without that key")
+        }
+        if !presigned_url.is_empty() && (!query || op.sig.params.len() != 1 || returns_unit) {
+            fail refused(op_name, "`presigned_url` names a member of the input of an awsQuery or ec2Query operation that has an input structure and an output structure")
         }
         if http2 && (rest || query || cbor || events_of is .None) {
             fail refused(op_name, "`http2` asks an awsJson service for an answer in events over HTTP/2: it has no meaning for another operation")
@@ -450,6 +473,10 @@ priv fn build_client(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta
                 if events_of is .Some((rest_of, event)) {
                     let with_events = if cbor { call_cbor_events } else if http2 { call_json_events_h2 } else { call_json_events }
                     quote { $with_events::<$(in_ty), $(rest_of), $(event)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
+                } else if !presigned_url.is_empty() {
+                    let member_lit = std.meta.str_lit(mut b, presigned_url)
+                    let regions_lit = std.meta.bool_lit(mut b, sends_regions)
+                    quote { $call_query_presigned::<$(in_ty), $(out_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $regions_lit, $member_lit, $input)? }
                 } else if returns_unit {
                     quote { $with_input::<$(in_ty)>($api_call, $wire_lit, $prefix_lit, $token_lit, $input)? }
                 } else {

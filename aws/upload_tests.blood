@@ -125,8 +125,10 @@ priv fn store_api(signing_name: str) -> Api {
     Api { sdk_id: "Store", endpoint_prefix: "store", signing_name: signing_name.clone(), protocol: "restXml", version: "2020-01-01" }
 }
 
+// Its model says nothing of a checksum, so its body goes out as it is written. What becomes
+// of the body of an operation that takes one is in `checksum_call_tests.blood`.
 priv fn store_op(unsigned_payload: bool) -> RestOp {
-    RestOp { name: "Store", method: "PUT", uri: "/{Bucket}/{Key}", checksum: true, unsigned_payload }
+    RestOp { name: "Store", method: "PUT", uri: "/{Bucket}/{Key}", unsigned_payload }
 }
 
 priv fn here() -> Config {
@@ -159,10 +161,9 @@ test "an upload begins the request, hands its pieces over and ends with the outp
         assert begun[0].body.is_empty()
         assert (begun[0].header("content-length") ?? "") == "10"
         assert (begun[0].header("x-amz-meta-kind") ?? "") == "text"
-        // Amazon S3 takes a body its signature does not cover, and no checksum is made up of
-        // a body that is not there yet.
+        // Amazon S3 takes a body its signature does not cover.
         assert (begun[0].header("x-said-of-body") ?? "") == "UNSIGNED-PAYLOAD"
-        assert begun[0].header("content-md5") is .None
+        assert begun[0].header("content-md5") is .None && begun[0].header("x-amz-trailer") is .None
         assert std.text.from_utf8_lossy(TakerCtl.body()) == "helloworld"
         // A piece of no bytes is nothing to hand over.
         assert TakerCtl.pieces() == [5, 5]

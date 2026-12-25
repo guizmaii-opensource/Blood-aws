@@ -5,13 +5,15 @@ pub struct UploadOptions {
     /// How many bytes the body has. With it the request says its length, which Amazon S3 and
     /// most services want; without it the body goes out in chunks, which few take. An input
     /// that has a member for the `Content-Length` header says it there as well: either is
-    /// enough, and the two may not differ.
+    /// enough, and the two may not differ. Where the body ends with a checksum the length is
+    /// said in `x-amz-decoded-content-length` instead, and Amazon S3 wants it there.
     pub length: Option<u64> = .None
     /// The SHA-256 of the whole body, in 64 lowercase hex digits, for the signature of the
     /// request. Amazon S3 does without, and so do the operations whose model says that their
     /// body is not signed: their requests are signed without the body, over TLS. Every other
     /// service checks the body against its signature, so an upload there says the hash before
-    /// the first byte.
+    /// the first byte. A body whose hash is said here is sent without a checksum behind it:
+    /// the signature covers it.
     pub sha256: str = ""
 }
 
@@ -46,6 +48,13 @@ priv const MOST_KEPT: u64 = MOST_AT_ONCE
 /// service that reads slowly slows `write` down, and a body of any size passes through a
 /// program that holds a piece at a time. A transport that takes a body whole only, as a fake
 /// in a test may, is given it whole: the upload then keeps the pieces until `finish`.
+///
+/// An operation that takes a checksum of its body, as `PutObject` and `UploadPart` of Amazon
+/// S3 do, is sent one behind the body: `aws.Call.Live` sums the pieces as they are written
+/// and ends the body with the checksum, a CRC32 unless the input names another algorithm
+/// (`aws.Config.request_checksums` says when). It does so over TLS, for a body the signature
+/// does not cover; a checksum the input states itself goes out in its header and nothing
+/// comes behind the body. Where the body is sent whole after all, the checksum is a header.
 ///
 /// A request that was begun is sent once. Nothing sends it again, `aws.Call.Retry` included:
 /// the bytes that went out are not kept. A failure of `write` or `finish` says whether another

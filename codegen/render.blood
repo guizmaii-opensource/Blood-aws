@@ -94,6 +94,12 @@ priv fn sends_whole_line(op: OpDef) -> str {
     "The body goes whole, from memory. `${op.uploaded}` takes it piece by piece."
 }
 
+/// What the doc of an operation says of the presigned URL the client fills in.
+priv fn presigned_line(op: OpDef) -> str {
+    let regions = if op.sends_regions { " The call then says `DestinationRegion` as well: the region it goes to." } else { " `source_region` is a member of the client's, and it is not sent." }
+    "A copy from another region needs a presigned URL of this operation for that region. When the input names a `source_region` that is not the region of the call and leaves `${op.presigned_url}` unset, the client presigns the operation for the source region, with the credentials of the call and for an hour, and sends the URL in `${op.presigned_url}`.${regions}"
+}
+
 /// The operation's documentation, with the errors it can fail with.
 priv fn op_doc(op: OpDef) -> str {
     let out = doc_comment(op.doc, "    ")
@@ -112,6 +118,10 @@ priv fn op_doc(op: OpDef) -> str {
     if !op.uploaded.is_empty() {
         if !out.is_empty() { out.push("    ///\n") }
         out.push(doc_lines(sends_whole_line(op), "    "))
+    }
+    if !op.presigned_url.is_empty() {
+        if !out.is_empty() { out.push("    ///\n") }
+        out.push(doc_lines(presigned_line(op), "    "))
     }
     if !op.errors.is_empty() {
         if !out.is_empty() { out.push("    ///\n") }
@@ -152,12 +162,12 @@ priv fn op_signature(op: OpDef) -> str {
 
 /// What the model says of the checksums of the operation (`aws.protocols#httpChecksum`), as
 /// keys of `@aws.op(...)`, which are fields of `aws.RestOp`. The variant of an operation that
-/// takes its body as it comes says none of it: no checksum is computed of a body that is not
-/// at hand.
+/// takes its body as it comes says the header that names the algorithm, for the checksum
+/// `aws.Call.Live` sends behind such a body, and nothing of the checksum of an answer.
 priv fn checksum_keys(op: OpDef) -> str {
     let out = ""
-    if !op.sends_whole.is_empty() { return out }
     if !op.checksum_algorithm.is_empty() { out.push(", checksum_algorithm: ${string_literal(op.checksum_algorithm)}") }
+    if !op.sends_whole.is_empty() { return out }
     if !op.checksum_mode.is_empty() { out.push(", checksum_mode: ${string_literal(op.checksum_mode)}") }
     if !op.checksum_answers.is_empty() { out.push(", checksum_answers: ${string_literal(op.checksum_answers)}") }
     out
@@ -179,6 +189,8 @@ priv fn render_op(op: OpDef, derived: bool = true) -> str {
         how.push(checksum_keys(op))
         if op.unsigned_payload { how.push(", unsigned_payload: true") }
         if !op.token.is_empty() { how.push(", token: ${string_literal(op.token)}") }
+        if !op.presigned_url.is_empty() { how.push(", presigned_url: ${string_literal(op.presigned_url)}") }
+        if op.sends_regions { how.push(", sends_regions: true") }
         if !op.params_fn.is_empty() { how.push(", endpoint_params: ${op.params_fn}") }
         if !op.auth.is_empty() { how.push(", auth: ${string_literal(op.auth)}") }
         if op.http2 { how.push(", http2: true") }
@@ -240,6 +252,10 @@ priv fn op_call(p: Plan, op: OpDef) -> str {
         // An awsJson service that sends its events over HTTP/2 only is asked over HTTP/2.
         let over = if op.http2 { "_h2" } else { "" }
         return "aws.internal.call_${family}_events${over}${events}(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}, input)?"
+    }
+    // `plan` marks only an operation of a query protocol, and such an operation has an input.
+    if !op.presigned_url.is_empty() {
+        return "aws.internal.call_query_presigned<${op.input}, ${op.output}>(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}, ${op.sends_regions}, ${string_literal(op.presigned_url)}, input)?"
     }
     "aws.internal.call_${family}${shape}${types}(${api}, ${string_literal(op.wire)}, ${string_literal(op.host_prefix)}${token}${input})?"
 }

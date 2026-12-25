@@ -153,6 +153,10 @@ priv shareable service KeepDemo {
 
     @aws.op(name: "Drop", method: "PUT", uri: "/{Shelf}/{Name}?drop", unsigned_payload: true)
     fn drop_upload(input: KeepAsk, options: aws.UploadOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error }
+
+    // An operation that takes a checksum of its body, as `PutObject` of Amazon S3 does.
+    @aws.op(name: "KeepSummed", method: "PUT", uri: "/{Shelf}/{Name}?summed", checksum_algorithm: "x-amz-sdk-checksum-algorithm", unsigned_payload: true)
+    fn keep_summed_upload(input: KeepAsk, options: aws.UploadOptions) -> aws.Upload<Kept> fails { aws.Error }
 }
 
 /// `size` bytes that say where they are: a byte that went missing or came twice shows.
@@ -294,5 +298,74 @@ test "an upload nobody answers ends at the transport's timeout, and one that is 
         defer aws.Transport.close(upload)
         let over = try aws.Transport.write(upload, std.bytes.of_str("abcd"))
         assert over is .Err(e) && e.code == "InvalidRequest"
+    }
+}
+
+/// The host a request is signed and begun for when it is meant for the loopback server.
+priv const OVER_TLS: str = "https://keep.test"
+
+/// Sends a request that was begun for `OVER_TLS` to the server on `port` of this machine, in
+/// the clear: `aws.Call.Live` then does what it does over TLS, and a server this file plays,
+/// which has no certificate, sees the bytes.
+priv layer ToLoopback(port: u16): aws.Transport needs { aws.Transport } {
+    fn begin(req: aws.HttpRequest) -> u64 fails { aws.Error } {
+        let there = req.clone()
+        there.url = std.text.replace(req.url, OVER_TLS, "http://127.0.0.1:${port}")
+        aws.Transport.begin(there)?
+    }
+    ..
+}
+
+/// Uploads `hello` and `world` to the operation that takes a checksum and returns the request
+/// as the server read it.
+priv fn keep_summed(options: aws.UploadOptions) -> str needs { KeepDemo, aws.Call } fails { aws.Error } {
+    let upload = KeepDemo.keep_summed_upload(KeepAsk { shelf: "logs", name: "a.txt" }, options)?
+    defer upload.close()
+    upload.write(std.bytes.of_str("hello"))?
+    upload.write(std.bytes.of_str("world"))?
+    let kept = upload.finish()?
+    std.text.from_utf8_lossy((kept.echo ?? aws.Blob { bytes: [] }).bytes)
+}
+
+test "a body that ends with its checksum goes through the CRT in chunks, with the trailer behind the last" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        std.sys.Random.Fixed,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 10_000 }),
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        provide { ToLoopback(port), aws.Call.Live(aws.Config { region_name: "us-east-1", endpoint_url: OVER_TLS }), KeepDemo.Live } {
+            let outcome = scope {
+                let client: std.tasks.Task<str, aws.Error> = fork { keep_summed(aws.UploadOptions { length: .Some(10) })? }
+                assert serve_upload(listener, false)
+                std.tasks.Task.join(move client)
+            }
+            let seen = outcome?
+            let head_end = std.text.find(seen, "\r\n\r\n")?
+            let head = std.text.ascii_lower_str(seen[0..head_end + 2].clone())
+            assert std.text.starts_with(head, "put /logs/a.txt?summed http/1.1\r\n")
+            // No length of the chunks is known before they are written: they travel in the
+            // chunks of HTTP, and the length of the body is said beside them.
+            assert !std.text.contains(head, "\r\ncontent-length:")
+            assert std.text.contains(head, "\r\ntransfer-encoding: chunked\r\n")
+            assert std.text.contains(head, "\r\ncontent-encoding: aws-chunked\r\n")
+            assert std.text.contains(head, "\r\nx-amz-trailer: x-amz-checksum-crc32\r\n")
+            assert std.text.contains(head, "\r\nx-amz-decoded-content-length: 10\r\n")
+            assert std.text.contains(head, "\r\nx-amz-sdk-checksum-algorithm: crc32\r\n")
+            assert std.text.contains(head, "\r\nx-amz-content-sha256: streaming-unsigned-payload-trailer\r\n")
+            // The CRT signed what the request says of the trailer.
+            assert std.text.contains(head, "signedheaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-sdk-checksum-algorithm;x-amz-trailer,")
+            // On the wire: each chunk of the body inside a chunk of HTTP (A is 10, 24 is 36),
+            // the trailer in the last one, and then the end of HTTP's chunks. The CRC-32 of
+            // `helloworld` is f9eb20ad.
+            assert seen[head_end + 4..] == "A\r\n5\r\nhello\r\n\r\nA\r\n5\r\nworld\r\n\r\n24\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n\r\n0\r\n\r\n"
+        }
     }
 }

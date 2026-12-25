@@ -676,3 +676,23 @@ test "EC2 says what went wrong in a document of its own" {
     }
     assert rest_sent(regions) == ["${FORM}Action=DescribeRegions&Version=2016-11-15"]
 }
+
+test "EC2 copy_snapshot from another region sends the URL botocore presigns for that region" {
+    let answer = aws.HttpResponse { status: 200, body: std.bytes.of_str("<CopySnapshotResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><snapshotId>snap-2</snapshotId></CopySnapshotResponse>") }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(answer), aws.Call.Live(in_region("eu-west-1")), aws.ec2.Ec2.Live } {
+        let out = aws.ec2.Ec2.copy_snapshot(aws.ec2.CopySnapshotRequest { description: .Some("a copy & more"), source_region: .Some("us-east-1"), source_snapshot_id: .Some("snap-0123456789abcdef0") })?
+        assert out.snapshot_id == .Some("snap-2")
+        let sent = SumSeenCtl.sent()
+        assert sent.len() == 1 && sent[0].url == "https://ec2.eu-west-1.amazonaws.com/"
+        // What botocore 1.45.8 sends in `PresignedUrl` for this call with these keys at this
+        // time: the same request as a GET to the region of the source, signed for it.
+        let presigned = ""
+        std.url.encode_component(mut presigned, "https://ec2.us-east-1.amazonaws.com/?Action=CopySnapshot&Version=2016-11-15&Description=a%20copy%20%26%20more&SourceRegion=us-east-1&SourceSnapshotId=snap-0123456789abcdef0&DestinationRegion=eu-west-1&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F19700101%2Fus-east-1%2Fec2%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=5a8e6a1e07f11a7d539a0339d7de287d74fe7169c48a21bafbac7e519328a270")
+        assert std.text.from_utf8_lossy(sent[0].body) == "Action=CopySnapshot&Version=2016-11-15&Description=a%20copy%20%26%20more&SourceRegion=us-east-1&SourceSnapshotId=snap-0123456789abcdef0&PresignedUrl=${presigned}&DestinationRegion=eu-west-1"
+    }
+    // A copy inside one region is the call the input says.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(answer), aws.Call.Live(in_region("eu-west-1")), aws.ec2.Ec2.Live } {
+        let _ = aws.ec2.Ec2.copy_snapshot(aws.ec2.CopySnapshotRequest { source_region: .Some("eu-west-1"), source_snapshot_id: .Some("snap-1") })?
+        assert std.text.from_utf8_lossy(SumSeenCtl.sent()[0].body) == "Action=CopySnapshot&Version=2016-11-15&SourceRegion=eu-west-1&SourceSnapshotId=snap-1"
+    }
+}

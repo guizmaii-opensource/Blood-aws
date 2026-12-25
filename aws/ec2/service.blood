@@ -289,6 +289,12 @@ pub shareable service Ec2 {
     fn copy_image(input: CopyImageRequest) -> CopyImageResult fails { aws.Error }
 
     /// Creates an exact copy of an Amazon EBS snapshot.
+    ///
+    /// A copy from another region needs a presigned URL of this operation for that region. When the
+    /// input names a `source_region` that is not the region of the call and leaves `PresignedUrl`
+    /// unset, the client presigns the operation for the source region, with the credentials of the
+    /// call and for an hour, and sends the URL in `PresignedUrl`. The call then says
+    /// `DestinationRegion` as well: the region it goes to.
     fn copy_snapshot(input: CopySnapshotRequest) -> CopySnapshotResult fails { aws.Error }
 
     /// Creates a crash-consistent, point-in-time copy of an existing Amazon EBS volume within the
@@ -3808,7 +3814,7 @@ pub layer Ec2.Live: Ec2 needs { aws.Call } {
     }
 
     fn copy_snapshot(input: CopySnapshotRequest) -> CopySnapshotResult fails { aws.Error } {
-        aws.internal.call_query<CopySnapshotRequest, CopySnapshotResult>(Ec2.api(), "CopySnapshot", "", "", input)?
+        aws.internal.call_query_presigned<CopySnapshotRequest, CopySnapshotResult>(Ec2.api(), "CopySnapshot", "", "", true, "PresignedUrl", input)?
     }
 
     fn copy_volumes(input: CopyVolumesRequest) -> CopyVolumesResult fails { aws.Error } {
