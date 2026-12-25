@@ -533,10 +533,10 @@ priv fn render_enum_impl(name: str, trait_name: str) -> str {
 /// Those traits are written out below the members, not derived: they are what
 /// `@aws.Query(text: true)`, `@aws.Xml(text: true)`, `@aws.Cbor(transparent: true)` and
 /// `@std.Json(transparent: true)` derive, and an attribute of a deriver on a type costs every
-/// constant of that type. Blood 0.0.22 lays a constant written as a literal out directly
+/// constant of that type. Blood 0.0.23 lays a constant written as a literal out directly
 /// when its type reaches nothing but plain structures and enums, and runs its VM for one
-/// whose type carries such an attribute: the 3,579 members of EC2's enums took 236 seconds
-/// of processor time that way, and half a second this way.
+/// whose type carries such an attribute: the 3,579 members of EC2's enums took 263 seconds
+/// of processor time that way, and half a second this way. On 0.0.22 it was 236 seconds.
 priv fn render_enum(d: EnumDef, protocol: str) -> str {
     let out = doc_comment(d.doc, "")
     let traits: Vec<str> = []

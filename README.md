@@ -17,7 +17,7 @@
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml/badge.svg?branch=main" alt="Website"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/releases/latest"><img src="https://img.shields.io/github/v/release/guizmaii-opensource/blood-aws?color=dc1f3a" alt="Latest release"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.22-dc1f3a" alt="Blood 0.0.22"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.23-dc1f3a" alt="Blood 0.0.23"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License: Apache 2.0"></a>
 </p>
 
@@ -33,7 +33,7 @@
 
 > [!WARNING]
 > **Early days, on a pre-alpha language.** Blood makes no compatibility promise, and this is
-> written against 0.0.22. No request has been accepted by AWS itself yet: the project has no
+> written against 0.0.23. No request has been accepted by AWS itself yet: the project has no
 > AWS credentials, so the signatures rest on AWS's published test vectors and on AWS Emulator
 > checking every request. Linux and macOS, and Windows inside a clone only. [Limits](#limits)
 > has the rest.
@@ -135,9 +135,9 @@ You need Linux (x86-64 or arm64) or macOS (arm64), `git`, `cmake`, `ninja` or `m
 Clang 16 or newer.
 
 ```sh
-# Blood 0.0.22
+# Blood 0.0.23
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.22
+sh install.sh --version 0.0.23
 export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/guizmaii-opensource/blood-aws.git

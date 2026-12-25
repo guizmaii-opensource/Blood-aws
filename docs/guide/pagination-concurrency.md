@@ -98,18 +98,18 @@ Four other numbers do:
   says otherwise. A call past that number waits for a connection, inside its own `request_timeout_ms`.
   An answer that is read as it arrives holds its connection until it is read to its end or closed,
   and such calls [have that number to themselves](/guide/streams#connections).
-- **The threads of the pool.** A task that waits is a parked thread, and Blood 0.0.22 lets 254 threads
+- **The threads of the pool.** A task that waits is a parked thread, and Blood 0.0.23 lets 254 threads
   hold a task at once on a machine of up to 16 processors.
 - **The descriptors of the process.** A call that waits holds three besides the socket of its
   connection: the one it is woken on, and a poller of its own with the poller's wake-up. With
-  Blood 0.0.22 on Linux, 32 calls that waited held 64 event descriptors and 32 pollers. On macOS the
+  Blood 0.0.23 on Linux, 32 calls that waited held 64 event descriptors and 32 pollers. On macOS the
   three are the two ends of a pipe and a queue, and a shell there usually starts a program with a limit
   of 256 descriptors (`ulimit -n`), which some eighty calls at once use up. A call that finds none left
   for its wait [waits inside C](#in-c) instead, and one that finds none for a connection fails as
   `ConnectionError`.
 
-Measured with Blood 0.0.22 on Linux, on four processors: 48 requests to a local server that answers
-none of them before it has read them all were all answered after 0.1 seconds. And without AWS in the
+Measured with Blood 0.0.23 on Linux, on four processors: 48 requests to a local server that answers
+none of them before it has read them all were all answered after 0.04 seconds. And without AWS in the
 picture, 250 tasks that each waited a second on a descriptor were all back after 1.1 seconds; of 300,
 the last was back after 2.
 
@@ -134,7 +134,7 @@ Three things still happen inside a C call, and a C call keeps its worker until i
   answered. A `with_timeout` around it and the cancellation of its scope still end it: the wait comes
   back every {{ $n($facts.binding.wait_slice_ms) }} milliseconds to look.
 
-A pool whose workers are all inside C calls is slowed down, not stuck: Blood 0.0.22 starts another
+A pool whose workers are all inside C calls is slowed down, not stuck: Blood 0.0.23 starts another
 thread for a task that waits to run. Thirty-two tasks that each spent four seconds in a C call, on four
 processors: four started at once, the fifth after 0.2 seconds and one more about every 0.4 seconds
 after that, and the last was back after 11 seconds.

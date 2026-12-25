@@ -507,7 +507,7 @@ test "more requests are under way at once than the pool has workers" {
     // Windows has no descriptor that Blood's poller could wait on: a call waits inside C there.
     if std.os.windows() { return }
     // More than the processors of the machines this runs on, and well under the 254 tasks that
-    // a pool of Blood 0.0.22 lets wait at once.
+    // a pool of Blood 0.0.23 lets wait at once.
     let many: u64 = 48
     provide {
         std.sys.Net.Live,
@@ -522,7 +522,7 @@ test "more requests are under way at once than the pool has workers" {
         defer { std.sys.Net.close(move listener) ?? () }
         let port: u16 = std.sys.Net.local_port(listener)?
         // A task that waited for its response inside a C call would keep its place in the pool:
-        // the server would see as many requests as the pool is wide, and then, on Blood 0.0.22,
+        // the server would see as many requests as the pool is wide, and then, on Blood 0.0.23,
         // one more about every 0.4 seconds, as the pool starts a thread for a task that is stuck.
         let started = std.sys.Clock.now()
         let (statuses, served) = scope {

@@ -260,7 +260,7 @@ function measurePackage(root, name) {
   }
   const out = { lines: 0, bytes: 0, rules: 0, auth: 'sigv4', unsigned: 0, writtenOut: false, wideJson: 0, events: [], streamed: [], reasons: new Map() }
   for (const file of readdirSync(dir).sort()) {
-    // The sources alone: `.blood` is also the name of the directory Blood keeps its cache in.
+    // The sources alone: `.blood` is also the name of the directory Blood kept its cache in, up to 0.0.22.
     if (!file.endsWith('.blood') || statSync(join(dir, file)).isDirectory()) continue
     const text = readFileSync(join(dir, file))
     out.bytes += text.length

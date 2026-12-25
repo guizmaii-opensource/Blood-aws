@@ -392,11 +392,12 @@ priv fn timestamp_type(format: str, by: str, times: Times) -> str fails { Error 
 
 /// The widest structure `@derive(std.Json)` is asked to expand. What Blood's JSON deriver
 /// writes nests deeper with every member, and the compiler takes an expression no deeper than
-/// 512 levels (`MAX_WIRE_DEPTH` in `compiler/codec/codec.blood`): on Blood 0.0.22 a structure
-/// of 240 members is derived and one of 250 is refused, whatever its members are, and nothing
-/// in generated code can raise that. A wider structure gets its `impl std.Json` written out.
-/// This bound leaves room below. Up to Blood 0.0.20 the deriver's step budget stopped it
-/// near a hundred members, and the bound was 90.
+/// 512 levels (`MAX_WIRE_DEPTH` in `compiler/codec/codec.blood`): on Blood 0.0.23 a structure
+/// of 250 members is derived, one of 260 is refused when its members are required, and one of
+/// 500 when they are optional. Nothing in generated code can raise that. On 0.0.22 a structure
+/// of 240 members was derived and one of 250 refused, whatever its members were. A wider
+/// structure gets its `impl std.Json` written out. This bound leaves room below. Up to Blood
+/// 0.0.20 the deriver's step budget stopped it near a hundred members, and the bound was 90.
 priv const MAX_JSON_MEMBERS: u64 = 200
 
 /// The first of the authentication schemes `offered` the runtime knows, as `aws.Api.auth`

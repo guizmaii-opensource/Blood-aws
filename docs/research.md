@@ -23,8 +23,9 @@ Short answers:
   compile time. The generated packages hold declarations only.
 
 Everything below was checked against Blood 0.0.19, which the first release was written against,
-and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that:
-[what the move changed](#what-blood-0-0-22-changed) is one short section.
+and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that, and
+then to 0.0.23: what [the first move](#what-blood-0-0-22-changed) and
+[the second](#what-blood-0-0-23-changed) changed is one short section each.
 
 ## Blood, as far as this project needs it
 
@@ -707,6 +708,45 @@ repository, the compiler's bound on the work of one derive is the same number, s
 largest clients are still written out, and `Box<T>` has neither `std.Json` nor
 `std.Default`.
 
+### What Blood 0.0.23 changed {#what-blood-0-0-23-changed}
+
+The move from 0.0.22 to 0.0.23 changed one line, the pin in `workspace.blood`, and the
+comments that name a version. The runtime, the binding, the generator and the clients are
+compiled as they were, and the tests, the examples against AWS Emulator and the type check
+of every generated client pass as they did. What changed is around the code:
+
+- **A checkout that pins an older Blood is refused.** In a clone that pins 0.0.22, Blood
+  0.0.23 stops before it reads a source file and names two ways on: raise the pin, or set
+  `BLOOD_TOOLCHAIN=0.0.22`, which runs an installed 0.0.22. A program that depends on a
+  release written against 0.0.22 is not stopped, because the pin that counts is its own: on
+  0.0.23 a program outside the workspace fetches `v0.3.0`, and is checked, built and run.
+- **The caches left the checkout.** Blood kept what it had compiled in `.blood/` at the root
+  of a workspace, and the files of fetched packages in `.blood/pkgs/` of the program. 0.0.23
+  keeps both in a cache of the user's account, `~/.cache/blood/v1`, and ignores a `.blood/`
+  it finds. A program that moves to 0.0.23 fetches its packages once more, with
+  `blood pkg fetch`, and its `package.lock` stays as it is.
+- **The JSON deriver takes a slightly wider structure, and how wide depends on the
+  members.** On 0.0.22 a structure of 242 members was derived and one of 243 refused,
+  whatever they were. On 0.0.23 the widest that is derived has 253 members when they are
+  required, 254 when they have a default, and 498 when they are optional. The generator's
+  bound stays at 200.
+- **A type check takes as long as before.** The first check of this workspace took 20
+  seconds on 0.0.22 and 23 on 0.0.23, one after the other on the same four processors. The
+  traits of an enum still have to be written out: with the attributes, the first check of
+  the runtime and `aws.ec2` took 82 seconds on 0.0.23, and 13 without them.
+- **A miscompilation of 0.0.21 and 0.0.22 is fixed**, which the release notes call
+  "triangular pair loop miscompiles": a loop over pairs of indices in which the second
+  starts after the first. The hand-written code has one loop with two such indices, where
+  the signer joins the values of a header that is there more than once (`aws/sigv4.blood`).
+  What it computes was right on 0.0.22 too: the tests compare it with AWS's test vectors,
+  two of which are about such a header, and AWS Emulator checks the signature of every
+  request of the examples. Generated clients hold no loops.
+
+Looked at again and as they were: the fetcher reads no SHA-256 repository, the compiler
+refuses the derive of EC2's client for the work it takes, `Box<T>` has neither `std.Json`
+nor `std.Default`, a task pool lets 254 threads hold a task and starts one for a task that
+waits behind C calls about every 0.4 seconds, and neither version compiles `v0.1.0`.
+
 ## What is left
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
@@ -762,7 +802,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19` and `v0.0.22` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22` and `v0.0.23` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,

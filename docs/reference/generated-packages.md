@@ -152,12 +152,12 @@ says that the enum travels as its `value`, which is what the trait's deriver wri
 your own that says `@std.Json(transparent: true)`, `@aws.Xml(text: true)`, `@aws.Query(text: true)` or
 `@aws.Cbor(transparent: true)`.
 
-The generator does not use those attributes, for the time a type check takes. Blood 0.0.22 lays a
+The generator does not use those attributes, for the time a type check takes. Blood 0.0.23 lays a
 constant that is written as a literal out directly when its type reaches nothing but plain structures
 and enums, and runs its compile-time VM for one whose type carries an attribute of a deriver. An enum
-is mostly constants. With the attributes, the 3,579 enum values of EC2 took 236 seconds of processor
-time in a first type check on Blood 0.0.22, and the first check of a program that uses `aws.ec2`
-took 73 seconds on four processors. Written out, they take half a second, and that check 11 seconds.
+is mostly constants. With the attributes, the 3,579 enum values of EC2 took 263 seconds of processor
+time in a first type check on Blood 0.0.23, and the first check of the runtime and `aws.ec2` took 82
+seconds on four processors. Written out, they take half a second, and that check 13 seconds.
 
 ## `errors.blood`
 
@@ -211,8 +211,9 @@ written out.
 ### Structures too wide to derive {#wide-json}
 
 `@derive(std.Json)` has a bound of its own. What it writes nests deeper with every member, and the
-compiler takes an expression of 512 levels and no more: on Blood 0.0.22 a
-structure of 240 members is derived and one of 250 is refused. The generator stops asking at 200. For a
+compiler takes an expression of 512 levels and no more: on Blood 0.0.23 a
+structure of 250 members is derived, one of 260 is refused when its members are required, and one of
+500 when they are optional. The generator stops asking at 200. For a
 wider structure it writes `impl std.Json` out, one line for a member each way, with the functions of
 <SourceLink path="aws/json_object.blood" />. It reads and writes the JSON the deriver's code would.
 Structures written out on today's models: {{ $n($t.wide_json_structures) }}, in
