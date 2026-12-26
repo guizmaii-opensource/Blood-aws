@@ -23,14 +23,20 @@
 #   - s3checks is followed by curl: the example writes presigned URLs as files of curl
 #     options, curl puts an object with one and reads it back with another, and a URL that was
 #     good for one second has to be refused.
+#   - lambda is followed by a look at the bytes of one answer. The emulator answers
+#     DeleteFunction in a way the HTTP client of the examples refuses as a protocol error, so
+#     the script makes a second function with the AWS CLI, deletes it with curl, which signs
+#     the request itself, and prints the head of the answer and what follows it. A 204 that
+#     announces a body is the emulator's doing, and is said; an answer with nothing wrong in
+#     it would make the refusal the client's, and fails the run.
 #   - session is followed by the container credentials of the default chain: the script asks
 #     the emulator's STS for session credentials with the AWS CLI, serves them on
 #     $AWS_EMULATOR_CREDENTIALS_PORT (default 9298) the way a container agent does, and runs
 #     examples.list with no other credentials than that address.
 #
 # Needs the `aws-emulator` command (scripts/install-aws-emulator.sh installs it on Debian and
-# Ubuntu; $AWS_EMULATOR_BIN names another one), curl, `aws` for the scheduler and session
-# examples, python3 for the session example, blood on PATH or in ~/.blood/bin, and the CRT
+# Ubuntu; $AWS_EMULATOR_BIN names another one), curl, `aws` for the scheduler, lambda and
+# session examples, python3 for the lambda and session examples, blood on PATH or in ~/.blood/bin, and the CRT
 # built by scripts/build-crt.sh. The emulator runs for the duration of the script, on
 # $AWS_EMULATOR_PORT (default 9297), with its telemetry off.
 set -eu
@@ -243,6 +249,64 @@ presigned_by_curl() {
   blood run examples.s3checks.main -- clean || status=$?
 }
 
+# lambda_delete_by_curl: deletes a function of its own with curl and shows the answer as it
+# came. Sets `status` to 1 when the answer is one an HTTP/1.1 client has to take, since then
+# the client of the examples refused it wrongly.
+lambda_delete_by_curl() {
+  dir=$LOGS/lambda
+  probe=blood-aws-example-lambda-probe
+  mkdir "$dir"
+  python3 -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("index.py", "def handler(event, context):\n    return event\n")' "$dir/probe.zip"
+  if ! AWS_PAGER='' aws iam create-role --role-name "$probe" \
+    --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}' \
+    --query Role.Arn --output text >"$dir/role" 2>"$dir/setup.log" ||
+    ! AWS_PAGER='' aws lambda create-function --function-name "$probe" --runtime python3.13 --handler index.handler \
+      --role "$(cat "$dir/role")" --zip-file "fileb://$dir/probe.zip" >>"$dir/setup.log" 2>&1 ||
+    ! AWS_PAGER='' aws lambda wait function-active-v2 --function-name "$probe" >>"$dir/setup.log" 2>&1; then
+    echo "== could not make the function $probe to delete with curl:" >&2
+    cat "$dir/setup.log" >&2
+    status=1
+    return 0
+  fi
+  key=$(sed -n 's/^aws_access_key_id *= *//p' "$PUBLISHED/emulator_credentials")
+  secret=$(sed -n 's/^aws_secret_access_key *= *//p' "$PUBLISHED/emulator_credentials")
+  # The trace has every byte curl received, the ones after the head too, which curl itself
+  # does not take for a body when the status is 204.
+  got=$(curl --silent --show-error --noproxy '*' --max-time 30 --http1.1 --cacert "$PUBLISHED/ca.pem" \
+    --request DELETE --aws-sigv4 "aws:amz:$AWS_REGION:lambda" --user "$key:$secret" \
+    --dump-header "$dir/head" --output "$dir/body" --trace-ascii "$dir/trace" \
+    --write-out '%{http_code} %{size_download}' \
+    "https://127.0.0.1:$EMULATOR_PORT/2015-03-31/functions/$probe" 2>"$dir/curl.err") || got="none 0 ($(cat "$dir/curl.err"))"
+  AWS_PAGER='' aws iam delete-role --role-name "$probe" >/dev/null 2>&1 || true
+  echo "== DeleteFunction by curl --http1.1: HTTP ${got% *}, and a body of ${got#* } bytes after this head:"
+  sed 's/\r$//; s/^/     /' "$dir/head" 2>/dev/null || true
+  echo "== what curl received, and what it made of it:"
+  # Not what it sent: the signature of the request is nobody's business.
+  awk '/^(<=|==) /{show=1} /^=> /{show=0} show' "$dir/trace" 2>/dev/null | sed 's/^/     /' || true
+  case $got in
+    2*) ;;
+    *)
+      echo "== curl could not delete the function $probe, so nothing is learnt about the answer" >&2
+      status=1
+      return 0
+      ;;
+  esac
+  announced=$(tr -d '\r' <"$dir/head" | sed -n 's/^[Cc]ontent-[Ll]ength: *//p' | head -n 1)
+  chunked=$(tr -d '\r' <"$dir/head" | grep -ci '^transfer-encoding:' || true)
+  if [ "${got% *}" = 204 ] && { [ "${announced:-0}" != 0 ] || [ "$chunked" -ne 0 ]; }; then
+    echo "== AWS Emulator answers DeleteFunction with 204 and announces a body (Content-Length: ${announced:-none}, Transfer-Encoding lines: $chunked)."
+    echo "   RFC 9110 section 8.6 forbids that, and the CRT's HTTP/1.1 decoder refuses it as AWS_ERROR_HTTP_PROTOCOL_ERROR:"
+    echo "   the transport error of examples.lambda is the emulator's doing, not the client's."
+  elif grep -q 'Excess found' "$dir/trace" 2>/dev/null; then
+    echo "== AWS Emulator sends bytes after an answer that has no body: the transport error of examples.lambda is the emulator's doing."
+  else
+    echo "== nothing in this answer is against HTTP/1.1, and the client of examples.lambda refused the same answer as a protocol error: that is the client's to explain" >&2
+    status=1
+  fi
+}
+
 # container_credentials: sets `status` to 1 unless an example runs on credentials the default
 # chain fetched from a container credentials address, which here serves session credentials
 # of the emulator's STS.
@@ -302,9 +366,11 @@ json.dump({"AccessKeyId": c["AccessKeyId"], "SecretAccessKey": c["SecretAccessKe
   signatures waits s3checks lambda session kinesis
 with_role=no
 with_container=no
+with_lambda=no
 for example in "$@"; do
   if [ "$example" = scheduler ]; then with_role=yes; fi
   if [ "$example" = session ]; then with_container=yes; fi
+  if [ "$example" = lambda ]; then with_lambda=yes; fi
 done
 
 # What is missing is said before anything starts.
@@ -318,6 +384,10 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 if [ "$with_role" = yes ] && ! command -v aws >/dev/null 2>&1; then
   echo "examples.scheduler needs an IAM role, which this script makes with the AWS CLI: install \`aws\`, or name the examples to run" >&2
+  exit 1
+fi
+if [ "$with_lambda" = yes ] && { ! command -v aws >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; }; then
+  echo "examples.lambda is followed by a function that curl deletes, which this script makes with the AWS CLI and python3: install \`aws\` and \`python3\`, or name the examples to run" >&2
   exit 1
 fi
 if [ "$with_container" = yes ] && { ! command -v aws >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; }; then
@@ -357,6 +427,7 @@ for example in "$@"; do
     status=1
   fi
   if [ "$example" = s3checks ]; then presigned_by_curl; fi
+  if [ "$example" = lambda ]; then lambda_delete_by_curl; fi
   if [ "$example" = session ]; then container_credentials; fi
 done
 refuses_forgery

@@ -129,6 +129,24 @@ priv fn run() needs { aws.lambda.Lambda, aws.Call, examples.Tries, std.sys.Clock
     echoed("Invoke, the limit gone", said(again.payload))?
 }
 
+/// What a delete came to. A delete that was sent more than once and ends with "no such
+/// function" has deleted it: a try before the last got through to the service, and its answer
+/// did not reach this program, which the line of that try on standard error says. The
+/// failure of that try is not hidden: it is said here again.
+priv fn gone(deleted: Result<aws.lambda.DeleteFunctionResponse, aws.Error>, tries: u64) -> Result<(), aws.Error> needs { std.sys.Stdio } {
+    match deleted {
+        .Ok(_) => .Ok(()),
+        .Err(e) => {
+            if tries > 1 && e.is(aws.lambda.error.RESOURCE_NOT_FOUND_EXCEPTION) {
+                examples.say("DeleteFunction was sent ${tries} times: a try before the last deleted the function and its answer could not be read (see the transport error above), so the last found nothing: ${e.code} (HTTP ${e.status})")
+                .Ok(())
+            } else {
+                .Err(e.clone())
+            }
+        },
+    }
+}
+
 priv fn with_function(role_arn: str) needs { aws.lambda.Lambda, aws.Call, examples.Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     let created = aws.lambda.Lambda.create_function(aws.lambda.CreateFunctionRequest {
         function_name: NAME,
@@ -140,8 +158,10 @@ priv fn with_function(role_arn: str) needs { aws.lambda.Lambda, aws.Call, exampl
     examples.say("created ${created.function_arn ?? "?"}")
 
     let outcome = try run()
+    let before = examples.Tries.count()
     let deleted = try aws.lambda.Lambda.delete_function(aws.lambda.DeleteFunctionRequest { function_name: NAME })
-    examples.finish(outcome, deleted, "the function")?
+    let tries = examples.Tries.count() - before
+    examples.finish(outcome, gone(deleted, tries), "the function")?
 }
 
 priv fn with_role() needs { aws.lambda.Lambda, aws.iam.Iam, aws.Call, examples.Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {

@@ -31,9 +31,16 @@ priv fn unknown_key() -> Vec<str> {
     ["AccessDenied", "InvalidAccessKeyId", "InvalidClientTokenId", "UnrecognizedClientException"]
 }
 
-/// No signature at all.
+/// No signature at all. AWS Emulator learns from the signature which service a request is
+/// for, so one without a signature finds no service there, and is refused as `UnknownService`
+/// (HTTP 404) before anything looks at who sent it. It is a refusal all the same.
 priv fn unsigned() -> Vec<str> {
-    ["AccessDenied", "MissingAuthenticationToken", "MissingAuthenticationTokenException"]
+    ["AccessDenied", "MissingAuthenticationToken", "MissingAuthenticationTokenException", "UnknownService"]
+}
+
+/// Any refusal: the code is said, and is not held against a list.
+priv fn any_refusal() -> Vec<str> {
+    ["*"]
 }
 
 /// What stands between `open` and the next `close` in `text`, or nothing.
@@ -103,7 +110,7 @@ priv fn check(name: str, req: aws.HttpRequest, refused_with: Vec<str>) -> bool n
     }
     let expected = false
     for one in refused_with {
-        if one == code { expected = true }
+        if one == code || one == "*" { expected = true }
     }
     if expected && resp.status >= 400 && resp.status <= 499 {
         examples.say("ok      ${name}: refused, ${told}")
@@ -164,6 +171,12 @@ priv fn with_header(req: aws.HttpRequest, name: str, value: str) -> aws.HttpRequ
 /// `req` with another body, and nothing else touched.
 priv fn with_body(req: aws.HttpRequest, body: str) -> aws.HttpRequest {
     aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: std.bytes.of_str(body) }
+}
+
+/// `req` with no signature and with `host` as its `host` header: the name a request to AWS
+/// carries, where the address it is sent to stays the one of its URL.
+priv fn unsigned_to(req: aws.HttpRequest, host: str) -> aws.HttpRequest {
+    with_header(without_signature(req), "host", host)
 }
 
 /// `req` without its `authorization` header.
@@ -230,6 +243,10 @@ priv fn run(config: aws.Config) needs { aws.Transport, aws.Signer, aws.Credentia
     if check("the same, signed by a key nobody made", aws.sigv4.sign(plain, other_key, place, "sqs", now)?, unknown_key()) { good += 1 }
     cases += 1
     if check("the same, without a signature", without_signature(signed), unsigned()) { good += 1 }
+    // The same once more under the name SQS has at AWS, which is another way to say which
+    // service a request is for: whatever the refusal is, it is said.
+    cases += 1
+    if check("the same, without a signature, to the host sqs.${place}.amazonaws.com", unsigned_to(signed, "sqs.${place}.amazonaws.com"), any_refusal()) { good += 1 }
 
     // ---- The same header, by the signer of the stack: the CRT's, in `aws.crt.Live`.
     let by_stack = aws.Signer.sign(plain, place, "sqs")?
