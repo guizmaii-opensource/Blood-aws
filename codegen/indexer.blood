@@ -1,0 +1,81 @@
+/// Writes `index.blood`, the catalog of the models repository at one commit. This is what
+/// `scripts/index-models.sh` runs, after it has checked that the models are at that commit:
+///
+///     aws.codegen index MODELS_DIR COMMIT > codegen/index.blood
+namespace aws.codegen
+
+/// The catalog entry of the model `bytes`, the newest of the service directory `dir`, whose
+/// version directory is `version`.
+priv fn entry_of_model(dir: str, version: str, bytes: Vec<u8>) -> Entry fails { Error } {
+    let sha256 = sha256_hex(bytes)
+    let size = bytes.len()
+    let text = try { std.text.from_utf8(bytes)? } catch {
+        std.Malformed { .. } => fail refuse("it is not UTF-8 text"),
+    }
+    let model = load_model(text)?
+    let shape = service_id(model)?
+    if model.service.sdk_id.is_empty() { fail refuse("its service has no sdkId") }
+    let title = if model.service.title.is_empty() { model.service.sdk_id.clone() } else { model.service.title.clone() }
+    Entry { dir: dir.clone(), version: version.clone(), sdk_id: model.service.sdk_id.clone(), title, shape, bytes: size, sha256 }
+}
+
+/// The text of `index.blood` for the services `entries` at `commit`.
+priv fn index_source(commit: str, entries: Vec<Entry>) -> str {
+    let out = "// Written by scripts/index-models.sh from the models of aws/api-models-aws. Do not edit.\n"
+    out.push("namespace aws.codegen\n\n")
+    out.push("/// The commit of https://github.com/aws/api-models-aws that `add` fetches a model at unless\n")
+    out.push("/// it is told another, and that `MODELS_INDEX` describes: the `COMMIT` of\n")
+    out.push("/// `scripts/fetch-models.sh`, from which the checked-in packages are generated.\n")
+    out.push("priv const MODELS_COMMIT: str = ${string_literal(commit)}\n\n")
+    out.push("/// One line a service of that commit, in the order of their directories, with a tab\n")
+    out.push("/// between the fields: the directory under `models/`, the API version, the sdkId, the title,\n")
+    out.push("/// the id of the service shape, and the size in bytes and the SHA-256 of the model file.\n")
+    out.push("priv const MODELS_INDEX: [str; ${entries.len()}] = [\n")
+    for e in entries {
+        out.push("    ${string_literal(index_line(e))},\n")
+    }
+    out.push("]\n")
+    out
+}
+
+priv fn index_of(models: str, commit: str) -> str needs { std.sys.Fs } fails { Stop } {
+    if !is_commit_id(commit) { fail stop(EXIT_USAGE, "`${commit}` is not the full id of a commit") }
+    let listed = try { std.sys.Fs.list(models)? } catch {
+        std.sys.IoError { kind, .. } => fail stop(EXIT_FAILED, "cannot list `${models}`: ${kind.message()}"),
+    }
+    let dirs: Vec<str> = []
+    for entry in listed {
+        if entry.kind == .Dir { dirs.push(entry.name.clone()) }
+    }
+    dirs.sort_by { a, b => std.text.cmp(a, b) }
+    let entries: Vec<Entry> = []
+    for dir in dirs {
+        let file = newest_model(models, dir)?
+        let version = base_name((try std.path.parent(file)).ok() ?? "")
+        let made = try entry_of_model(dir, version, read_file_bounded(file)?)
+        match made {
+            .Ok(e) => entries.push(e),
+            .Err(e) => fail stop(EXIT_FAILED, "${file}: ${e.message}"),
+        }
+    }
+    if entries.is_empty() { fail stop(EXIT_FAILED, "`${models}` holds no service") }
+    index_source(commit, entries)
+}
+
+priv fn run_index(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: aws.codegen index MODELS_DIR COMMIT")
+        return EXIT_USAGE
+    }
+    let made = try index_of(args[0], args[1])
+    match made {
+        .Ok(text) => {
+            let printed = try std.sys.Stdio.write_out(text)
+            if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
+        },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("aws.codegen: ${e.message}")
+            e.code
+        },
+    }
+}

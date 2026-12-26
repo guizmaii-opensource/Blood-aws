@@ -1,0 +1,194 @@
+namespace aws.codegen
+
+priv fn entry(dir: str, sdk_id: str, title: str) -> Entry {
+    Entry { dir: dir.clone(), version: "2020-01-01", sdk_id: sdk_id.clone(), title: title.clone(), shape: "com.amazonaws.${fold(dir)}#Service", bytes: 10, sha256: "00" }
+}
+
+priv fn some_services() -> Vec<Entry> {
+    [
+        entry("dynamodb", "DynamoDB", "Amazon DynamoDB"),
+        entry("kinesis", "Kinesis", "Amazon Kinesis"),
+        entry("kinesis-analytics", "Kinesis Analytics", "Amazon Kinesis Analytics"),
+        entry("kinesis-analytics-v2", "Kinesis Analytics V2", "Amazon Kinesis Analytics"),
+        entry("s3-control", "S3 Control", "AWS S3 Control"),
+        entry("eventbridge", "EventBridge", "Amazon EventBridge"),
+        entry("events-one", "Events One", "Amazon Events"),
+        entry("events-two", "Events Two", "Amazon Events"),
+    ]
+}
+
+/// The directory `name` is found as, or `many: a, b`, or `none: a, b`.
+priv fn found(name: str) -> str {
+    match find_service(some_services(), name) {
+        .One(e) => e.dir.clone(),
+        .Many(dirs) => "many: ${std.text.join(dirs, ", ")}",
+        .None(close) => "none: ${std.text.join(close, ", ")}",
+    }
+}
+
+priv fn catalog_or_empty() -> Vec<Entry> {
+    (try catalog()).ok() ?? []
+}
+
+test "names are compared without case, spaces and punctuation" {
+    assert fold("S3 Control") == "s3control"
+    assert fold("s3-control") == "s3control"
+    assert fold("aws.s3control") == "awss3control"
+    assert fold(" -._") == ""
+    assert without_vendor("amazonkinesis") == "kinesis"
+    assert without_vendor("awskinesis") == "kinesis"
+    assert without_vendor("kinesis") == "kinesis"
+    // The vendor alone is a name like another.
+    assert without_vendor("aws") == "aws"
+    assert without_vendor("amazon") == "amazon"
+}
+
+test "a service is found by its directory, its sdkId, its package and its title" {
+    assert found("kinesis") == "kinesis"
+    assert found("Kinesis") == "kinesis"
+    assert found("Amazon Kinesis") == "kinesis"
+    assert found("aws.kinesis") == "kinesis"
+    assert found("s3-control") == "s3-control"
+    assert found("S3 Control") == "s3-control"
+    assert found("s3control") == "s3-control"
+    assert found("aws.s3control") == "s3-control"
+    assert found("AWS S3 Control") == "s3-control"
+    assert found("DynamoDB") == "dynamodb"
+    assert found("kinesis-analytics-v2") == "kinesis-analytics-v2"
+}
+
+test "a directory or an sdkId wins over another service's title" {
+    // `Amazon Kinesis Analytics` is the title of two services and, without the vendor, the
+    // sdkId of one.
+    assert found("Amazon Kinesis Analytics") == "kinesis-analytics"
+    assert found("kinesis analytics") == "kinesis-analytics"
+}
+
+test "a title two services share is said to be both" {
+    assert found("Amazon Events") == "many: events-one, events-two"
+    assert found("events") == "many: events-one, events-two"
+}
+
+test "an unknown name gets the services it comes close to" {
+    assert found("kinesiss") == "none: kinesis"
+    assert found("dynamo") == "none: dynamodb"
+    assert found("kinesis-video") == "none: kinesis"
+    assert found("event") == "none: eventbridge, events-one, events-two"
+    assert found("zzzzqqqq") == "none: "
+    assert found("") == "none: "
+    assert found("--") == "none: "
+}
+
+test "the distance between two names counts single edits" {
+    assert edit_distance("kinesis", "kinesis") == 0
+    assert edit_distance("kinesiss", "kinesis") == 1
+    assert edit_distance("kinsis", "kinesis") == 1
+    assert edit_distance("kms", "sqs") == 2
+    assert edit_distance("", "abc") == 3
+    assert edit_distance("abc", "") == 3
+}
+
+test "a line of the index is read back as it was written" {
+    let e = Entry { dir: "s3-control", version: "2018-08-20", sdk_id: "S3 Control", title: "AWS S3\tControl\n", shape: "com.amazonaws.s3control#AWSS3ControlServiceV20180820", bytes: 646_021, sha256: "ab12" }
+    let line = index_line(e)
+    assert line == "s3-control\t2018-08-20\tS3 Control\tAWS S3 Control\tcom.amazonaws.s3control#AWSS3ControlServiceV20180820\t646021\tab12"
+    let back = read_index_line(line)?
+    assert back.dir == "s3-control"
+    assert back.version == "2018-08-20"
+    assert back.sdk_id == "S3 Control"
+    assert back.title == "AWS S3 Control"
+    assert back.shape == "com.amazonaws.s3control#AWSS3ControlServiceV20180820"
+    assert back.bytes == 646_021
+    assert back.sha256 == "ab12"
+    assert segment_of(back) == "s3control"
+    assert model_file(back) == "s3-control-2018-08-20.json"
+    assert model_path(back) == "models/s3-control/service/2018-08-20/s3-control-2018-08-20.json"
+}
+
+priv fn index_error(line: str) -> str {
+    try {
+        let _ = read_index_line(line)?
+        "no error"
+    } catch {
+        Error { message } => message.clone(),
+    }
+}
+
+test "a line of the index that is not one is refused" {
+    assert index_error("sqs\t2012-11-05") == "the catalog has a line of 2 fields where 7 are expected: `sqs\t2012-11-05`"
+    assert index_error("a\tb\tc\td\te\tmany\tg").starts_with("the catalog has a size that is no number")
+}
+
+test "a model is fetched at a commit, under the path of the models repository" {
+    let e = entry("kinesis", "Kinesis", "Amazon Kinesis")
+    assert model_url(MODELS_BASE, "0123456789abcdef0123456789abcdef01234567", e) == "https://raw.githubusercontent.com/aws/api-models-aws/0123456789abcdef0123456789abcdef01234567/models/kinesis/service/2020-01-01/kinesis-2020-01-01.json"
+    assert model_url("file:///mirror/", "0123456789abcdef0123456789abcdef01234567", e) == "file:///mirror/0123456789abcdef0123456789abcdef01234567/models/kinesis/service/2020-01-01/kinesis-2020-01-01.json"
+}
+
+test "a commit is named by its full id" {
+    assert is_commit_id("b62fee37db08daa9e8155b8217b59c755bf40ea0")
+    assert !is_commit_id("b62fee3")
+    assert !is_commit_id("main")
+    assert !is_commit_id("B62FEE37DB08DAA9E8155B8217B59C755BF40EA0")
+    assert !is_commit_id("b62fee37db08daa9e8155b8217b59c755bf40ea0a")
+    assert !is_commit_id("")
+}
+
+test "the list names the directory, the package, the sdkId and the title" {
+    let all = catalog_lines(some_services(), "")
+    assert all.len() == 8
+    assert all[4] == "s3-control\taws.s3control\tS3 Control\tAWS S3 Control\tchecked in"
+    assert all[1] == "kinesis\taws.kinesis\tKinesis\tAmazon Kinesis"
+    assert catalog_lines(some_services(), "Kinesis Analytics").len() == 2
+    assert catalog_lines(some_services(), "nothing-like-it").is_empty()
+}
+
+test "the catalog that is shipped is whole" {
+    let entries = catalog()?
+    assert entries.len() > 400
+    assert is_commit_id(MODELS_COMMIT)
+    let dirs: Set<str> = []
+    let packages: Set<str> = []
+    let shapes: Set<str> = []
+    let before = ""
+    for e in entries {
+        // In the order of the directories, each once, and nothing is missing from a line.
+        assert std.text.cmp(before, e.dir) == .Less
+        before = e.dir.clone()
+        assert dirs.insert(e.dir.clone())
+        assert packages.insert(segment_of(e))
+        assert shapes.insert(e.shape.clone())
+        assert !e.version.is_empty() && !e.sdk_id.is_empty() && !e.title.is_empty()
+        assert std.text.contains(e.shape, "#")
+        assert e.bytes > 0 && e.bytes <= MAX_MODEL_BYTES
+        assert e.sha256.len() == 64 && fold(e.sha256) == e.sha256
+    }
+    for dir in CHECKED_IN {
+        assert dirs.contains(dir)
+    }
+}
+
+test "every service of the catalog is found by its directory, its sdkId and its package" {
+    let entries = catalog_or_empty()
+    assert !entries.is_empty()
+    for e in entries {
+        for name in [e.dir.clone(), e.sdk_id.clone(), "aws.${segment_of(e)}", std.text.ascii_upper_str(e.dir)] {
+            match find_service(entries, name) {
+                .One(got) => assert got.dir == e.dir,
+                .Many(dirs) => assert dirs.is_empty(),
+                .None(close) => assert close.len() > SUGGESTIONS,
+            }
+        }
+    }
+}
+
+test "the services of the catalog people name by their title are found" {
+    let entries = catalog_or_empty()
+    for pair in [("Amazon Kinesis", "kinesis"), ("AWS Key Management Service", "kms"), ("Amazon Simple Queue Service", "sqs"), ("Amazon Route 53", "route-53"), ("AWS Lambda", "lambda"), ("Amazon EventBridge", "eventbridge")] {
+        match find_service(entries, pair.0) {
+            .One(got) => assert got.dir == pair.1,
+            .Many(dirs) => assert dirs.is_empty(),
+            .None(close) => assert close.len() > SUGGESTIONS,
+        }
+    }
+}

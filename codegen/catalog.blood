@@ -1,0 +1,269 @@
+/// The catalog: which services AWS's models repository holds at the pinned commit, under which
+/// names, and where the model of each is. `index.blood` holds the data, which
+/// `scripts/index-models.sh` writes; this file reads it and finds a service by the name a
+/// person types.
+namespace aws.codegen
+
+/// Where the packages of this library are fetched from, as `blood pkg add` takes it.
+priv const REPOSITORY: str = "github:guizmaii-opensource/blood-aws"
+
+/// Where the models are fetched from: `<base>/<commit>/<path in the repository>`.
+priv const MODELS_BASE: str = "https://raw.githubusercontent.com/aws/api-models-aws"
+
+/// No model is read past this size. The largest of the pinned commit, Amazon EC2's, is 7.4 MB.
+priv const MAX_MODEL_BYTES: u64 = 67_108_864
+
+/// The directories of the models whose packages are checked into this repository: the list
+/// of `scripts/generate.sh`. `scripts/check-add-client.sh` compares the two.
+priv const CHECKED_IN: [str; 12] = [
+    "sqs", "dynamodb", "scheduler", "lambda", "s3", "s3-control", "sts", "iam", "sns", "ec2",
+    "eventbridgev2", "bedrock-runtime",
+]
+
+/// One service of the catalog: one line of `MODELS_INDEX`.
+priv struct Entry {
+    /// Its directory under `models/`: `s3-control`.
+    priv dir: str
+    /// The API version, which is a directory and part of the file's name: `2018-08-20`.
+    priv version: str
+    /// `aws.api#service`'s sdkId: `S3 Control`.
+    priv sdk_id: str
+    /// `smithy.api#title`: `AWS S3 Control`.
+    priv title: str
+    /// The id of the service shape: `com.amazonaws.s3control#AWSS3ControlServiceV20180820`.
+    priv shape: str
+    /// The size of the model file at the pinned commit.
+    priv bytes: u64
+    /// Its SHA-256, in lower-case hexadecimal.
+    priv sha256: str
+}
+
+/// The last segment of the package the generator writes for `e`: `s3control`.
+priv fn segment_of(e: Entry) -> str {
+    package_segment(e.sdk_id)
+}
+
+/// Whether the package of the model in `dir` is checked into this repository.
+priv fn is_checked_in(dir: str) -> bool {
+    for d in CHECKED_IN {
+        if d == dir { return true }
+    }
+    false
+}
+
+/// The line of the index for one model: its fields with a tab between them. A tab or a line
+/// break inside a title would break the line, and no title has one: `one_line` sees to it.
+priv fn index_line(e: Entry) -> str {
+    "${e.dir}\t${e.version}\t${one_line(e.sdk_id)}\t${one_line(e.title)}\t${e.shape}\t${e.bytes}\t${e.sha256}"
+}
+
+/// Reads one line of the index.
+priv fn read_index_line(line: str) -> Entry fails { Error } {
+    let parts = std.text.split(line, "\t")
+    if parts.len() != 7 { fail refuse("the catalog has a line of ${parts.len()} fields where 7 are expected: `${line}`") }
+    let bytes = try { std.text.parse_u64(parts[5])? } catch {
+        std.Malformed { .. } => fail refuse("the catalog has a size that is no number: `${line}`"),
+        std.Overflow { .. } => fail refuse("the catalog has a size that is no number: `${line}`"),
+    }
+    Entry {
+        dir: parts[0].clone(),
+        version: parts[1].clone(),
+        sdk_id: parts[2].clone(),
+        title: parts[3].clone(),
+        shape: parts[4].clone(),
+        bytes,
+        sha256: parts[6].clone(),
+    }
+}
+
+/// The services of `lines`, in the order of the lines.
+priv fn read_index(lines: Vec<str>) -> Vec<Entry> fails { Error } {
+    let out: Vec<Entry> = []
+    for line in lines {
+        out.push(read_index_line(line)?)
+    }
+    out
+}
+
+/// The catalog of the pinned commit.
+priv fn catalog() -> Vec<Entry> fails { Error } {
+    let lines: Vec<str> = []
+    for line in MODELS_INDEX {
+        lines.push(line.clone())
+    }
+    read_index(lines)?
+}
+
+/// `name` as names are compared: its letters in lower case and its digits, nothing else.
+/// `S3 Control`, `s3-control` and `s3control` are the same name.
+priv fn fold(name: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < name.len() {
+        let c = name.byte(i)
+        if is_upper(c) || is_lower(c) || is_digit(c) { out.push(std.text.ascii_lower_str(name[i..i + 1].clone())) }
+        i += 1
+    }
+    out
+}
+
+/// `folded` without the `aws` or `amazon` it starts with, or as it is. `amazonkinesis` and
+/// `awskinesis` are `kinesis`; `aws` alone stays.
+priv fn without_vendor(folded: str) -> str {
+    if folded.starts_with("amazon") && folded.len() > 6 { return folded[6..folded.len()].clone() }
+    if folded.starts_with("aws") && folded.len() > 3 { return folded[3..folded.len()].clone() }
+    folded.clone()
+}
+
+/// What looking a name up gives.
+priv enum Lookup {
+    One(Entry)
+    /// The name fits several services; these are their directories.
+    Many(Vec<str>)
+    /// The name fits none; these are the directories of the services it comes closest to,
+    /// the closest first, and there may be none.
+    None(Vec<str>)
+}
+
+/// The number of single-character edits between `a` and `b`.
+priv fn edit_distance(a: str, b: str) -> u64 {
+    let n = b.len()
+    let row: Vec<u64> = []
+    let j: u64 = 0
+    while j <= n {
+        row.push(j)
+        j += 1
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        j = 0
+        while j < n {
+            let above = row[j + 1]
+            let change = if a.byte(i) == b.byte(j) { diagonal } else { diagonal + 1 }
+            let best = if above + 1 < row[j] + 1 { above + 1 } else { row[j] + 1 }
+            row[j + 1] = if change < best { change } else { best }
+            diagonal = above
+            j += 1
+        }
+        i += 1
+    }
+    row[n]
+}
+
+/// How far the folded name `want` is from the service `e`: 0 when one of its names holds
+/// `want` or `want` holds it, else the fewest edits to its directory or its sdkId.
+priv fn distance_to(e: Entry, want: str) -> u64 {
+    let dir = fold(e.dir)
+    let id = fold(e.sdk_id)
+    if want.len() >= 3 && (std.text.contains(dir, want) || std.text.contains(id, want) || std.text.contains(fold(e.title), want)) { return 0 }
+    if dir.len() >= 3 && std.text.contains(want, dir) { return 0 }
+    let a = edit_distance(dir, want)
+    let b = edit_distance(id, want)
+    if a < b { a } else { b }
+}
+
+/// The most services a refusal names as close.
+priv const SUGGESTIONS: u64 = 6
+
+/// The directories of the services closest to the folded name `want`: those within two
+/// edits or that share the name in part, the closest first, then in catalog order.
+priv fn closest(entries: Vec<Entry>, want: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let limit: u64 = 0
+    while limit <= 2 && out.len() < SUGGESTIONS {
+        for e in entries {
+            if out.len() < SUGGESTIONS && distance_to(e, want) == limit { out.push(e.dir.clone()) }
+        }
+        limit += 1
+    }
+    out
+}
+
+/// The name of `e` that tier `tier` of a lookup compares: 0 its directory, 1 its sdkId, 2 its
+/// title without the vendor it starts with.
+priv fn name_at(e: Entry, tier: u64) -> str {
+    if tier == 0 { return fold(e.dir) }
+    if tier == 1 { return fold(e.sdk_id) }
+    without_vendor(fold(e.title))
+}
+
+/// The places in `entries` of the services whose name of tier `tier` is `want` or `bare`.
+priv fn matching(entries: Vec<Entry>, want: str, bare: str, tier: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for e in entries {
+        let k = name_at(e, tier)
+        if k == want || k == bare { out.push(at) }
+        at += 1
+    }
+    out
+}
+
+/// Finds the service a person calls `name`. A name is compared without its case, spaces and
+/// punctuation, and with or without a leading `aws` or `amazon`, so `kinesis`, `Amazon
+/// Kinesis` and `aws.kinesis` are one service. The directory of the models repository is
+/// tried first, then the sdkId, which the package is named after, then the title: the first
+/// of the three that fits decides, so the directory of one service is never ambiguous
+/// because the title of another reads the same.
+priv fn find_service(entries: Vec<Entry>, name: str) -> Lookup {
+    let want = fold(name)
+    if want.is_empty() { return .None([]) }
+    let bare = without_vendor(want)
+    let tier: u64 = 0
+    while tier < 3 {
+        let hits = matching(entries, want, bare, tier)
+        if hits.len() == 1 { return .One(entries[hits[0]].clone()) }
+        if hits.len() > 1 {
+            let dirs: Vec<str> = []
+            for at in hits {
+                dirs.push(entries[at].dir.clone())
+            }
+            return .Many(dirs)
+        }
+        tier += 1
+    }
+    .None(closest(entries, bare))
+}
+
+/// The path of the model of `e` inside the models repository.
+priv fn model_path(e: Entry) -> str {
+    "models/${e.dir}/service/${e.version}/${model_file(e)}"
+}
+
+/// The name of the model file of `e`: `sqs-2012-11-05.json`.
+priv fn model_file(e: Entry) -> str {
+    "${e.dir}-${e.version}.json"
+}
+
+/// Whether `commit` is the full id of a Git commit: forty lower-case hexadecimal digits.
+priv fn is_commit_id(commit: str) -> bool {
+    if commit.len() != 40 { return false }
+    let i: u64 = 0
+    while i < commit.len() {
+        let c = commit.byte(i)
+        if !(is_digit(c) || (c >= 'a' && c <= 'f')) { return false }
+        i += 1
+    }
+    true
+}
+
+/// Where the model of `e` is fetched from, under `base` at `commit`.
+priv fn model_url(base: str, commit: str, e: Entry) -> str {
+    "${std.text.trim_matches(base, "/")}/${commit}/${model_path(e)}"
+}
+
+/// The catalog as `list` prints it: one line a service, its directory, the package, the
+/// sdkId and the title, with a mark on the packages that are checked in. `filter` keeps the
+/// services one of whose names holds it; empty keeps all.
+priv fn catalog_lines(entries: Vec<Entry>, filter: str) -> Vec<str> {
+    let want = fold(filter)
+    let out: Vec<str> = []
+    for e in entries {
+        if !want.is_empty() && !(std.text.contains(fold(e.dir), want) || std.text.contains(fold(e.sdk_id), want) || std.text.contains(fold(e.title), want)) { continue }
+        let mark = if is_checked_in(e.dir) { "\tchecked in" } else { "" }
+        out.push("${e.dir}\taws.${segment_of(e)}\t${e.sdk_id}\t${e.title}${mark}")
+    }
+    out
+}

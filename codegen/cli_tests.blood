@@ -1,0 +1,326 @@
+namespace aws.codegen
+
+/// The options `args` are read as, or `<exit status>: <message>`.
+priv fn parsed(args: Vec<str>) -> Result<AddOptions, str> {
+    try { .Ok(parse_add(args)?) } catch {
+        Stop { code, message } => .Err("${code}: ${message}"),
+    }
+}
+
+priv fn parse_error(args: Vec<str>) -> str {
+    match parsed(args) {
+        .Ok(_) => "no error",
+        .Err(message) => message,
+    }
+}
+
+test "add takes a service and its options, each value after a space or an equals sign" {
+    let o = parse_add(["kinesis"])?
+    assert o.service == "kinesis"
+    assert o.project == "." && o.out == "" && o.name_space == "" && o.model == "" && o.models == "" && o.commit == "" && o.base == ""
+    assert o.check && o.runtime_checked
+
+    let all = parse_add(["--project", "../app", "Amazon Kinesis", "--out=src/kinesis", "--namespace", "app.streams", "--models-commit=0123456789abcdef0123456789abcdef01234567", "--models-url", "https://mirror.example.com/models", "--no-check", "--skip-runtime-check"])?
+    assert all.service == "Amazon Kinesis"
+    assert all.project == "../app"
+    assert all.out == "src/kinesis"
+    assert all.name_space == "app.streams"
+    assert all.commit == "0123456789abcdef0123456789abcdef01234567"
+    assert all.base == "https://mirror.example.com/models"
+    assert !all.check && !all.runtime_checked
+
+    // A model file says which service it is: no name is needed with it.
+    let file = parse_add(["--model", "kinesis.json"])?
+    assert file.service == "" && file.model == "kinesis.json"
+    assert parse_add(["kms", "--models=checkout/models"])?.models == "checkout/models"
+}
+
+test "add refuses arguments it cannot follow, with the status of a usage error" {
+    assert parse_error([]) == "2: no service was named"
+    assert parse_error(["--no-check"]) == "2: no service was named"
+    assert parse_error(["kms", "sqs"]) == "2: one service at a time: `kms` and `sqs` were both named"
+    assert parse_error(["kms", "--force"]) == "2: unknown option `--force`"
+    assert parse_error(["kms", "--out"]) == "2: `--out` takes a value"
+    assert parse_error(["kms", "--out="]) == "2: `--out` takes a value, and got an empty one"
+    assert parse_error(["kms", "--model", "a.json", "--models", "dir"]).starts_with("2: `--model` names one file and `--models` a directory")
+    assert parse_error(["kms", "--models", "dir", "--models-commit", "0123456789abcdef0123456789abcdef01234567"]).starts_with("2: `--models-commit` and `--models-url` say where to fetch")
+    assert parse_error(["kms", "--models-commit", "main"]).starts_with("2: `--models-commit` takes the full id of a commit")
+    assert parse_error(["kms", "--models-url", "http://mirror.example.com"]).starts_with("2: `--models-url` takes an `https://` or a `file://` address")
+    assert parse_error(["kms", "--models-url", "ftp://mirror.example.com"]).starts_with("2: `--models-url` takes")
+}
+
+priv const NEW_MANIFEST: str = "Package {
+    name: \"app\"
+    version: \"0.1.0\"
+    entry: \"app.main\"
+    toolchain: \"0.0.23\"
+    deps: [Dep { name: \"aws\", source: .Git { url: \"https://github.com/guizmaii-opensource/blood-aws.git\", tag: \"v0.7.0\", path: \"aws\" }, caps: [.Clock, .Env, .Random] }]
+}
+"
+
+test "the name of a package is read from its manifest, not that of a dependency" {
+    assert manifest_name(NEW_MANIFEST) == .Some("app")
+    // The dependencies first, a comment that looks like the field, and the name last.
+    assert manifest_name("// name: \"no\"\nPackage {\n    deps: [Dep { name: \"aws\", caps: [.Clock] }, Dep { name: \"aws.crt\" }]\n    /// name: \"nor this\"\n    name: \"my.tool\" }") == .Some("my.tool")
+    assert manifest_name("Package{name:\"tight\"}") == .Some("tight")
+    assert manifest_name("Package { version: \"1\" deps: [Dep { name: \"aws\" }] }") == .None
+    assert manifest_name("Workspace { members: [\"aws\"] }") == .None
+    assert manifest_name("") == .None
+    assert manifest_name("Package { name: ") == .None
+}
+
+priv const LOCK: str = "Lock {
+  deps: [
+    LockedDep {
+      name: \"aws.crt\"
+      url: \"https://github.com/guizmaii-opensource/blood-aws.git\"
+      version: \"0.7.1\"
+      ref: \"refs/tags/v0.7.0\"
+      commit: \"85dbec34b7a5b6dae474a131cae3ff406459f467\"
+      hash: \"blake3:7423a22d1ff829815c2a3f18a368f2bf81dd74dff46a00b5fc1884e2a6c50f21\"
+      path: \"aws/crt\"
+      caps: [.Clock, .Env, .Random]
+    }
+    LockedDep {
+      name: \"aws\"
+      url: \"https://github.com/guizmaii-opensource/blood-aws.git\"
+      version: \"0.7.0\"
+      ref: \"refs/tags/v0.7.0\"
+      commit: \"85dbec34b7a5b6dae474a131cae3ff406459f467\"
+      hash: \"blake3:7423a22d1ff829815c2a3f18a368f2bf81dd74dff46a00b5fc1884e2a6c50f21\"
+      path: \"aws\"
+      caps: [.Clock, .Env, .Random]
+    }
+  ]
+}
+"
+
+test "the version a lock file records for a package is that of its own entry" {
+    assert locked_version(LOCK, "aws") == .Some("0.7.0")
+    assert locked_version(LOCK, "aws.crt") == .Some("0.7.1")
+    assert locked_version(LOCK, "aws.sqs") == .None
+    assert locked_version("", "aws") == .None
+    assert locked_version("Lock { deps: [] }", "aws") == .None
+    // An entry without a version says nothing.
+    assert locked_version("Lock { deps: [LockedDep { name: \"aws\" }] }", "aws") == .None
+}
+
+/// A lock file that records the runtime at `version`.
+priv fn lock_at(version: str) -> str {
+    "Lock { deps: [LockedDep { name: \"aws\" version: \"${version}\" }] }"
+}
+
+/// How the client is written for `facts`: `member`, `module <package>`, or `<status>: <message>`.
+priv fn target_text(facts: ProjectFacts, runtime_checked: bool) -> str {
+    try {
+        match target_of("proj", facts, runtime_checked)? {
+            .Member => "member",
+            .Module { package } => "module ${package}",
+        }
+    } catch {
+        Stop { code, message } => "${code}: ${message}",
+    }
+}
+
+test "a workspace that holds the runtime gets the client as a package" {
+    let facts = ProjectFacts { workspace: true, runtime_manifest: "Package {\n    name: \"aws\"\n    version: \"0.7.0\"\n}\n", manifest: "", lock: "" }
+    assert target_text(facts, true) == "member"
+}
+
+test "a project that fetches the runtime gets the client as a namespace of its package" {
+    assert target_text(ProjectFacts { manifest: NEW_MANIFEST, lock: lock_at(aws.VERSION) }, true) == "module app"
+    // A folder named `aws` that is not the runtime changes nothing, with or without a workspace.
+    assert target_text(ProjectFacts { workspace: true, runtime_manifest: "Package { name: \"aws.mine\" }", manifest: NEW_MANIFEST, lock: lock_at(aws.VERSION) }, true) == "module app"
+    assert target_text(ProjectFacts { runtime_manifest: "Package { name: \"aws\" }", manifest: NEW_MANIFEST, lock: lock_at(aws.VERSION) }, true) == "module app"
+}
+
+test "a project without a package, or without the runtime of this release, is refused" {
+    assert target_text(ProjectFacts {}, true) == "2: no `package.blood` in `proj`; name the directory of your project's `package.blood` with `--project DIR`"
+    assert target_text(ProjectFacts { workspace: true }, true) == "2: no `package.blood` in `proj`; it is a workspace: name the member that will call the client with `--project DIR`"
+    assert target_text(ProjectFacts { manifest: "Package { version: \"1\" }" }, true).starts_with("2: `proj/package.blood` names no package")
+
+    let unlocked = target_text(ProjectFacts { manifest: NEW_MANIFEST }, true)
+    assert unlocked.starts_with("2: the project at `proj` does not depend on the runtime yet")
+    assert std.text.contains(unlocked, "blood pkg add github:guizmaii-opensource/blood-aws@v${aws.VERSION} --path aws --caps Clock,Env,Random\n")
+    assert std.text.contains(unlocked, "--path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi")
+
+    let older = target_text(ProjectFacts { manifest: NEW_MANIFEST, lock: lock_at("0.1.0") }, true)
+    assert older.starts_with("2: this generator is of release ${aws.VERSION} and writes a client for the runtime of ${aws.VERSION}; the project at `proj` has the runtime of 0.1.0.")
+
+    // Told not to look, it goes on with either.
+    assert target_text(ProjectFacts { manifest: NEW_MANIFEST }, false) == "module app"
+    assert target_text(ProjectFacts { manifest: NEW_MANIFEST, lock: lock_at("0.1.0") }, false) == "module app"
+}
+
+test "a namespace is words of letters, digits and underscores, none a keyword" {
+    assert namespace_fault("app.aws.kinesis") == ""
+    assert namespace_fault("my_app.streams2") == ""
+    assert namespace_fault("my-app.aws.kinesis") == "`my-app` holds a character that is no letter, digit or `_`"
+    assert namespace_fault("app..kinesis") == "it has an empty part"
+    assert namespace_fault("") == "it has an empty part"
+    assert namespace_fault("app.2fa") == "`2fa` starts with a digit"
+    assert namespace_fault("app.aws.type") == "`type` is a keyword of Blood"
+}
+
+/// Where the model comes from for `args`: `file <path>`, `dir <path> <service>`, `url <url>`
+/// or `pinned <url>`, or `<status>: <message>`.
+priv fn source_text(args: Vec<str>, entry: Option<Entry>) -> str {
+    try {
+        match source_of(parse_add(args)?, entry)? {
+            .File { path } => "file ${path}",
+            .Dir { path, dir } => "dir ${path} ${dir}",
+            .Url { url, exact } => "${if exact { "pinned" } else { "url" }} ${url}",
+        }
+    } catch {
+        Stop { code, message } => "${code}: ${message}",
+    }
+}
+
+test "a model comes from the pinned commit unless another place is named" {
+    let e = Entry { dir: "kinesis", version: "2013-12-02", sdk_id: "Kinesis", title: "Amazon Kinesis", shape: "com.amazonaws.kinesis#Kinesis_20131202", bytes: 3, sha256: "" }
+    let path = "models/kinesis/service/2013-12-02/kinesis-2013-12-02.json"
+    assert source_text(["kinesis"], .Some(e.clone())) == "pinned https://raw.githubusercontent.com/aws/api-models-aws/${MODELS_COMMIT}/${path}"
+    // A mirror at the pinned commit serves the same bytes, and is held to them.
+    assert source_text(["kinesis", "--models-url", "https://mirror.example.com/models/"], .Some(e.clone())) == "pinned https://mirror.example.com/models/${MODELS_COMMIT}/${path}"
+    assert source_text(["kinesis", "--models-commit", MODELS_COMMIT], .Some(e.clone())) == "pinned https://raw.githubusercontent.com/aws/api-models-aws/${MODELS_COMMIT}/${path}"
+    assert source_text(["kinesis", "--models-commit", "0123456789abcdef0123456789abcdef01234567"], .Some(e.clone())) == "url https://raw.githubusercontent.com/aws/api-models-aws/0123456789abcdef0123456789abcdef01234567/${path}"
+    assert source_text(["kinesis", "--models", "checkout/models"], .Some(e.clone())) == "dir checkout/models kinesis"
+    assert source_text(["kinesis", "--model", "k.json"], .Some(e.clone())) == "file k.json"
+    assert source_text(["--model", "k.json"], .None) == "file k.json"
+}
+
+priv fn pinned_error(bytes: Vec<u8>, e: Entry) -> str {
+    try {
+        check_pinned(bytes, e)?
+        "no error"
+    } catch {
+        Stop { code, message } => "${code}: ${message}",
+    }
+}
+
+test "what is fetched at the pinned commit has the size and the SHA-256 of the catalog" {
+    let abc = std.bytes.of_str("abc")
+    assert sha256_hex(abc) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let e = Entry { dir: "kinesis", version: "v", sdk_id: "Kinesis", title: "t", shape: "s", bytes: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+    assert pinned_error(abc, e) == "no error"
+    assert pinned_error(std.bytes.of_str("abcd"), e) == "1: what was fetched for `kinesis` is not its model at the pinned commit: 4 bytes where the catalog says 3"
+    assert pinned_error(std.bytes.of_str("abd"), e).starts_with("1: what was fetched for `kinesis` is not its model at the pinned commit: its SHA-256 is a52d159f262b2c6ddb724a61840befc36eb30c88877a4030b65cbe86298449c9 where the catalog says ba7816bf")
+}
+
+priv fn ours(name: str, body: str) -> Seen {
+    Seen { name: name.clone(), kind: .File, text: "${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\n${body}" }
+}
+
+priv fn theirs(name: str) -> Seen {
+    Seen { name: name.clone(), kind: .File, text: "namespace app\n" }
+}
+
+priv fn claim_error(seen: Vec<Seen>) -> str {
+    try {
+        claim("aws/kinesis", seen)?
+        "no error"
+    } catch {
+        Stop { code, message } => "${code}: ${message}",
+    }
+}
+
+test "the generator writes into an empty directory and into one it wrote" {
+    assert claim_error([]) == "no error"
+    assert claim_error([ours("service.blood", ""), ours("types.blood", "")]) == "no error"
+    // Next to its files, what is no Blood source is left alone.
+    assert claim_error([ours("service.blood", ""), Seen { name: "NOTES.md", kind: .File }, Seen { name: "fixtures", kind: .Dir }]) == "no error"
+}
+
+test "the generator does not write into a directory that is someone else's" {
+    assert claim_error([ours("service.blood", ""), theirs("helpers.blood"), theirs("more.blood")]) == "4: `aws/kinesis` holds Blood files this generator did not write (`helpers.blood`, `more.blood`): nothing was written. Name another directory with `--out`, or move them"
+    assert claim_error([theirs("main.blood")]).starts_with("4: `aws/kinesis` holds Blood files this generator did not write (`main.blood`)")
+    assert claim_error([Seen { name: "NOTES.md", kind: .File }]) == "4: `aws/kinesis` is not empty and no earlier run of this generator wrote it: nothing was written. Name another directory with `--out`"
+    assert claim_error([Seen { name: "src", kind: .Dir }]).starts_with("4: `aws/kinesis` is not empty")
+    // A directory named like a source file is not one the generator wrote.
+    assert claim_error([Seen { name: "service.blood", kind: .Dir }]).starts_with("4: `aws/kinesis` holds Blood files this generator did not write (`service.blood`)")
+}
+
+priv fn file(name: str, body: str) -> OutFile {
+    OutFile { name: name.clone(), text: "${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\n${body}" }
+}
+
+priv fn changes_text(seen: Vec<Seen>, files: Vec<OutFile>) -> str {
+    change_report("aws/kinesis", changes(seen, files))
+}
+
+test "a run says what it changed" {
+    let files: Vec<OutFile> = [file("service.blood", "a"), file("types.blood", "b"), file("pages.blood", "c")]
+    assert changes_text([], files) == "aws/kinesis: 3 files written"
+    assert changes_text([ours("service.blood", "a"), ours("types.blood", "b"), ours("pages.blood", "c")], files) == "aws/kinesis: up to date, 3 files unchanged"
+    // After an upgrade: one file differs, one is new, and one the model no longer gives.
+    let seen: Vec<Seen> = [ours("service.blood", "a"), ours("types.blood", "old"), ours("waiters.blood", "w"), Seen { name: "NOTES.md", kind: .File }]
+    assert changes_text(seen, files) == "aws/kinesis: changed types.blood; new pages.blood; removed waiters.blood; 1 unchanged"
+    let all = changes(seen, files)
+    assert all.len() == 4
+    assert all[0].name == "service.blood" && all[0].change == .Same
+    assert all[1].name == "types.blood" && all[1].change == .Changed
+    assert all[2].name == "pages.blood" && all[2].change == .New
+    assert all[3].name == "waiters.blood" && all[3].change == .Removed
+}
+
+test "blood check is started without the mark of the blood that ran the generator" {
+    let vars: Vec<(str, str)> = [("PATH", "/usr/bin"), ("BLOOD_TOOLCHAIN_ACTIVE", "1"), ("HTTPS_PROXY", "http://proxy:3128"), ("BLOOD_TOOLCHAIN", "0.0.23")]
+    assert check_environment(vars) == ["PATH=/usr/bin", "HTTPS_PROXY=http://proxy:3128", "BLOOD_TOOLCHAIN=0.0.23"]
+}
+
+test "a path is taken from the project unless it is absolute" {
+    assert under(".", "aws/kinesis") == "aws/kinesis"
+    assert under("../app", "aws/kinesis") == "../app/aws/kinesis"
+    assert under("../app", "/srv/clients/kinesis") == "/srv/clients/kinesis"
+}
+
+test "a client written under another name says that name everywhere" {
+    let model = load_model(PAGED_MODEL)?
+    let own = plan(model, "paged.json")?
+    let named = plan_as(model, "paged.json", "app.clients.paged")?
+    assert named.package == "app.clients.paged"
+    let before = render(own)
+    let after = render(named)
+    assert before.len() == after.len()
+    let at: u64 = 0
+    while at < before.len() {
+        assert before[at].name == after[at].name
+        // The same file, with the one name in place of the other.
+        assert std.text.contains(before[at].text, own.package)
+        assert !std.text.contains(after[at].text, own.package)
+        assert std.text.replace(before[at].text, own.package, "app.clients.paged") == after[at].text
+        at += 1
+    }
+    // Rules that read an operation's input name a function of the package.
+    let shelf = load_model(SHELF_MODEL)?
+    let reads: u64 = 0
+    for f in render(plan(shelf, "shelf.json")?) {
+        if std.text.contains(f.text, "endpoint_params: aws.shelf.endpoint.") { reads += 1 }
+    }
+    assert reads == 1
+    reads = 0
+    for f in render(plan_as(shelf, "shelf.json", "app.clients.shelf")?) {
+        assert !std.text.contains(f.text, "aws.shelf")
+        if std.text.contains(f.text, "endpoint_params: app.clients.shelf.endpoint.") { reads += 1 }
+    }
+    assert reads == 1
+}
+
+test "the index of one model names its service, its size and its SHA-256" {
+    let bytes = std.bytes.of_str(TINY_MODEL)
+    let size = bytes.len()
+    let hash = sha256_hex(bytes)
+    let e = entry_of_model("tiny", "2020-01-01", bytes)?
+    assert e.dir == "tiny" && e.version == "2020-01-01"
+    assert !e.sdk_id.is_empty() && !e.title.is_empty()
+    assert std.text.contains(e.shape, "#")
+    assert e.bytes == size && e.sha256 == hash
+
+    let source = index_source("0123456789abcdef0123456789abcdef01234567", [e])
+    assert source.starts_with("// Written by scripts/index-models.sh")
+    // Not a file an earlier run of the generator may remove.
+    assert !source.starts_with(GENERATED_MARK)
+    assert std.text.contains(source, "\npriv const MODELS_COMMIT: str = \"0123456789abcdef0123456789abcdef01234567\"\n")
+    assert std.text.contains(source, "\npriv const MODELS_INDEX: [str; 1] = [\n    \"tiny\\t2020-01-01\\t")
+    assert source.ends_with("\\t${size}\\t${hash}\",\n]\n")
+}

@@ -2113,6 +2113,13 @@ priv fn view_fn(op: str) -> str {
 }
 
 priv fn plan(model: Model, source: str) -> Plan fails { Error } {
+    plan_as(model, source, "")?
+}
+
+/// `plan`, with the name the package's namespaces start with: `name_space`, or when that is
+/// empty the name the sdkId gives, `aws.sqs`. `add` names one when the client is written
+/// into a project that fetches the runtime, where no name under `aws.` is free.
+priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Error } {
     if model.services.is_empty() { fail refuse("it defines no service") }
     if model.services.len() > 1 { fail refuse("it defines ${model.services.len()} services; a model must define one") }
     let service_at = model.services[0]
@@ -2133,6 +2140,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     let cbor = is_cbor(protocol)
     let times = times_of(protocol)
     if traits.sdk_id.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.api#service` sdkId to name the package after") }
+    let package = if name_space.is_empty() { package_name(traits.sdk_id) } else { name_space.clone() }
     let service_auth = auth_of(traits.auth)
     if service_auth.is_empty() {
         let declared = if traits.auth.is_empty() { "nothing" } else { join_names(traits.auth) }
@@ -2395,7 +2403,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         // Only S3 has buckets, and only its endpoints take one in the host name.
         let bucket = if rest && traits.sdk_id == "S3" { bucket_label(model, op.input, op.http_uri) } else { "" }
         let rule_params = bound_params(structs, input, traits.endpoint_rules, bucket)
-        let params_fn = if rule_params.is_empty() { "" } else { "${package_name(traits.sdk_id)}.endpoint.${name}" }
+        let params_fn = if rule_params.is_empty() { "" } else { "${package}.endpoint.${name}" }
         let host_prefix = if rules_place_prefix(structs, input, op.host_prefix, rule_params) { "" } else { op.host_prefix.clone() }
         let op_auth = if !op.auth_given { service_auth.clone() } else if op.auth.is_empty() { "none" } else { auth_of(op.auth) }
         let planned = OpDef {
@@ -2456,7 +2464,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         }
         if reasons[k].is_empty() && !op.context_paths.is_empty() {
             plan_rule_paths(model, structs, names, op, traits.endpoint_rules, mut planned)
-            if !planned.rule_paths.is_empty() { planned.params_fn = "${package_name(traits.sdk_id)}.endpoint.${planned.name}" }
+            if !planned.rule_paths.is_empty() { planned.params_fn = "${package}.endpoint.${planned.name}" }
         }
         ops.push(planned)
     }
@@ -2598,7 +2606,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
 
     Plan {
         source: source.clone(),
-        package: package_name(traits.sdk_id),
+        package,
         endpoint_rules,
         service,
         title: if traits.title.is_empty() { traits.sdk_id.clone() } else { traits.title.clone() },
