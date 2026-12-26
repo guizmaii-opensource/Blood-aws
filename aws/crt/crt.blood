@@ -976,10 +976,13 @@ pub fn Runtime.sign_with_chain(
 /// credentials files, web identity, ECS and EC2 instance metadata, in that order.
 ///
 /// A profile that names a role of IAM Identity Center (`sso_account_id`, `sso_role_name`) or a
-/// session of `aws login` (`login_session`), and holds no keys and no `role_arn`, is resolved
-/// by the CRT's provider for it, after the environment. The token of an IAM Identity Center
-/// session that has expired is renewed first where `aws sso login` left the means to. A
-/// session that gives no credentials fails the call: nothing is looked for further down.
+/// session of `aws login` (`login_session`), and no `role_arn`, is resolved by the CRT's
+/// provider for it, after the environment, in the order of the AWS CLI: the role of IAM
+/// Identity Center comes before static keys in the same profile, and `aws login` comes after
+/// the keys of the credentials file and before those of the config file. The token of an IAM
+/// Identity Center session that has expired is renewed first where `aws sso login` left the
+/// means to. A session that gives no credentials fails the call: nothing is looked for
+/// further down.
 ///
 /// The buffers the keys cross the boundary in are wiped before this returns. The value it
 /// returns is the caller's to look after.
@@ -1118,12 +1121,15 @@ pub fn error_text(code: i32) -> str needs { Native } {
 /// the block of the layer ends is closed with the runtime.
 ///
 /// It is an `aws.TokenProvider` too, for `aws.Call.Bearer.WithProvider`: the token of the IAM
-/// Identity Center session the profile names (`sso_session`), read from the cache of
-/// `aws sso login` at each call. A token that expires within fifteen minutes is renewed with
-/// the session's refresh token and written back to that cache, as the AWS CLI does. A token
-/// that has expired and cannot be renewed fails the call as `NoToken`, with a message that
-/// says to run `aws sso login`. The call blocks its worker like a lookup of credentials, for
-/// `Options.credentials_timeout_ms` at most.
+/// Identity Center session the profile names (`sso_session`), from the cache of
+/// `aws sso login`. The runtime keeps what it read, and reads the file again when it was
+/// written again (by a login, or by the AWS CLI) or when the token is within fifteen minutes
+/// of its end. Such a token is renewed with the session's refresh token and written back to
+/// that cache, as the AWS CLI does, once a minute at most; while it still holds, a call is
+/// kept for five seconds at most by that, and never fails of it. A token that has expired and
+/// cannot be renewed fails the call as `NoToken`, with a message that says to run
+/// `aws sso login`. A call for an expired token blocks its worker like a lookup of
+/// credentials, for `Options.credentials_timeout_ms` at most.
 pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider, aws.TokenProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error } {
     let handle: Handle = open_handle(options)?
     defer close_handle(handle)

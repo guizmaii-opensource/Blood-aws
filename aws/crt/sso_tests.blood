@@ -122,14 +122,53 @@ test "what a failed lookup of a bearer token becomes" {
     assert closed.kind == .Config && closed.code == "RuntimeClosed"
 }
 
-test "Live answers for a bearer token: the session's, or none" {
-    // What this machine's profile holds is not the test's to say. Without a session the answer
-    // is `NoToken`, and it is never another failure.
-    provide { std.sys.Clock.Live, std.sys.Poll.Live, Native, Live(Options { proxy_from_env: false }) } {
-        let asked = try aws.TokenProvider.token()
-        match asked {
-            .Ok(token) => assert !token.is_empty(),
-            .Err(e) => assert e.kind == .Credentials && e.code == "NoToken" && !e.message.is_empty(),
+/// A runtime that looks for its session where the test says.
+priv fn open_looking_in(config_file: str, cache_dir: str) -> Handle needs { Native } fails { aws.Error } {
+    let handle: Handle = open_handle(Options { proxy_from_env: false })?
+    look_in(handle, config_file, cache_dir, "")
+    handle
+}
+
+/// `aws.TokenProvider` as `Live` gives it, on a runtime that looks where the test says. `Live`
+/// opens its runtime itself, and that one looks in the home directory of whoever runs the
+/// tests: asked for a token there, it may renew that person's session and write to their cache.
+priv layer TokenIn(config_file: str, cache_dir: str): aws.TokenProvider needs { Native } fails { aws.Error } {
+    let handle: Handle = open_looking_in(config_file, cache_dir)?
+    defer close_handle(handle)
+
+    fn token() -> str fails { aws.Error } {
+        sso_token_on(handle, 5000)?
+    }
+}
+
+test "a bearer token through aws.TokenProvider: none, and then the session's" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, Native } {
+        let dir = std.r#test.TempDir.with_prefix("blood-aws-sso")?
+        defer dir.close_quiet()
+        let config = dir.join("config")?
+        let cache = dir.join(MY_SSO_CACHE)?
+        let cache_dir = dir.path()
+        std.sys.Fs.write(config, std.bytes.of_str(SSO_CONFIG))?
+        provide { TokenIn(config, cache_dir) } {
+            let none = try aws.TokenProvider.token()
+            assert none is .Err(e) && e.kind == .Credentials && e.code == "NoToken" && !e.retryable && std.text.contains(e.message, "is not in the cache")
+            // The same runtime finds the file that a login wrote meanwhile.
+            std.sys.Fs.write(cache, sso_cache("2099-01-01T00:00:00Z", false))?
+            assert aws.TokenProvider.token()? == "SECRET-CACHED"
+            ()
         }
+    }
+}
+
+test "the address of SSO OIDC is moved to this machine only" {
+    provide { Native } {
+        let handle: Handle = open_handle(Options { proxy_from_env: false })?
+        defer close_handle(handle)
+        // Where a client secret and a refresh token are sent is not for a caller to say.
+        assert Native.sso_look_in(handle.id, "", "", "", "http://example.com/token") == ERR_INVALID_ARG
+        assert Native.sso_look_in(handle.id, "", "", "", "https://oidc.us-east-1.amazonaws.com/token") == ERR_INVALID_ARG
+        assert Native.sso_look_in(handle.id, "", "", "", "http://127.0.0.1@example.com/token") == ERR_INVALID_ARG
+        assert Native.sso_look_in(handle.id, "", "", "", "http://127.0.0.1:1/token") == 0
+        assert Native.sso_look_in(handle.id, "", "", "", "http://localhost:1/token") == 0
     }
 }
