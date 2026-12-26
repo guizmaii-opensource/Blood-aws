@@ -111,6 +111,18 @@ Since 0.6.0 the layers of `aws.crt` [sign SigV4A](/guide/endpoints#sigv4a). Sinc
 Yes, in two ways: [generate it](/guide/generating), or
 [declare the operations you need by hand](/guide/handwritten-service).
 
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch generating it is [one command](/guide/generating#add), in a clone or in
+[a project of your own](/guide/your-project#any-service). Not in v0.6.0, where a client is generated
+in a clone or a fork.
+
+## Why are not all the clients checked in? {#why-not-all}
+
+<span class="capitalize">{{ $word($facts.clients.length) }}</span> are. All
+{{ $n($t.generated_services) }} would be {{ $n($t.generated_lines) }} lines to host and to generate
+again at each release. <Badge type="warning" text="coming in 0.7.0" /> The decision is not to publish them generated: on the `main` branch
+[one command](/guide/your-project#any-service) generates the one a program needs, from the model at
+the commit the release pins. Not in v0.6.0.
+
 ## Why is there no `async`?
 
 Blood has none: a function runs when it is called, and a call returns when AWS has answered. The task

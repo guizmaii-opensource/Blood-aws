@@ -31,6 +31,7 @@ Depending on what you touched:
 | The runtime's protocols | `scripts/generate.sh --all MODELS_DIR OUT_DIR`, which type-checks every client |
 | An example, or anything they exercise | `scripts/integration.sh` |
 | A `package.blood`, or the C flags of `aws.crt` | `scripts/check-consumer.sh` |
+| <Badge type="warning" text="coming in 0.7.0" /> The generator's `add` or `list`, the catalog, or `COMMIT` of `scripts/fetch-models.sh` | `scripts/check-add-client.sh MODELS_DIR` |
 | This website, `docs/` | `cd docs && npm ci && npm run build` |
 
 [Scripts](/reference/scripts) describes each of them.
@@ -81,8 +82,8 @@ every generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name |
-| macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64 |
+| Check, test, lint | `blood check`, `blood test`, `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program |
+| macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64. <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch macOS and Linux also run `scripts/check-add-client.sh`, with the model fetched from GitHub, and Windows runs `blood run aws.codegen.main -- add kms` in the checkout |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages |
@@ -125,6 +126,10 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    `git grep -F` on the old version finds all of these. The pages of this site follow `aws.VERSION`,
    except the line of [In a project of your own](/guide/your-project#missing) that says which Blood
    each release was written against: add the new release to it.
+
+   <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch `render_package` writes `aws.VERSION` and holds the version no more. What
+   is left of the generator in this step is the two packages its tests expect, in
+   <SourceLink path="codegen/render_tests.blood" />.
 2. Push, and wait for CI to pass on that commit.
 3. Publish a release on GitHub at that commit, with what it holds and what changed since the one
    before. This creates the tag:

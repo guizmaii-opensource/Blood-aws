@@ -831,6 +831,14 @@ outside the workspace does so, and is checked, built and run. Two things remain:
 clients only the checked-in ones can be named, and the CRT has to be built and installed on the
 machine first. [In a project of your own](/guide/your-project#missing) has the details.
 
+<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0. On the `main` branch the first of the two is answered:
+[one command](/guide/your-project#any-service) generates the client of any service into a project of
+your own, as a namespace of its package. The clients are not published generated, and that is
+decided: see the [roadmap](/project/roadmap#distribution). What the command leaves open is
+[listed with it](/guide/your-project#any-service-limits): the script builds the generator on each
+run, fetching the generator from GitHub is not proven before the release, and the command has not
+been run on Windows.
+
 ## Very large services {#large}
 
 Not a limit for a caller, but worth knowing: Blood bounds the work of one derive, so for the largest

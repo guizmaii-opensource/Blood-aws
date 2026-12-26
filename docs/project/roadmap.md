@@ -284,15 +284,19 @@ two forms of event streams that no checked-in client has.
 
 *0.7.0, issue #8.* It was planned as 0.8.0. Blood has no registry: a package is published by pushing a Git repository and tagging it, and
 it is fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub, and its
-releases are tags. Four things are open:
+releases are tags. Of its four items the first is done on the `main` branch, the second is decided,
+and two are open:
 
-- **All the clients.** <span class="capitalize">{{ $word($facts.clients.length) }}</span> are checked
-  in. A repository, or a branch, that holds every generated package for a release would make each of
-  the {{ $n($t.generated_services) }} services one `blood pkg add` away, at the price of
-  {{ $n($t.generated_lines) }} lines in Git.
-- **The rule for versions.** One tag covers the runtime, the generator and the clients as generated
-  from the models of {{ $facts.measured.models.date }}. How an update of the models is told apart
-  from a change to the runtime is not decided.
+- **All the clients.** <Badge type="warning" text="coming in 0.7.0" /> Done on the `main` branch, not in v0.6.0.
+  <span class="capitalize">{{ $word($facts.clients.length) }}</span> are checked in, and
+  [one command](/guide/your-project#any-service) generates the client of any of the
+  {{ $n($t.services) }} services into a project: `blood run aws.codegen.main -- add kms` in a clone,
+  `scripts/add-client.sh` without one. Publishing every generated package, in a repository or a branch
+  for each release, was the other way, and it is decided against: {{ $n($t.generated_lines) }} lines
+  to host and to generate again at each release, for a convenience the command gives.
+- **A rule for versions.** Decided. One version number covers the runtime, the generator and the
+  checked-in clients. An update of the models alone is a patch release. A change to the public API of
+  the runtime is a minor release until 1.0.0.
 - **The CRT without building it by hand.** It stays a build from source on the user's machine until
   Blood has a way to ship native libraries with a package, or for a package to build what it links.
   [In a project of your own](/guide/your-project) is what works today.

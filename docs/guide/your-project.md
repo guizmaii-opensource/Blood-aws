@@ -1,6 +1,6 @@
 ---
 title: In a project of your own
-description: How Blood packages are published and fetched - no registry, Git, source, a lock file, capabilities - and how a program outside this repository depends on the AWS packages.
+description: How Blood packages are published and fetched - no registry, Git, source, a lock file, capabilities - and how a program outside this repository depends on the AWS packages and gets the client of any service.
 ---
 
 # In a project of your own
@@ -122,6 +122,201 @@ checkout, and with the pushed commit as GitHub serves it. Each time it makes a p
 packages, and checks, builds and runs the program. When a release is tagged, it does so a third time,
 with the tag.
 
+## The client of any service {#any-service}
+
+<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0, where only the checked-in clients can
+be named from a project of your own. On the `main` branch one command generates the client of any of
+the {{ $n($t.services) }} services into your project. The generated clients are not published: the
+command is the way to get one. [Generating a service](/guide/generating#add) has every option and the
+exit statuses.
+
+### What the project needs {#any-service-needs}
+
+- The runtime and the binding, `aws` and `aws.crt`, from Git and at the same release, as
+  [above](#from-git). The generator writes a client for the runtime of its own release. It reads the
+  version of `aws` in the project's `package.lock`, and stops when there is none or when it is another
+  one.
+- `curl`, which fetches the model from `raw.githubusercontent.com`.
+- Until 0.7.0 is released: `--branch main` in place of the tag in the two `blood pkg add` lines. The
+  generator of v0.6.0 has no `add`.
+
+### Three ways to run it {#any-service-ways}
+
+**From a clone of this repository**, at the release the project depends on. `--project` names the
+directory of your `package.blood`:
+
+```sh
+blood run aws.codegen.main -- add kinesis --project ../app
+```
+
+**Without a clone**, with <SourceLink path="scripts/add-client.sh" />. Download it, read it, and run it
+in the project:
+
+<div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/main/scripts/add-client.sh
+sh add-client.sh kinesis</code></pre></div>
+
+The script reads the address and the commit of `aws` in the project's `package.lock`, makes a scratch
+project that depends on `aws` and on the generator, `aws.codegen`, at that commit, builds it with the
+Blood the project pins, and runs it. Everything after the script's name goes to `add` as it is, and
+`sh add-client.sh list kin` lists the services. The scratch project is removed afterwards. The same
+in one line, for those who pipe a script into a shell:
+
+<div class="language-sh"><pre><code>curl -fsSL {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/main/scripts/add-client.sh | sh -s -- kinesis</code></pre></div>
+
+**Without a shell**, with a small project of your own next to the program. This is what the script
+does, by hand. The generator is a package like the others, and `aws.codegen.run` is its command line:
+
+<div class="language-sh"><pre><code>blood new generator
+cd generator
+blood pkg add {{ $facts.package_source }} --branch main --path aws     --caps Clock,Env,Random
+blood pkg add {{ $facts.package_source }} --branch main --path codegen --name aws.codegen --caps Clock,Env,Random,Fs,Stdio,Process</code></pre></div>
+
+```blood
+namespace generator
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    aws.codegen.run(std.os.args())
+}
+```
+
+```sh
+blood build generator.main -o aws-codegen
+./aws-codegen add kinesis --project ../app
+```
+
+Take both packages at the revision the program has the runtime at, and give the generator project the
+same Blood with `blood toolchain use`. Once 0.7.0 is released that revision is its tag, written as in
+[step 2](#from-git).
+
+### What is written {#any-service-written}
+
+```text
+app.aws.kinesis: service Kinesis (Kinesis 2013-12-02), protocol awsJson1_1, 57 operations, 180 structures, 22 enums, 18 errors, 0 skipped, 4 paginated, 3 waiters
+aws/kinesis: 7 files written
+ok: check
+The client is `app.aws.kinesis.Kinesis`, and its layer `app.aws.kinesis.Kinesis.Live`.
+It is part of your package: nothing changes in `package.blood`. Running this again writes it again.
+```
+
+- **The files** go under `aws/<name>/` of the project: `service.blood`, `types.blood`, `enums.blood`,
+  `errors.blood` and `endpoint_rules.blood`, and `pages.blood` and `waiters.blood` where the model has
+  paginated operations and waiters. `--out` names another directory.
+- **The client is a namespace of your own package**, `<package>.aws.<name>`: `app.aws.kinesis` in a
+  package named `app`. It is not a package of its own, and it has no `package.blood`. In this
+  repository the same client is the package `aws.kinesis`. In your project that name is not free: the
+  generator's own account of it is that Blood {{ $facts.blood_version }} gives every name under `aws.`
+  to the `aws` package the project fetches, so a package named `aws.<name>` cannot stand next to it.
+  `--namespace` picks another name, and one under `aws.` is refused.
+- **Nothing changes in `package.blood` or `package.lock`.** The client depends on `aws` alone, which
+  the project already has.
+- **`blood check` runs on what was written**, in the project. `--no-check` leaves it out.
+
+Commit the files with your program. They are what a build reads: nothing is generated or fetched when
+the program is compiled.
+
+### Calling it {#any-service-calling}
+
+The client is called like a checked-in one, by its longer name. This program is the one
+`scripts/check-add-client.sh` builds and runs:
+
+```blood
+namespace app
+
+priv fn streams() -> u64 needs { app.aws.kinesis.Kinesis } fails { aws.Error } {
+    let page = app.aws.kinesis.Kinesis.list_streams(app.aws.kinesis.ListStreamsInput {})?
+    page.stream_names.len()
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            app.aws.kinesis.Kinesis.Live,
+        } {
+            let count = streams()?
+            std.sys.Stdio.write_out("${count} streams\n") ?? ()
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+```
+
+### Lint {#any-service-lint}
+
+`blood lint` reads the generated files with the rest of your package, and gives the advice
+`unmarked_copy` for a generated structure that holds only values that copy: four of them in the
+client of KMS. This repository turns that rule off for the whole workspace, and its `blood-lint.json`
+is these three lines:
+
+```json
+{
+  "allow": ["unmarked_copy"]
+}
+```
+
+With that file in the project, `blood lint` on a program that holds the client of KMS says
+`ok: 0 lint findings`. It turns the rule off for your own code too.
+
+### After moving to another release {#any-service-upgrade}
+
+A generated client belongs to the release it was generated with. After
+[moving the tags and running `blood pkg lock`](#moving), run the same command again:
+
+```sh
+sh add-client.sh kinesis
+```
+
+The script builds the generator of the release the lock file now names. The second line of the output
+says what the new generator changed: `up to date, 7 files unchanged`, or the files it changed, added
+and removed. A change made by hand to a generated file is written over. A `.blood` file the generator
+did not write stops the run with status 4, and nothing is written.
+
+This was run between two tags of a scratch repository, not between two releases: 0.7.0 is the first
+with the command.
+
+### A service that is checked in {#any-service-checked-in}
+
+The {{ $word($facts.clients.length) }} checked-in clients are packages already, and are not generated
+into a project. The command answers with the line that adds the package, exits with status 5 and
+writes nothing:
+
+```text
+aws.codegen: `aws.sqs` is a package of this library already, and nothing was written. Depend on it:
+    blood pkg add github:guizmaii-opensource/blood-aws@v0.6.0 --path aws/sqs --name aws.sqs --caps Clock,Env,Random
+```
+
+### On Windows {#any-service-windows}
+
+A program that fetches `aws.crt` from Git does not build on Windows: see [below](#missing). There the
+program lives in a clone of this repository, and so does the client, as a package of the workspace:
+
+```sh
+blood run aws.codegen.main -- add kinesis
+```
+
+This command has not been run on Windows yet.
+
+### Limits {#any-service-limits}
+
+- **The script builds the generator on each run.** Measured on a Linux machine with 4 CPUs, with the
+  packages already in Blood's cache: about 7 seconds before `list` answers, and about 13 seconds for
+  `add kms` with its check. A generator built by hand, the third way, is built once.
+- **Fetching the generator from GitHub is not proven before the release.** `scripts/check-add-client.sh`
+  runs the script against a copy of the checkout, committed and tagged in a scratch directory and
+  named by a `file://` address. No run has fetched `codegen` from GitHub yet.
+- **A project on `v0.6.0` has to move first.** The script then stops and says that `add` is part of
+  the generator since v0.7.0.
+- **The commands above name the `main` branch**, the script's address included. With 0.7.0 they name
+  its tag.
+
 ## Moving to another release {#moving}
 
 The packages of this library are released together, so they move together:
@@ -187,6 +382,8 @@ project is not read any more and can be deleted.
 - **Only the checked-in clients can be named.** The other services are
   [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
   like these.
+  <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch
+  [one command](#any-service) generates any other client into your project, and no fork is needed.
 - **A release is written against one Blood.** `v0.6.0` is written against Blood 0.0.23, and
   pins it, as `v0.5.0` and `v0.4.0` did. `v0.3.0` and `v0.2.0` were written against Blood
   0.0.22. Blood 0.0.23 takes both as they are in a project of your own: with `v0.3.0` a program was

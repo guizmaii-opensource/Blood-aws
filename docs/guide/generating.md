@@ -1,6 +1,6 @@
 ---
 title: Generating a service
-description: Generate the client of any supported AWS service from its Smithy model with scripts/generate.sh, and what the generator writes.
+description: Generate the client of any supported AWS service from its Smithy model, with scripts/generate.sh in v0.6.0 and with one command in 0.7.0, and what the generator writes.
 ---
 
 # Generating a service
@@ -13,7 +13,13 @@ Blood, turns one model into one Blood package.
 {{ $facts.clients.length }} packages are checked in (`aws.s3control` is the newest, since 0.6.0). Any other service that speaks
 {{ $list($spoken) }} is two commands and one line away.
 
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch it is [one command](#add):
+`blood run aws.codegen.main -- add kms`. Not in v0.6.0, where the four steps below are the way.
+
 ## Add a service to the workspace
+
+These are the steps of v0.6.0. They still work on the `main` branch, and they are still how a client
+becomes one of the checked-in ones.
 
 1. **Fetch the models**, at the commit the checked-in packages were generated from:
 
@@ -52,6 +58,131 @@ After a model update, `git diff` shows what changed in the API. That is also why
 packages are checked in: a program does not need the models or the generator to build.
 :::
 
+## Add a service with one command {#add}
+
+<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0. On the `main` branch the generator has
+a command that does the fetching and the generating. In a clone of the repository:
+
+```sh
+blood run aws.codegen.main -- add kms
+```
+
+It finds the service in a [catalog](#catalog) of the {{ $n($t.services) }} services, fetches its model
+from GitHub with `curl`, at the commit the checked-in packages were generated from, checks the size
+and the SHA-256 of what it fetched, writes the package into `aws/kms`, and runs `blood check` on it.
+This is what it prints:
+
+```text
+aws.kms: service Kms (KMS 2014-11-01), protocol awsJson1_1, 56 operations, 160 structures, 32 enums, 48 errors, 0 skipped, 8 paginated
+aws/kms: 7 files written
+ok: check
+The client is `aws.kms.Kms`, and its layer `aws.kms.Kms.Live`.
+A package that calls it names it in its `deps`: Dep { name: "aws.kms", caps: [.Clock, .Env, .Random] }
+```
+
+`workspace.blood` picks up every package under `aws/` by itself, so the last line is all that is left
+to do. Nothing is added to `scripts/generate.sh`: a client that is to be checked into this repository
+still takes its line there, and its directory in `CHECKED_IN` of
+<SourceLink path="codegen/catalog.blood" />.
+
+A second run compares what it generates with what is there, and writes only the files that differ.
+Its second line says what changed:
+
+```text
+aws/kms: up to date, 7 files unchanged
+```
+
+After a change it names the files: `changed types.blood; new pages.blood; removed gone.blood; 5 unchanged`.
+A file an earlier run wrote and this one does not write again is removed. A directory that holds a
+`.blood` file the generator did not write is refused, and so is a directory that is not empty and
+holds none of its files. Nothing is written then.
+
+[In a project of your own](/guide/your-project#any-service) has the same command for a program
+outside this repository, where the client is written as a namespace of the program's own package.
+
+### The services {#list}
+
+```sh
+blood run aws.codegen.main -- list        # all of them
+blood run aws.codegen.main -- list kin    # those with `kin` in a name
+```
+
+One line for each service, with a tab between the fields: the directory of its model, the package the
+generator names it, its sdkId and its title. The checked-in ones have a fifth field, `checked in`.
+Three of the ten lines of `list kin`:
+
+```text
+firehose	aws.firehose	Firehose	Amazon Kinesis Firehose
+kinesis	aws.kinesis	Kinesis	Amazon Kinesis
+kinesis-video	aws.kinesisvideo	Kinesis Video	Amazon Kinesis Video Streams
+```
+
+`add` takes any of the three names. It compares them without case, spaces and punctuation, and with or
+without a leading `aws` or `amazon`: `kinesis`, `Kinesis` and `Amazon Kinesis` are one service. The
+directory is tried first, then the sdkId, then the title. A name that fits several services is
+refused with their directories, and a name that fits none with the closest ones.
+
+### Options {#options}
+
+```text
+aws.codegen add SERVICE [--project DIR] [--out DIR] [--namespace NAME]
+                [--models-commit COMMIT] [--models-url URL] [--models DIR] [--model FILE]
+                [--skip-runtime-check] [--no-check]
+aws.codegen list [TEXT]
+aws.codegen <model.json> <out-dir>
+```
+
+The value of an option is the next argument, or what follows `=` in the same one.
+`blood run aws.codegen.main -- help` prints the usage.
+
+| Option | What it does |
+|---|---|
+| `--project DIR` | The project the client is written into. The default is the current directory. A workspace whose `aws/package.blood` is the runtime gets the package `aws.<name>`. Any other project needs a `package.blood`, and gets a namespace of its own package: see [In a project of your own](/guide/your-project#any-service) |
+| `--out DIR` | Where the files go, relative to the project unless the path is absolute. The default is `aws/<name>` |
+| `--namespace NAME` | The namespace of the client in a project that fetches the runtime. The default is `<package>.aws.<name>`. A name under `aws.` is refused there, and so is the option in a workspace that holds the runtime |
+| `--models-commit COMMIT` | Fetches the model at another commit of AWS's models: the full id, forty hexadecimal digits in lower case. The catalog describes the pinned commit only, so the size and the SHA-256 are not checked then, and the model has to be at the same path |
+| `--models-url URL` | Another place than GitHub that serves the models repository, as `URL/<commit>/models/...`. It takes an `https://` or a `file://` address. At the pinned commit the size and the SHA-256 are checked all the same |
+| `--models DIR` | Reads the model from the `models` directory of a checkout on this machine, the newest version of the service. Nothing is fetched |
+| `--model FILE` | Reads one model file of this machine. Nothing is fetched, and the service need not be named |
+| `--skip-runtime-check` | Does not look in the project's `package.lock` for the runtime and its version |
+| `--no-check` | Does not run `blood check` on what was written |
+
+`--model` and `--models` exclude each other, and neither goes with `--models-commit` or
+`--models-url`. With any of them, the model that was read has to be the model of the service that was
+named: the id of its service shape is compared with the catalog's.
+
+The download is `curl`'s, so the proxy and certificate settings of the environment apply
+(`HTTPS_PROXY`, `NO_PROXY`). Only the scheme of the address is spoken, through redirects too.
+
+### Exit statuses {#exit}
+
+| Status | Meaning |
+|---|---|
+| 0 | The client was written. Standard output says what was generated and what changed |
+| 1 | A file could not be read or written, the model could not be fetched, or what was fetched is not the model that was asked for |
+| 2 | The arguments were wrong, the service is not in the catalog, or the project is not one the client can be written into |
+| 3 | The model is refused, and nothing was written |
+| 4 | The directory holds files the generator did not write, and nothing was written |
+| 5 | The service is a package of this library already, and nothing was written |
+| 6 | The client was written, and `blood check` did not pass on it or could not be run |
+
+Status 5 is for a project that fetches the runtime: it is told the `blood pkg add` line of the
+checked-in package. In a clone, `add sqs` writes `aws/sqs` again as it is checked in. The reasons go
+to standard error.
+
+### The catalog {#catalog}
+
+<SourceLink path="codegen/index.blood" /> is compiled into the generator. It names one commit of
+[aws/api-models-aws](https://github.com/aws/api-models-aws), the `COMMIT` of
+`scripts/fetch-models.sh`, and has one line for each service of that commit: its directory, its API
+version, its sdkId, its title, the id of its service shape, and the size in bytes and the SHA-256 of
+its model file. `blood run aws.codegen.main -- pin` prints the commit.
+
+`add` fetches `models/<directory>/service/<version>/<directory>-<version>.json` at that commit from
+`raw.githubusercontent.com`. It asks `curl` for no more bytes than the catalog says, and refuses a
+file of another size or another SHA-256 with status 1. So the same release of the generator always
+generates from the same bytes, whatever the models repository holds by then.
+
 ## One model, directly
 
 The generator is an ordinary Blood program:
@@ -60,7 +191,8 @@ The generator is an ordinary Blood program:
 blood run aws.codegen.main -- <model.json> <out-dir>
 ```
 
-It prints one line that sums up the package, or the reason it refuses the model. The line also
+It writes the package into `<out-dir>` as it is, without a check, and this is what `scripts/generate.sh`
+runs. It prints one line that sums up the package, or the reason it refuses the model. The line also
 counts the paginated operations and the waiters, and names those it could not write with the reason.
 
 ## What it writes
@@ -163,5 +295,19 @@ git diff --stat aws/
 ```
 
 When it is good, change `COMMIT` in <SourceLink path="scripts/fetch-models.sh" /> in the same change.
+
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch the [catalog](#catalog) has to
+follow, in the same change. `scripts/index-models.sh` writes it from a whole checkout of the models at
+the new commit:
+
+```sh
+scripts/fetch-models.sh api-models-aws
+scripts/index-models.sh api-models-aws/models
+```
+
+It refuses a checkout of another commit, one narrowed to some services and one with changed files. It
+says `codegen/index.blood written` or `up to date`, with the number of services.
+`scripts/check-add-client.sh` fails while `COMMIT` and the catalog disagree. To try one service at a
+newer commit without touching the catalog, `add` takes `--models-commit`.
 The coverage numbers of this site come from the same snapshot: see
 [This website](/project/website#numbers).

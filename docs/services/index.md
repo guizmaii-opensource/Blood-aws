@@ -25,7 +25,9 @@ Worth knowing before reading the table:
   {{ $word($facts.clients.filter((c) => c.in_examples).length) }} of them by the example programs
   against AWS Emulator as well.
 - **Checked in** clients are in the repository, ready to depend on. Any other generated service
-  [takes a moment to generate](/guide/generating).
+  [takes a moment to generate](/guide/generating). <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch that is
+  [one command](/guide/your-project#any-service), which takes the directory of the table below, the
+  sdkId or the title. Not in v0.6.0.
 - The numbers are those of AWS's models of {{ $facts.measured.models.date }}, the snapshot
   `scripts/fetch-models.sh` pins.
 

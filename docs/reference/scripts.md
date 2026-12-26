@@ -21,6 +21,9 @@ repository.
 | [`check-shim.sh`](#check-shim) | Runs the C shim's own checks, plain and under sanitizers |
 | [`install-aws-emulator.sh`](#install-aws-emulator) | Installs AWS Emulator from AWS's Debian package |
 | [`integration.sh`](#integration) | Runs the examples end to end against AWS Emulator |
+| [`add-client.sh`](#add-client) | <Badge type="warning" text="coming in 0.7.0" /> Generates the client of one service into a project of your own, without a clone |
+| [`check-add-client.sh`](#check-add-client) | <Badge type="warning" text="coming in 0.7.0" /> Makes such a project, generates a client into it, and checks, builds and runs it |
+| [`index-models.sh`](#index-models) | <Badge type="warning" text="coming in 0.7.0" /> Writes the catalog of the services the generator's `add` reads |
 
 ## `build-crt.sh` {#build-crt}
 
@@ -191,7 +194,9 @@ scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
 
 The first form regenerates the service packages checked into the workspace, then type-checks it. To add
 a service, add a `generate` line to the list near the end of the script: see
-[Generating a service](/guide/generating).
+[Generating a service](/guide/generating). <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch
+`blood run aws.codegen.main -- add SERVICE` [does it in one command](/guide/generating#add), and the
+line is for a client that is to be checked in.
 
 The second form generates every service the generator supports into a scratch workspace at `OUT_DIR`,
 next to a copy of the runtime, and type-checks the lot. With `--no-check` the workspace is only
@@ -308,6 +313,87 @@ What it sets for each example is what a program of your own needs to reach an em
 | `AWS_ENDPOINT_URL` | the emulator's address on localhost |
 | `AWS_CA_BUNDLE` | the certificate the emulator publishes |
 | `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE` | the files with the keys the emulator made |
+
+## `add-client.sh` {#add-client}
+
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+
+```sh
+sh add-client.sh SERVICE [OPTIONS]
+sh add-client.sh list [TEXT]
+```
+
+Generates the client of one service into a project that already depends on the runtime from Git. It
+is the one script meant to be run outside this repository, from a copy of the file alone:
+[In a project of your own](/guide/your-project#any-service) says how.
+
+It looks for `package.lock` in the project, which is `--project DIR` or the current directory, and in
+the directories above it. There it reads the address and the commit of the package `aws`. In a
+scratch directory it makes a project with `blood new`, gives it the Blood the project pins, adds
+`aws` and `aws.codegen` at that commit with `blood pkg add --rev`, writes a `main` that calls
+`aws.codegen.run`, and builds it. Then it runs the program: with `list` as it is, and with `add`
+before the arguments otherwise. [Generating a service](/guide/generating#options) has the options and
+the exit statuses, which are the generator's.
+
+What the build prints is shown only when it fails, and the script then exits with status 1. It exits
+with status 2 when there is no project, no `package.lock`, or no `aws` with an address and a commit
+in it. The scratch directory is removed at the end. Blood keeps what it fetched in its package cache.
+
+## `check-add-client.sh` {#check-add-client}
+
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+
+```sh
+scripts/check-add-client.sh MODELS_DIR    # the models from a checkout
+scripts/check-add-client.sh               # the models from GitHub
+```
+
+Checks that the client of a service that is not checked in can be generated into a project outside
+this workspace, and that the project then builds and runs. As in `check-consumer.sh`, the repository
+the project depends on is a copy of the checkout, committed and tagged in a scratch directory. The
+project adds the runtime and the binding from there. Then:
+
+- `add-client.sh kinesis` generates Amazon Kinesis into it, and the script checks the seven files,
+  the namespace `app.aws.kinesis`, and that `package.blood` and `package.lock` did not change;
+- a second run changes nothing, a run over an older client says what changed, and a directory with
+  someone else's file in it is left alone, with status 4;
+- an unknown service and a project without the runtime are refused with status 2, a checked-in
+  service with status 5;
+- a program that calls the client is checked, built and run with made-up credentials against a local
+  port nothing listens on;
+- `blood run aws.codegen.main -- add kms` in the copy of the checkout writes the package `aws.kms`.
+
+It also compares the commit of the catalog with `COMMIT` of `fetch-models.sh`, and the checked-in
+services of the catalog with the list of `generate.sh`.
+
+With `MODELS_DIR`, a whole checkout from `fetch-models.sh`, nothing is fetched from GitHub: the
+models are served from the checkout through a `file://` address, which goes through the same download
+and the same SHA-256 check. `codegen/index.blood` is compared with what the checkout gives. Three
+more refusals are checked, each with status 1: a download with one byte changed, the model of another
+service, and a file that is not JSON. Without `MODELS_DIR` the model comes from
+`raw.githubusercontent.com` at the pinned commit, and those three are left out.
+
+It needs the CRT that `install-crt.sh` installs. With `MODELS_DIR` it took 48 seconds on a Linux
+machine with 4 CPUs.
+
+## `index-models.sh` {#index-models}
+
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+
+```sh
+scripts/fetch-models.sh DIR
+scripts/index-models.sh DIR/models
+```
+
+Writes <SourceLink path="codegen/index.blood" />, the [catalog](/guide/generating#catalog) the
+generator's `add` and `list` read: the pinned commit, and for each service its directory, API
+version, sdkId, title, service shape, and the size and SHA-256 of its model file. Run it when
+`COMMIT` changes in `fetch-models.sh`, in the same change.
+
+`MODELS_DIR` has to be a whole checkout at that commit. The script asks Git, and refuses a checkout
+of another commit, one narrowed to some services, and one with changed files. `MODELS_COMMIT` names
+another commit, as it does for `fetch-models.sh`. It builds the generator from a copy of its sources,
+as `generate.sh` does, and says whether the file was written or was up to date.
 
 ## The website's scripts
 

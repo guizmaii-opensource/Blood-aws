@@ -66,6 +66,13 @@ jobs:
       - name: The same program depends on this release by its tag
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+      # The client of a service that is not checked in, generated into such a program by
+      # scripts/add-client.sh and by `add` from a clone. The models are served from a
+      # checkout here, which also compares codegen/index.blood with what they give.
+      - name: Fetch AWS's Smithy models at the pinned commit
+        run: scripts/fetch-models.sh "$RUNNER_TEMP/api-models-aws"
+      - name: The client of any service is generated into a program outside the workspace
+        run: scripts/check-add-client.sh "$RUNNER_TEMP/api-models-aws/models"
 
   # The other platforms this is built for. The jobs above run on Linux x86-64.
   platforms:
@@ -115,6 +122,18 @@ jobs:
       - name: The same program depends on this release by its tag
         if: runner.os != 'Windows' && github.event_name == 'push' && github.ref_type == 'tag'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+      # Here the model comes from raw.githubusercontent.com, as a user's run fetches it.
+      - name: The client of any service is generated into a program outside the workspace
+        if: runner.os != 'Windows'
+        run: scripts/check-add-client.sh
+      # On Windows the client is generated in the checkout, as a package of the workspace.
+      # This is the job's last step, and it removes what it wrote.
+      - name: The client of a service is generated in the checkout
+        if: runner.os == 'Windows'
+        run: |
+          blood run aws.codegen.main -- add kms
+          test -f aws/kms/service.blood
+          rm -rf aws/kms
 
   shim:
     name: C shim under sanitizers

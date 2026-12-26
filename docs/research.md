@@ -889,6 +889,10 @@ arrive. What remains, in rough order of value:
     holding every generated package of a release would put each service one command away,
     for 1.88 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.
+    **Coming in 0.7.0, not in v0.6.0:** the clients are not published generated, and that is
+    decided. On the `main` branch one command, `add` of the generator, fetches the model of
+    one service at the pinned commit, checks its SHA-256 and writes the client into the
+    project that asks for it.
 
 Smaller things known to be missing are on the [Limits](project/limits.md) page.
 

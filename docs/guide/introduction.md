@@ -27,7 +27,9 @@ once, where the program starts:
 
 <ClientList />
 
-  `aws.s3control` is new in 0.6.0.
+  `aws.s3control` is new in 0.6.0. Any other client is [generated](/guide/generating) in a clone.
+  <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch [one command](/guide/your-project#any-service) generates it, in a clone or
+  in a project of your own. Not in v0.6.0.
 
 - **A runtime**, in Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, retries,
   idempotency tokens, a Signature Version 4 signer, and the derivers that write a client from a
