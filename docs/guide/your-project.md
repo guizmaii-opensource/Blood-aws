@@ -136,7 +136,8 @@ exit statuses.
   [above](#from-git). The generator writes a client for the runtime of its own release. It reads the
   version of `aws` in the project's `package.lock`, and stops when there is none or when it is another
   one.
-- `curl`, which fetches the model from `raw.githubusercontent.com`.
+- `curl`, which fetches the model from `raw.githubusercontent.com`. It is not needed with `--model`
+  or `--models`, which read a model of this machine.
 - Until 0.7.0 is released: `--branch main` in place of the tag in the two `blood pkg add` lines. The
   generator of v0.6.0 has no `add`.
 
@@ -157,9 +158,15 @@ sh add-client.sh kinesis</code></pre></div>
 
 The script reads the address and the commit of `aws` in the project's `package.lock`, makes a scratch
 project that depends on `aws` and on the generator, `aws.codegen`, at that commit, builds it with the
-Blood the project pins, and runs it. Everything after the script's name goes to `add` as it is, and
-`sh add-client.sh list kin` lists the services. The scratch project is removed afterwards. The same
-in one line, for those who pipe a script into a shell:
+Blood the project pins, and runs it. Before it builds anything it checks what the lock file says: the
+address has to be one of the forms Blood writes there, and the commit a full commit id. It stops with
+status 2 otherwise. When the generator does not build, the script shows Blood's own output and exits
+with status 1.
+
+Everything after the script's name goes to `add` as it is, and `sh add-client.sh list kin` lists the
+services. `list` needs the project's `package.lock` too: the generator is built the same way, and
+the services it prints are those of the release the project has. The scratch project is removed
+afterwards. The same in one line, for those who pipe a script into a shell:
 
 <div class="language-sh"><pre><code>curl -fsSL {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/main/scripts/add-client.sh | sh -s -- kinesis</code></pre></div>
 
@@ -200,13 +207,15 @@ It is part of your package: nothing changes in `package.blood`. Running this aga
 
 - **The files** go under `aws/<name>/` of the project: `service.blood`, `types.blood`, `enums.blood`,
   `errors.blood` and `endpoint_rules.blood`, and `pages.blood` and `waiters.blood` where the model has
-  paginated operations and waiters. `--out` names another directory.
+  paginated operations and waiters. `--out` names another directory. One outside the project is
+  written too, but `blood check` is not run on it, and the last line says so.
 - **The client is a namespace of your own package**, `<package>.aws.<name>`: `app.aws.kinesis` in a
   package named `app`. It is not a package of its own, and it has no `package.blood`. In this
   repository the same client is the package `aws.kinesis`. In your project that name is not free: the
   generator's own account of it is that Blood {{ $facts.blood_version }} gives every name under `aws.`
   to the `aws` package the project fetches, so a package named `aws.<name>` cannot stand next to it.
-  `--namespace` picks another name, and one under `aws.` is refused.
+  `--namespace` picks another name. One under `aws.` is refused, and so is the namespace of your
+  package itself, `app` here: name one below it.
 - **Nothing changes in `package.blood` or `package.lock`.** The client depends on `aws` alone, which
   the project already has.
 - **`blood check` runs on what was written**, in the project. `--no-check` leaves it out.
@@ -277,7 +286,8 @@ sh add-client.sh kinesis
 The script builds the generator of the release the lock file now names. The second line of the output
 says what the new generator changed: `up to date, 7 files unchanged`, or the files it changed, added
 and removed. A change made by hand to a generated file is written over. A `.blood` file the generator
-did not write stops the run with status 4, and nothing is written.
+did not write stops the run with status 4, and nothing is written. So does the client of another
+service, or the same client under another namespace, in the directory.
 
 This was run between two tags of a scratch repository, not between two releases: 0.7.0 is the first
 with the command.

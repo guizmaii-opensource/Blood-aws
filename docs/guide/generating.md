@@ -92,10 +92,18 @@ Its second line says what changed:
 aws/kms: up to date, 7 files unchanged
 ```
 
-After a change it names the files: `changed types.blood; new pages.blood; removed gone.blood; 5 unchanged`.
-A file an earlier run wrote and this one does not write again is removed. A directory that holds a
-`.blood` file the generator did not write is refused, and so is a directory that is not empty and
-holds none of its files. Nothing is written then.
+After a change it names the files: `changed types.blood; new pages.blood; removed waiters.blood; 5 unchanged`.
+A file an earlier run wrote and this one does not write again is removed. Only a file under one of
+the [nine names](#what-it-writes) the generator writes can be removed.
+
+Some directories are refused, with status 4, and nothing is written then:
+
+- A directory that holds a `.blood` file the generator did not write. The first line of a generated
+  file does not make a file the generator's: a file under another name, such as `helpers.blood`, is
+  someone's own whatever it starts with.
+- A directory that holds the generated client of another service, or of the same service under
+  another namespace. The message names the client that is there and the one this run writes.
+- A directory that is not empty and holds none of the generator's files.
 
 [In a project of your own](/guide/your-project#any-service) has the same command for a program
 outside this repository, where the client is written as a namespace of the program's own package.
@@ -109,6 +117,8 @@ blood run aws.codegen.main -- list kin    # those with `kin` in a name
 
 One line for each service, with a tab between the fields: the directory of its model, the package the
 generator names it, its sdkId and its title. The checked-in ones have a fifth field, `checked in`.
+`list TEXT` also looks in three names the line does not show: the endpoint prefix, the signing name
+and the ARN namespace of the service. `list monitoring` prints one line, that of Amazon CloudWatch.
 Three of the ten lines of `list kin`:
 
 ```text
@@ -117,10 +127,41 @@ kinesis	aws.kinesis	Kinesis	Amazon Kinesis
 kinesis-video	aws.kinesisvideo	Kinesis Video	Amazon Kinesis Video Streams
 ```
 
-`add` takes any of the three names. It compares them without case, spaces and punctuation, and with or
-without a leading `aws` or `amazon`: `kinesis`, `Kinesis` and `Amazon Kinesis` are one service. The
-directory is tried first, then the sdkId, then the title. A name that fits several services is
-refused with their directories, and a name that fits none with the closest ones.
+`add` compares a name without case, spaces and punctuation, and with or without a leading `aws` or
+`amazon`: `kinesis`, `Kinesis` and `Amazon Kinesis` are one service. The names of a service are
+tried in this order, and the first that fits decides:
+
+1. the directory of its model;
+2. its sdkId;
+3. its title;
+4. its endpoint prefix, the first label of its host names;
+5. its signing name;
+6. its ARN namespace;
+7. the abbreviation of an sdkId of several words: the first letter of each, with a version kept
+   whole.
+
+| Name | Service | Found by |
+|---|---|---|
+| `logs` | `cloudwatch-logs` | Its endpoint prefix |
+| `monitoring` | `cloudwatch` | Its endpoint prefix |
+| `states` | `sfn` | Its endpoint prefix |
+| `elb` | `elastic-load-balancing` | The abbreviation of `Elastic Load Balancing` |
+| `elbv2` | `elastic-load-balancing-v2` | The abbreviation of `Elastic Load Balancing v2` |
+
+A name written in several words is compared with the directory, the sdkId and the title together.
+A name that fits none of the seven is then looked for among the parts of the directories: `cognito`
+is a part of `cognito-identity`, `cognito-identity-provider` and `cognito-sync`.
+
+A name that fits several services is refused with their directories, and no service is picked by a
+part of its name. `cognito`, `lex`, `events` and `elastic load balancing` are such names:
+
+```text
+aws.codegen: `events` is the name of several services: cloudwatch-events, eventbridge. Name one by its directory
+```
+
+A name that fits none is refused with the closest ones: `kinesiss` is answered with
+`Did you mean kinesis?`. `aws` and `amazon` alone match no service, and nothing is suggested for
+them.
 
 ### Options {#options}
 
@@ -130,18 +171,21 @@ aws.codegen add SERVICE [--project DIR] [--out DIR] [--namespace NAME]
                 [--skip-runtime-check] [--no-check]
 aws.codegen list [TEXT]
 aws.codegen <model.json> <out-dir>
+aws.codegen help
 ```
 
-The value of an option is the next argument, or what follows `=` in the same one.
-`blood run aws.codegen.main -- help` prints the usage.
+The value of an option is the next argument, or what follows `=` in the same one. An option without
+a value takes no `=`: `--no-check=1` is refused with status 2.
+`blood run aws.codegen.main -- help` prints the usage on standard output and exits with status 0.
+So do `-h` and `--help`, after `add` and `list` as well.
 
 | Option | What it does |
 |---|---|
 | `--project DIR` | The project the client is written into. The default is the current directory. A workspace whose `aws/package.blood` is the runtime gets the package `aws.<name>`. Any other project needs a `package.blood`, and gets a namespace of its own package: see [In a project of your own](/guide/your-project#any-service) |
-| `--out DIR` | Where the files go, relative to the project unless the path is absolute. The default is `aws/<name>` |
-| `--namespace NAME` | The namespace of the client in a project that fetches the runtime. The default is `<package>.aws.<name>`. A name under `aws.` is refused there, and so is the option in a workspace that holds the runtime |
+| `--out DIR` | Where the files go, relative to the project unless the path is absolute. The default is `aws/<name>`. A directory outside the project is written too, but the project does not compile it there: `blood check` is not run, and the closing line says so |
+| `--namespace NAME` | The namespace of the client in a project that fetches the runtime. The default is `<package>.aws.<name>`. A name under `aws.` is refused there, and so is the namespace of the package itself: name one below it. The option is refused in a workspace that holds the runtime |
 | `--models-commit COMMIT` | Fetches the model at another commit of AWS's models: the full id, forty hexadecimal digits in lower case. The catalog describes the pinned commit only, so the size and the SHA-256 are not checked then, and the model has to be at the same path |
-| `--models-url URL` | Another place than GitHub that serves the models repository, as `URL/<commit>/models/...`. It takes an `https://` or a `file://` address. At the pinned commit the size and the SHA-256 are checked all the same |
+| `--models-url URL` | Another place than GitHub that serves the models repository, as `URL/<commit>/models/...`. It takes an `https://` address with a host, or a `file:///` address of a directory of this machine. An address with a user name or a password, a query, a fragment or a space is refused with status 2. At the pinned commit the size and the SHA-256 are checked all the same |
 | `--models DIR` | Reads the model from the `models` directory of a checkout on this machine, the newest version of the service. Nothing is fetched |
 | `--model FILE` | Reads one model file of this machine. Nothing is fetched, and the service need not be named |
 | `--skip-runtime-check` | Does not look in the project's `package.lock` for the runtime and its version |
@@ -151,8 +195,33 @@ The value of an option is the next argument, or what follows `=` in the same one
 `--models-url`. With any of them, the model that was read has to be the model of the service that was
 named: the id of its service shape is compared with the catalog's.
 
+With `--model`, with `--models` and with a `--models-commit` that is not the pinned one, the size
+and the SHA-256 of the model are not checked. A line on standard error says so, before anything is
+made of the model:
+
+```text
+aws.codegen: kms-2014-11-01.json was not checked against the catalog: the size and the SHA-256 it has are those of the models at commit b62fee37db08daa9e8155b8217b59c755bf40ea0
+```
+
 The download is `curl`'s, so the proxy and certificate settings of the environment apply
-(`HTTPS_PROXY`, `NO_PROXY`). Only the scheme of the address is spoken, through redirects too.
+(`HTTPS_PROXY`, `NO_PROXY`). `curl` is started so that it does not read `~/.curlrc` and does not
+expand braces or brackets in the address. Only the scheme of the address is spoken, through
+redirects too, and at most five redirects are followed.
+
+### A model that is not checked {#unchecked}
+
+Nothing vouches for a model from a file, or from a mirror at another commit, but where it came
+from. The generator writes names of a model into Blood source, so it holds every model to the same
+rules, checked or not:
+
+- The id of every shape has to be `namespace#Name`, with a name that is an identifier: an ASCII
+  letter or `_`, then ASCII letters, digits and `_`. A model with any other shape id is refused with
+  status 3, and nothing is written.
+- The names of members, operations, waiters and errors are built again from their ASCII letters and
+  digits, and so are the package and the service from the sdkId.
+- Every other string of a model goes into a string literal or behind a comment. Control characters
+  are replaced with spaces in what goes behind a comment, line breaks among them, so no text of a
+  model ends a comment. The same is done to what the command prints of a model.
 
 ### Exit statuses {#exit}
 
@@ -161,8 +230,8 @@ The download is `curl`'s, so the proxy and certificate settings of the environme
 | 0 | The client was written. Standard output says what was generated and what changed |
 | 1 | A file could not be read or written, the model could not be fetched, or what was fetched is not the model that was asked for |
 | 2 | The arguments were wrong, the service is not in the catalog, or the project is not one the client can be written into |
-| 3 | The model is refused, and nothing was written |
-| 4 | The directory holds files the generator did not write, and nothing was written |
+| 3 | The model is refused, and nothing was written. A model one of whose shape ids is not an identifier is such a model |
+| 4 | The directory holds files the generator did not write, or another generated client, and nothing was written |
 | 5 | The service is a package of this library already, and nothing was written |
 | 6 | The client was written, and `blood check` did not pass on it or could not be run |
 
@@ -175,7 +244,8 @@ to standard error.
 <SourceLink path="codegen/index.blood" /> is compiled into the generator. It names one commit of
 [aws/api-models-aws](https://github.com/aws/api-models-aws), the `COMMIT` of
 `scripts/fetch-models.sh`, and has one line for each service of that commit: its directory, its API
-version, its sdkId, its title, the id of its service shape, and the size in bytes and the SHA-256 of
+version, its sdkId, its title, the id of its service shape, its endpoint prefix, its signing name
+and its ARN namespace, each empty where the model has none, and the size in bytes and the SHA-256 of
 its model file. `blood run aws.codegen.main -- pin` prints the commit.
 
 `add` fetches `models/<directory>/service/<version>/<directory>-<version>.json` at that commit from

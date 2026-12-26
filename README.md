@@ -455,7 +455,7 @@ of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.
 | End to end | `scripts/integration.sh` | The eleven examples against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. It verifies every signature itself, and has to refuse a request signed with another secret |
 | AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers over TLS, verified against the system's trust store, and refuses them |
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace fetches the packages with `blood pkg add`, is refused until it grants their capabilities, then builds and sends a signed request |
-| The client of any service | `scripts/check-add-client.sh` | **Coming in 0.7.0, not in v0.6.0:** the client of Amazon Kinesis is generated into a program outside the workspace, which then builds and sends a signed request |
+| The client of any service | `scripts/check-add-client.sh` | **Coming in 0.7.0, not in v0.6.0:** the client of Amazon Kinesis is generated into a program outside the workspace, which then builds and runs as far as the connection, to a port nothing listens on. The refusals come with their exit statuses |
 | The website | `blood test examples` | Every snippet of the guide compiles and does what its page says |
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, on Linux

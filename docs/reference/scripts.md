@@ -332,12 +332,24 @@ the directories above it. There it reads the address and the commit of the packa
 scratch directory it makes a project with `blood new`, gives it the Blood the project pins, adds
 `aws` and `aws.codegen` at that commit with `blood pkg add --rev`, writes a `main` that calls
 `aws.codegen.run`, and builds it. Then it runs the program: with `list` as it is, and with `add`
-before the arguments otherwise. [Generating a service](/guide/generating#options) has the options and
-the exit statuses, which are the generator's.
+before the arguments otherwise. `list` is built the same way, and so needs the `package.lock` too.
+[Generating a service](/guide/generating#options) has the options and the exit statuses, which are
+the generator's.
 
-What the build prints is shown only when it fails, and the script then exits with status 1. It exits
-with status 2 when there is no project, no `package.lock`, or no `aws` with an address and a commit
-in it. The scratch directory is removed at the end. Blood keeps what it fetched in its package cache.
+What the lock file says goes to commands, so the script checks it before it builds anything. The
+address has to be an `https://`, `ssh://`, `git@host:path` or `file:///` address, as Blood writes
+them, and the commit forty hexadecimal digits in lower case.
+
+What the build prints is shown only when it fails: Blood's own output, then one line of the script,
+which exits with status 1. It exits with status 2 when there is no `blood`, no project, no
+`package.lock`, no `aws` with an address and a commit in it, or an address or a commit that fails
+the check above. It also does so when there is no `curl` and the model would be downloaded: `list`,
+`--model` and `--models` download nothing. `help`, `-h` and `--help` print its usage and exit with
+status 0.
+
+The whole script is one function, called on its last line: a copy that was cut short on its way, as
+`curl ... | sh` can cut one, runs nothing. The scratch directory is removed at the end. Blood keeps
+what it fetched in its package cache.
 
 ## `check-add-client.sh` {#check-add-client}
 
@@ -356,11 +368,20 @@ project adds the runtime and the binding from there. Then:
 - `add-client.sh kinesis` generates Amazon Kinesis into it, and the script checks the seven files,
   the namespace `app.aws.kinesis`, and that `package.blood` and `package.lock` did not change;
 - a second run changes nothing, a run over an older client says what changed, and a directory with
-  someone else's file in it is left alone, with status 4;
+  someone else's file in it is left alone, with status 4. So is one with a file that starts with the
+  generator's line under a name the generator does not write, one with the client of another
+  service, and one with the same client under another namespace;
 - an unknown service and a project without the runtime are refused with status 2, a checked-in
   service with status 5;
+- the names: `list monitoring` prints the one service with that endpoint prefix, a name of several
+  services picks none, and `aws` alone is no service and gets no suggestion;
+- the options: the usage with status 0, and with status 2 a value glued to `--no-check`, a
+  `--models-url` without a host or with a user name, and the package's own namespace;
+- the refusals come through `add-client.sh` with the generator's statuses, 2, 5 and 4. The script's
+  own are checked too, both with status 2: no `package.lock`, and a lock file whose address would be
+  read as an option;
 - a program that calls the client is checked, built and run with made-up credentials against a local
-  port nothing listens on;
+  port nothing listens on. It has to end with a `ConnectionError`: no request is sent;
 - `blood run aws.codegen.main -- add kms` in the copy of the checkout writes the package `aws.kms`.
 
 It also compares the commit of the catalog with `COMMIT` of `fetch-models.sh`, and the checked-in
@@ -370,8 +391,12 @@ With `MODELS_DIR`, a whole checkout from `fetch-models.sh`, nothing is fetched f
 models are served from the checkout through a `file://` address, which goes through the same download
 and the same SHA-256 check. `codegen/index.blood` is compared with what the checkout gives. Three
 more refusals are checked, each with status 1: a download with one byte changed, the model of another
-service, and a file that is not JSON. Without `MODELS_DIR` the model comes from
-`raw.githubusercontent.com` at the pinned commit, and those three are left out.
+service, and a file that is not JSON. A hostile model is refused with status 3: a copy of the
+Kinesis model in which the name of a shape holds a carriage return and a function. A model read with
+`--models` or `--model` has to be said to be unchecked, and the one fetched at the pinned commit
+must not be. A directory outside the project has to be written and said not to be checked. Without
+`MODELS_DIR` the model comes from `raw.githubusercontent.com` at the pinned commit, and all of these
+are left out.
 
 It needs the CRT that `install-crt.sh` installs. With `MODELS_DIR` it took 48 seconds on a Linux
 machine with 4 CPUs.
@@ -387,7 +412,8 @@ scripts/index-models.sh DIR/models
 
 Writes <SourceLink path="codegen/index.blood" />, the [catalog](/guide/generating#catalog) the
 generator's `add` and `list` read: the pinned commit, and for each service its directory, API
-version, sdkId, title, service shape, and the size and SHA-256 of its model file. Run it when
+version, sdkId, title, service shape, endpoint prefix, signing name, ARN namespace, and the size and
+SHA-256 of its model file. Run it when
 `COMMIT` changes in `fetch-models.sh`, in the same change.
 
 `MODELS_DIR` has to be a whole checkout at that commit. The script asks Git, and refuses a checkout
