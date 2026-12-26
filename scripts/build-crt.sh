@@ -26,7 +26,8 @@
 # aws/crt/patches/NAME/*.patch are applied to the pinned sources of NAME, in the order of
 # their names. Each says in its head why it is there and when to drop it.
 #
-# The licence and notice files of each library go to licenses/NAME beside include/ and lib/:
+# The licence and notice files of each library go to licenses/NAME beside include/ and lib/,
+# with those of the code it bundles and compiles in, where its own licence only names them:
 # a copy of the archives that leaves this machine (scripts/package-crt.sh) has to carry them.
 #
 # Nothing here is specific to Blood: this is the same dependency chain that
@@ -170,8 +171,36 @@ fetch() {
   printf '%s\n' "$pin" >"$src/.blood-aws-pin"
 }
 
+# license_refs DIRECTORY: the licence files of bundled code that the licence files at the
+# top of DIRECTORY send the reader to ("See third_party/fiat/LICENSE."), as paths in the
+# sources. What a file lists as not compiled into the libraries (AWS-LC's tests and tools)
+# is left out.
+# scripts/package-crt.sh reads the packed texts the same way and refuses to pack when one is
+# missing.
+license_refs() {
+  for text in "$1"/*; do
+    [ -f "$text" ] || continue
+    awk '
+    /^Third-Party Libraries \(NOT compiled/ { skip = 1 }
+    /^Third-Party Libraries \(compiled/ { skip = 0 }
+    skip { next }
+    {
+      line = $0
+      while (match(line, /See [A-Za-z0-9_.\/-]+\/(LICENSE|NOTICE|COPYING)[A-Za-z0-9_.-]*/)) {
+        ref = substr(line, RSTART + 4, RLENGTH - 4)
+        sub(/\.$/, "", ref)
+        print ref
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }' "$text"
+  done | LC_ALL=C sort -u
+}
+
 # licenses NAME: the licence and notice files at the top of the sources of NAME, copied whole
-# into licenses/NAME of the prefix. It replaces what is there.
+# into licenses/NAME of the prefix, and under their own paths there the licence files they
+# refer to, with the licence and notice files beside each: AWS-LC compiles fiat-crypto,
+# s2n-bignum and the Jitter Entropy library into libcrypto, and its LICENSE only names where
+# their texts are. It replaces what is there.
 licenses() {
   rm -rf "$PREFIX/licenses/$1"
   mkdir -p "$PREFIX/licenses/$1"
@@ -182,6 +211,30 @@ licenses() {
     echo "build-crt.sh: the sources of $1 hold no licence file: nothing of it may be handed on" >&2
     exit 1
   fi
+  for ref in $(license_refs "$PREFIX/licenses/$1"); do
+    case $ref in
+      /* | *..*)
+        echo "build-crt.sh: a licence file of $1 refers to '$ref', which is no path inside its sources" >&2
+        exit 1
+        ;;
+    esac
+    if [ ! -f "$WORK/src/$1/$ref" ]; then
+      echo "build-crt.sh: a licence file of $1 refers to $ref, and its sources hold no such file" >&2
+      exit 1
+    fi
+    mkdir -p "$PREFIX/licenses/$1/${ref%/*}"
+    for file in "$WORK/src/$1/${ref%/*}"/LICENSE* "$WORK/src/$1/${ref%/*}"/NOTICE* "$WORK/src/$1/${ref%/*}"/COPYING*; do
+      [ ! -f "$file" ] || cp "$file" "$PREFIX/licenses/$1/${ref%/*}/"
+    done
+  done
+}
+
+# licenses_complete NAME: licenses/NAME is there, with every file its texts refer to.
+licenses_complete() {
+  [ -d "$PREFIX/licenses/$1" ] || return 1
+  for ref in $(license_refs "$PREFIX/licenses/$1"); do
+    [ -f "$PREFIX/licenses/$1/$ref" ] || return 1
+  done
 }
 
 # What was built so far in this run, with which options: build() adds to it.
@@ -205,8 +258,9 @@ build() {
   CHAIN="$CHAIN|$name $tag $commit $*${patched:+ patched $patched}"
   want="$tag $commit $(printf '%s' "$CHAIN|$BUILD_TYPE|$EXTRA_CFLAGS|${CC:-cc}" | cksum | tr ' ' '-')"
   if [ "$(cat "$stamp" 2>/dev/null)" = "$want" ]; then
-    # A copy built before the licences were kept gets them now, from the pinned sources.
-    if [ ! -d "$PREFIX/licenses/$name" ]; then
+    # A copy built before the licences were kept, or before those of bundled code were, gets
+    # them now, from the pinned sources.
+    if ! licenses_complete "$name"; then
       fetch "$name" "$url" "$tag" "$commit"
       licenses "$name"
     fi

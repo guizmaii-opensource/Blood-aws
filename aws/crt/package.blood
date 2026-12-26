@@ -40,6 +40,12 @@ Package {
         // a project on `C:` they are `C:\usr\local\include\blood-aws-crt` and
         // `C:\usr\local\lib\blood-aws-crt`, which is where `scripts/install-crt.sh` puts the
         // libraries there.
+        //
+        // The root of a drive is not `/usr/local`: Windows lets every user of the machine make
+        // a directory there. The installer refuses directories someone else made and closes
+        // the ones it makes to everyone but Administrators, SYSTEM and the installing user.
+        // This build checks nothing: on a machine with other users, run the installer once on
+        // every drive a project is built on, or a build links whatever was put there.
         windows: Link {
             c_sources: ["shim.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ivendor/include", "-I/usr/local/include/blood-aws-crt"]

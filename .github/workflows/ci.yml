@@ -128,9 +128,10 @@ jobs:
         if: runner.os != 'Windows'
         run: scripts/check-add-client.sh
       # The archive of the CRT a release carries, for macOS: built and packed as a release
-      # does it, then installed in place of the copy above, and the same program links
-      # against it. The other systems have a job for it, "CRT archives": here it is steps of
-      # this job, because runners for macOS are scarce and one job waits for them, not two.
+      # does it, then installed in place of the copy above (--install; the copy is put back
+      # afterwards), and the same program links against it. The other systems have a job for
+      # it, "CRT archives": here it is steps of this job, because runners for macOS are
+      # scarce and one job waits for them, not two.
       - name: Restore the CRT as a release builds it
         if: runner.os == 'macOS'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -144,9 +145,9 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" v0.0.0 "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
+            scripts/check-prebuilt.sh --install "$RUNNER_TEMP/crt" v0.0.0 "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
           else
-            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" v0.0.0
+            scripts/check-prebuilt.sh --install "$RUNNER_TEMP/crt" v0.0.0
           fi
       # On Windows the client is generated in the checkout, as a package of the workspace.
       # This is the job's last step, and it removes what it wrote.
@@ -184,13 +185,17 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends clang-18 libclang-rt-18-dev
+      # The image is in the key: its compiler and its libc built what the cache holds.
+      - name: Name the runner's image
+        id: image
+        run: echo "name=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
       - name: Restore the sanitized copies of the CRT
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/blood-aws/sanitized/crt-asan
             ~/.cache/blood-aws/sanitized/crt-tsan
-          key: crt-sanitized-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/check-shim.sh', 'aws/crt/patches/**') }}
+          key: crt-sanitized-${{ steps.image.outputs.name }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/check-shim.sh', 'aws/crt/patches/**') }}
       - name: Run shim_check plain, under ASan + UBSan, and under TSan
         run: CC=clang-18 scripts/check-shim.sh
 

@@ -3,26 +3,50 @@
 # installer that takes it: `scripts/install-crt.sh --prebuilt`.
 #
 #   scripts/package-crt.sh v0.7.0 OUT
-#   scripts/check-prebuilt.sh OUT v0.7.0                          # then this checkout
-#   scripts/check-prebuilt.sh OUT v0.7.0 github:OWNER/NAME COMMIT # then a commit of a server
+#   scripts/check-prebuilt.sh OUT v0.7.0                # the installer, into scratch directories
+#   scripts/check-prebuilt.sh --install OUT v0.7.0      # and the archive under /usr/local, for real
+#   scripts/check-prebuilt.sh --install OUT v0.7.0 github:OWNER/NAME COMMIT
 #
-# First what the installer has to refuse, each time into a directory of its own
-# (CRT_INSTALL_ROOT), where it must then have left nothing: an archive that was changed, sums
-# that were changed, a sum given with --sha256 that is another, an archive with a file
-# outside its directory or with a link in it, one that says it is of another version, one
-# that needs a newer system than this, a directory without an archive, and provenance that
-# cannot be checked or does not hold. `gh` is played by a script here: what is checked is
-# what this installer asks it and does with its answer, not GitHub.
+# Without --install nothing outside a temporary directory is touched: every install goes
+# into a directory of its own (CRT_INSTALL_ROOT). That is the whole of the installer's
+# checking:
 #
-# Then the archive is installed for real, under /usr/local (through sudo when that is not
-# yours to write, as the installer does it), and scripts/check-consumer.sh, with the
-# arguments that follow the version, builds and runs a program outside the workspace on it.
+#   - what it has to refuse, and that it then leaves nothing: an archive that was changed,
+#     sums that were changed, a sum given with --sha256 that is another; an archive with a
+#     file outside its directory, with an absolute name, with a name through "..", with a
+#     symbolic link, a hard link, a pipe or a directory with modes of its own in it; one that
+#     unpacks to too much or to too many files; one whose manifest does not list a file,
+#     lists another SHA-256 for one, or has a name with a blank; one that says it is of
+#     another version; one that needs a newer system; a directory without an archive; a
+#     version that is none;
+#   - provenance: `gh` is played by a script here, so what is checked is what this installer
+#     asks it and does with its answer, not GitHub. A gh that is not there (also where a
+#     real one is installed), one that is not logged in, one that finds nothing, one that
+#     verifies; and that the last line says in capitals when nothing was checked;
+#   - what a good install leaves: the bytes of the archive, file for file, as 0755
+#     directories and 0644 files whatever the umask and the modes in the archive; nothing of
+#     an interrupted install beside it; and --remove takes it all away;
+#   - the script read from the standard input of sh, in a directory with a program called
+#     `sh` in it, which nothing may run.
+#
+# With --install the archive is then installed for real, in the place Blood reads:
+# /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt (through sudo when that
+# is not yours to write, as the installer does it; on Windows on the drive of the temporary
+# directory). THE CRT THAT IS INSTALLED THERE IS REPLACED for the time of the check:
+# scripts/check-consumer.sh, with the arguments that follow the version, builds and runs a
+# program outside the workspace on the archive. Afterwards what was installed before is put
+# back, or, if nothing was, the archive is removed again. CI passes --install.
 set -eu
 
+real=no
+if [ "${1:-}" = "--install" ]; then
+  real=yes
+  shift
+fi
 case $# in
   2 | 4) ;;
   *)
-    echo "usage: check-prebuilt.sh DIR VERSION [REPOSITORY COMMIT|TAG]" >&2
+    echo "usage: check-prebuilt.sh [--install] DIR VERSION [REPOSITORY COMMIT|TAG]" >&2
     exit 2
     ;;
 esac
@@ -40,6 +64,10 @@ case "$(uname -s) $(uname -m)" in
   MINGW*" x86_64" | MSYS*" x86_64" | CYGWIN*" x86_64") platform=windows-x86_64 ;;
   *) echo "check-prebuilt.sh: no archive is made for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
+case $platform in
+  windows-*) on_windows=yes ext=lib probe=aws-c-auth.lib ;;
+  *) on_windows=no ext=a probe=libaws-c-auth.a ;;
+esac
 base=blood-aws-crt-$version-$platform
 archive=$base.tar.gz
 if [ ! -f "$dir/$archive" ] || [ ! -f "$dir/SHA256SUMS" ]; then
@@ -51,36 +79,62 @@ sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 say() { printf '== %s\n' "$*"; }
+fail() {
+  printf 'check-prebuilt.sh: %s\n' "$@" >&2
+  exit 1
+}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/crt-check.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+# What --install has to put back when this ends, however it ends: see the end of this file.
+replaced=no
+restore() { :; }
+finish() {
+  restore
+  rm -rf "$work"
+}
+trap finish EXIT
 trap 'exit 1' HUP INT QUIT PIPE TERM
 echo 0 >"$work/count"
+
+# run COMMAND...: its status in $got, all it says in $work/out.
+run() {
+  set +e
+  "$@" >"$work/out" 2>&1
+  got=$?
+  set -e
+}
+
+# expect STATUS TEXT WHAT: the last run ended with STATUS and said TEXT.
+expect() {
+  if [ "$got" -ne "$1" ] || ! grep -q -e "$2" "$work/out"; then
+    echo "check-prebuilt.sh: $3: expected status $1 and '$2', got status $got and:" >&2
+    cat "$work/out" >&2
+    exit 1
+  fi
+  say "$3: status $got, \"$(grep -e "$2" "$work/out" | head -n 1 | sed 's/^install-crt.sh: //; s/^== //' | cut -c1-110)\""
+}
+
+# next_root: a directory that is not there yet, in $root, for one install.
+next_root() {
+  # Counted in a file: some attempts run in a subshell, with a PATH of their own.
+  count=$(($(cat "$work/count") + 1))
+  echo "$count" >"$work/count"
+  root=$work/root-$count
+}
 
 # attempt STATUS TEXT WHAT -- ARGUMENTS...: the installer, into a root of its own, ends with
 # STATUS and says TEXT. With a status other than 0 it has installed nothing.
 attempt() {
   status=$1 text=$2 what=$3
   shift 4
-  # Counted in a file: some attempts run in a subshell, with a PATH of their own.
-  count=$(($(cat "$work/count") + 1))
-  echo "$count" >"$work/count"
-  root=$work/root-$count
-  set +e
-  CRT_INSTALL_ROOT=$root "$install" --prebuilt "$@" >"$work/out" 2>&1
-  got=$?
-  set -e
-  if [ "$got" -ne "$status" ] || ! grep -q -e "$text" "$work/out"; then
-    echo "check-prebuilt.sh: $what: expected status $status and '$text', got status $got and:" >&2
-    cat "$work/out" >&2
-    exit 1
-  fi
+  next_root
+  run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt "$@"
+  expect "$status" "$text" "$what"
   if [ "$status" -ne 0 ] && [ -e "$root" ]; then
     echo "check-prebuilt.sh: $what: it was refused, and yet something was installed:" >&2
     find "$root" | head -n 20 >&2
     exit 1
   fi
-  say "$what: status $got, \"$(grep -e "$text" "$work/out" | head -n 1 | sed 's/^install-crt.sh: //; s/^== //')\""
 }
 
 # sums DIRECTORY: its SHA256SUMS, written again for the archive that is in it.
@@ -90,16 +144,46 @@ sums() {
   done >"$1/SHA256SUMS"
 }
 
+# Every tar here reads and writes its standard input and output: GNU tar takes a name with
+# a colon in it, as a path of Windows has, for a file on another machine.
+
 # repacked NAME: a directory $work/NAME with the archive unpacked in $work/NAME.tree, for a
 # test to change before it calls pack NAME.
 repacked() {
   mkdir "$work/$1" "$work/$1.tree"
-  tar -xzf "$dir/$archive" -C "$work/$1.tree"
+  gzip -dc <"$dir/$archive" | (cd "$work/$1.tree" && tar -xf -)
 }
-# Files and links only, as the real archive has no entry for a directory.
+# pack NAME [ARCHIVE]: files, links and pipes only, as the real archive has no entry for a
+# directory; then, with modes and all, what $work/NAME.more lists (a name on each line, each
+# added as it is written, without what is in it).
 pack() {
-  (cd "$work/$1.tree" && find . ! -type d | sed 's|^\./||' | LC_ALL=C sort | tar -czf "$work/$1/${2:-$archive}" -T -)
+  (
+    cd "$work/$1.tree"
+    find . ! -type d | sed 's|^\./||' | LC_ALL=C sort >"$work/$1.list"
+    if [ -f "$work/$1.more" ]; then cat "$work/$1.more" >>"$work/$1.list"; fi
+    if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+      tar -cf - -P --no-recursion -T "$work/$1.list"
+    else
+      tar -cf - -P -n -T "$work/$1.list"
+    fi
+  ) | gzip >"$work/$1/${2:-$archive}"
   sums "$work/$1"
+}
+# kind NAME LETTER: the archive $work/NAME has an entry of that kind (as tar -tv begins its
+# line). Where this system could not make one, there is nothing to try.
+kind() {
+  gzip -dc <"$work/$1/$archive" | tar -tvf - 2>/dev/null | cut -c1 | grep -q -x "$2"
+}
+# manifest NAME: writes the manifest of $work/NAME.tree again, for the files that are there.
+relist() {
+  (
+    cd "$work/$1.tree/$base"
+    grep -v '^file: ' MANIFEST.txt >"$work/manifest"
+    find include lib licenses -type f | LC_ALL=C sort | while IFS= read -r file; do
+      echo "file: $(sha256 "$file")  $file"
+    done >>"$work/manifest"
+    cp "$work/manifest" MANIFEST.txt
+  )
 }
 
 good=$(sha256 "$dir/$archive")
@@ -122,28 +206,121 @@ cp "$dir/$archive" "$work/alone/"
 attempt 1 "the SHA-256 given with --sha256" "a sum given with --sha256 that is another" -- --version "$version" --from "$work/alone" --attestation skip --sha256 "$(printf '%064d' 1)"
 attempt 0 "the SHA-256 given with --sha256" "the right sum given with --sha256, and no SHA256SUMS" -- --version "$version" --from "$work/alone" --attestation skip --sha256 "$good"
 
-# 4. A file outside the archive's directory, and a link inside it. The sums are right.
+# 4. Names that lead out of the archive's directory. The sums are right each time.
 repacked outside
 echo x >"$work/outside.tree/beside"
 pack outside
 attempt 1 "holds files outside" "an archive with a file outside its directory" -- --version "$version" --from "$work/outside" --attestation skip
+repacked dotdot
+echo x >"$work/dotdot.file"
+echo "$base/../../dotdot.file" >"$work/dotdot.more"
+pack dotdot
+if gzip -dc <"$work/dotdot/$archive" | tar -tf - 2>/dev/null | grep -q -x -F "$base/../../dotdot.file"; then
+  attempt 1 "holds files outside" "an archive with a name through .." -- --version "$version" --from "$work/dotdot" --attestation skip
+else
+  say "an archive with a name through ..: not tried, this tar writes no such name"
+fi
+repacked absolute
+echo x >"$work/absolute.file"
+echo "$work/absolute.file" >"$work/absolute.more"
+pack absolute
+if gzip -dc <"$work/absolute/$archive" | tar -tf - 2>/dev/null | grep -q '^/'; then
+  attempt 1 "holds files outside" "an archive with an absolute name" -- --version "$version" --from "$work/absolute" --attestation skip
+else
+  say "an archive with an absolute name: not tried, this tar writes no such name"
+fi
+
+# 5. What is not a plain file.
 repacked link
 # (To nowhere: where a link cannot be made, Git Bash copies what it points to instead.)
 ln -s nowhere "$work/link.tree/$base/include/elsewhere" 2>/dev/null || :
-if [ -L "$work/link.tree/$base/include/elsewhere" ]; then
-  pack link
-  attempt 1 "is not a plain file" "an archive with a link in it" -- --version "$version" --from "$work/link" --attestation skip
+pack link
+if kind link l; then
+  attempt 1 "is not a plain file" "an archive with a symbolic link in it" -- --version "$version" --from "$work/link" --attestation skip
 else
-  say "an archive with a link in it: not tried, this system makes no links here"
+  say "an archive with a symbolic link in it: not tried, this system makes none here"
+fi
+repacked hard
+ln "$work/hard.tree/$base/lib/$probe" "$work/hard.tree/$base/lib/zz-again.$ext" 2>/dev/null || :
+pack hard
+if kind hard h; then
+  attempt 1 "is not a plain file" "an archive with a hard link in it" -- --version "$version" --from "$work/hard" --attestation skip
+else
+  say "an archive with a hard link in it: not tried, this system or its tar makes none here"
+fi
+repacked pipe
+mkfifo "$work/pipe.tree/$base/include/pipe" 2>/dev/null || :
+pack pipe
+if kind pipe p; then
+  attempt 1 "is not a plain file" "an archive with a pipe in it" -- --version "$version" --from "$work/pipe" --attestation skip
+else
+  say "an archive with a pipe in it: not tried, this system makes none here"
+fi
+repacked setuid
+chmod 6777 "$work/setuid.tree/$base/include" 2>/dev/null || :
+echo "$base/include" >"$work/setuid.more"
+pack setuid
+if kind setuid d; then
+  attempt 1 "is not a plain file" "an archive with a directory that has modes of its own (6777)" -- --version "$version" --from "$work/setuid" --attestation skip
+else
+  say "an archive with a directory in it: not tried, this tar writes none"
 fi
 
-# 5. The archive of one version under the name of another.
+# 6. More than a release holds: too many files, and too many bytes once unpacked.
+repacked many
+mkdir "$work/many.tree/$base/include/many"
+(
+  cd "$work/many.tree/$base/include/many"
+  n=0
+  while [ "$n" -lt 2100 ]; do
+    : >"h$n.h"
+    n=$((n + 1))
+  done
+)
+relist many
+pack many
+attempt 1 "more than 2000" "an archive with 2100 more files" -- --version "$version" --from "$work/many" --attestation skip
+repacked big
+dd if=/dev/zero of="$work/big.tree/$base/include/zeros.h" bs=1048576 count=201 2>/dev/null
+relist big
+pack big
+attempt 1 "unpacks to more than" "an archive that unpacks to more than 200 MiB" -- --version "$version" --from "$work/big" --attestation skip
+rm -rf "$work/big.tree" "$work/big"
+
+# 7. The manifest: a file it does not list, one it lists with another sum, a name with a blank.
+repacked unlisted
+echo 'int planted;' >"$work/unlisted.tree/$base/include/planted.h"
+pack unlisted
+attempt 1 "does not hold what its manifest lists" "an archive with a file its manifest does not list" -- --version "$version" --from "$work/unlisted" --attestation skip
+repacked edited
+echo '/* changed */' >>"$work/edited.tree/$base/include/aws/common/common.h"
+pack edited
+attempt 1 "does not hold what its manifest lists" "an archive with a header that was changed" -- --version "$version" --from "$work/edited" --attestation skip
+repacked program
+echo x >"$work/program.tree/$base/run-me"
+pack program
+attempt 1 "no header, no library" "an archive with a file beside include, lib and licenses" -- --version "$version" --from "$work/program" --attestation skip
+repacked blank
+echo x >"$work/blank.tree/$base/include/a b.h"
+relist blank
+pack blank
+attempt 1 "holds a name with more than" "an archive with a blank in a name" -- --version "$version" --from "$work/blank" --attestation skip
+
+# 8. The archive of one version under the name of another, and versions that are none.
 repacked renamed
 mv "$work/renamed.tree/$base" "$work/renamed.tree/blood-aws-crt-v999.0.0-$platform"
-pack renamed "blood-aws-crt-v999.0.0-$platform.tar.gz"
+(
+  cd "$work/renamed.tree"
+  find . ! -type d | sed 's|^\./||' | LC_ALL=C sort | tar -cf - -T -
+) | gzip >"$work/renamed/blood-aws-crt-v999.0.0-$platform.tar.gz"
+sums "$work/renamed"
 attempt 1 "says it is of $version, not of v999.0.0" "an archive that is of another version" -- --version v999.0.0 --from "$work/renamed" --attestation skip
+for bad in v9.. v9 9.0.0 v1.2.3.4 v1.2.x v0.7.0-; do
+  attempt 2 "is not a version" "the version $bad" -- --version "$bad" --from "$dir" --attestation skip
+done
+attempt 2 "holds more than letters" "the version v1.2.3/.." -- --version "v1.2.3/.." --from "$dir" --attestation skip
 
-# 6. Built for a newer system than this one.
+# 9. Built for a newer system than this one.
 case $platform in
   linux-* | macos-*)
     repacked newer
@@ -155,31 +332,63 @@ case $platform in
     ;;
 esac
 
-# 7. Nothing to take: no sums, and sums that name no archive for this system.
+# 10. Nothing to take: no sums, and sums that name no archive for this system.
 mkdir "$work/empty"
-attempt 3 "has no SHA256SUMS" "a directory with no archives" -- --version "$version" --from "$work/empty" --attestation skip
+attempt 3 "has no SHA256SUMS: it carries no archives" "a directory with no archives" -- --version "$version" --from "$work/empty" --attestation skip
 mkdir "$work/other"
 echo "$good  blood-aws-crt-$version-plan9-mips.tar.gz" >"$work/other/SHA256SUMS"
 attempt 3 "there is no archive for this system" "sums that name no archive for this system" -- --version "$version" --from "$work/other" --attestation skip
 
-# 8. Provenance. Each `gh` below is a script that answers as said and writes down what it
+# 11. A directory whose name begins like an option.
+mkdir "$work/dash" "$work/dash/-r"
+cp "$dir/$archive" "$dir/SHA256SUMS" "$work/dash/-r/"
+next_root
+run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" "$3" --prebuilt --version "$4" --from -r --attestation skip' sh "$work/dash" "$root" "$install" "$version"
+expect 0 "installed the headers" "--from -r, a directory of that name"
+
+# 12. Provenance. Each `gh` below is a script that answers as said and writes down what it
 # was asked.
 gh_that() {
   mkdir -p "$work/gh-$1"
   {
     echo '#!/bin/sh'
     echo "echo \"\$*\" >>'$work/gh-$1/asked'"
-    echo "case \$1 in auth) exit $2 ;; attestation) echo 'the answer of a gh that is played'; exit $3 ;; esac"
+    echo "case \$1 in"
+    echo "  auth) echo 'You are not logged into any GitHub hosts, says a gh that is played' >&2; exit $2 ;;"
+    echo "  attestation) echo 'the answer of a gh that is played'; exit $3 ;;"
+    echo "esac"
   } >"$work/gh-$1/gh"
   chmod +x "$work/gh-$1/gh"
+}
+# last WHAT: the last line of the last run is the notice in capitals.
+last() {
+  case "$(tail -n 1 "$work/out")" in
+    "BUILD PROVENANCE: NOT CHECKED ("*) ;;
+    *)
+      echo "check-prebuilt.sh: $1: the last line does not say BUILD PROVENANCE: NOT CHECKED:" >&2
+      cat "$work/out" >&2
+      exit 1
+      ;;
+  esac
+  case "$(tail -n 1 "$work/out")" in
+    *"To check it: "*) ;;
+    *) fail "$1: the last line does not say how to check" ;;
+  esac
 }
 gh_that out 1 1
 gh_that no 0 1
 gh_that yes 0 0
+commit=0123456789abcdef0123456789abcdef01234567
 (
   PATH="$work/gh-out:$PATH"
-  attempt 1 "cannot be checked" "--attestation require, and a gh that is not logged in" -- --version "$version" --from "$dir" --attestation require
+  # Asked to require it, the installer asks gh at once: its answer is the refusal, and that it
+  # is not logged in is said beside it.
+  attempt 1 "gh auth status. fails too" "--attestation require, and a gh that is not logged in" -- --version "$version" --from "$dir" --attestation require
   attempt 0 "build provenance: NOT CHECKED" "the same gh, and nothing said about attestation" -- --version "$version" --from "$dir"
+  last "a gh that is not logged in"
+  grep -q 'gh auth status. fails, and says' "$work/out" && grep -q 'says a gh that is played' "$work/out" ||
+    fail "a gh that is not logged in: what gh auth status said was not shown"
+  attempt 1 "GitHub has no proof" "--source-digest, which makes the check required, and that gh" -- --version "$version" --from "$dir" --source-digest "$commit"
 )
 (
   PATH="$work/gh-no:$PATH"
@@ -190,44 +399,240 @@ gh_that yes 0 0
   CRT_REPOSITORY=someone/somewhere
   export CRT_REPOSITORY
   attempt 0 "build provenance: built by" "a gh that verifies" -- --version "$version" --from "$dir" --attestation require
+  if grep -q 'NOT CHECKED' "$work/out"; then fail "a gh that verifies: and yet it says NOT CHECKED"; fi
+  attempt 0 "at commit $commit" "a gh that verifies, asked for the commit too" -- --version "$version" --from "$dir" --source-digest "$commit"
+  # The same question, about any archive, without an install: what the release workflow asks.
+  run "$install" --provenance "$dir/$archive" --version "$version" --source-digest "$commit"
+  expect 0 "build provenance: built by" "--provenance, with that gh"
 )
-asked=$(grep '^attestation verify' "$work/gh-yes/asked")
+(
+  PATH="$work/gh-no:$PATH"
+  run "$install" --provenance "$dir/$archive" --version "$version"
+  expect 1 "GitHub has no proof" "--provenance, with a gh that finds no attestation"
+)
+# What was asked: an install, an install with the commit, --provenance with the commit. All
+# three in the same words but for the commit.
+grep '^attestation verify' "$work/gh-yes/asked" >"$work/asked"
+[ "$(wc -l <"$work/asked" | tr -d ' ')" -eq 3 ] || fail "gh was not asked three times: $(cat "$work/asked")"
 for part in "--repo someone/somewhere" "--signer-workflow someone/somewhere/.github/workflows/release-crt.yml" \
   "--source-ref refs/tags/$version" "--deny-self-hosted-runners"; do
-  case $asked in
-    *"$part"*) ;;
-    *)
-      echo "check-prebuilt.sh: gh was not asked for '$part': $asked" >&2
-      exit 1
-      ;;
-  esac
+  [ "$(grep -c -e "$part" "$work/asked")" -eq 3 ] || fail "gh was not asked for '$part' each time:" "$(cat "$work/asked")"
 done
+[ "$(grep -c -e "--source-digest $commit" "$work/asked")" -eq 2 ] || fail "gh was not asked for the commit:" "$(cat "$work/asked")"
+[ "$(sed -n 2p "$work/asked" | sed 's|^attestation verify [^ ]*||')" = "$(sed -n 3p "$work/asked" | sed 's|^attestation verify [^ ]*||')" ] ||
+  fail "--provenance does not ask what an install asks:" "$(cat "$work/asked")"
+say "gh was asked the same of an install and of --provenance:$(sed -n 3p "$work/asked" | sed 's|^attestation verify [^ ]*||')"
 
-# 9. What a good install leaves is what the archive holds, file for file.
-attempt 0 "build provenance: not checked (--attestation skip)" "the archive as it is" -- --version "$version" --from "$dir" --attestation skip
-(cd "$root" && find usr -type f | LC_ALL=C sort) >"$work/installed"
-tar -tzf "$dir/$archive" | sed \
-  -e "s|^$base/include/|usr/local/include/blood-aws-crt/|" \
-  -e "s|^$base/lib/|usr/local/lib/blood-aws-crt/|" \
-  -e "s|^$base/licenses/|usr/local/lib/blood-aws-crt/licenses/|" \
-  -e "s|^$base/MANIFEST.txt\$|usr/local/lib/blood-aws-crt/MANIFEST.txt|" | LC_ALL=C sort >"$work/packed"
-if ! cmp -s "$work/installed" "$work/packed"; then
-  echo "check-prebuilt.sh: what is installed is not what the archive holds:" >&2
-  diff "$work/packed" "$work/installed" >&2 || :
-  exit 1
+# No gh at all, also where a real one is installed: a PATH without it. On Windows gh has a
+# directory of its own, which is left out; elsewhere it lies among the system's programs,
+# so directories of links to all of them but gh take the place of those of PATH.
+(
+  if [ "$on_windows" = yes ]; then
+    without=''
+    old=$IFS
+    IFS=:
+    for place in $PATH; do
+      if [ ! -e "$place/gh" ] && [ ! -e "$place/gh.exe" ]; then without=${without:+$without:}$place; fi
+    done
+    IFS=$old
+  else
+    # One directory of links for each directory of PATH, in its order: a program that
+    # looks for the next one of its name behind itself still finds it.
+    mkdir "$work/programs"
+    without=''
+    n=0
+    old=$IFS
+    IFS=:
+    for place in $PATH; do
+      [ -d "$place" ] || continue
+      n=$((n + 1))
+      mkdir "$work/programs/$n"
+      ln -s "$place"/* "$work/programs/$n/" 2>/dev/null || :
+      rm -f "$work/programs/$n/gh"
+      without=${without:+$without:}$work/programs/$n
+    done
+    IFS=$old
+  fi
+  PATH=$without
+  if command -v gh >/dev/null 2>&1; then
+    say "no gh: not tried, gh could not be taken off PATH"
+  else
+    attempt 0 "NOT CHECKED: GitHub's CLI, gh, is not installed" "no gh on PATH, and nothing said about attestation" -- --version "$version" --from "$dir"
+    last "no gh on PATH"
+    attempt 1 "cannot be checked: GitHub's CLI, gh, is not installed" "no gh on PATH, and --attestation require" -- --version "$version" --from "$dir" --attestation require
+  fi
+)
+
+# 13. What a good install leaves is what the archive holds: the same bytes, file for file,
+# and nothing else; and nothing of an install that was interrupted before.
+next_root
+mkdir -p "$root/usr/local/include/blood-aws-crt.new.123" "$root/usr/local/lib/blood-aws-crt.old.456" \
+  "$root/usr/local/include/blood-aws-crt/aws" "$root/usr/local/lib/blood-aws-crt"
+echo stale >"$root/usr/local/include/blood-aws-crt/aws/gone-in-this-version.h"
+echo stale >"$root/usr/local/lib/blood-aws-crt.old.456/libold.a"
+run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+expect 0 "build provenance: NOT CHECKED: --attestation skip was given" "the archive as it is, over an older install and what an interrupted one left"
+last "--attestation skip"
+repacked good
+tree=$work/good.tree/$base
+mkdir "$work/expected"
+cp -R "$tree/include" "$work/expected/include"
+mkdir "$work/expected/lib"
+cp "$tree"/lib/*."$ext" "$work/expected/lib/"
+cp -R "$tree/licenses" "$work/expected/lib/licenses"
+cp "$tree/MANIFEST.txt" "$work/expected/lib/MANIFEST.txt"
+same() {
+  if ! diff -r "$work/expected/include" "$1/usr/local/include/blood-aws-crt" >"$work/diff" 2>&1 ||
+    ! diff -r "$work/expected/lib" "$1/usr/local/lib/blood-aws-crt" >>"$work/diff" 2>&1; then
+    echo "check-prebuilt.sh: $2: what is installed is not what the archive holds:" >&2
+    head -n 20 "$work/diff" >&2
+    exit 1
+  fi
+  if [ "$(find "$1/usr/local/include" "$1/usr/local/lib" -mindepth 1 -maxdepth 1 -name 'blood-aws-crt*' | wc -l | tr -d ' ')" -ne 2 ]; then
+    echo "check-prebuilt.sh: $2: something is left beside the two directories:" >&2
+    find "$1/usr/local/include" "$1/usr/local/lib" -mindepth 1 -maxdepth 1 -name 'blood-aws-crt*' >&2
+    exit 1
+  fi
+}
+# modes ROOT WHAT: directories 0755, files 0644, nothing else. Windows keeps no such modes.
+modes() {
+  [ "$on_windows" = no ] || return 0
+  find "$1/usr/local/include/blood-aws-crt" "$1/usr/local/lib/blood-aws-crt" \
+    \( -type d ! -perm 755 \) -o \( -type f ! -perm 644 \) -o \( ! -type f ! -type d \) >"$work/modes"
+  if [ -s "$work/modes" ]; then
+    echo "check-prebuilt.sh: $2: not 0755 directories and 0644 files:" >&2
+    # shellcheck disable=SC2012
+    head -n 10 "$work/modes" | while IFS= read -r file; do ls -ld "$file" >&2; done
+    exit 1
+  fi
+}
+same "$root" "the archive as it is"
+modes "$root" "the archive as it is"
+say "$(find "$root/usr" -type f | wc -l | tr -d ' ') files installed, with the bytes the archive holds$([ "$on_windows" = yes ] || echo ', as 0755 directories and 0644 files')"
+
+# The same under the loosest umask, from an archive whose entries are 6777, and from a
+# build (the unpacked archive, taken as one) whose directories are 6777 too.
+if [ "$on_windows" = no ]; then
+  repacked loose
+  find "$work/loose.tree" -type f -exec chmod 6777 {} +
+  pack loose
+  if gzip -dc <"$work/loose/$archive" | tar -tvf - | grep -q '^-rws'; then
+    next_root
+    run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" "$2" --prebuilt --version "$3" --from "$4" --attestation skip' sh "$root" "$install" "$version" "$work/loose"
+    expect 0 "installed the headers" "umask 000 and an archive whose files are 6777"
+    same "$root" "umask 000 and an archive whose files are 6777"
+    modes "$root" "umask 000 and an archive whose files are 6777"
+  else
+    say "an archive whose files are 6777: not tried, this tar kept no such modes"
+  fi
+  find "$work/loose.tree" -exec chmod 6777 {} +
+  next_root
+  run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" CRT_PREFIX="$2" "$3"' sh "$root" "$work/loose.tree/$base" "$install"
+  expect 0 "installed the headers" "umask 000 and a build whose files and directories are 6777"
+  same "$root" "umask 000 and a build whose files and directories are 6777"
+  modes "$root" "umask 000 and a build whose files and directories are 6777"
 fi
-say "$(wc -l <"$work/installed" | tr -d ' ') files installed, the ones the archive holds"
 
-say "the archive, installed for this machine"
+# A build with a link in it is not installed.
+repacked linked
+ln -s /etc/passwd "$work/linked.tree/$base/include/passwd.h" 2>/dev/null || :
+if [ -L "$work/linked.tree/$base/include/passwd.h" ]; then
+  next_root
+  run env CRT_INSTALL_ROOT="$root" CRT_PREFIX="$work/linked.tree/$base" "$install"
+  expect 1 "neither a file nor a directory" "a build (CRT_PREFIX) with a symbolic link in it"
+  [ ! -e "$root" ] || fail "a build with a symbolic link in it: it was refused, and yet something was installed"
+fi
+
+# 14. The script on the standard input of sh, in a directory where a program is called sh:
+# the old installer ran "$PWD/sh" again, through sudo where /usr/local is root's.
+mkdir "$work/piped"
+{
+  echo '#!/bin/sh'
+  echo "echo run >>'$work/piped/ran'"
+} >"$work/piped/sh"
+chmod +x "$work/piped/sh"
+next_root
+run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" sh -s -- --prebuilt --version "$3" --from "$4" --attestation skip <"$5"' sh "$work/piped" "$root" "$version" "$dir" "$install"
+expect 0 "installed the headers" "the script on the standard input of sh"
+same "$root" "the script on the standard input of sh"
+[ ! -e "$work/piped/ran" ] || fail "the script on the standard input of sh: the program sh of the directory was run"
+run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" sh -s <"$3"' sh "$work/piped" "$work/root-none" "$install"
+expect 2 "cannot tell which checkout" "the script on the standard input of sh, for a build of a checkout it is not in"
+
+# 15. --remove takes all of it away, with what an interrupted install left.
+mkdir "$root/usr/local/lib/blood-aws-crt.new.789"
+run env CRT_INSTALL_ROOT="$root" "$install" --remove
+expect 0 "removed" "--remove"
+if [ -n "$(find "$root/usr/local/include" "$root/usr/local/lib" -mindepth 1 | head -n 1)" ]; then
+  fail "--remove: something is left:" "$(find "$root/usr/local/include" "$root/usr/local/lib" -mindepth 1 | head -n 5)"
+fi
+
+if [ "$real" = no ]; then
+  say "ok: the installer refuses what it must and installs what the archive holds."
+  say "The archive was NOT installed under /usr/local and no program was built on it: --install does that"
+  exit 0
+fi
+
+# 16. For real, in the place Blood reads.
 case $platform in
   windows-*)
     # On the drive where scripts/check-consumer.sh makes its program, which is the one of
     # the temporary directory: that is where the compiler will look.
     CRT_INSTALL_ROOT=$(cd "$work" && pwd -W | cut -c1-2)
     export CRT_INSTALL_ROOT
+    place=$CRT_INSTALL_ROOT/usr/local
+    ;;
+  *) place=/usr/local ;;
+esac
+say "--install: $place/include/blood-aws-crt and $place/lib/blood-aws-crt are replaced by the archive for the time of this check"
+# What is there now, in the shape of a build, to install again afterwards.
+if [ -f "$place/lib/blood-aws-crt/$probe" ] && [ -d "$place/include/blood-aws-crt/aws" ]; then
+  mkdir "$work/before" "$work/before/lib"
+  cp -R "$place/include/blood-aws-crt" "$work/before/include"
+  cp "$place/lib/blood-aws-crt"/*."$ext" "$work/before/lib/"
+  if [ -d "$place/lib/blood-aws-crt/licenses" ]; then cp -R "$place/lib/blood-aws-crt/licenses" "$work/before/licenses"; fi
+  if [ -f "$place/lib/blood-aws-crt/MANIFEST.txt" ]; then cp "$place/lib/blood-aws-crt/MANIFEST.txt" "$work/before/MANIFEST.txt"; fi
+  say "--install: the CRT that is installed there now is kept, and put back at the end"
+else
+  say "--install: no CRT is installed there now, and the archive is removed again at the end"
+fi
+restore() {
+  [ "$replaced" = yes ] || return 0
+  replaced=no
+  if [ -d "$work/before" ]; then
+    if CRT_PREFIX="$work/before" "$install" >"$work/restore.out" 2>&1; then
+      say "--install: the CRT that was installed before is back in $place"
+    else
+      cat "$work/restore.out" >&2
+      echo "check-prebuilt.sh: THE CRT THAT WAS INSTALLED BEFORE COULD NOT BE PUT BACK: $place holds the archive under test, or nothing." \
+        "Install yours again: scripts/install-crt.sh" >&2
+    fi
+  elif "$install" --remove >"$work/restore.out" 2>&1; then
+    say "--install: the archive is removed from $place again"
+  else
+    cat "$work/restore.out" >&2
+    echo "check-prebuilt.sh: the archive under test could not be removed from $place: scripts/install-crt.sh --remove" >&2
+  fi
+}
+replaced=yes
+# Read from the standard input of sh, beside the program called sh: where /usr/local is
+# root's, this is the run in which the old installer handed that program to sudo.
+(cd "$work/piped" && sh -s -- --prebuilt --version "$version" --from "$dir" --attestation skip <"$install")
+[ ! -e "$work/piped/ran" ] || fail "--install: the program sh of the directory was run"
+case $platform in
+  windows-*) same "$CRT_INSTALL_ROOT" "--install" ;;
+  *)
+    same "" "--install"
+    modes "" "--install"
+    # shellcheck disable=SC2012
+    owner=$(ls -ldn /usr/local/lib/blood-aws-crt /usr/local/include/blood-aws-crt /usr/local/lib/blood-aws-crt/$probe | awk '{ print $3 }' | sort -u)
+    if [ "$(id -u)" -eq 0 ] || [ ! -w /usr/local/lib ]; then
+      [ "$owner" = 0 ] || fail "--install: what is installed does not belong to root (owner $owner)"
+      say "--install: installed, the bytes of the archive, root's, 0755 and 0644"
+    fi
     ;;
 esac
-"$install" --prebuilt --version "$version" --from "$dir" --attestation skip
 
 "$ROOT/scripts/check-consumer.sh" "$@"
+restore
 say "ok: the archive is refused when it should be, installs, and a program links against it"

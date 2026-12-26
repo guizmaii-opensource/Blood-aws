@@ -4,22 +4,37 @@ name: Release the CRT archives
 # `scripts/install-crt.sh --prebuilt --version TAG` installs, their SHA256SUMS, and for each
 # archive a signed statement of where it was built (a GitHub artifact attestation).
 #
-# It runs when a release is published, and for its tag: the workflow, the scripts and the
-# pins it uses are the ones of the tag, never those of a branch. It can be run again by hand
-# for a tag that has a release, should the first run fail:
+# It runs when a release is published, a pre-release too, and for its tag: the workflow, the
+# scripts and the pins it uses are the ones of the tag, never those of a branch. It can be
+# run again by hand for a tag that has a release, should the first run fail:
 #
 #   gh workflow run release-crt.yml --ref v0.7.0
 #
 # The ref has to be the tag. A run started on a branch stops at its first job: what it built
 # would be signed as built from the branch, and the installer asks for the tag.
 #
+# What cannot be mended after a tag. The file that runs is this file as the tag has it, and
+# so are the scripts: a mistake in them found after v0.7.0 was tagged cannot be corrected
+# for v0.7.0, whatever is pushed to a branch afterwards. The signature names the tag
+# (refs/tags/v0.7.0), this file's path and the commit, and the installer of that tag asks
+# for exactly those, so archives built any other way are not taken as v0.7.0's, and moving
+# the tag would break every `--source-digest` and every project that pinned it. The way out
+# is the next version. So try all of it first on a tag that is allowed to fail: publish a
+# pre-release v0.7.0-rc.1 from the commit that is to become v0.7.0, see this workflow attach
+# and `scripts/install-crt.sh --prebuilt --version v0.7.0-rc.1 --attestation require`
+# install, and only then tag v0.7.0. Attestations cannot be deleted by this workflow either:
+# those of a rehearsal stay, under the name of the rehearsal's tag.
+#
 # What each job may do:
-#   archives  builds, packs and checks (crt-archives.yml). It reads the repository, no more.
-#             It is the only job that runs code from elsewhere: the pinned sources of the
-#             CRT, and Blood for the check.
-#   attest    signs. It may ask GitHub for the identity of this run and store attestations.
-#   publish   attaches. It alone may write to the repository's releases, and it runs nothing
-#             but GitHub's CLI on files whose sums were signed by the job before.
+#   archives  crt-archives.yml. Its build jobs make the archives from the pinned sources
+#             and nothing else, and give their SHA-256; its check jobs then run code from
+#             elsewhere (Blood) on copies of them. It reads the repository, no more.
+#   attest    signs, after it has seen that the files are the ones the build jobs made. It
+#             may ask GitHub for the identity of this run and store attestations. It runs
+#             no code of the repository.
+#   publish   attaches, after it has asked about each archive what an install asks
+#             (scripts/install-crt.sh --provenance, and one real --prebuilt install into a
+#             scratch directory). It alone may write to the repository's releases.
 # No secret is used but the token GitHub gives each job. No job runs for a fork: neither
 # event exists there.
 on:
@@ -50,20 +65,19 @@ jobs:
             echo "::error::this run is for $GITHUB_REF, which is no tag. Start it for the tag of a release: gh workflow run release-crt.yml --ref v0.7.0"
             exit 1
           fi
-          case $GITHUB_REF_NAME in
-            v[0-9]*) ;;
-            *)
-              echo "::error::the tag $GITHUB_REF_NAME is not a version: v0.7.0"
-              exit 1
-              ;;
-          esac
+          # As scripts/install-crt.sh and scripts/package-crt.sh read a version.
+          if ! printf '%s\n' "$GITHUB_REF_NAME" |
+            grep -E -q -x 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'; then
+            echo "::error::the tag $GITHUB_REF_NAME is not a version: v0.7.0, or v0.7.0-rc.1"
+            exit 1
+          fi
       # Before the minutes of building: there has to be a release to attach to.
       - name: The tag has a release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if ! gh release view "$GITHUB_REF_NAME" --json tagName,isDraft,url; then
+          if ! gh release view "$GITHUB_REF_NAME" --json tagName,isDraft,isPrerelease,url; then
             echo "::error::there is no release for the tag $GITHUB_REF_NAME: publish one, and this starts by itself"
             exit 1
           fi
@@ -76,6 +90,7 @@ jobs:
       version: ${{ github.ref_name }}
       # The program of the check depends on the release as a user's does: by its tag.
       revision: ${{ github.ref_name }}
+      # The build jobs then restore nothing: they have no other cache to read.
       cache: false
       macos: true
 
@@ -96,13 +111,29 @@ jobs:
           pattern: crt-*
           merge-multiple: true
           path: ${{ runner.temp }}/crt
-      - name: Sum the archives
+      # An artifact can be replaced by any job of the run, and the check jobs ran code from
+      # elsewhere. What a build job says it made cannot be: its outputs are its own.
+      - name: The archives are the ones the build jobs made
+        env:
+          BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
+          BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
+          BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
+          BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
         run: |
           cd "$RUNNER_TEMP/crt"
           ls -l
           # One archive for each system, and nothing else, goes into the sums.
           for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
-            test -f "blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz"
+            file=blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz
+            test -f "$file"
+            name=BUILT_${platform//-/_}
+            built=${!name}
+            now=$(sha256sum "$file" | cut -d' ' -f1)
+            if [ "${#built}" -ne 64 ] || [ "$now" != "$built" ]; then
+              echo "::error::$file is not the file its build job made: its SHA-256 is $now, and the job gave '$built'. Nothing was signed."
+              exit 1
+            fi
+            echo "$file is the file its build job made"
           done
           test "$(find . -type f | wc -l)" -eq 4
           sha256sum blood-aws-crt-*.tar.gz > SHA256SUMS
@@ -121,26 +152,73 @@ jobs:
 
   publish:
     name: Attach the archives to the release
-    needs: attest
+    needs: [archives, attest]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       # To add assets to the release. Nothing else in this workflow may write.
       contents: write
+      # To read the attestations the job before stored, as an installer's `gh` does.
+      attestations: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      # The installer asks about this repository, whatever it is called by then.
+      CRT_REPOSITORY: ${{ github.repository }}
     steps:
+      # For scripts/install-crt.sh, of the tag. The token is not left in the checkout.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: crt-*
           merge-multiple: true
           path: ${{ runner.temp }}/crt
-      - name: The archives are the ones that were signed
+      - name: The archives are the ones the build jobs made, and the sums are theirs
+        env:
+          BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
+          BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
+          BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
+          BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
         run: |
           cd "$RUNNER_TEMP/crt"
           test "$(find . -type f | wc -l)" -eq 5
+          test "$(wc -l < SHA256SUMS)" -eq 4
+          for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
+            file=blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz
+            name=BUILT_${platform//-/_}
+            built=${!name}
+            test "${#built}" -eq 64
+            grep -q -x -F "$built  $file" SHA256SUMS
+          done
           sha256sum --check --strict SHA256SUMS
+      # What a user's install will ask of GitHub, asked here first, in the installer's own
+      # words: this workflow, this repository, this tag, this commit, GitHub's runners. An
+      # archive without that answer is not attached. (The answer can take a moment to be
+      # there after the signing.)
+      - name: Each archive has the provenance an install asks for
+        run: |
+          for file in "$RUNNER_TEMP"/crt/blood-aws-crt-*.tar.gz; do
+            try=1
+            until scripts/install-crt.sh --provenance "$file" --version "$GITHUB_REF_NAME" --source-digest "$GITHUB_SHA"; do
+              if [ "$try" -ge 5 ]; then
+                echo "::error::${file##*/} has no provenance that scripts/install-crt.sh accepts. Nothing was attached."
+                exit 1
+              fi
+              try=$((try + 1))
+              sleep 20
+            done
+          done
+      # And the whole of an install, for the system of this runner, from the files that are
+      # about to be attached: sums, provenance (required), unpacking, manifest. Into a
+      # directory of its own: nothing of this machine is touched.
+      - name: The archive of this system installs as a user installs it
+        run: |
+          CRT_INSTALL_ROOT="$RUNNER_TEMP/installed" scripts/install-crt.sh --prebuilt \
+            --version "$GITHUB_REF_NAME" --from "$RUNNER_TEMP/crt" \
+            --attestation require --source-digest "$GITHUB_SHA"
+          test -f "$RUNNER_TEMP/installed/usr/local/lib/blood-aws-crt/libaws-c-auth.a"
       # An asset of a release is what users have checked sums of. One that is there already
       # is left alone when it is the same file, and stops the run when it is another: a
       # second run does not build the same bytes on every system (see scripts/package-crt.sh),
@@ -179,5 +257,10 @@ jobs:
             cat SHA256SUMS
             echo '```'
             echo
-            echo "Install one with \`scripts/install-crt.sh --prebuilt --version $GITHUB_REF_NAME\`."
+            echo "Built from commit \`$GITHUB_SHA\`. Install one with"
+            echo
+            echo '```sh'
+            echo "scripts/install-crt.sh --prebuilt --version $GITHUB_REF_NAME --attestation require"
+            echo "scripts/install-crt.sh --prebuilt --version $GITHUB_REF_NAME --source-digest $GITHUB_SHA   # and that very commit"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

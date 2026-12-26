@@ -2,12 +2,26 @@ name: CRT archives
 
 # Builds the AWS Common Runtime the way a release does, packs it for each system
 # (scripts/package-crt.sh --build), and checks the archive and the installer that takes it
-# (scripts/check-prebuilt.sh): what must be refused is refused, and a program outside the
-# workspace links against the installed archive and runs. It publishes nothing: the archives
-# end as artifacts of the run, which the caller may then attach to a release.
+# (scripts/check-prebuilt.sh --install): what must be refused is refused, and a program
+# outside the workspace links against the installed archive and runs. It publishes nothing:
+# the archives end as artifacts of the run, which the caller may then attach to a release.
 #
 # Two callers. ci.yml calls it on every push, so that a release is never the first time the
 # packing runs. release-crt.yml calls it for a tag, and attaches what it built.
+#
+# Two jobs for each system, and what is in which is the point:
+#
+#   build  checks out, builds the pinned sources of the CRT with the compiler of the runner's
+#          image, packs, hands the archive over as an artifact at once and gives its SHA-256
+#          as an output of the job. It installs nothing and fetches nothing else: no Blood,
+#          no action of this repository, and, for a release (cache: false), no cache.
+#   check  takes the artifact on another machine and does everything else: it installs
+#          Blood, which is fetched by a tag of another repository, and builds a program.
+#
+# What is attached to a release is therefore made before, and apart from, anything that
+# runs code this repository does not pin by its hash. An artifact can be replaced by a later
+# job of the same run, so the SHA-256 the build job gave is what counts: the check job
+# compares the artifact with it, and release-crt.yml does before it signs.
 on:
   workflow_call:
     inputs:
@@ -33,6 +47,19 @@ on:
           already has: runners for macOS are scarce, and one job waits for them, not two.
         type: boolean
         default: true
+    outputs:
+      sha256_linux_x86_64:
+        description: The SHA-256 of the archive for linux-x86_64, as the job that built it computed it.
+        value: ${{ jobs.build.outputs.sha256_linux_x86_64 }}
+      sha256_linux_arm64:
+        description: The same for linux-arm64.
+        value: ${{ jobs.build.outputs.sha256_linux_arm64 }}
+      sha256_windows_x86_64:
+        description: The same for windows-x86_64.
+        value: ${{ jobs.build.outputs.sha256_windows_x86_64 }}
+      sha256_macos_arm64:
+        description: The same for macos-arm64. Empty when it was not built here.
+        value: ${{ jobs.build.outputs.sha256_macos_arm64 }}
 
 permissions:
   contents: read
@@ -43,77 +70,64 @@ defaults:
 
 jobs:
   build:
-    name: Build and check (${{ matrix.platform }})
+    # No expression in the name: a job that is skipped shows it as it is written.
+    name: Build and pack
     strategy:
       fail-fast: false
       matrix:
         # The Linux archives are built on the oldest system GitHub runs, because an archive
         # links only against a glibc as new as the one whose headers it was built with: the
-        # manifest says which, and the installer refuses an older system.
+        # manifest says which, and the installer refuses an older system. Nothing of Blood
+        # runs there: it asks for a newer Clang than that system has.
         include: >-
           ${{ fromJSON(inputs.macos
-            && '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"linux-arm64","runner":"ubuntu-22.04-arm"},{"platform":"windows-x86_64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-15"}]'
-            || '[{"platform":"linux-x86_64","runner":"ubuntu-22.04"},{"platform":"linux-arm64","runner":"ubuntu-22.04-arm"},{"platform":"windows-x86_64","runner":"windows-2025"}]') }}
+            && '[{"platform":"linux-x86_64","key":"linux_x86_64","runner":"ubuntu-22.04"},{"platform":"linux-arm64","key":"linux_arm64","runner":"ubuntu-22.04-arm"},{"platform":"windows-x86_64","key":"windows_x86_64","runner":"windows-2025"},{"platform":"macos-arm64","key":"macos_arm64","runner":"macos-15"}]'
+            || '[{"platform":"linux-x86_64","key":"linux_x86_64","runner":"ubuntu-22.04"},{"platform":"linux-arm64","key":"linux_arm64","runner":"ubuntu-22.04-arm"},{"platform":"windows-x86_64","key":"windows_x86_64","runner":"windows-2025"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    # Each job of the matrix sets the one that is its own.
+    outputs:
+      sha256_linux_x86_64: ${{ steps.pack.outputs.sha256_linux_x86_64 }}
+      sha256_linux_arm64: ${{ steps.pack.outputs.sha256_linux_arm64 }}
+      sha256_windows_x86_64: ${{ steps.pack.outputs.sha256_windows_x86_64 }}
+      sha256_macos_arm64: ${{ steps.pack.outputs.sha256_macos_arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The one cache of this job, and only CI asks for it. A cache is written by any run of
+      # the repository, so a release reads none.
       - name: Restore the build of an earlier run
         if: inputs.cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/blood-aws/crt-archive/prefix
           key: crt-archive-${{ matrix.runner }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/package-crt.sh', 'aws/crt/patches/**') }}
-      # Before anything else is installed on the machine: what is packed here is built by the
-      # system's compiler from the pinned sources, and by nothing this job fetches later.
       - name: Build the CRT and pack it
         id: pack
         env:
           VERSION: ${{ inputs.version }}
           ARCHIVE: blood-aws-crt-${{ inputs.version }}-${{ matrix.platform }}.tar.gz
+          KEY: ${{ matrix.key }}
         run: |
           scripts/package-crt.sh --build "$VERSION" "$RUNNER_TEMP/crt"
           # The archive of this job's system and no other.
-          test -f "$RUNNER_TEMP/crt/$ARCHIVE"
-          sum=$(cut -d' ' -f1 "$RUNNER_TEMP/crt/SHA256SUMS")
-          echo "sha256=$sum" >> "$GITHUB_OUTPUT"
+          cd "$RUNNER_TEMP/crt"
+          test -f "$ARCHIVE"
+          sum=$(cut -d' ' -f1 SHA256SUMS)
+          test "${#sum}" -eq 64
+          echo "sha256_$KEY=$sum" >> "$GITHUB_OUTPUT"
           {
             echo "### $ARCHIVE"
             echo
             echo '```text'
-            tar -xzOf "$RUNNER_TEMP/crt/$ARCHIVE" "${ARCHIVE%.tar.gz}/MANIFEST.txt" | grep -v '^file: '
+            # From its standard input: GNU tar takes a name with a colon in it, as the
+            # runner's directories have on Windows, for a file on another machine.
+            gzip -dc < "$ARCHIVE" | tar -xOf - "${ARCHIVE%.tar.gz}/MANIFEST.txt" | grep -v '^file: '
             echo "sha256: $sum"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      # Blood alone: the CRT of this job is the archive, and nothing else may be found.
-      - uses: ./.github/actions/setup
-        with:
-          crt: "false"
-      - name: The installer refuses what it must, installs the archive, and a program links against it
-        env:
-          VERSION: ${{ inputs.version }}
-          REVISION: ${{ inputs.revision }}
-        run: |
-          if [ -n "$REVISION" ]; then
-            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" "$VERSION" "github:$GITHUB_REPOSITORY" "$REVISION"
-          else
-            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" "$VERSION"
-          fi
-      - name: The archive is still the one that was packed
-        env:
-          ARCHIVE: blood-aws-crt-${{ inputs.version }}-${{ matrix.platform }}.tar.gz
-          SHA256: ${{ steps.pack.outputs.sha256 }}
-        run: |
-          # sha256sum on Linux and in Git Bash, shasum on macOS.
-          if command -v sha256sum > /dev/null; then
-            now=$(sha256sum "$RUNNER_TEMP/crt/$ARCHIVE" | cut -d' ' -f1)
-          else
-            now=$(shasum -a 256 "$RUNNER_TEMP/crt/$ARCHIVE" | cut -d' ' -f1)
-          fi
-          echo "$now"
-          test "$now" = "$SHA256"
+      # At once, and as the last thing this job does.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crt-${{ matrix.platform }}
@@ -122,25 +136,29 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  # The same archive on a newer system than the one that built it, which is where it is used:
-  # a machine that has never built the CRT, and has a later glibc.
-  newer:
-    name: Install on a newer system (${{ matrix.platform }})
+  # The archive on another machine than the one that built it, which is how it is used: one
+  # that has never built the CRT and, for Linux, has a later glibc and the Clang Blood asks
+  # for. Everything that is fetched from elsewhere runs here, after the archive was made.
+  check:
+    name: Install and link
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: linux-x86_64
-            runner: ubuntu-24.04
-          - platform: linux-arm64
-            runner: ubuntu-24.04-arm
+        include: >-
+          ${{ fromJSON(inputs.macos
+            && '[{"platform":"linux-x86_64","key":"linux_x86_64","runner":"ubuntu-24.04"},{"platform":"linux-arm64","key":"linux_arm64","runner":"ubuntu-24.04-arm"},{"platform":"windows-x86_64","key":"windows_x86_64","runner":"windows-2025"},{"platform":"macos-arm64","key":"macos_arm64","runner":"macos-15"}]'
+            || '[{"platform":"linux-x86_64","key":"linux_x86_64","runner":"ubuntu-24.04"},{"platform":"linux-arm64","key":"linux_arm64","runner":"ubuntu-24.04-arm"},{"platform":"windows-x86_64","key":"windows_x86_64","runner":"windows-2025"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+      ARCHIVE: blood-aws-crt-${{ inputs.version }}-${{ matrix.platform }}.tar.gz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Blood alone: the CRT of this job is the archive, and nothing else may be found.
       - uses: ./.github/actions/setup
         with:
           crt: "false"
@@ -148,18 +166,123 @@ jobs:
         with:
           name: crt-${{ matrix.platform }}
           path: ${{ runner.temp }}/crt
-      - name: The sums of the archive, as a release publishes them
+      - name: The archive is the one the build job made, and its sums are as a release publishes them
+        env:
+          SHA256: ${{ needs.build.outputs[format('sha256_{0}', matrix.key)] }}
         run: |
           cd "$RUNNER_TEMP/crt"
-          sha256sum blood-aws-crt-*.tar.gz > SHA256SUMS
-          cat SHA256SUMS
+          # sha256sum on Linux and in Git Bash, shasum on macOS.
+          if command -v sha256sum > /dev/null; then
+            now=$(sha256sum "$ARCHIVE" | cut -d' ' -f1)
+          else
+            now=$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)
+          fi
+          echo "$now  $ARCHIVE" | tee SHA256SUMS
+          test "${#SHA256}" -eq 64
+          test "$now" = "$SHA256"
+      # --install: under /usr/local for real, through sudo, as a user's install goes.
       - name: The installer refuses what it must, installs the archive, and a program links against it
         env:
-          VERSION: ${{ inputs.version }}
           REVISION: ${{ inputs.revision }}
         run: |
           if [ -n "$REVISION" ]; then
-            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" "$VERSION" "github:$GITHUB_REPOSITORY" "$REVISION"
+            scripts/check-prebuilt.sh --install "$RUNNER_TEMP/crt" "$VERSION" "github:$GITHUB_REPOSITORY" "$REVISION"
           else
-            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" "$VERSION"
+            scripts/check-prebuilt.sh --install "$RUNNER_TEMP/crt" "$VERSION"
           fi
+
+      # Windows: who may write what the installer made. The root of a drive lets every user
+      # make directories, so the installer closes those it makes (see scripts/install-crt.sh).
+      # The check above removed its install again; this is one more, to look at.
+      - name: "Windows: install on the drive of the temporary directory"
+        if: runner.os == 'Windows'
+        run: |
+          drive=$(cd "${TMPDIR:-/tmp}" && pwd -W | cut -c1-2)
+          echo "CRT_DRIVE=$drive" >> "$GITHUB_ENV"
+          CRT_INSTALL_ROOT=$drive scripts/install-crt.sh --prebuilt --version "$VERSION" --from "$RUNNER_TEMP/crt" --attestation skip
+      - name: "Windows: only Administrators, SYSTEM and the installing user may write there"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $trusted = @('S-1-5-32-544', 'S-1-5-18', $me)
+          $sidType = [System.Security.Principal.SecurityIdentifier]
+          # Add file, add directory, write extended attributes, delete child, write attributes,
+          # delete, change rules, take ownership, generic all, generic write.
+          $write = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+          $root = $env:CRT_DRIVE
+          $made = @("$root\usr", "$root\usr\local", "$root\usr\local\include", "$root\usr\local\lib",
+            "$root\usr\local\include\blood-aws-crt", "$root\usr\local\lib\blood-aws-crt")
+          $inside = @("$root\usr\local\lib\blood-aws-crt\aws-c-auth.lib", "$root\usr\local\lib\blood-aws-crt\MANIFEST.txt",
+            "$root\usr\local\include\blood-aws-crt\aws\common\common.h")
+          $bad = 0
+          foreach ($path in ($made + $inside)) {
+            icacls.exe $path
+            $acl = Get-Acl -LiteralPath $path
+            $owner = $acl.GetOwner($sidType).Value
+            if ($trusted -notcontains $owner) { Write-Output "::error::$path belongs to $owner"; $bad++ }
+            $users = $false
+            foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+              if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+              $who = $rule.IdentityReference.Value
+              if ($who -eq 'S-1-5-32-545') { $users = $true }
+              if (($trusted -contains $who) -or ($who -eq 'S-1-3-0')) { continue }
+              if (([int]$rule.FileSystemRights -band $write) -ne 0) {
+                Write-Output "::error::$path can be written by $who (rights $([int]$rule.FileSystemRights))"
+                $bad++
+              }
+            }
+            if (-not $users) { Write-Output "::error::$path gives Users (S-1-5-32-545) nothing: they have to read it"; $bad++ }
+          }
+          foreach ($path in $made) {
+            if (-not (Get-Acl -LiteralPath $path).AreAccessRulesProtected) {
+              Write-Output "::error::$path still inherits access rules from the directory above it"
+              $bad++
+            }
+          }
+          if ($bad -ne 0) { exit 1 }
+          Write-Output "nobody but Administrators, SYSTEM and $me may write under $root\usr; Users read"
+      # A directory someone else made before the install. This job's user is an
+      # administrator, who may give a directory to another owner: Guests, here.
+      - name: "Windows: remove the install"
+        if: runner.os == 'Windows'
+        run: CRT_INSTALL_ROOT=$CRT_DRIVE scripts/install-crt.sh --remove
+      - name: "Windows: plant a directory that belongs to someone else"
+        id: planted
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $path = "$env:CRT_DRIVE\usr\local\lib\blood-aws-crt"
+          New-Item -ItemType Directory -Path $path | Out-Null
+          icacls.exe $path /setowner '*S-1-5-32-546'
+          if ($LASTEXITCODE -eq 0) {
+            'made=yes' >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Output "::warning::this runner could not give $path to another owner (icacls /setowner, status $LASTEXITCODE): that the installer refuses such a directory was NOT checked in this run"
+            'made=no' >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+      - name: "Windows: the installer refuses a directory that belongs to someone else"
+        if: runner.os == 'Windows' && steps.planted.outputs.made == 'yes'
+        run: |
+          status=0
+          CRT_INSTALL_ROOT=$CRT_DRIVE scripts/install-crt.sh --prebuilt --version "$VERSION" --from "$RUNNER_TEMP/crt" --attestation skip > "$RUNNER_TEMP/planted.out" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/planted.out"
+          test "$status" -eq 1
+          grep -q 'is there already and belongs to S-1-5-32-546' "$RUNNER_TEMP/planted.out"
+          # And it put nothing there.
+          test -z "$(ls -A "$CRT_DRIVE/usr/local/lib/blood-aws-crt")"
+          test ! -e "$CRT_DRIVE/usr/local/include/blood-aws-crt"
+      - name: "Windows: take the planted directory away"
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $path = "$env:CRT_DRIVE\usr\local\lib\blood-aws-crt"
+          icacls.exe $path /setowner '*S-1-5-32-544'
+          Remove-Item -LiteralPath $path -Recurse -Force
+      - name: "Windows: without it the archive installs again, and is removed"
+        if: runner.os == 'Windows'
+        run: |
+          CRT_INSTALL_ROOT=$CRT_DRIVE scripts/install-crt.sh --prebuilt --version "$VERSION" --from "$RUNNER_TEMP/crt" --attestation skip
+          CRT_INSTALL_ROOT=$CRT_DRIVE scripts/install-crt.sh --remove

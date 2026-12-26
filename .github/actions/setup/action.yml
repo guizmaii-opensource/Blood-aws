@@ -64,13 +64,21 @@ runs:
       shell: bash
       run: blood --version
 
+    # The image of the runner (ubuntu24, macos15, win25) is in the key: its compiler and its
+    # libc built what the cache holds, and another image of the same system has others.
+    - name: Name the runner's image
+      if: inputs.crt == 'true'
+      id: image
+      shell: bash
+      run: echo "name=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+
     - name: Restore the AWS Common Runtime
       if: inputs.crt == 'true'
       id: crt
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: aws/crt/vendor
-        key: crt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'aws/crt/patches/**') }}
+        key: crt-${{ steps.image.outputs.name }}-${{ runner.arch }}-${{ hashFiles('scripts/build-crt.sh', 'aws/crt/patches/**') }}
 
     - name: Build the AWS Common Runtime
       if: inputs.crt == 'true' && steps.crt.outputs.cache-hit != 'true'

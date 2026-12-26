@@ -12,7 +12,8 @@
 #
 #   include/        the headers, as scripts/build-crt.sh installed them
 #   lib/            the static archives (lib*.a, on Windows *.lib)
-#   licenses/NAME/  the licence and notice files of each library
+#   licenses/NAME/  the licence and notice files of each library, and under their own paths
+#                   those of the code it bundles, which its licence only names
 #   MANIFEST.txt    what it was built from, with what, and the SHA-256 of every file
 #
 # --build builds in a place of its own, $CRT_ARCHIVE_DIR (default ~/.cache/blood-aws/crt-archive),
@@ -49,13 +50,16 @@ fi
 version=$1
 out=$2
 # The version goes into a file name and into the address the installer asks for.
-case $version in
-  v[0-9]*) ;;
-  *) echo "package-crt.sh: '$version' is not a version: write it as the tag is, v0.7.0" >&2; exit 2 ;;
-esac
+# The same reading as scripts/install-crt.sh has: vX.Y.Z, or vX.Y.Z-rc.1 for a release that
+# comes before it.
 case $version in
   *[!A-Za-z0-9.+-]*) echo "package-crt.sh: '$version' holds more than letters, digits, '.', '+' and '-'" >&2; exit 2 ;;
 esac
+if ! printf '%s\n' "$version" |
+  grep -E -q -x 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'; then
+  echo "package-crt.sh: '$version' is not a version: write it as the tag is, v0.7.0 or v0.7.0-rc.1" >&2
+  exit 2
+fi
 
 case "$(uname -s) $(uname -m)" in
   "Linux x86_64") platform=linux-x86_64 ;;
@@ -184,6 +188,43 @@ for name in $built; do
   cp -R "$PREFIX/licenses/$name" "$stage/licenses/$name"
 done
 
+# A licence that only says where the licence of bundled code is ("See
+# third_party/fiat/LICENSE.") is half a licence without that file: AWS-LC compiles
+# fiat-crypto, s2n-bignum and the Jitter Entropy library into libcrypto. Every file the
+# packed texts send the reader to has to be packed, under that very path. What a text lists
+# as not compiled into the libraries is not asked for. scripts/build-crt.sh copies them; this
+# reads the texts again and takes nothing on trust.
+missing=''
+for name in $built; do
+  for text in "$stage/licenses/$name"/*; do
+    [ -f "$text" ] || continue
+    for ref in $(awk '
+      /^Third-Party Libraries \(NOT compiled/ { skip = 1 }
+      /^Third-Party Libraries \(compiled/ { skip = 0 }
+      skip { next }
+      {
+        line = $0
+        while (match(line, /See [A-Za-z0-9_.\/-]+\/(LICENSE|NOTICE|COPYING)[A-Za-z0-9_.-]*/)) {
+          ref = substr(line, RSTART + 4, RLENGTH - 4)
+          sub(/\.$/, "", ref)
+          print ref
+          line = substr(line, RSTART + RLENGTH)
+        }
+      }' "$text"); do
+      case $ref in
+        /* | *..*) missing="$missing licenses/$name/${text##*/}:$ref" ;;
+        *) [ -f "$stage/licenses/$name/$ref" ] || missing="$missing licenses/$name/${text##*/}:$ref" ;;
+      esac
+    done
+  done
+done
+if [ -n "$missing" ]; then
+  echo "package-crt.sh: a licence refers to a file that is not packed with it (text:file it names):" >&2
+  printf '    %s\n' $missing >&2
+  echo "  run scripts/build-crt.sh, which copies them from the pinned sources" >&2
+  exit 1
+fi
+
 # glibc_floor: the oldest glibc that has every function the archives call. A static archive
 # names functions, not versions of them, so what matters is when each first appeared: stat
 # is of 2.33, and a build against the headers of 2.38 calls __isoc23_strtol, which no older
@@ -293,9 +334,16 @@ fi
 find "$stage" -type d -exec chmod 755 {} +
 find "$stage" -type f -exec chmod 644 {} +
 (cd "$work" && find "$base" -type f | LC_ALL=C sort) >"$work/files"
-if grep -q '[[:space:]]' "$work/files"; then
-  echo "package-crt.sh: a file name holds a space:" >&2
-  grep '[[:space:]]' "$work/files" >&2
+# The installer takes names of letters, digits, '.', '_', '+', '-' and '/', and nothing above
+# the bounds below: what it would refuse is not packed.
+if grep -v -E -q '^[A-Za-z0-9._+/-]+$' "$work/files"; then
+  echo "package-crt.sh: a file name holds more than letters, digits, '.', '_', '+', '-' and '/':" >&2
+  grep -v -E '^[A-Za-z0-9._+/-]+$' "$work/files" >&2
+  exit 1
+fi
+entries=$(wc -l <"$work/files" | tr -d ' ')
+if [ "$entries" -gt 2000 ]; then
+  echo "package-crt.sh: $entries files, and scripts/install-crt.sh takes 2000 at most: raise both" >&2
   exit 1
 fi
 (cd "$work" && TZ=UTC xargs touch -t "$stamp" <files)
@@ -304,6 +352,11 @@ if tar --version 2>/dev/null | grep -q 'GNU tar'; then
 else
   (cd "$work" && tar -cf - --format ustar --uid 0 --gid 0 -T files)
 fi | gzip -n -9 >"$work/$base.tar.gz"
+if [ "$(wc -c <"$work/$base.tar.gz")" -gt 67108864 ] ||
+  [ "$(gzip -dc <"$work/$base.tar.gz" | wc -c)" -gt 209715200 ]; then
+  echo "package-crt.sh: the archive is above 64 MiB, or 200 MiB unpacked, which is what scripts/install-crt.sh takes: raise both" >&2
+  exit 1
+fi
 mv "$work/$base.tar.gz" "$out/$base.tar.gz"
 
 # The sums of every archive that is there, as sha256sum -c reads them.
