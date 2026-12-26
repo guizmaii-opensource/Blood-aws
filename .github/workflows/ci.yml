@@ -45,7 +45,8 @@ jobs:
           grep -q '^ok: 0 lint findings' "$RUNNER_TEMP/lint.out"
       - name: Build the examples
         run: |
-          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock eventbridgev2; do
+          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock eventbridgev2 \
+              signatures waits s3checks lambda session; do
             blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example"
           done
       # The one check that leaves the machine and reads its trust store: AWS itself answers,
@@ -101,7 +102,8 @@ jobs:
         run: blood test
       - name: Build the examples
         run: |
-          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock eventbridgev2; do
+          for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock eventbridgev2 \
+              signatures waits s3checks lambda session; do
             blood build "examples.$example.main" --release -o "$RUNNER_TEMP/example-$example${{ matrix.exe }}"
           done
       # The examples meet AWS Emulator in a job of their own, on Linux x86-64. Here this is the
@@ -204,14 +206,37 @@ jobs:
     name: Examples against AWS Emulator
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - name: Install AWS Emulator
         run: scripts/install-aws-emulator.sh
+      # Each step starts an emulator of its own and ends with a whole example signed with
+      # another secret, which has to be refused. The steps after the first run whatever the
+      # ones before them came to, so that one run of the job says everything that fails.
       - name: Run the examples end to end
-        run: scripts/integration.sh
+        run: scripts/integration.sh handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock eventbridgev2
+      - name: The emulator refuses what is signed wrongly, changed, or past its time
+        if: success() || failure()
+        run: scripts/integration.sh signatures
+      - name: Pages and waiters in every protocol
+        if: success() || failure()
+        run: scripts/integration.sh waits
+      - name: S3 checksums, an upload of unknown length, and presigned URLs sent by curl
+        if: success() || failure()
+        run: scripts/integration.sh s3checks
+      - name: Lambda, with an event stream and a throttled call that is sent again
+        if: success() || failure()
+        run: scripts/integration.sh lambda
+      - name: Session credentials, and credentials from a container address
+        if: success() || failure()
+        run: scripts/integration.sh session
+      # The client of Amazon Kinesis is not checked in: the script generates it first, which
+      # downloads its model from GitHub.
+      - name: A client generated in the checkout, against the emulator
+        if: success() || failure()
+        run: scripts/integration.sh kinesis
 
   generate:
     name: Generate every client

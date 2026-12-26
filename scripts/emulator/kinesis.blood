@@ -1,0 +1,194 @@
+/// Amazon Kinesis Data Streams, through a client that is not checked in: awsJson1_1.
+///
+/// The client is generated first, and this file is compiled with it, which is what
+/// `scripts/integration-generated.sh` does:
+///
+///     blood run aws.codegen.main -- add kinesis
+///     AWS_REGION=us-east-1 blood run examples.kinesis.main
+///
+/// It makes two streams named `blood-aws-example-kinesis-1` and `-2`, waits for them with the
+/// waiter of the model, puts three records and reads them back, lists the streams a page at a
+/// time, reads two failures by their codes, tries `SubscribeToShard`, deletes the streams and
+/// waits until they are gone. Point it at an emulator or at an account where that is fine.
+///
+/// `SubscribeToShard` answers with a stream of events over HTTP/2. Whatever comes of it is
+/// said and is no failure of this program: AWS Emulator speaks HTTP/1.1 on its data port.
+namespace examples.kinesis
+
+priv const NAME: str = "blood-aws-example-kinesis"
+priv const CONSUMER: str = "blood-aws-example"
+priv const RECORDS: u64 = 3
+
+priv fn stream(n: u64) -> str {
+    "${NAME}-${n}"
+}
+
+priv fn soon() -> aws.WaitOptions {
+    aws.WaitOptions { max_wait_s: 120, min_delay_s: .Some(1), max_delay_s: .Some(2) }
+}
+
+/// The records of the one shard of the first stream, from its beginning.
+priv fn read_all(shard_id: str) -> Vec<str> needs { aws.kinesis.Kinesis, std.sys.Clock } fails { aws.Error } {
+    let at = aws.kinesis.Kinesis.get_shard_iterator(aws.kinesis.GetShardIteratorInput {
+        stream_name: .Some(stream(1)),
+        shard_id: shard_id.clone(),
+        shard_iterator_type: aws.kinesis.ShardIteratorType.TRIM_HORIZON,
+    })?.shard_iterator ?? ""
+    let read: Vec<str> = []
+    // A read may come back empty while records are on their way: the iterator goes on.
+    for _ in 0..20 {
+        let got = aws.kinesis.Kinesis.get_records(aws.kinesis.GetRecordsInput { shard_iterator: at.clone(), limit: .Some(10) })?
+        for record in got.records {
+            // A blob is Base64 in the JSON of the protocol, and bytes here.
+            read.push(std.text.from_utf8_lossy(record.data.bytes))
+        }
+        if read.len() >= RECORDS { break }
+        let .Some(next) = got.next_shard_iterator else { break }
+        at = next.clone()
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    read
+}
+
+/// `SubscribeToShard`, as far as the service takes it. Says what happened, and fails for
+/// nothing: see the head of this file.
+priv fn subscribe(stream_arn: str, shard_id: str) needs { aws.kinesis.Kinesis, aws.Call, std.sys.Clock, std.sys.Stdio } {
+    let outcome: Result<u64, aws.Error> = try {
+        let consumer = aws.kinesis.Kinesis.register_stream_consumer(aws.kinesis.RegisterStreamConsumerInput { stream_arn: stream_arn.clone(), consumer_name: CONSUMER })?.consumer
+        // A consumer is CREATING for a moment.
+        std.sys.Clock.sleep(std.time.seconds(2))
+        let events = aws.kinesis.Kinesis.subscribe_to_shard(aws.kinesis.SubscribeToShardInput {
+            consumer_arn: consumer.consumer_arn.clone(),
+            shard_id: shard_id.clone(),
+            starting_position: aws.kinesis.StartingPosition { r#type: aws.kinesis.ShardIteratorType.TRIM_HORIZON },
+        })?
+        defer events.close()
+        let records: u64 = 0
+        for _ in 0..5 {
+            let .Some(event) = events.next()? else { break }
+            if event is .SubscribeToShardEvent(batch) { records += batch.records.len() }
+            if records >= RECORDS { break }
+        }
+        records
+    }
+    match outcome {
+        .Ok(records) => examples.say("SubscribeToShard: ${records} records came as events"),
+        .Err(e) => examples.say("SubscribeToShard was not served: ${e.describe()}"),
+    }
+    let gone = try aws.kinesis.Kinesis.deregister_stream_consumer(aws.kinesis.DeregisterStreamConsumerInput { stream_arn: .Some(stream_arn.clone()), consumer_name: .Some(CONSUMER) })
+    if gone is .Err(e) {
+        if !e.is(aws.kinesis.error.RESOURCE_NOT_FOUND_EXCEPTION) { examples.say("could not deregister the consumer: ${e.describe()}") }
+    }
+}
+
+priv fn run() needs { aws.kinesis.Kinesis, aws.Call, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // `DescribeStream` until `StreamDescription.StreamStatus` is `ACTIVE`.
+    for n in 1..3 {
+        aws.kinesis.waiters.stream_exists(aws.kinesis.DescribeStreamInput { stream_name: .Some(stream(n)) }, soon())?
+    }
+    examples.say("the waiter StreamExists saw both streams ACTIVE")
+
+    // The request is `POST /` with `X-Amz-Target: Kinesis_20131202.DescribeStreamSummary` and
+    // `Content-Type: application/x-amz-json-1.1`.
+    let summary = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream(1)) })?.stream_description_summary
+    examples.say("${summary.stream_arn} is ${summary.stream_status.value}, with ${summary.open_shard_count} open shards")
+    if summary.stream_status != aws.kinesis.StreamStatus.ACTIVE { fail examples.unexpected("the stream is ${summary.stream_status.value} after the waiter saw it ACTIVE") }
+
+    let shard_id = ""
+    for n in 0..RECORDS {
+        let put = aws.kinesis.Kinesis.put_record(aws.kinesis.PutRecordInput {
+            stream_name: .Some(stream(1)),
+            data: aws.Blob.from_text("record ${n} from Blood"),
+            partition_key: .Some("example"),
+        })?
+        shard_id = put.shard_id.clone()
+    }
+    examples.say("put ${RECORDS} records into ${shard_id}")
+
+    let read = read_all(shard_id)?
+    for text in read {
+        examples.say("read: ${text}")
+    }
+    if read.len() != RECORDS || read[0] != "record 0 from Blood" {
+        fail examples.unexpected("${RECORDS} records were put, and ${read.len()} were read")
+    }
+
+    // `NextToken` of an answer goes into the next request, while `HasMoreStreams` says so.
+    let found: u64 = 0
+    let count: u64 = 0
+    let pages = aws.Pages.of(aws.kinesis.ListStreamsInput { limit: .Some(1) })
+    while aws.kinesis.pages.list_streams(mut pages)? is .Some(page) {
+        count += 1
+        for name in page.stream_names {
+            if name.starts_with(NAME) { found += 1 }
+        }
+    }
+    examples.say("ListStreams: ${found} of this example's streams in ${count} pages")
+    if found != 2 || count < 2 {
+        fail examples.unexpected("two streams were made, and ${found} came in ${count} pages of one")
+    }
+
+    // A failure is a value: match it by the error codes the generator took from the model.
+    let again = try aws.kinesis.Kinesis.create_stream(aws.kinesis.CreateStreamInput { stream_name: stream(1), shard_count: .Some(1) })
+    match again {
+        .Ok(_) => fail examples.unexpected("a second stream of the same name was made"),
+        .Err(e) => {
+            if !e.is(aws.kinesis.error.RESOURCE_IN_USE_EXCEPTION) { fail e }
+            examples.say("a second stream of that name is refused, as expected: ${e.code} (HTTP ${e.status})")
+        },
+    }
+    let missing = try aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some("${NAME}-none") })
+    match missing {
+        .Ok(_) => fail examples.unexpected("a stream nobody made was described"),
+        .Err(e) => {
+            if !e.is(aws.kinesis.error.RESOURCE_NOT_FOUND_EXCEPTION) { fail e }
+            examples.say("a stream nobody made: ${e.code} (HTTP ${e.status})")
+        },
+    }
+
+    subscribe(summary.stream_arn, shard_id)
+}
+
+priv fn with_streams() needs { aws.kinesis.Kinesis, aws.Call, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let made: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            aws.kinesis.Kinesis.create_stream(aws.kinesis.CreateStreamInput { stream_name: stream(n), shard_count: .Some(1) })?
+        }
+    }
+    let outcome: Result<(), aws.Error> = if made is .Ok(_) { try run() } else { made }
+    let gone: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            let deleted = try aws.kinesis.Kinesis.delete_stream(aws.kinesis.DeleteStreamInput { stream_name: .Some(stream(n)), enforce_consumer_deletion: .Some(true) })
+            if deleted is .Err(e) {
+                if !e.is(aws.kinesis.error.RESOURCE_NOT_FOUND_EXCEPTION) { fail e }
+                continue
+            }
+            aws.kinesis.waiters.stream_not_exists(aws.kinesis.DescribeStreamInput { stream_name: .Some(stream(n)) }, soon())?
+        }
+    }
+    examples.finish(outcome, gone, "the streams, and the waiter StreamNotExists saw them go")?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            // Every try of every call, on standard error.
+            examples.Tries.Counted,
+            examples.Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.kinesis.Kinesis.Live,
+        } {
+            with_streams()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

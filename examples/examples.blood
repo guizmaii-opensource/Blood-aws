@@ -25,3 +25,94 @@ pub fn finish<A, B>(ran: Result<A, aws.Error>, cleaned: Result<B, aws.Error>, wh
 pub fn unexpected(what: str) -> aws.Error {
     aws.Error { kind: .Service, code: "Unexpected", message: what.clone() }
 }
+
+/// The most of a path, or of the body of a refusal, that `Traced` writes on one line.
+priv const TRACED_MOST: u64 = 600
+
+priv fn shortened(text: str) -> str {
+    if text.len() <= TRACED_MOST { return text.clone() }
+    let cut = TRACED_MOST
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1
+    }
+    "${text[0..cut]}... (${text.len()} bytes)"
+}
+
+/// The request id of an answer, as the services name it in their headers.
+priv fn request_id_of(headers: Vec<aws.Header>) -> str {
+    aws.find_header(headers, "x-amzn-requestid") ?? (aws.find_header(headers, "x-amz-request-id") ?? "")
+}
+
+priv fn traced_failure(what: str, e: aws.Error) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("  ${what} -> ${e.describe()}")
+    if !e.body.is_empty() {
+        std.sys.Stdio.eprintln("    its body: ${shortened(std.text.from_utf8_lossy(e.body))}")
+    }
+}
+
+/// How many requests `Traced` has seen go out: every try of every call counts.
+pub shareable service Tries {
+    /// One more.
+    fn seen()
+    fn count() -> u64
+}
+
+priv fn no_tries() -> std.sync.Mutex<u64> {
+    std.sync.Mutex.new(0)
+}
+
+/// `Tries` from nothing. `Traced` needs it.
+pub layer Tries.Counted: Tries {
+    let tries: std.sync.Mutex<u64> = no_tries()
+
+    fn seen() {
+        tries.with { mut n => n += 1 }
+    }
+
+    fn count() -> u64 {
+        tries.with { mut n => n }
+    }
+}
+
+/// Says on standard error what every try of every call was and how it ended: the service, the
+/// operation, the method and the path, then the status and the request id, or the failure
+/// with its code, its message and the body of the refusal. The examples that CI runs against
+/// AWS Emulator provide it right after `aws.Call.Live`, beneath the retry layer, so that the
+/// log of a run that failed names the request that did it. It counts the tries too, which is
+/// how an example knows that a call was sent again: `examples.Tries.count()`.
+pub layer Traced: aws.Call needs { aws.Call, Tries, std.sys.Stdio } {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let what = "${req.api.sdk_id} ${req.operation}: ${req.method} ${shortened(req.path)}"
+        Tries.seen()
+        let result = try aws.Call.send(req)
+        match result {
+            .Ok(resp) => {
+                std.sys.Stdio.eprintln("  ${what} -> HTTP ${resp.status} [request ${request_id_of(resp.headers)}]")
+                resp
+            },
+            .Err(e) => {
+                traced_failure(what, e)
+                fail e
+            },
+        }
+    }
+
+    // The answer of a call whose body comes afterwards is its caller's to read: what is said
+    // here is that it began.
+    fn begin(req: aws.Request) -> u64 fails { aws.Error } {
+        let what = "${req.api.sdk_id} ${req.operation}: ${req.method} ${shortened(req.path)}"
+        Tries.seen()
+        let result = try aws.Call.begin(req)
+        match result {
+            .Ok(upload) => {
+                std.sys.Stdio.eprintln("  ${what} -> begun, its body follows")
+                upload
+            },
+            .Err(e) => {
+                traced_failure(what, e)
+                fail e
+            },
+        }
+    }
+    ..
+}

@@ -1,0 +1,290 @@
+/// What the service makes of a signature that is wrong: requests signed with another secret,
+/// changed after they were signed, signed an hour ago, signed by a key nobody knows or not
+/// signed at all, and presigned URLs that are changed or past their time. Each has to be
+/// refused, with the code that says why, and beside each stands the same request left as it
+/// was signed, which has to be answered.
+///
+///     AWS_REGION=us-east-1 blood run examples.signatures.main
+///
+/// It creates nothing: the requests are `ListQueues` of Amazon SQS and `ListBuckets` of
+/// Amazon S3, which only read. They are written and signed here by hand, with the signer
+/// written in Blood (`aws.sigv4`) and with the signer of the stack (`aws.Signer`, the CRT's),
+/// and sent with the transport alone, so that nothing between the signer and the service can
+/// put a changed request right.
+///
+/// The codes are those of AWS Emulator (`scripts/integration.sh signatures`), which refuses
+/// with `SignatureDoesNotMatch`, `RequestTimeTooSkewed` and `AccessDenied`. AWS words some of
+/// them by the protocol of the service (`InvalidSignatureException` for a JSON service,
+/// `InvalidAccessKeyId` for S3): those are taken too, and each line says which one came.
+namespace examples.signatures
+
+priv const JSON: str = "application/x-amz-json-1.0"
+priv const SECOND_NS: i64 = 1_000_000_000
+
+/// A signature that does not fit the request.
+priv fn mismatch() -> Vec<str> {
+    ["SignatureDoesNotMatch", "InvalidSignatureException"]
+}
+
+/// A key the service does not know.
+priv fn unknown_key() -> Vec<str> {
+    ["AccessDenied", "InvalidAccessKeyId", "InvalidClientTokenId", "UnrecognizedClientException"]
+}
+
+/// No signature at all.
+priv fn unsigned() -> Vec<str> {
+    ["AccessDenied", "MissingAuthenticationToken", "MissingAuthenticationTokenException"]
+}
+
+/// What stands between `open` and the next `close` in `text`, or nothing.
+priv fn between(text: str, open: str, close: str) -> str {
+    let .Some(start) = (try std.text.find(text, open)).ok() else { return "" }
+    let from = start + open.len()
+    let .Some(end) = (try std.text.find_from(text, close, from)).ok() else { return "" }
+    text[from..end].clone()
+}
+
+/// The error code of a refusal, wherever its protocol puts it: the header of a JSON service,
+/// `<Code>` of an XML one, `__type` of a JSON body. Without its namespace and what follows it.
+priv fn code_of(resp: aws.HttpResponse) -> str {
+    let body = resp.text()
+    let code = resp.header("x-amzn-errortype") ?? ""
+    if code.is_empty() { code = between(body, "<Code>", "</Code>") }
+    if code.is_empty() { code = between(body, "\"__type\":\"", "\"") }
+    if code.is_empty() { code = between(body, "\"__type\": \"", "\"") }
+    if code.is_empty() { code = between(body, "\"code\":\"", "\"") }
+    if (try std.text.find(code, "#")).ok() is .Some(at) { code = code[at + 1..].clone() }
+    if (try std.text.find(code, ":")).ok() is .Some(at) { code = code[0..at].clone() }
+    code
+}
+
+priv fn request_id_of(resp: aws.HttpResponse) -> str {
+    resp.header("x-amzn-requestid") ?? (resp.header("x-amz-request-id") ?? "none")
+}
+
+/// A URL without its query string, which in a presigned URL is as good as a key for a while.
+priv fn shown(url: str) -> str {
+    let .Some(at) = (try std.text.find(url, "?")).ok() else { return url.clone() }
+    "${url[0..at]}?(${url.len() - at - 1} bytes of query)"
+}
+
+priv fn excerpt(resp: aws.HttpResponse) -> str {
+    let body = resp.text()
+    if body.len() <= 400 { return body }
+    let cut: u64 = 400
+    while cut > 0 && !body.is_char_boundary(cut) {
+        cut -= 1
+    }
+    "${body[0..cut]}..."
+}
+
+/// Sends `req` and says what came of it. `refused_with` is empty for a request that has to be
+/// answered, and else the codes one of which it has to be refused with. True when the service
+/// did what was expected.
+priv fn check(name: str, req: aws.HttpRequest, refused_with: Vec<str>) -> bool needs { aws.Transport, std.sys.Stdio } {
+    let sent = "${req.method} ${shown(req.url)}"
+    let outcome = try aws.Transport.send(req)
+    let resp = match outcome {
+        .Ok(resp) => resp,
+        .Err(e) => {
+            examples.say("FAILED  ${name}: ${sent} got no answer: ${e.describe()}")
+            return false
+        },
+    }
+    let code = code_of(resp)
+    let told = "HTTP ${resp.status}${if code.is_empty() { "" } else { " ${code}" }} [request ${request_id_of(resp)}]"
+    if refused_with.is_empty() {
+        if resp.status == 200 {
+            examples.say("ok      ${name}: answered, ${told}")
+            return true
+        }
+        examples.say("FAILED  ${name}: ${sent} had to be answered and was refused, ${told}: ${excerpt(resp)}")
+        return false
+    }
+    let expected = false
+    for one in refused_with {
+        if one == code { expected = true }
+    }
+    if expected && resp.status >= 400 && resp.status <= 499 {
+        examples.say("ok      ${name}: refused, ${told}")
+        return true
+    }
+    let wanted = std.text.join(refused_with, " or ")
+    if resp.status >= 200 && resp.status <= 299 {
+        examples.say("FAILED  ${name}: ${sent} had to be refused with ${wanted} and was ANSWERED, ${told}")
+    } else {
+        examples.say("FAILED  ${name}: ${sent} had to be refused with ${wanted}, and came back as ${told}: ${excerpt(resp)}")
+    }
+    false
+}
+
+/// The `host` header of a request to `url`: its host, and its port where that is not the
+/// port of its scheme. A signer signs it, so the request carries it before it is signed.
+priv fn host_of(url: str) -> str fails { aws.Error } {
+    let parsed = try { std.url.parse(url)? } catch {
+        std.Malformed { .. } => fail aws.Error { kind: .Config, code: "InvalidEndpoint", message: "`${url}` is not a URL" },
+    }
+    let host = parsed.host.clone()
+    if parsed.port is .Some(p) { host.push(":${p}") }
+    host
+}
+
+/// `ListQueues` of Amazon SQS, as its JSON protocol writes it. `body` is the input.
+priv fn list_queues(endpoint: str, body: str) -> aws.HttpRequest fails { aws.Error } {
+    aws.HttpRequest {
+        method: "POST",
+        url: "${endpoint}/",
+        headers: [
+            aws.Header { name: "host", value: host_of(endpoint)? },
+            aws.Header { name: "content-type", value: JSON },
+            aws.Header { name: "x-amz-target", value: "AmazonSQS.ListQueues" },
+        ],
+        body: std.bytes.of_str(body),
+    }
+}
+
+/// `ListBuckets` of Amazon S3: `GET /`.
+priv fn list_buckets(endpoint: str) -> aws.HttpRequest fails { aws.Error } {
+    aws.HttpRequest { method: "GET", url: "${endpoint}/", headers: [aws.Header { name: "host", value: host_of(endpoint)? }] }
+}
+
+/// `req` with another value in its header `name`, and nothing else touched.
+priv fn with_header(req: aws.HttpRequest, name: str, value: str) -> aws.HttpRequest {
+    let headers: Vec<aws.Header> = []
+    for h in req.headers {
+        if std.text.eq_ignore_ascii_case(h.name, name) {
+            headers.push(aws.Header { name: h.name.clone(), value: value.clone() })
+        } else {
+            headers.push(h.clone())
+        }
+    }
+    aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+}
+
+/// `req` with another body, and nothing else touched.
+priv fn with_body(req: aws.HttpRequest, body: str) -> aws.HttpRequest {
+    aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: std.bytes.of_str(body) }
+}
+
+/// `req` without its `authorization` header.
+priv fn without_signature(req: aws.HttpRequest) -> aws.HttpRequest {
+    let headers: Vec<aws.Header> = []
+    for h in req.headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "authorization") { headers.push(h.clone()) }
+    }
+    aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+}
+
+/// What whoever was handed a presigned URL sends: the method, the URL, and the headers the
+/// signature covers.
+priv fn fetch(presigned: aws.Presigned) -> aws.HttpRequest {
+    aws.HttpRequest { method: presigned.method.clone(), url: presigned.url.clone(), headers: presigned.headers.clone() }
+}
+
+/// A presigned URL ends with its signature: this one ends with another last digit.
+priv fn last_digit_changed(presigned: aws.Presigned) -> aws.Presigned {
+    let cut = presigned.url.len() - 1
+    let other = if presigned.url.ends_with("0") { "1" } else { "0" }
+    aws.Presigned { method: presigned.method.clone(), url: "${presigned.url[0..cut]}${other}", headers: presigned.headers.clone() }
+}
+
+/// The time `seconds` before `now`.
+priv fn before(now: std.time.Timestamp, seconds: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: now.ns - seconds * SECOND_NS }
+}
+
+priv fn run(config: aws.Config) needs { aws.Transport, aws.Signer, aws.CredentialsProvider, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let place = config.region_name.clone()
+    let sqs = config.endpoint("sqs")?
+    let s3 = config.endpoint("s3")?
+    // The keys of the run: those the stack signs with. Their secret is never written out.
+    let creds = aws.CredentialsProvider.credentials()?
+    let other_secret = aws.Credentials {
+        access_key_id: creds.access_key_id.clone(),
+        secret_access_key: "not-the-secret-of-this-run",
+        session_token: creds.session_token.clone(),
+    }
+    let other_key = aws.Credentials {
+        access_key_id: "AKIAIOSFODNN7EXAMPLE",
+        secret_access_key: creds.secret_access_key.clone(),
+        session_token: creds.session_token.clone(),
+    }
+    let now = std.sys.Clock.wall()
+    examples.say("signing as ${creds.access_key_id} for ${place}; SQS at ${sqs}, S3 at ${s3}")
+
+    let cases: u64 = 0
+    let good: u64 = 0
+
+    // ---- The signature in the `authorization` header, by the signer written in Blood.
+    let plain = list_queues(sqs, "{\"MaxResults\":1}")?
+    let signed = aws.sigv4.sign(plain, creds, place, "sqs", now)?
+    cases += 1
+    if check("SQS ListQueues as it was signed (aws.sigv4)", signed, []) { good += 1 }
+    cases += 1
+    if check("the same, signed with another secret", aws.sigv4.sign(plain, other_secret, place, "sqs", now)?, mismatch()) { good += 1 }
+    cases += 1
+    if check("the same, its body changed after it was signed", with_body(signed, "{\"MaxResults\":2}"), mismatch()) { good += 1 }
+    cases += 1
+    if check("the same, a signed header changed after it was signed", with_header(signed, "x-amz-target", "AmazonSQS.ListDeadLetterSourceQueues"), mismatch()) { good += 1 }
+    cases += 1
+    if check("the same, signed by a key nobody made", aws.sigv4.sign(plain, other_key, place, "sqs", now)?, unknown_key()) { good += 1 }
+    cases += 1
+    if check("the same, without a signature", without_signature(signed), unsigned()) { good += 1 }
+
+    // ---- The same header, by the signer of the stack: the CRT's, in `aws.crt.Live`.
+    let by_stack = aws.Signer.sign(plain, place, "sqs")?
+    cases += 1
+    if check("SQS ListQueues as the stack signed it (aws.Signer)", by_stack, []) { good += 1 }
+    cases += 1
+    if check("the same, its body changed after it was signed", with_body(by_stack, "{\"MaxResults\":2}"), mismatch()) { good += 1 }
+
+    // ---- Amazon S3, whose signature covers a hash of the body that travels in a header.
+    let buckets = list_buckets(s3)?
+    cases += 1
+    if check("S3 ListBuckets as it was signed (aws.sigv4)", aws.sigv4.sign(buckets, creds, place, "s3", now)?, []) { good += 1 }
+    cases += 1
+    if check("the same, signed an hour ago", aws.sigv4.sign(buckets, creds, place, "s3", before(now, 3600))?, ["RequestTimeTooSkewed"]) { good += 1 }
+    cases += 1
+    if check("the same, signed with another secret", aws.sigv4.sign(buckets, other_secret, place, "s3", now)?, mismatch()) { good += 1 }
+
+    // ---- The signature in the query string: a presigned URL, sent with no header of its own.
+    let url = aws.sigv4.presign(buckets, creds, place, "s3", now, 60)?
+    cases += 1
+    if check("S3 ListBuckets by a presigned URL, good for a minute", fetch(url), []) { good += 1 }
+    cases += 1
+    if check("the same URL, the last digit of its signature changed", fetch(last_digit_changed(url)), mismatch()) { good += 1 }
+    cases += 1
+    if check("a URL presigned with another secret", fetch(aws.sigv4.presign(buckets, other_secret, place, "s3", now, 60)?), mismatch()) { good += 1 }
+    cases += 1
+    if check("a URL presigned two minutes ago for one minute", fetch(aws.sigv4.presign(buckets, creds, place, "s3", before(now, 120), 60)?), ["AccessDenied"]) { good += 1 }
+    // And by the signer of the stack.
+    let stack_url = aws.Signer.presign(buckets, place, "s3", 60)?
+    cases += 1
+    if check("S3 ListBuckets by a URL the stack presigned (aws.Signer)", fetch(stack_url), []) { good += 1 }
+    cases += 1
+    if check("the same URL, the last digit of its signature changed", fetch(last_digit_changed(stack_url)), mismatch()) { good += 1 }
+
+    examples.say("${good} of ${cases} requests ended as they had to")
+    if good != cases {
+        fail examples.unexpected("${cases - good} of ${cases} requests did not end as they had to: see the lines marked FAILED")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            // The transport, the signer of the stack and the credentials of the default chain.
+            aws.crt.Live(aws.crt.Options.from_env()),
+        } {
+            run(config)?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

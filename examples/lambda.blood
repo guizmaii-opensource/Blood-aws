@@ -1,0 +1,177 @@
+/// AWS Lambda, a restJson1 service, with a call that is throttled and sent again.
+///
+///     AWS_REGION=us-east-1 blood run examples.lambda.main
+///
+/// It makes a role and a function named `blood-aws-example-lambda`, waits for the function
+/// with the waiter of the model, invokes it, reads the same answer as a stream of events,
+/// lists the functions a page at a time, then leaves the function no concurrency at all, so
+/// that Lambda answers every `Invoke` with 429 `TooManyRequestsException`: the retry layer
+/// sends the call three times and gives up. It deletes the function and the role. Point it at
+/// an emulator (`scripts/integration.sh lambda`) or at an account where that is fine.
+namespace examples.lambda
+
+priv const NAME: str = "blood-aws-example-lambda"
+priv const TRUST: str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"
+/// A zip archive of one file, `index.py`:
+///
+///     def handler(event, context):
+///         return {"echo": event, "from": "blood-aws"}
+priv const PACKAGE: str = "UEsDBBQAAAAAAAAAIVzassQhTQAAAE0AAAAIAAAAaW5kZXgucHlkZWYgaGFuZGxlcihldmVudCwgY29udGV4dCk6CiAgICByZXR1cm4geyJlY2hvIjogZXZlbnQsICJmcm9tIjogImJsb29kLWF3cyJ9ClBLAQIUAxQAAAAAAAAAIVzassQhTQAAAE0AAAAIAAAAAAAAAAAAAACkAQAAAABpbmRleC5weVBLBQYAAAAAAQABADYAAABzAAAAAAA="
+priv const EVENT: str = "{\"greeting\":\"Hello from Blood\"}"
+/// How many times the retry layer of `main` sends a call at most.
+priv const ATTEMPTS: u32 = 3
+
+priv fn package() -> aws.Blob fails { aws.Error } {
+    let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(PACKAGE), .Standard)? } catch {
+        std.Malformed { .. } => fail examples.unexpected("the package of the function is not Base64"),
+    }
+    aws.Blob.from_bytes(bytes)
+}
+
+priv fn invoke() -> aws.lambda.InvocationResponse needs { aws.lambda.Lambda } fails { aws.Error } {
+    aws.lambda.Lambda.invoke(aws.lambda.InvocationRequest { function_name: NAME, payload: .Some(aws.Blob.from_text(EVENT)) })?
+}
+
+/// The text of a payload, or nothing.
+priv fn said(payload: Option<aws.Blob>) -> str {
+    let .Some(blob) = payload else { return "" }
+    std.text.from_utf8_lossy(blob.bytes)
+}
+
+/// Fails unless `said`, what the function answered, has the event it was given.
+priv fn echoed(how: str, said: str) needs { std.sys.Stdio } fails { aws.Error } {
+    examples.say("${how}: ${said}")
+    if !std.text.contains(said, "Hello from Blood") || !std.text.contains(said, "blood-aws") {
+        fail examples.unexpected("${how} answered without the event it was given: ${said}")
+    }
+}
+
+priv fn run() needs { aws.lambda.Lambda, aws.Call, examples.Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // `GET /2015-03-31/functions/{name}` until `Configuration.State` is `Active`.
+    aws.lambda.waiters.function_active_v2(
+        aws.lambda.GetFunctionRequest { function_name: NAME },
+        aws.WaitOptions { max_wait_s: 120, min_delay_s: .Some(1), max_delay_s: .Some(2) },
+    )?
+    examples.say("the waiter FunctionActiveV2 saw the function Active")
+
+    // The body of the request is the event as it is, and the body of the answer what the
+    // function returned: neither is wrapped in JSON of the protocol. The status of the
+    // invocation is the status of the HTTP answer.
+    let answer = invoke()?
+    if answer.function_error is .Some(error) {
+        fail examples.unexpected("the function failed: ${error}: ${said(answer.payload)}")
+    }
+    if (answer.status_code ?? 0) != 200 { fail examples.unexpected("Invoke answered the status ${answer.status_code ?? 0}") }
+    echoed("Invoke", said(answer.payload))?
+
+    // The same answer as a stream of events: its pieces, then an event that says it is over.
+    let stream = aws.lambda.Lambda.invoke_with_response_stream(aws.lambda.InvokeWithResponseStreamRequest {
+        function_name: NAME,
+        payload: .Some(aws.Blob.from_text(EVENT)),
+    })?
+    defer stream.close()
+    let pieces: u64 = 0
+    let complete = false
+    let streamed: Vec<u8> = []
+    loop {
+        let .Some(event) = stream.next()? else { break }
+        match event {
+            .PayloadChunk(chunk) => {
+                pieces += 1
+                if chunk.payload is .Some(blob) { streamed.append_cloned(blob.bytes) }
+            },
+            .InvokeComplete(end) => {
+                complete = true
+                if end.error_code is .Some(code) {
+                    fail examples.unexpected("the stream ended with ${code}: ${end.error_details ?? ""}")
+                }
+            },
+            _ => {},
+        }
+    }
+    if !complete { fail examples.unexpected("InvokeWithResponseStream ended without its InvokeComplete event") }
+    echoed("InvokeWithResponseStream, in ${pieces} pieces", std.text.from_utf8_lossy(streamed))?
+
+    // `Marker` in the query string, `NextMarker` in the answer.
+    let listed = false
+    let count: u64 = 0
+    let pages = aws.Pages.of(aws.lambda.ListFunctionsRequest { max_items: .Some(1) })
+    while aws.lambda.pages.list_functions(mut pages)? is .Some(page) {
+        count += 1
+        for function in page.functions ?? [] {
+            if (function.function_name ?? "") == NAME { listed = true }
+        }
+    }
+    examples.say("ListFunctions: ${count} pages")
+    if !listed { fail examples.unexpected("the function is not among those listed") }
+
+    // No concurrency: Lambda throttles every invocation, which is a failure the retry layer
+    // sends again. It gives up at the third try and hands the last answer over.
+    let _ = aws.lambda.Lambda.put_function_concurrency(aws.lambda.PutFunctionConcurrencyRequest { function_name: NAME, reserved_concurrent_executions: 0 })?
+    let before = examples.Tries.count()
+    let throttled = try invoke()
+    let tries = examples.Tries.count() - before
+    match throttled {
+        .Ok(_) => fail examples.unexpected("a function without concurrency was invoked"),
+        .Err(e) => {
+            if !e.is(aws.lambda.error.TOO_MANY_REQUESTS_EXCEPTION) || e.status != 429 { fail e }
+            examples.say("without concurrency: ${e.code} (HTTP ${e.status}, retryable: ${e.retryable}) after ${tries} tries: ${e.message}")
+            if !e.retryable { fail examples.unexpected("${e.code} was not read as a failure to try again after") }
+        },
+    }
+    if tries != ATTEMPTS.to_u64() {
+        fail examples.unexpected("a throttled call was sent ${tries} times, and the retry layer was to send it ${ATTEMPTS} times")
+    }
+
+    // With its concurrency back, the same call is answered.
+    let _ = aws.lambda.Lambda.delete_function_concurrency(aws.lambda.DeleteFunctionConcurrencyRequest { function_name: NAME })?
+    let again = invoke()?
+    echoed("Invoke, the limit gone", said(again.payload))?
+}
+
+priv fn with_function(role_arn: str) needs { aws.lambda.Lambda, aws.Call, examples.Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let created = aws.lambda.Lambda.create_function(aws.lambda.CreateFunctionRequest {
+        function_name: NAME,
+        runtime: .Some(aws.lambda.Runtime.PYTHON313),
+        role: role_arn.clone(),
+        handler: .Some("index.handler"),
+        code: aws.lambda.FunctionCode { zip_file: .Some(package()?) },
+    })?
+    examples.say("created ${created.function_arn ?? "?"}")
+
+    let outcome = try run()
+    let deleted = try aws.lambda.Lambda.delete_function(aws.lambda.DeleteFunctionRequest { function_name: NAME })
+    examples.finish(outcome, deleted, "the function")?
+}
+
+priv fn with_role() needs { aws.lambda.Lambda, aws.iam.Iam, aws.Call, examples.Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let role = aws.iam.Iam.create_role(aws.iam.CreateRoleRequest { role_name: NAME, assume_role_policy_document: TRUST })?.role
+    let outcome = try with_function(role.arn)
+    let deleted = try aws.iam.Iam.delete_role(aws.iam.DeleteRoleRequest { role_name: NAME })
+    examples.finish(outcome, deleted, "the role")?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            // Every try of every call, on standard error, and their number.
+            examples.Tries.Counted,
+            examples.Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: ATTEMPTS }),
+            aws.lambda.Lambda.Live,
+            aws.iam.Iam.Live,
+        } {
+            with_role()?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

@@ -1,0 +1,388 @@
+/// Pages and waiters of the generated clients, in every protocol that has both: DynamoDB
+/// (awsJson1_0), Amazon S3 (restXml), IAM (awsQuery), EC2 (ec2Query) and EventBridgeV2
+/// (rpcv2Cbor), and the pages of EventBridge Scheduler (restJson1), which has no waiter.
+///
+///     AWS_REGION=us-east-1 blood run examples.waits.main
+///
+/// Each part makes a few things, waits for them with the waiter of the model, lists them a
+/// page at a time with pages so small that there has to be more than one, deletes them and
+/// waits until they are gone. Everything is named `blood-aws-example-waits`, so point it at
+/// an emulator (`scripts/integration.sh waits`) or at an account where that is fine. Bucket
+/// names are shared by all of AWS: against the real service name one that no bucket has,
+/// `BLOOD_AWS_EXAMPLE_BUCKET=some-name-nobody-has`.
+///
+/// The waiters pause one to two seconds here. The pauses of the models are longer, twenty
+/// seconds for a table: `aws.WaitOptions` is where a caller says otherwise.
+namespace examples.waits
+
+priv const NAME: str = "blood-aws-example-waits"
+priv const IAM_PATH: str = "/blood-aws-waits/"
+priv const TRUST: str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"
+/// The least EC2 takes as the size of a page is five, so six subnets make two pages.
+priv const SUBNETS: u64 = 6
+
+/// A wait of a minute at most, that looks every second or two.
+priv fn soon() -> aws.WaitOptions {
+    aws.WaitOptions { max_wait_s: 60, min_delay_s: .Some(1), max_delay_s: .Some(2) }
+}
+
+/// Fails unless `found` things came in more than one page.
+priv fn paged(what: str, found: u64, expected: u64, pages: u64) needs { std.sys.Stdio } fails { aws.Error } {
+    examples.say("${what}: ${found} in ${pages} pages")
+    if found != expected {
+        fail examples.unexpected("${what}: ${found} came in ${pages} pages, and ${expected} were made")
+    }
+    if pages < 2 {
+        fail examples.unexpected("${what}: ${found} came in ${pages} page, with a page size that is smaller: the service did not cut the list")
+    }
+}
+
+/// Whether `outcome` is the failure of a wait that ran out of time.
+priv fn timed_out(what: str, outcome: Result<(), aws.Error>) needs { std.sys.Stdio } fails { aws.Error } {
+    match outcome {
+        .Ok(_) => fail examples.unexpected("${what}: the wait ended as if it were there"),
+        .Err(e) => {
+            if e.kind != .Wait || e.code != aws.WAITER_TIMEOUT { fail e.clone() }
+            examples.say("${what}: ${e.code}, as expected: ${e.message}")
+        },
+    }
+}
+
+// ---- DynamoDB: awsJson1_0 -------------------------------------------------------------------
+
+priv fn table(n: u64) -> str {
+    "${NAME}-${n}"
+}
+
+priv fn tables_run() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    for n in 1..3 {
+        aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: table(n) }, soon())?
+    }
+    examples.say("DynamoDB: the waiter TableExists saw both tables ACTIVE")
+
+    // The token of `ListTables` is the last name of a page.
+    let found: u64 = 0
+    let count: u64 = 0
+    let pages = aws.Pages.of(aws.dynamodb.ListTablesInput { limit: .Some(1) })
+    while aws.dynamodb.pages.list_tables(mut pages)? is .Some(page) {
+        count += 1
+        for name in page.table_names ?? [] {
+            if name.starts_with(NAME) { found += 1 }
+        }
+    }
+    paged("DynamoDB ListTables", found, 2, count)?
+
+    // The token of `Scan` is a key, a map of attribute values.
+    for n in 1..4 {
+        let item: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+        item.insert("pk", aws.dynamodb.AttributeValue.S("item#${n}"))
+        aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput { table_name: table(1), item })?
+    }
+    let items: u64 = 0
+    let scans: u64 = 0
+    let scan = aws.Pages.of(aws.dynamodb.ScanInput { table_name: table(1), limit: .Some(1), consistent_read: .Some(true) })
+    while aws.dynamodb.pages.scan(mut scan)? is .Some(page) {
+        scans += 1
+        items += (page.items ?? []).len()
+    }
+    paged("DynamoDB Scan", items, 3, scans)?
+}
+
+priv fn tables() needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let made: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            aws.dynamodb.DynamoDb.create_table(aws.dynamodb.CreateTableInput {
+                table_name: table(n),
+                attribute_definitions: .Some([
+                    aws.dynamodb.AttributeDefinition { attribute_name: "pk", attribute_type: aws.dynamodb.ScalarAttributeType.S },
+                ]),
+                key_schema: .Some([aws.dynamodb.KeySchemaElement { attribute_name: "pk", key_type: aws.dynamodb.KeyType.HASH }]),
+                billing_mode: .Some(aws.dynamodb.BillingMode.PAY_PER_REQUEST),
+            })?
+        }
+    }
+    let outcome: Result<(), aws.Error> = if made is .Ok(_) { try tables_run() } else { made }
+
+    // The tables go away whether or not the middle part worked, and the waiter TableNotExists
+    // says when: `ResourceNotFoundException` is what it waits for.
+    let gone: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            let deleted = try aws.dynamodb.DynamoDb.delete_table(aws.dynamodb.DeleteTableInput { table_name: table(n) })
+            if deleted is .Err(e) {
+                if !e.is(aws.dynamodb.error.RESOURCE_NOT_FOUND_EXCEPTION) { fail e }
+                continue
+            }
+            aws.dynamodb.waiters.table_not_exists(aws.dynamodb.DescribeTableInput { table_name: table(n) }, soon())?
+        }
+    }
+    examples.finish(outcome, gone, "the tables, and the waiter TableNotExists saw them go")?
+}
+
+// ---- Amazon S3: restXml ---------------------------------------------------------------------
+
+priv fn object(n: u64) -> str {
+    "waits/object ${n}.txt"
+}
+
+priv fn objects_run(bucket: str) needs { aws.s3.S3, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // HEAD answers with a status and no body: 200 is what `BucketExists` waits for.
+    aws.s3.waiters.bucket_exists(aws.s3.HeadBucketRequest { bucket: bucket.clone() }, soon())?
+    for n in 1..4 {
+        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: object(n), body: .Some(aws.Blob.from_text("object ${n}\n")) })?
+        aws.s3.waiters.object_exists(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: object(n) }, soon())?
+    }
+    examples.say("S3: the waiters BucketExists and ObjectExists saw the bucket and three objects")
+
+    let found: u64 = 0
+    let count: u64 = 0
+    let pages = aws.Pages.of(aws.s3.ListObjectsV2Request { bucket: bucket.clone(), prefix: .Some("waits/"), max_keys: .Some(1) })
+    while aws.s3.pages.list_objects_v2(mut pages)? is .Some(page) {
+        count += 1
+        found += (page.contents ?? []).len()
+    }
+    paged("S3 ListObjectsV2", found, 3, count)?
+
+    // A wait for what never comes ends as `WaiterTimeout`, with `ErrorKind.Wait`: 404 is an
+    // answer the waiter tries again after, until its time is up.
+    let never = try aws.s3.waiters.object_exists(
+        aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: "waits/no such object" },
+        aws.WaitOptions { max_wait_s: 3, min_delay_s: .Some(1), max_delay_s: .Some(1) },
+    )
+    timed_out("S3 ObjectExists for an object that is not there", never)?
+}
+
+priv fn objects(bucket: str, region_name: str) needs { aws.s3.S3, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // What follows deletes the bucket, so it has to be this run's own.
+    let there = try aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: bucket.clone() })
+    if there is .Ok(_) {
+        fail aws.Error { kind: .Config, code: "BucketExists", message: "the bucket ${bucket} exists, and this example deletes its bucket with all that is in it: give it a name that no bucket has" }
+    }
+    // Outside us-east-1 a bucket is created with the region it lives in.
+    let place: Option<aws.s3.CreateBucketConfiguration> = if region_name == "us-east-1" {
+        .None
+    } else {
+        .Some(aws.s3.CreateBucketConfiguration { location_constraint: .Some(aws.s3.BucketLocationConstraint { value: region_name.clone() }) })
+    }
+    let _ = aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest { bucket: bucket.clone(), create_bucket_configuration: place })?
+    let outcome = try objects_run(bucket)
+
+    let gone: Result<(), aws.Error> = try {
+        for n in 1..4 {
+            let _ = aws.s3.S3.delete_object(aws.s3.DeleteObjectRequest { bucket: bucket.clone(), key: object(n) })?
+            aws.s3.waiters.object_not_exists(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: object(n) }, soon())?
+        }
+        let _ = aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })?
+        aws.s3.waiters.bucket_not_exists(aws.s3.HeadBucketRequest { bucket: bucket.clone() }, soon())?
+    }
+    examples.finish(outcome, gone, "the objects and the bucket, and the waiters ObjectNotExists and BucketNotExists saw them go")?
+}
+
+// ---- IAM: awsQuery --------------------------------------------------------------------------
+
+priv fn role(n: u64) -> str {
+    "${NAME}-${n}"
+}
+
+priv fn roles_run() needs { aws.iam.Iam, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    for n in 1..3 {
+        aws.iam.waiters.role_exists(aws.iam.GetRoleRequest { role_name: role(n) }, soon())?
+    }
+    examples.say("IAM: the waiter RoleExists saw both roles")
+
+    // `Marker` of an answer is `Marker` of the next request, while `IsTruncated` says so.
+    let found: u64 = 0
+    let count: u64 = 0
+    let pages = aws.Pages.of(aws.iam.ListRolesRequest { path_prefix: .Some(IAM_PATH), max_items: .Some(1) })
+    while aws.iam.pages.list_roles(mut pages)? is .Some(page) {
+        count += 1
+        found += page.roles.len()
+    }
+    paged("IAM ListRoles", found, 2, count)?
+}
+
+priv fn roles() needs { aws.iam.Iam, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let made: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            let _ = aws.iam.Iam.create_role(aws.iam.CreateRoleRequest { path: .Some(IAM_PATH), role_name: role(n), assume_role_policy_document: TRUST })?
+        }
+    }
+    let outcome: Result<(), aws.Error> = if made is .Ok(_) { try roles_run() } else { made }
+    let gone: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            let deleted = try aws.iam.Iam.delete_role(aws.iam.DeleteRoleRequest { role_name: role(n) })
+            if deleted is .Err(e) {
+                if !e.is(aws.iam.error.NO_SUCH_ENTITY_EXCEPTION) { fail e }
+            }
+        }
+    }
+    examples.finish(outcome, gone, "the roles")?
+}
+
+// ---- EC2: ec2Query --------------------------------------------------------------------------
+
+priv fn in_vpc(vpc_id: str) -> Option<Vec<aws.ec2.Filter>> {
+    .Some([aws.ec2.Filter { name: .Some("vpc-id"), values: .Some([vpc_id.clone()]) }])
+}
+
+priv fn subnets_run(vpc_id: str, mut made: Vec<str>) needs { aws.ec2.Ec2, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // `Vpcs[].State` of every VPC in the answer is what `VpcAvailable` reads, with JMESPath.
+    aws.ec2.waiters.vpc_available(aws.ec2.DescribeVpcsRequest { vpc_ids: .Some([vpc_id.clone()]) }, soon())?
+    for n in 0..SUBNETS {
+        let subnet = aws.ec2.Ec2.create_subnet(aws.ec2.CreateSubnetRequest { vpc_id: .Some(vpc_id.clone()), cidr_block: .Some("10.0.${n}.0/24") })?.subnet ?? aws.ec2.Subnet {}
+        made.push(subnet.subnet_id ?? "")
+    }
+    aws.ec2.waiters.subnet_available(aws.ec2.DescribeSubnetsRequest { filters: in_vpc(vpc_id) }, soon())?
+    examples.say("EC2: the waiters VpcAvailable and SubnetAvailable saw the VPC and its ${SUBNETS} subnets")
+
+    let found: u64 = 0
+    let count: u64 = 0
+    let pages = aws.Pages.of(aws.ec2.DescribeSubnetsRequest { filters: in_vpc(vpc_id), max_results: .Some(5) })
+    while aws.ec2.pages.describe_subnets(mut pages)? is .Some(page) {
+        count += 1
+        found += (page.subnets ?? []).len()
+    }
+    paged("EC2 DescribeSubnets", found, SUBNETS, count)?
+}
+
+priv fn subnets() needs { aws.ec2.Ec2, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let vpc = aws.ec2.Ec2.create_vpc(aws.ec2.CreateVpcRequest { cidr_block: .Some("10.0.0.0/16") })?.vpc ?? aws.ec2.Vpc {}
+    let vpc_id = vpc.vpc_id ?? ""
+    let made: Vec<str> = []
+    let outcome = try subnets_run(vpc_id, mut made)
+    let gone: Result<(), aws.Error> = try {
+        for subnet_id in made {
+            if subnet_id.is_empty() { continue }
+            let _ = aws.ec2.Ec2.delete_subnet(aws.ec2.DeleteSubnetRequest { subnet_id: .Some(subnet_id.clone()) })?
+        }
+        let _ = aws.ec2.Ec2.delete_vpc(aws.ec2.DeleteVpcRequest { vpc_id: .Some(vpc_id.clone()) })?
+    }
+    examples.finish(outcome, gone, "the subnets and the VPC")?
+}
+
+// ---- EventBridgeV2: rpcv2Cbor ---------------------------------------------------------------
+
+priv fn buses_run(arns: Vec<str>) needs { aws.eventbridgev2.EventBridgeV2, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    for arn in arns {
+        aws.eventbridgev2.waiters.event_bus_active(aws.eventbridgev2.DescribeEventBusRequest { event_bus_arn: arn.clone() }, soon())?
+    }
+    examples.say("EventBridgeV2: the waiter EventBusActive saw both buses ACTIVE")
+
+    let found: u64 = 0
+    let count: u64 = 0
+    let pages = aws.Pages.of(aws.eventbridgev2.ListEventBusesRequest { name_prefix: .Some(NAME), max_results: .Some(1) })
+    while aws.eventbridgev2.pages.list_event_buses(mut pages)? is .Some(page) {
+        count += 1
+        found += (page.event_buses ?? []).len()
+    }
+    paged("EventBridgeV2 ListEventBuses", found, 2, count)?
+}
+
+priv fn buses() needs { aws.eventbridgev2.EventBridgeV2, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let arns: Vec<str> = []
+    let made: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            let created = aws.eventbridgev2.EventBridgeV2.create_event_bus(aws.eventbridgev2.CreateEventBusRequest { name: "${NAME}-${n}" })?
+            arns.push(created.event_bus_arn ?? "")
+        }
+    }
+    let outcome: Result<(), aws.Error> = if made is .Ok(_) { try buses_run(arns) } else { made }
+    let gone: Result<(), aws.Error> = try {
+        for arn in arns {
+            let _ = aws.eventbridgev2.EventBridgeV2.delete_event_bus(aws.eventbridgev2.DeleteEventBusRequest { event_bus_arn: arn.clone() })?
+            aws.eventbridgev2.waiters.event_bus_deleted(aws.eventbridgev2.DescribeEventBusRequest { event_bus_arn: arn.clone() }, soon())?
+        }
+    }
+    examples.finish(outcome, gone, "the buses, and the waiter EventBusDeleted saw them go")?
+}
+
+// ---- EventBridge Scheduler: restJson1 -------------------------------------------------------
+
+priv fn groups_run() needs { aws.scheduler.Scheduler, std.sys.Stdio } fails { aws.Error } {
+    // The token travels in the query string here: `GET /schedule-groups?MaxResults=1&NextToken=`.
+    let found: u64 = 0
+    let count: u64 = 0
+    let pages = aws.Pages.of(aws.scheduler.ListScheduleGroupsInput { name_prefix: .Some(NAME), max_results: .Some(1) })
+    while aws.scheduler.pages.list_schedule_groups(mut pages)? is .Some(page) {
+        count += 1
+        found += page.schedule_groups.len()
+    }
+    paged("Scheduler ListScheduleGroups", found, 2, count)?
+}
+
+priv fn groups() needs { aws.scheduler.Scheduler, std.sys.Stdio } fails { aws.Error } {
+    let made: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            let _ = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: "${NAME}-${n}" })?
+        }
+    }
+    let outcome: Result<(), aws.Error> = if made is .Ok(_) { try groups_run() } else { made }
+    let gone: Result<(), aws.Error> = try {
+        for n in 1..3 {
+            let deleted = try aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: "${NAME}-${n}" })
+            if deleted is .Err(e) {
+                if !e.is(aws.scheduler.error.RESOURCE_NOT_FOUND_EXCEPTION) { fail e }
+            }
+        }
+    }
+    examples.finish(outcome, gone, "the schedule groups")?
+}
+
+/// Every part runs, whatever the one before it came to, so that one run says of each
+/// protocol whether its pages and its waiters work. The first failure is the one reported.
+priv fn run(bucket: str, region_name: str) needs { aws.dynamodb.DynamoDb, aws.s3.S3, aws.iam.Iam, aws.ec2.Ec2, aws.eventbridgev2.EventBridgeV2, aws.scheduler.Scheduler, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let parts: Vec<(str, Result<(), aws.Error>)> = []
+    examples.say("== DynamoDB (awsJson1_0)")
+    parts.push(("DynamoDB", try tables()))
+    examples.say("== Amazon S3 (restXml)")
+    parts.push(("Amazon S3", try objects(bucket, region_name)))
+    examples.say("== IAM (awsQuery)")
+    parts.push(("IAM", try roles()))
+    examples.say("== EC2 (ec2Query)")
+    parts.push(("EC2", try subnets()))
+    examples.say("== EventBridgeV2 (rpcv2Cbor)")
+    parts.push(("EventBridgeV2", try buses()))
+    examples.say("== EventBridge Scheduler (restJson1)")
+    parts.push(("EventBridge Scheduler", try groups()))
+
+    let first: Option<aws.Error> = .None
+    for (name, outcome) in parts {
+        match outcome {
+            .Ok(_) => examples.say("ok: ${name}"),
+            .Err(e) => {
+                examples.say("FAILED: ${name}: ${e.describe()}")
+                if first is .None { first = .Some(e.clone()) }
+            },
+        }
+    }
+    if first is .Some(e) { fail e }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let bucket = std.sys.Env.var_non_empty("BLOOD_AWS_EXAMPLE_BUCKET") ?? NAME
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            // Every try of every call, on standard error.
+            examples.Tries.Counted,
+            examples.Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.dynamodb.DynamoDb.Live,
+            aws.s3.S3.Live,
+            aws.iam.Iam.Live,
+            aws.ec2.Ec2.Live,
+            aws.eventbridgev2.EventBridgeV2.Live,
+            aws.scheduler.Scheduler.Live,
+        } {
+            run(bucket, config.region_name)?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

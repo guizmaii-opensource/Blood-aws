@@ -1,0 +1,151 @@
+/// Temporary credentials at work: a role is assumed with AWS STS, and what STS hands back, a
+/// key, a secret and a session token, signs calls of its own.
+///
+///     AWS_REGION=us-east-1 blood run examples.session.main
+///
+/// It makes the role `blood-aws-example-session`, which trusts its own account, assumes it,
+/// and asks STS who the session is: the answer has to be the session of the role, where the
+/// credentials of the default chain answered with the caller. Then it asks once more with the
+/// same key and secret and no session token, which has to be refused. It deletes the role.
+/// Point it at an emulator (`scripts/integration.sh session`) or at an account where that is
+/// fine.
+namespace examples.session
+
+priv const ROLE: str = "blood-aws-example-session"
+priv const SESSION: str = "blood-aws-session"
+
+/// Who may assume the role: the account of the caller.
+priv fn trust(caller_arn: str, account: str) -> str {
+    let arn = std.text.split(caller_arn, ":")
+    let partition: str = if arn.len() > 1 { arn[1].clone() } else { "aws" }
+    "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:${partition}:iam::${account}:root\"},\"Action\":\"sts:AssumeRole\"}]}"
+}
+
+/// On AWS a new role cannot be assumed the moment it exists: STS says `AccessDenied` until it
+/// has heard of the role, a few seconds later.
+priv fn assume(role_arn: str) -> aws.sts.AssumeRoleResponse needs { aws.sts.Sts, std.sys.Clock } fails { aws.Error } {
+    loop (attempts: u64 = 1) {
+        let outcome = try aws.sts.Sts.assume_role(aws.sts.AssumeRoleRequest {
+            role_arn: role_arn.clone(),
+            role_session_name: SESSION,
+            duration_seconds: .Some(900),
+        })
+        match outcome {
+            .Ok(session) => break session,
+            .Err(e) => {
+                if e.code != "AccessDenied" || attempts >= 10 { fail e }
+                std.sys.Clock.sleep(std.time.seconds(2))
+            },
+        }
+        continue(attempts + 1)
+    }
+}
+
+/// The role, and who made it: its ARN and the ARN of the caller.
+priv fn make_role() -> (str, str) needs { aws.sts.Sts, aws.iam.Iam, std.sys.Stdio } fails { aws.Error } {
+    let me = aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?
+    let caller_arn = me.arn ?? ""
+    examples.say("signed by the default chain, the caller is ${caller_arn}")
+    let role = aws.iam.Iam.create_role(aws.iam.CreateRoleRequest {
+        role_name: ROLE,
+        assume_role_policy_document: trust(caller_arn, me.account ?? ""),
+    })?.role
+    (role.arn.clone(), caller_arn)
+}
+
+/// The credentials of a session of the role.
+priv fn session_of(role_arn: str) -> aws.Credentials needs { aws.sts.Sts, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let assumed = assume(role_arn)?
+    let .Some(temporary) = assumed.credentials else { fail examples.unexpected("AssumeRole answered without credentials") }
+    if temporary.session_token.is_empty() { fail examples.unexpected("AssumeRole answered without a session token") }
+    examples.say("assumed ${role_arn}: the key ${temporary.access_key_id}, and a session token of ${temporary.session_token.len()} bytes")
+    aws.Credentials {
+        access_key_id: temporary.access_key_id.clone(),
+        secret_access_key: temporary.secret_access_key.clone(),
+        session_token: temporary.session_token.clone(),
+    }
+}
+
+priv fn who() -> str needs { aws.sts.Sts } fails { aws.Error } {
+    aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?.arn ?? ""
+}
+
+/// Fails unless `arn` is the session of the role, and not the caller that assumed it.
+priv fn is_the_session(arn: str, caller_arn: str) needs { std.sys.Stdio } fails { aws.Error } {
+    examples.say("signed with them, the caller is ${arn}")
+    if arn == caller_arn || !std.text.contains(arn, "assumed-role/${ROLE}/${SESSION}") {
+        fail examples.unexpected("the session of ${ROLE} was told it is ${arn}, and the caller that assumed it is ${caller_arn}")
+    }
+}
+
+/// Fails unless `bare`, what came of a call signed without the session token, is a refusal.
+priv fn is_refused(bare: Result<str, aws.Error>) needs { std.sys.Stdio } fails { aws.Error } {
+    match bare {
+        .Ok(arn) => fail examples.unexpected("the key of a session without its token was taken, as ${arn}"),
+        .Err(e) => {
+            if e.status != 403 { fail e.clone() }
+            examples.say("without the session token: ${e.code} (HTTP ${e.status}), as expected: ${e.message}")
+        },
+    }
+}
+
+// A layer that binds C, as those of `aws.crt` do, is provided in the body of `main`: so the
+// stacks of this example are all here, one inside the other.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            examples.Tries.Counted,
+            examples.Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.sts.Sts.Live,
+            aws.iam.Iam.Live,
+        } {
+            let (role_arn, caller_arn) = make_role()?
+            let outcome: Result<(), aws.Error> = try {
+                let temporary = session_of(role_arn)?
+                // A stack of its own, whose provider is the credentials of the session in
+                // place of the default chain. The token travels in `x-amz-security-token`,
+                // and the signature covers it.
+                let arn = provide {
+                    aws.CredentialsProvider.Static(temporary),
+                    aws.crt.Live.WithProvider(aws.crt.Options.from_env()),
+                    aws.Call.Live(config),
+                    examples.Traced,
+                    aws.sts.Sts.Live,
+                } {
+                    who()?
+                }
+                is_the_session(arn, caller_arn)?
+
+                // The key and the secret of a session are nothing without its token.
+                let bare: Result<str, aws.Error> = try {
+                    provide {
+                        aws.CredentialsProvider.Static(aws.Credentials {
+                            access_key_id: temporary.access_key_id.clone(),
+                            secret_access_key: temporary.secret_access_key.clone(),
+                        }),
+                        aws.crt.Live.WithProvider(aws.crt.Options.from_env()),
+                        aws.Call.Live(config),
+                        examples.Traced,
+                        aws.sts.Sts.Live,
+                    } {
+                        who()?
+                    }
+                }
+                is_refused(bare)?
+            }
+            let deleted = try aws.iam.Iam.delete_role(aws.iam.DeleteRoleRequest { role_name: ROLE })
+            examples.finish(outcome, deleted, "the role")?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

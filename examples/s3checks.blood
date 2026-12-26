@@ -1,0 +1,378 @@
+/// The checksums of Amazon S3, an upload whose length nobody knows, and presigned URLs that
+/// another program sends.
+///
+///     AWS_REGION=us-east-1 blood run examples.s3checks.main
+///
+/// It makes the bucket `blood-aws-example-s3checks` (`BLOOD_AWS_EXAMPLE_BUCKET` names another,
+/// and has to against AWS, where a bucket name is everybody's), and in it:
+///
+/// - puts an object with a checksum of each algorithm the client computes, and reads each
+///   back with the checksum S3 states of it, which the client holds the bytes against;
+/// - states a checksum that is not the one of the body, which S3 has to refuse as `BadDigest`;
+/// - reads an object through a transport that changes one byte of it on the way, which the
+///   client has to refuse as `ChecksumMismatch`, after trying again;
+/// - writes an object as it comes with a CRC64NVME behind the body;
+/// - hands the transfer manager a body of unknown length that turns out to be two parts;
+/// - puts and gets an object with presigned URLs alone.
+///
+/// Then it deletes all of it. Two more ways to run it are for a program that is not this
+/// client, as `scripts/integration.sh` does with curl:
+///
+///     blood run examples.s3checks.main -- urls DIR    # the bucket, and curl files in DIR
+///     blood run examples.s3checks.main -- clean       # the object of those URLs and the bucket
+///
+/// `urls` writes `put.curl`, `get.curl` and `expired.curl` into DIR, each a file of options
+/// for `curl --config`: the URL, the method and the headers the signature covers. The URL of
+/// `expired.curl` is good for one second. Whoever reads those files can use the bucket for
+/// five minutes.
+namespace examples.s3checks
+
+priv const DEFAULT_BUCKET: str = "blood-aws-example-s3checks"
+priv const BODY: str = "Hello from Blood, with a checksum.\n"
+priv const OTHER_BODY: str = "Another body altogether.\n"
+/// The key the transport of this example changes a byte of.
+priv const GARBLED: str = "checks/garbled-on-the-way.txt"
+priv const REFUSED: str = "checks/refused.txt"
+priv const WRITTEN: str = "checks/written-as-it-came.bin"
+priv const UNKNOWN: str = "checks/of-unknown-length.bin"
+priv const PRESIGNED: str = "presigned/object.txt"
+/// The least S3 takes as a part.
+priv const PART_SIZE: u64 = 5 * 1024 * 1024
+priv const UNKNOWN_SIZE: u64 = PART_SIZE + 1024
+/// How many times the retry layer of `main` sends a call at most.
+priv const ATTEMPTS: u32 = 3
+
+/// A transport that hands every answer on as it came, but for the body of a GET of the key
+/// `GARBLED`, whose first byte it changes: what a fault between S3 and the client would do.
+pub layer Garbling: aws.Transport needs { aws.Transport } {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        let resp = aws.Transport.send(req)?
+        if req.method != "GET" || !std.text.contains(req.url, "garbled-on-the-way") || resp.status != 200 || resp.body.is_empty() {
+            return resp
+        }
+        let body = resp.body.clone()
+        body[0] = body[0] ^ 0x01
+        aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), body }
+    }
+    ..
+}
+
+priv fn text_of(body: Option<aws.Blob>) -> str {
+    let .Some(blob) = body else { return "" }
+    std.text.from_utf8_lossy(blob.bytes)
+}
+
+/// The checksum of `algorithm` among those an answer states.
+priv fn stated(algorithm: str, crc32: Option<str>, crc32_c: Option<str>, crc64_nvme: Option<str>, sha1: Option<str>, sha256: Option<str>) -> str {
+    let found = match algorithm {
+        "CRC32" => crc32,
+        "CRC32C" => crc32_c,
+        "CRC64NVME" => crc64_nvme,
+        "SHA1" => sha1,
+        _ => sha256,
+    }
+    (found ?? "").clone()
+}
+
+/// An object with a checksum of `algorithm`, there and back.
+priv fn there_and_back(bucket: str, algorithm: aws.s3.ChecksumAlgorithm) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let name = algorithm.value.clone()
+    let key = "checks/${name}.txt"
+    let want = aws.checksum.of(name, std.bytes.of_str(BODY)) ?? ""
+
+    // The request names the algorithm, and the client computes the checksum and sends it in
+    // `x-amz-checksum-...`. S3 holds the body against it and says in its answer what it kept.
+    let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        body: .Some(aws.Blob.from_text(BODY)),
+        checksum_algorithm: .Some(algorithm.clone()),
+    })?
+    let kept = stated(name, put.checksum_crc32, put.checksum_crc32_c, put.checksum_crc64_nvme, put.checksum_sha1, put.checksum_sha256)
+    if kept != want {
+        fail examples.unexpected("PutObject with ${name}: the body has the checksum ${want}, and S3 says it kept `${kept}`")
+    }
+
+    // `x-amz-checksum-mode: ENABLED` asks S3 to state the checksum next to the object. The
+    // client holds the bytes against it before it hands them over.
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone(), checksum_mode: .Some(aws.s3.ChecksumMode.ENABLED) })?
+    let told = stated(name, got.checksum_crc32, got.checksum_crc32_c, got.checksum_crc64_nvme, got.checksum_sha1, got.checksum_sha256)
+    if told != want {
+        fail examples.unexpected("GetObject of the object put with ${name}: the body has the checksum ${want}, and S3 states `${told}`, so nothing held the bytes against it")
+    }
+    if text_of(got.body) != BODY { fail examples.unexpected("the object put with ${name} came back as other bytes") }
+    examples.say("${name}: put with ${want}, kept and stated by S3, and the bytes that came back have it")
+}
+
+/// A checksum that is not the one of the body: S3 has to refuse the object.
+priv fn refused(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let wrong = aws.checksum.of("CRC32", std.bytes.of_str(OTHER_BODY)) ?? ""
+    // A checksum the caller states is sent as it is: the client computes none over it.
+    let put = try aws.s3.S3.put_object(aws.s3.PutObjectRequest {
+        bucket: bucket.clone(),
+        key: REFUSED,
+        body: .Some(aws.Blob.from_text(BODY)),
+        checksum_crc32: .Some(wrong.clone()),
+    })
+    match put {
+        .Ok(_) => fail examples.unexpected("S3 took an object whose stated CRC32, ${wrong}, is the one of another body"),
+        .Err(e) => {
+            if !e.is("BadDigest") || e.status != 400 { fail e }
+            examples.say("a CRC32 of another body is refused, as expected: ${e.code} (HTTP ${e.status}): ${e.message}")
+        },
+    }
+    let head = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: REFUSED })
+    match head {
+        .Ok(_) => fail examples.unexpected("the refused object is there all the same"),
+        .Err(e) => {
+            if e.status != 404 { fail e }
+        },
+    }
+}
+
+/// An object one byte of which changes on the way back: the client has to notice.
+priv fn garbled(bucket: str) needs { aws.s3.S3, examples.Tries, std.sys.Stdio } fails { aws.Error } {
+    let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: GARBLED, body: .Some(aws.Blob.from_text(BODY)) })?
+    let before = examples.Tries.count()
+    let got = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: GARBLED })
+    let tries = examples.Tries.count() - before
+    match got {
+        .Ok(object) => fail examples.unexpected("an object whose first byte changed on the way was handed over: ${text_of(object.body)}"),
+        .Err(e) => {
+            if e.code != "ChecksumMismatch" || e.kind != .Transport { fail e }
+            examples.say("a byte changed on the way back: ${e.code} after ${tries} tries: ${e.message}")
+        },
+    }
+    // The failure is one to try again after, and every try met the same fault.
+    if tries != ATTEMPTS.to_u64() {
+        fail examples.unexpected("a body with the wrong checksum was asked for ${tries} times, and the retry layer was to ask ${ATTEMPTS} times")
+    }
+}
+
+/// An object written as it comes, with a CRC64NVME in the trailer behind the body.
+priv fn written(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let size: u64 = 200_000
+    let piece_size: u64 = 64 * 1024
+    let sum = aws.checksum.Running.new("CRC64NVME") ?? fail examples.unexpected("no CRC64NVME")
+    let upload = aws.s3.S3.put_object_upload(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: WRITTEN, checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.CRC64_NVME) },
+        aws.UploadOptions { length: .Some(size) },
+    )?
+    defer upload.close()
+    let left = size
+    let pieces: u64 = 0
+    while left > 0 {
+        let now = if left > piece_size { piece_size } else { left }
+        let piece = std.Vec.filled<u8>(now, (65 + pieces % 26).to_u8())
+        sum.update(piece)
+        upload.write(piece)?
+        pieces += 1
+        left -= now
+    }
+    let put = upload.finish()?
+    let want = sum.value()
+    examples.say("wrote `${WRITTEN}` in ${pieces} pieces with the CRC64NVME ${want} behind them; S3 says it kept `${put.checksum_crc64_nvme ?? ""}`")
+
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: WRITTEN })?
+    let bytes = (got.body ?? aws.Blob.from_text("")).bytes
+    let has = aws.checksum.of("CRC64NVME", bytes) ?? ""
+    if bytes.len() != size || has != want {
+        fail examples.unexpected("`${WRITTEN}` was written as ${size} bytes with the CRC64NVME ${want} and read as ${bytes.len()} bytes with ${has}")
+    }
+    let told = got.checksum_crc64_nvme ?? ""
+    if told != want {
+        fail examples.unexpected("`${WRITTEN}` has the CRC64NVME ${want}, which travelled behind its body, and S3 states `${told}`")
+    }
+    examples.say("and read back: ${bytes.len()} bytes, and S3 states the same CRC64NVME")
+}
+
+/// A body whose length nobody says, through the transfer manager: it reads ahead to learn
+/// whether one request will do, and here it will not.
+priv fn of_unknown_length(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let sent = std.crypto.Sha256.new()
+    let at: u64 = 0
+    let stored = aws.s3transfer.upload(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: UNKNOWN },
+        aws.s3transfer.UploadOptions { multipart_threshold: PART_SIZE, part_size: PART_SIZE, concurrency: 2 },
+        .None,
+        // In a program this reads a socket or a pipe. No bytes is how the source says it is over.
+        { most =>
+            let left = UNKNOWN_SIZE - at
+            let now = if left > most { most } else { left }
+            let now = if now > 1_000_000 { 1_000_000 } else { now }
+            let piece = std.Vec.filled<u8>(now, (97 + at / 1_000_000 % 26).to_u8())
+            sent.update(piece)
+            at += now
+            .Ok(piece)
+        },
+    )?
+    if stored.size != UNKNOWN_SIZE || stored.parts != 2 {
+        fail examples.unexpected("`${UNKNOWN}` is ${UNKNOWN_SIZE} bytes, two parts, and went as ${stored.size} bytes in ${stored.parts} parts")
+    }
+    let (bytes, done) = aws.s3transfer.download_bytes(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: UNKNOWN }, aws.s3transfer.DownloadOptions {})?
+    let was = std.enc.hex_32(sent.finish())
+    let is = std.enc.hex_32(std.crypto.sha256(bytes))
+    if was != is { fail examples.unexpected("`${UNKNOWN}` was sent with the SHA-256 ${was} and read with ${is}") }
+    let checked = if done.checked is .Some(algorithm) { algorithm.value.clone() } else { "no checksum" }
+    examples.say("a body of unknown length went as ${stored.size} bytes in ${stored.parts} parts, and came back the same, checked against ${checked}")
+    // The checksum of the whole object is what makes the download more than a comparison of
+    // two hashes this program made itself.
+    if done.checked is .None {
+        fail examples.unexpected("S3 stated no checksum of the whole of `${UNKNOWN}`, so the download was held against nothing")
+    }
+}
+
+priv fn request_id(resp: aws.HttpResponse) -> str {
+    resp.header("x-amz-request-id") ?? (resp.header("x-amzn-requestid") ?? "none")
+}
+
+/// An object put and read by presigned URLs alone: the requests carry no key, and are not
+/// signed again. The transport of this client plays the program that was handed the URLs.
+priv fn by_urls(bucket: str) needs { aws.Call, aws.Transport, std.sys.Stdio } fails { aws.Error } {
+    let put = aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: PRESIGNED }, 60)?
+    let stored = aws.Transport.send(aws.HttpRequest { method: put.method.clone(), url: put.url.clone(), headers: put.headers.clone(), body: std.bytes.of_str(BODY) })?
+    if stored.status != 200 {
+        fail examples.unexpected("the presigned ${put.method} of `${PRESIGNED}` answered HTTP ${stored.status} [request ${request_id(stored)}]: ${stored.text()}")
+    }
+    let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: PRESIGNED }, 60)?
+    let read = aws.Transport.send(aws.HttpRequest { method: get.method.clone(), url: get.url.clone(), headers: get.headers.clone() })?
+    if read.status != 200 || read.text() != BODY {
+        fail examples.unexpected("the presigned ${get.method} of `${PRESIGNED}` answered HTTP ${read.status} [request ${request_id(read)}]: ${read.text()}")
+    }
+    examples.say("put by a presigned URL and read by another: ${std.text.trim(read.text())}")
+}
+
+priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, aws.Transport, examples.Tries, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    there_and_back(bucket, aws.s3.ChecksumAlgorithm.CRC32)?
+    there_and_back(bucket, aws.s3.ChecksumAlgorithm.CRC32_C)?
+    there_and_back(bucket, aws.s3.ChecksumAlgorithm.CRC64_NVME)?
+    there_and_back(bucket, aws.s3.ChecksumAlgorithm.SHA1)?
+    there_and_back(bucket, aws.s3.ChecksumAlgorithm.SHA256)?
+    refused(bucket)?
+    garbled(bucket)?
+    written(bucket)?
+    of_unknown_length(bucket)?
+    by_urls(bucket)?
+}
+
+/// Deletes every object of the bucket. The bucket is this example's own.
+priv fn empty(bucket: str) needs { aws.s3.S3 } fails { aws.Error } {
+    let keys: Vec<str> = []
+    let pages = aws.Pages.of(aws.s3.ListObjectsV2Request { bucket: bucket.clone() })
+    while aws.s3.pages.list_objects_v2(mut pages)? is .Some(page) {
+        for object in page.contents ?? [] {
+            if object.key is .Some(key) { keys.push(key.clone()) }
+        }
+    }
+    for key in keys {
+        let _ = aws.s3.S3.delete_object(aws.s3.DeleteObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    }
+}
+
+/// Makes the bucket, which has to be new: what follows deletes it with all that is in it.
+priv fn create(bucket: str, region_name: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let there = try aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: bucket.clone() })
+    if there is .Ok(_) {
+        fail aws.Error { kind: .Config, code: "BucketExists", message: "the bucket ${bucket} exists, and this example deletes its bucket with all that is in it: give it a name that no bucket has, or run it with `clean` if it is what an earlier run left" }
+    }
+    // Outside us-east-1 a bucket is created with the region it lives in.
+    let place: Option<aws.s3.CreateBucketConfiguration> = if region_name == "us-east-1" {
+        .None
+    } else {
+        .Some(aws.s3.CreateBucketConfiguration { location_constraint: .Some(aws.s3.BucketLocationConstraint { value: region_name.clone() }) })
+    }
+    let _ = aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest { bucket: bucket.clone(), create_bucket_configuration: place })?
+    examples.say("created the bucket ${bucket}")
+}
+
+priv fn all(bucket: str, region_name: str) needs { aws.s3.S3, aws.Call, aws.Transport, examples.Tries, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    create(bucket, region_name)?
+    let outcome = try run(bucket)
+    let deleted: Result<(), aws.Error> = try {
+        empty(bucket)?
+        let _ = aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })?
+    }
+    examples.finish(outcome, deleted, "the objects and the bucket")?
+}
+
+/// A presigned request as a file of options for `curl --config`. curl writes `host` itself.
+priv fn curl_options(presigned: aws.Presigned) -> str {
+    let out = "url = \"${presigned.url}\"\nrequest = \"${presigned.method}\"\n"
+    for h in presigned.headers {
+        if std.text.eq_ignore_ascii_case(h.name, "host") { continue }
+        out.push("header = \"${h.name}: ${h.value}\"\n")
+    }
+    out
+}
+
+priv fn write(dir: str, name: str, presigned: aws.Presigned) needs { std.sys.Fs, std.sys.Stdio } fails { aws.Error } {
+    let path = "${dir}/${name}"
+    try { std.sys.Fs.write(path, std.slice.to_vec(std.bytes.of_str(curl_options(presigned))))? } catch {
+        std.sys.IoError { kind, .. } => fail aws.Error { kind: .Config, code: "CannotWrite", message: "cannot write ${path}: ${kind.message()}" },
+    }
+    examples.say("wrote ${path}: ${presigned.method}, ${presigned.headers.len()} headers")
+}
+
+/// The bucket, and in `dir` what curl needs to put an object into it and to read it back.
+priv fn urls(bucket: str, region_name: str, dir: str) needs { aws.s3.S3, aws.Call, std.sys.Fs, std.sys.Stdio } fails { aws.Error } {
+    create(bucket, region_name)?
+    write(dir, "put.curl", aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: PRESIGNED }, 300)?)?
+    write(dir, "get.curl", aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: PRESIGNED }, 300)?)?
+    // Good for one second: whoever sends it after that has to be refused.
+    write(dir, "expired.curl", aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: PRESIGNED }, 1)?)?
+}
+
+/// What `urls` and curl left: the one object and the bucket. A bucket that is not there, or
+/// that holds anything else, is left alone.
+priv fn clean(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let there = try aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: bucket.clone() })
+    if there is .Err(e) {
+        if e.status != 404 { fail e }
+        examples.say("there is no bucket ${bucket} to delete")
+        return
+    }
+    let _ = aws.s3.S3.delete_object(aws.s3.DeleteObjectRequest { bucket: bucket.clone(), key: PRESIGNED })?
+    let _ = aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })?
+    examples.say("deleted `${PRESIGNED}` and the bucket ${bucket}")
+}
+
+priv fn dispatch(args: Vec<str>, bucket: str, region_name: str) needs { aws.s3.S3, aws.Call, aws.Transport, examples.Tries, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { aws.Error } {
+    if args.is_empty() {
+        all(bucket, region_name)?
+    } else if args[0] == "urls" && args.len() == 2 {
+        urls(bucket, region_name, args[1])?
+    } else if args[0] == "clean" && args.len() == 1 {
+        clean(bucket)?
+    } else {
+        fail aws.Error { kind: .Config, code: "Usage", message: "run it with no argument, with `urls DIR`, or with `clean`" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let bucket = std.sys.Env.var_non_empty("BLOOD_AWS_EXAMPLE_BUCKET") ?? DEFAULT_BUCKET
+        provide {
+            // The transfer manager sends parts on tasks of their own.
+            std.tasks.PoolTasks,
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            // Between the stack and `aws.Call.Live`: the fault this example is about.
+            Garbling,
+            aws.Call.Live(config),
+            // Every try of every call, on standard error, and their number.
+            examples.Tries.Counted,
+            examples.Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: ATTEMPTS }),
+            aws.s3.S3.Live,
+        } {
+            dispatch(std.os.args(), bucket, config.region_name)?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
