@@ -16,8 +16,8 @@ sets up the transport. Both are plain values given to a layer in `main`.
 
 `account_id_endpoint_mode`, `request_checksums` and `response_checksums` are new in 0.5.0.
 
-<Badge type="warning" text="coming in 0.6.0" /> The eight fields from `sigv4a_signing_region_set` to `sts_regional_endpoints` are on the `main`
-branch, and v0.5.0 has none of them. In v0.5.0 `request_checksums` is about a body that is at hand
+<Badge type="warning" text="coming in 0.6.0" /> `endpoint_discovery` and the eight fields from `sigv4a_signing_region_set` to
+`sts_regional_endpoints` are on the `main` branch, and v0.5.0 has none of them. In v0.5.0 `request_checksums` is about a body that is at hand
 alone: it sends no checksum behind a body that is written piece by piece.
 
 ### From the environment
@@ -35,7 +35,9 @@ And it reads `AWS_REQUEST_CHECKSUM_CALCULATION` into
 `when_supported` or `when_required`, in upper or lower case, and `when_supported` when the variable
 is not set. Any other word fails with a `Config` error, code `InvalidChecksumSetting`, whose message
 names the variable.
-<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch it reads six more: `AWS_SIGV4A_SIGNING_REGION_SET` into
+<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch it reads seven more: `AWS_ENDPOINT_DISCOVERY_ENABLED` into
+`endpoint_discovery`, `true`, `false` or `auto` in upper or lower case, `auto` when the variable
+is not set, where any other word fails as `InvalidEndpointDiscovery`; `AWS_SIGV4A_SIGNING_REGION_SET` into
 `sigv4a_signing_region_set`, `*` or region names with commas between them, where anything else
 fails as `InvalidRegion`; the switches `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` and
 `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS`, on when the variable says `true`;
@@ -76,6 +78,11 @@ These are the variables of the AWS SDKs. With no region it fails with a `Config`
   speaks the protocol of Amazon S3 and refuses the headers needs `.WhenRequired` in both. An
   operation that requires a checksum is sent a CRC32 under both settings.
   [Checksums](/guide/s3#checksum-settings) has the table.
+- <Badge type="warning" text="coming in 0.6.0" /> **`endpoint_discovery`** says which calls the layer `aws.Call.Discovery` sends to an
+  address their service's `DescribeEndpoints` returns: `.Auto`, the default, those that have
+  nowhere else to go; `.Enabled`, those of Amazon DynamoDB that can go there too; `.Disabled`,
+  none. Without that layer nothing is discovered, whatever the field says.
+  [Where a model allows it](/guide/endpoints#discovery-settings) has the table.
 - <Badge type="warning" text="coming in 0.6.0" /> **`sigv4a_signing_region_set`** names the regions a
   [Signature Version 4A](/guide/endpoints#sigv4a) holds in, for the few endpoints that take that
   signature. Empty, such an endpoint is signed for the regions its rules name.

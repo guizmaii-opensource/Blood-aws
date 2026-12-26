@@ -195,8 +195,10 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   for a copy from another region. The S3 and STS endpoint settings of the AWS SDKs:
   acceleration, addressing style, `use_arn_region`, regional endpoints. Profiles that sign in
   through IAM Identity Center (SSO) or `aws login`, and a bearer token from an IAM Identity
-  Center session. A transfer manager for S3, `aws.s3transfer`, whose API is still under
-  review. 978 tests.
+  Center session. A transfer manager for S3, `aws.s3transfer`. A layer that follows an S3
+  bucket to the region it is in, `aws.Call.S3Redirect`. Endpoint discovery for the operations
+  of DynamoDB that allow it, when `endpoint_discovery` asks for it. A twelfth checked-in
+  client, `aws.s3control`, with the Outposts ARNs of S3 Control. 1,042 tests.
 - **Tested.** 856 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and eleven example programs against
   AWS Emulator on every push.
@@ -293,6 +295,7 @@ blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 `scripts/check-consumer.sh` does this on every push with a program of its own, which it then
 checks, builds and runs. Only the eleven checked-in clients can be named this way: another
 service is [generated](#every-service) into a fork of yours first.
+**Coming in 0.6.0, not in v0.5.0:** a twelfth, `aws/s3control` as `aws.s3control`.
 [In a project of your own][site-your-project] explains each step.
 
 ## Every service
@@ -380,7 +383,7 @@ pub shareable service Scheduler {
 | `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, pagination and waiters, checksums, idempotency tokens, a SigV4 signer that also presigns, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
 | `aws/s3transfer/` | `aws.s3transfer` | **Coming in 0.6.0, not in v0.5.0:** a transfer manager for Amazon S3, written by hand over the generated client |
-| `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The eleven checked-in clients. Generated: do not edit |
+| `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The eleven checked-in clients. Generated: do not edit. **Coming in 0.6.0, not in v0.5.0:** `aws/s3control/` is the twelfth |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |
 | `examples/` | `examples` | Eleven runnable programs, and the snippets the website shows |
@@ -421,6 +424,14 @@ credentials name one: `account_id_endpoint_mode: .Disabled` keeps it on the regi
 endpoint. The 32 operations of Amazon Timestream that go to a discovered endpoint need the
 layer `aws.Call.Discovery`.
 
+**Coming in 0.6.0, not in v0.5.0:** `endpoint_discovery: .Enabled`, or
+`AWS_ENDPOINT_DISCOVERY_ENABLED=true`, has that layer discover an endpoint for the 46
+operations of DynamoDB that allow it too, and a discovered address then stands in for the
+endpoint of the account. It is off by default, as in the AWS SDKs. The layer
+`aws.Call.S3Redirect` sends a call that S3 refuses because its bucket is in another region
+once more, to that region, and nothing is followed without it. `aws.s3control` sends the ARN
+of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.com`.
+
 ## What is tested
 
 | What | How | What it shows |
@@ -428,7 +439,7 @@ layer `aws.Call.Discovery`.
 | The runtime | `blood test aws` | The protocols, against Smithy's own protocol tests for awsQuery, ec2Query and rpcv2Cbor; the CBOR reader on the examples of RFC 8949; the event-stream codec on the test vectors the AWS SDKs share; the rules engine on Smithy's tests of its functions; retries, tokens, errors, configuration, answers read as they arrive, bodies written piece by piece, calls that send events while they are answered. All against a scripted transport, with no network |
 | SigV4 | `blood test aws`, `blood test aws/crt` | The signer in Blood and the CRT's both reproduce AWS's published signatures, the Amazon S3 examples included, and agree with each other. The signatures of the events of a stream, computed in Blood, are those of the test vector of the CRT's signer. A presigned URL has the signature of the example in the Amazon S3 API reference and of eleven `query-*` vectors of aws-c-auth |
 | The binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input, responses read while the server is still sending, and HTTP/2 without TLS against a peer the test plays |
-| The generator | `blood test codegen` | Reading models, naming, rendering, and the eleven generated clients called against a fake `aws.Call`, most of them with the requests and responses of their API references |
+| The generator | `blood test codegen` | Reading models, naming, rendering, and the eleven generated clients called against a fake `aws.Call`, most of them with the requests and responses of their API references. **Coming in 0.6.0, not in v0.5.0:** twelve, with `aws.s3control` |
 | The C shim | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, through responses read as they arrive and through HTTP/2 without TLS, under ASan + UBSan and under TSan. No reports |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 459 generated services type-check together with the runtime |
 | Endpoints | `blood run aws.conformance.main` | The 14,917 endpoint tests AWS's models carry pass on the models, and again on the rule sets the generated packages carry |
@@ -480,8 +491,10 @@ only reads, with real credentials would close that gap.
   has met AWS. The operations of other services that take a presigned URL of themselves, EC2
   `CopySnapshot` among them, are not given one. **Coming in 0.6.0, not in v0.5.0:** ten of them are.
 - **S3 is the plain path**: no directory buckets, no transfer manager. **Coming in 0.6.0, not in v0.5.0:** both, and the
-  endpoint settings of the AWS SDKs. A redirect to the region of a bucket is still not
-  followed. Since 0.5.0 a request
+  endpoint settings of the AWS SDKs. A redirect to the region of a bucket is followed with
+  the layer `aws.Call.S3Redirect` and not without it, and never for a body written piece by
+  piece. The transfer manager resumes nothing, copies no directory and reports no progress.
+  Since 0.5.0 a request
   whose body is at hand carries a CRC32, or the checksum of the algorithm it names, and an
   answer that states a checksum is checked against its body. That puts new headers on
   `PutObject`, `UploadPart` and `GetObject` by default: a store that speaks S3's protocol and
@@ -496,10 +509,13 @@ only reads, with real credentials would close that gap.
   the constants of the adaptive rate limiter were written from memory of how the SDKs behave.
 - **The endpoints of an account and endpoint discovery have met no service**, AWS or
   emulator. Timestream needs the layer `aws.Call.Discovery`, and without it its 32 discovered
-  operations are refused.
+  operations are refused. **Coming in 0.6.0, not in v0.5.0:** discovery for the 46 operations of DynamoDB that allow
+  it, off unless `endpoint_discovery` is `.Enabled`. It needs the permission
+  `dynamodb:DescribeEndpoints`.
 - **Coming in 0.6.0, not in v0.5.0:** **none of it has met AWS.** The trailer and the transfer manager have met AWS Emulator,
   through the S3 example in CI. SigV4A, directory buckets, the SSO and login profiles where
-  they are answered with credentials, and the presigned URL of a copy have met nothing but
+  they are answered with credentials, the presigned URL of a copy, the redirect to the
+  region of a bucket, optional endpoint discovery and `aws.s3control` have met nothing but
   scripted peers.
 - **Unions are `enum`s since 0.5.0**, which breaks code written for 0.4.0, where a union was
   a structure of optional members. A member this client does not know is read as `Unknown`,

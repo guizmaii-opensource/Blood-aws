@@ -13,7 +13,7 @@ None of the versions to come has a date.
 | 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, released |
 | 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, released, but for what is said [below](#streaming) |
 | 0.5.0 | Typed errors, unions and defaults; the retry strategies of the SDKs, pagination and waiters; checksums and presigned URLs for Amazon S3; the endpoints of an account and endpoint discovery | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a> and <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a>, and the parts of #6 and #7 named [below](#released-0-5-0). Released |
-| 0.6.0 | Every feature that is left: the rest of Amazon S3 and of signing, the rest of credentials and of endpoints | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> and <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a>. Not released: most of it is on the `main` branch, see [below](#next-0-6-0) |
+| 0.6.0 | Every feature that is left: the rest of Amazon S3 and of signing, the rest of credentials and of endpoints | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> and <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a>. Not released: it is on the `main` branch but for what is said [below](#next-0-6-0) |
 | 0.7.0 | Distribution: every client one command away, the rule for versions, the CRT without building it by hand, Windows for a program of your own | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a> |
 | 1.0.0 | The promise | <a :href="$facts.repository + '/issues/9'" target="_blank" rel="noreferrer">#9</a> |
 
@@ -195,8 +195,9 @@ two forms of event streams that no checked-in client has.
 ### 0.6.0: the features that are left {#next-0-6-0}
 
 <Badge type="warning" text="coming in 0.6.0" /> Not released. 0.6.0 holds what issues #6 and #7
-list: the rest of Amazon S3 and of signing, and the rest of credentials and of endpoints. Most of it
-is done on the `main` branch, and v0.5.0 has none of it. None of it has met AWS, and
+list: the rest of Amazon S3 and of signing, and the rest of credentials and of endpoints. Every item
+of the two lists is done on the `main` branch but two, which are named below, and v0.5.0 has none
+of it. None of it has met AWS, and
 [Limits](/project/limits#next) says what has met AWS Emulator and what has met nothing.
 
 Done on the branch:
@@ -222,23 +223,34 @@ Done on the branch:
 - **[A source of bearer tokens that renews them](/guide/credentials#token-provider)**:
   `aws.TokenProvider`, and the layer `aws.Call.Bearer.WithProvider`.
 - **[A transfer manager for Amazon S3](/guide/s3#transfer-manager)**, the package
-  `aws.s3transfer`: an upload in parts and a download in ranges, several at once. Its API is
-  still under review and its names may change before the release.
+  `aws.s3transfer`: an upload in parts and a download in ranges, several at once. It resumes
+  nothing, copies no directory and reports no progress.
+- **[A redirect to the region of a bucket](/guide/s3#region-redirect)**: the layer
+  `aws.Call.S3Redirect` sends a call that Amazon S3 refuses for the wrong region once more, to
+  the region the answer names, and remembers it. It is a layer a program adds, where the AWS
+  SDKs follow by themselves.
+- **[The Outposts ARNs of Amazon S3 Control](/guide/endpoints#s3-control)**, with `aws.s3control`
+  as the twelfth checked-in client. It does not fill the account of a call from the ARN.
+- **[Endpoint discovery where a model allows it](/guide/endpoints#discovery-settings)** and does
+  not require it, which is 46 operations of DynamoDB: `aws.Config.endpoint_discovery`, read from
+  `AWS_ENDPOINT_DISCOVERY_ENABLED`. It is off unless asked for, as in the AWS SDKs.
 
-Still open, and each may move to a later version:
+Not in 0.6.0, of what the two issues list:
 
-- endpoint discovery where a model allows it and does not require it, which is 46 operations of
-  DynamoDB. They go to the endpoint the rules give;
-- a decision on what an instant is. Today it is
-  [a number of nanoseconds](/project/limits#dates), which reaches from 1677 to 2262;
-- signing and resolving credentials without holding a worker: [below](#the-rest-of-the-waiting).
-  It depends on what Blood offers, and is the likeliest of the three to move;
-- following a redirect to the region of a bucket, and the Outposts ARNs of Amazon S3 Control.
-  Issue #6 lists both, and nothing of either is on the branch.
+- **A decision on what an instant is.** It is still open. Today an instant is
+  [a number of nanoseconds](/project/limits#dates), which reaches from 1677 to 2262. The decision
+  may move to the review of the public API [before 1.0.0](#before-1-0-0).
+- **Signing and resolving credentials without holding a worker.** Moved out of 0.6.0, and now a
+  [limit](/project/limits#blocking). Signing was measured at a median of some 6 microseconds,
+  which is not worth a wait. A lookup of credentials holds its worker on the first call and when
+  the credentials expire, and at no other time. See [below](#the-rest-of-the-waiting).
+
+And one thing the work brought that stays a limit: `role_arn` over a `source_profile` that signs
+in through IAM Identity Center [is not followed](/guide/credentials#sso-not-supported).
 
 ### The rest of the waiting {#the-rest-of-the-waiting}
 
-*0.6.0, as far as Blood allows it.* A request waits for its response on a descriptor, which is a wait
+*No version: when Blood allows it.* It was planned for 0.6.0. A request waits for its response on a descriptor, which is a wait
 Blood's scheduler knows about. Signing and resolving credentials still wait inside a C call, and so
 does a request on Windows. And a task that waits is still a parked thread. Blood has no public way yet
 to say that a C call blocks

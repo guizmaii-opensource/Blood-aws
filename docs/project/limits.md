@@ -43,7 +43,13 @@ No longer limits on `main`:
   endpoints of STS.
 - [IAM Identity Center and `aws login` profiles](/guide/credentials#sso), and
   [a bearer token from an IAM Identity Center session](/guide/credentials#token-provider).
-- [A transfer manager for S3](/guide/s3#transfer-manager), whose API is still under review.
+- [A transfer manager for S3](/guide/s3#transfer-manager), `aws.s3transfer`.
+- [A layer that follows a bucket of S3 to its region](/guide/s3#region-redirect),
+  `aws.Call.S3Redirect`. Nothing is followed without it.
+- [Endpoint discovery where a model allows it](/guide/endpoints#discovery-settings), for 46
+  operations of DynamoDB, with `aws.Config.endpoint_discovery`. It is off unless asked for.
+- [`aws.s3control`](/guide/endpoints#s3-control), a twelfth checked-in client, and the Outposts
+  ARNs of S3 Control.
 
 What has met what. Nothing of it has met AWS, like everything else here:
 
@@ -51,6 +57,9 @@ What has met what. Nothing of it has met AWS, like everything else here:
 |---|---|
 | The checksum behind a streamed upload | AWS Emulator, in CI: the S3 example writes 3 MiB in 49 pieces through `put_object_upload` over TLS, and the emulator takes it |
 | The transfer manager | AWS Emulator, in CI: the S3 example uploads 5 MiB in two parts and reads them back in three ranges, checked against the CRC32 of the object. The rest is tested against a fake of the S3 client |
+| The redirect to the region of a bucket | Nothing. The tests answer from a script what botocore 1.45.8 is answered, and compare the requests with its |
+| Optional endpoint discovery | Nothing. The tests play `DescribeEndpoints` from a script |
+| `aws.s3control` and its Outposts ARNs | Nothing. The addresses are those of the endpoint tests of the model and of botocore 1.45.8. No example calls the client |
 | Signature Version 4A | Nothing. The signature of the CRT is verified in a test with the public key the test suite of aws-c-auth publishes for its credentials, and the addresses are those of the endpoint tests of the models |
 | Directory buckets and their sessions | Nothing. The tests play `CreateSession` from a script |
 | IAM Identity Center and `aws login` profiles | Nothing that answers with credentials. The tests renew a token at an SSO OIDC service they play, and see through a proxy which hosts the chain asks. No test has the portal or the sign-in service answer |
@@ -72,10 +81,16 @@ The limits `main` brings:
   is not followed. A session that has ended is not renewed past its refresh token: the message
   says which command to run.
 - **The transfer manager keeps parts in memory**, up to as many as it has requests under way, and
-  resumes nothing: a failed upload is aborted, and a failed download starts again.
-- **Still not there for S3:** following a redirect to the region of a bucket, and taking an
-  Outposts ARN apart for S3 Control.
-- **Optional endpoint discovery**, which DynamoDB's model allows, is not done.
+  resumes nothing: a failed upload is aborted, and a failed download starts again. It copies no
+  directory and reports no progress: [What it does not do](/guide/s3#transfer-limits).
+- **A redirect to the region of a bucket is followed with a layer, and not without it.**
+  `aws.Call.S3Redirect` is not in a stack unless a program puts it there. It sends no streamed
+  upload again, follows nothing under `endpoint_url`, and where the answer names no region it
+  sends one `HeadBucket` more. It remembers 1024 buckets.
+- **Optional endpoint discovery is off unless asked for**, and with it on, a caller that may not
+  call `DescribeEndpoints` fails every call of the 46 operations.
+- **`aws.s3control` does not fill the account from an ARN**, and ignores `s3_accelerate`:
+  [S3 Control](/guide/endpoints#s3-control).
 
 ## Blood is pre-alpha {#blood}
 
@@ -266,7 +281,8 @@ Not there:
 - a checksum of a body that is [written piece by piece](#streaming), and such a body without its
   length.
 
-<Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) only the redirect and the body without its length are left of that list.
+<Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) only the body without its length is left of that list, and the redirect is
+followed [with a layer](/guide/s3#region-redirect) alone.
 
 ### Checksums {#checksums}
 
@@ -328,7 +344,9 @@ is left of it:
 
 Access points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the way the
 SDKs do. <Badge type="warning" text="coming in 0.6.0" /> On `main` the tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
-through a scripted transport. S3 Control is as it was.
+through a scripted transport, and [`aws.s3control`](/guide/endpoints#s3-control) sends the ARN of
+an access point or a bucket on an outpost where the SDKs do. It does not fill the account of a
+call from the ARN.
 
 `WriteGetObjectResponse`, the answer of an S3 Object Lambda function, is generated and goes to the host
 S3's rules name for it. Its model lets the body travel unsigned. `write_get_object_response`, which
@@ -393,14 +411,21 @@ its test. What is left of it:
 - **It has never met Timestream.** The tests play `DescribeEndpoints` from a script. What the real
   one answers, and that the service takes the call at the address it names, is not verified.
 - **A discovery that fails fails the call.** The layer keeps no older address to fall back on.
+  <Badge type="warning" text="coming in 0.6.0" /> For an operation the regional endpoint handles too, it does: see the last item.
 - **An address is a host name, reached over HTTPS.** An answer that names a scheme, a port or a
   path is refused, as `EndpointDiscoveryFailed`.
 - **One address for each service and caller.** The layer takes the first endpoint of the answer and
   keeps it under the name of the service and the access key id of the signer, or else the account
   of its credentials. A signer of your own that tells neither shares one address among its callers.
   The layer is written for the awsJson protocols, which is what the two Timestream services speak.
-- **Optional discovery is not done.** DynamoDB marks 46 operations as ones that may use a discovered
-  endpoint and need not. They go to the endpoint the rules give.
+- **Optional discovery is not done** in v0.5.0. DynamoDB marks 46 operations as ones that may use
+  a discovered endpoint and need not. They go to the endpoint the rules give.
+  <Badge type="warning" text="coming in 0.6.0" /> On `main` the layer discovers for them where `aws.Config.endpoint_discovery` is
+  `.Enabled`, and not otherwise. A discovery that gets no answer then sends the call to the last
+  address, else to the endpoint of the rules, and the service is not asked again for 60 seconds.
+  The caller needs the permission `dynamodb:DescribeEndpoints`. `.Disabled` refuses the
+  operations of Timestream as `EndpointDiscoveryRequired`. None of it has met DynamoDB:
+  [Where a model allows it](/guide/endpoints#discovery-settings).
 
 Without the layer, ask for the address and build the client with it, as a program for 0.4.0 did:
 

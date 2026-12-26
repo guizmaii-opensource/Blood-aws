@@ -27,6 +27,8 @@ once, where the program starts:
 
 <ClientList />
 
+  <Badge type="warning" text="coming in 0.6.0" /> `aws.s3control` is on the `main` branch and not in v0.5.0, which has the other eleven.
+
 - **A runtime**, in Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, retries,
   idempotency tokens, a Signature Version 4 signer, and the derivers that write a client from a
   declaration. See the [runtime API](/reference/api/).

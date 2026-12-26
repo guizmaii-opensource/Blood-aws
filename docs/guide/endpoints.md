@@ -56,6 +56,7 @@ none of them:
 
 | Field | From the environment | What the rules make of it |
 |---|---|---|
+| `endpoint_discovery` | `AWS_ENDPOINT_DISCOVERY_ENABLED`: `true`, `false` or `auto`, in upper or lower case | Which calls `aws.Call.Discovery` sends to a discovered address: [Endpoint discovery](#discovery-settings). `.Auto` when nothing says otherwise. Any other word in the variable fails `from_env()` with `InvalidEndpointDiscovery`. No rule set reads it: the layer and `aws.Call.Live` do |
 | `sigv4a_signing_region_set` | `AWS_SIGV4A_SIGNING_REGION_SET`: `*`, or region names with commas between them and no spaces | The regions a Signature Version 4A holds in: [How an endpoint is signed](#sigv4a). Empty by default. Anything else in the variable fails `from_env()` with `InvalidRegion` |
 | `s3_disable_express_session_auth` | `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` | A directory bucket is signed for with the caller's own credentials and no session: [Directory buckets](/guide/s3#directory-buckets) |
 | `s3_accelerate` | none: the AWS SDKs read it from a configuration file only | [The settings of S3](#s3-settings) |
@@ -65,8 +66,8 @@ none of them:
 | `s3_us_east_1_regional_endpoint` | `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT`: `regional` or `legacy`, in lower case | [The settings of S3](#s3-settings). Any other word fails `from_env()` with `InvalidRegionalEndpoints` |
 | `sts_regional_endpoints` | `AWS_STS_REGIONAL_ENDPOINTS`: `regional` or `legacy`, in lower case | [STS](#sts-settings). Any other word fails `from_env()` with `InvalidRegionalEndpoints` |
 
-The rule sets of S3, S3 Control and STS bind these, and the rule set of another service binds none
-of them.
+The rule sets of S3, S3 Control and STS bind the last eight, and the rule set of another service
+binds none of them.
 
 ## Seen from a test {#tested}
 
@@ -132,6 +133,54 @@ there before STS had regional endpoints: fifteen commercial regions of before 20
 From any other region, with `endpoint_url` and with `use_fips` it changes nothing. The default is
 `.Regional`, here and in the AWS SDKs.
 
+### S3 Control {#s3-control}
+
+<Badge type="warning" text="coming in 0.6.0" /> `aws.s3control` is checked in on the `main` branch. With v0.5.0 the client is one you
+[generate](/guide/generating), with the same rules and without the tests below.
+
+Amazon S3 Control manages what belongs to an account: access points, jobs, the buckets on an
+outpost. Its rule set addresses a call by the account and by an ARN in the input:
+
+- **The account is in front of the host name**, `123456789012.s3-control.us-west-2.amazonaws.com`,
+  and in the header `x-amz-account-id`. It is the member `account_id` of the input. One that
+  cannot be a label of a host name, an empty one included, is refused as `NoEndpoint` before
+  anything is sent. With `endpoint_url` the account goes in front of that host too.
+  `CreateBucket` takes no account, and goes to `s3-control.us-west-2.amazonaws.com`.
+- **An access point or a bucket on an outpost is named by its ARN**,
+  `arn:aws:s3-outposts:us-west-2:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint`
+  or `...:bucket:mybucket`. The call goes to `s3-outposts.us-west-2.amazonaws.com`, signed for the
+  name `s3-outposts` and the region of the ARN, with the outpost in the header `x-amz-outpost-id`
+  and the account of the ARN in `x-amz-account-id`. The ARN stays in the path, percent-encoded.
+  With `use_fips` the host is `s3-outposts-fips.us-west-2.amazonaws.com`, and with
+  `use_dual_stack` `s3-outposts.us-west-2.api.aws`.
+- **`CreateBucket` and `ListRegionalBuckets` take the outpost by its id** (`outpost_id`), and go
+  to the same Outposts endpoint when one is named.
+- **An ARN of another region is refused** unless [`s3_use_arn_region`](#s3-settings) is on, which
+  for S3 Control it is not by default. An ARN of another partition is refused always.
+- **The account of an ARN and the `account_id` of the input have to be the same**, or the call is
+  refused as `NoEndpoint`.
+
+<<< @/.vitepress/excerpts/test-s3control-outposts.blood
+
+Each address of that test is the one an endpoint test of the model expects, or the one botocore
+1.45.8 sends the same call to. Two things the AWS SDKs do and this client does not:
+
+- **`account_id` is not filled from the ARN.** botocore lets a caller leave the account out beside
+  an ARN and takes the one of the ARN. Here the member is one every input has to give, and an
+  empty one is not the account of the ARN: the call is refused.
+- **`s3_accelerate` is ignored for S3 Control.** Its rule set knows no acceleration, and a call
+  goes where it goes without the setting. botocore refuses a call that names its resource by an
+  ARN under that setting.
+
+**A header the endpoint rules give replaces the one of the same name the request has**, as in the
+AWS SDKs. The rules of S3 Control name the account of an ARN in `x-amz-account-id`, which is also
+where the input says its account: the request carries that header once. This holds for every
+service, for a call that is sent and for one that is presigned:
+
+<<< @/.vitepress/excerpts/test-endpoint-headers.blood
+
+No call of `aws.s3control` has met AWS, an outpost or an emulator: no example calls it.
+
 ## How an endpoint is signed {#sigv4a}
 
 The rule set says how each endpoint is signed, in a list of authentication schemes. This client
@@ -174,8 +223,8 @@ of aws-c-auth. No request signed with SigV4A has met AWS.
 
 ## Members of the request {#request}
 
-A few services address a call by what is in it: S3 Control puts the account id in front of the host
-name, Kinesis has endpoints for each account and takes the account from the ARN of a stream,
+A few services address a call by what is in it: [S3 Control](#s3-control) puts the account id in
+front of the host name, Kinesis has endpoints for each account and takes the account from the ARN of a stream,
 DynamoDB's rules ask for the table: one named by its ARN is reached at
 [the endpoint of its account](#account). The model marks those members, and for each such operation
 the generator writes a function from the input to the parameters it gives the rules.
@@ -257,6 +306,10 @@ Credentials that cannot be had fail the call in `.Preferred` too, with their own
 for them twice. A signer that fails `account_id()` in any other way sends a `.Preferred` call to the
 regional endpoint.
 
+<Badge type="warning" text="coming in 0.6.0" /> With [endpoint discovery turned on](#discovery-settings), a discovered address stands in
+for the endpoint of the account, in every mode and for a table named by an ARN too. The question
+itself, `DescribeEndpoints`, goes where the rows above say.
+
 The rows above are this test of the generated DynamoDB client, over a signer that names an account:
 
 <<< @/.vitepress/excerpts/test-account-endpoint.blood
@@ -320,7 +373,8 @@ Neither Timestream client is checked in: [generate](/guide/generating) the one y
   for that one call.
 - **A discovery that fails fails the call**: with the error of `DescribeEndpoints`, or as
   `EndpointDiscoveryFailed`, kind `Serialization`, when the answer is not JSON or names no address.
-  Nothing is kept, and the next call asks again.
+  Nothing is kept, and the next call asks again. <Badge type="warning" text="coming in 0.6.0" /> An operation the regional endpoint
+  handles too is not stopped by a discovery that gets no answer: see [below](#discovery-settings).
 - **`InvalidEndpointException`** from the service drops the address, if it is still the one the
   call was sent to: an address another task has found since stays. The call is sent once more, to
   an address asked for anew. Refused there as well, it fails with that error. Only a whole call is
@@ -335,7 +389,8 @@ Neither Timestream client is checked in: [generate](/guide/generating) the one y
 - **`Request.address` is held to the same rule.** The layer sets that field of an `aws.Request`,
   and anybody can. `aws.Call.Live` and `aws.Config.target` refuse one that is not `https://` and a
   host name, as `InvalidEndpoint`, a `Config` error, before anything is signed.
-- <Badge type="warning" text="coming in 0.6.0" /> **`Request.address` is taken of an operation with a discovered endpoint alone.** On any other
+- <Badge type="warning" text="coming in 0.6.0" /> **`Request.address` is taken of an operation with a discovered endpoint alone**, and of
+  one that can have such an endpoint only where `endpoint_discovery` is `.Enabled`. On any other
   call an address is refused, as `InvalidEndpoint` too: such a call would be signed for its
   service, with the caller's credentials or with a session, and sent to a host that is not the
   service's. v0.5.0 sends it.
@@ -350,8 +405,74 @@ The layer is written for the awsJson protocols, which both Timestream services s
 against this script and others like it, and never against Timestream: what the real `DescribeEndpoints`
 answers was read from the model, not seen.
 
-DynamoDB marks 46 operations as ones that may be discovered and need not be. They are sent to the
-endpoint the rules give, with the layer or without.
+### Where a model allows it {#discovery-settings}
+
+<Badge type="warning" text="coming in 0.6.0" /> Not in v0.5.0, where these operations go to the endpoint of their rules, with the layer or
+without.
+
+DynamoDB marks 46 operations as ones that can go to a discovered address and need not
+(`aws.api#clientDiscoveredEndpoint`, not required): the regional endpoint handles them too. No
+other of the checked-in clients has such an operation. `aws.Config.endpoint_discovery` says
+whether the layer looks an address up for them. It is the `endpoint_discovery_enabled` of the AWS
+SDKs, and it is off unless asked for, as there:
+
+<<< @/.vitepress/excerpts/endpoint-discovery.blood
+
+`aws.Config.from_env()` reads it from `AWS_ENDPOINT_DISCOVERY_ENABLED`: `true` is `.Enabled`,
+`false` is `.Disabled` and `auto`, or no variable, is `.Auto`, in upper or lower case. Any other
+word fails `from_env()` as `InvalidEndpointDiscovery`, a `Config` error.
+
+What each setting does. "Must" is an operation the regional endpoint does not handle, as those of
+Timestream. "Can" is one that it handles too, as the 46 of DynamoDB:
+
+| `endpoint_discovery` | Must, with `aws.Call.Discovery` | Must, without the layer | Can, with `aws.Call.Discovery` | Can, without the layer |
+|---|---|---|---|---|
+| `.Auto`, the default | discovered | refused: `NoEndpointDiscovery` | the endpoint of its rules, and nothing is asked | the endpoint of its rules |
+| `.Enabled` | discovered | refused: `NoEndpointDiscovery` | discovered | the endpoint of its rules: there is nobody to ask |
+| `.Disabled` | refused: `EndpointDiscoveryRequired` | refused: `EndpointDiscoveryRequired` | the endpoint of its rules, and nothing is asked | the endpoint of its rules |
+
+With `endpoint_url` every call goes to that URL under every setting: nothing is asked and nothing
+is refused. Give the layer and `aws.Call.Live` the same `aws.Config`.
+
+With `.Enabled` the layer treats an operation that can be discovered as it treats one that must,
+with one difference, which is botocore's:
+
+- **A discovery that gets no answer does not fail such a call.** When `DescribeEndpoints` gets no
+  answer at all, no connection or a timeout (a `Transport` error), the call goes to the last
+  address its caller had, however old, else to the endpoint of its rules.
+- **The service is then not asked again for 60 seconds** on behalf of such calls. An operation
+  that must be discovered still fails when its discovery gets no answer, and asks again at once.
+- **A `DescribeEndpoints` that is answered with an error fails the call**, with that error, and
+  so does an answer that names no address a call may go to, as `EndpointDiscoveryFailed`. The
+  next call asks again. So the credentials must be allowed to ask: for DynamoDB that is the
+  permission `dynamodb:DescribeEndpoints`. A caller that may not ask fails every such call as
+  `AccessDeniedException` under `.Enabled`.
+- **One address serves the service**, for one caller: it is kept under the name of the service
+  and the caller, not under the operation.
+- **A discovered address stands in for [the endpoint of the account](#account).** A call goes to
+  one or to the other, and where discovery found an address, there: under `.Required` too, and
+  for a table named by an ARN of another account. The call is signed for the same region and
+  name either way.
+
+The table and the list above are this test of the generated DynamoDB client. Each `Found` is one
+way of calling it, with the requests it is to send. `FoundNetFake` answers `DescribeEndpoints`
+with `cell-1.ddb.us-east-1.amazonaws.com`, with an error, or not at all:
+
+<<< @/.vitepress/excerpts/test-discovery-optional.blood
+
+And this one, of a service declared for the test, follows a discovery that gets no answer through
+the minute in which nobody asks again. `Fetch` and `Store` can be discovered, and `broken()` is a
+connection that fails:
+
+<<< @/.vitepress/excerpts/test-discovery-unanswered.blood
+
+A [service declared by hand](#by-hand) says the same with three keys of `@aws.api(...)`:
+`discovery` names the operation that is asked, `discovered` lists the operations that must go
+where it says, and `discoverable` those that can. `aws.Api` has a field for each, and
+`aws.Request.discovered()` and `aws.Request.discoverable()` say which a call is.
+
+None of it has met DynamoDB: what its `DescribeEndpoints` answers was read from the model and from
+what botocore 1.45.8 sends, not seen.
 
 ## When there is no endpoint {#errors}
 
@@ -362,10 +483,12 @@ A call the rules have no endpoint for fails before anything is sent, with an `aw
 |---|---|
 | `NoEndpoint` | The rules end in an error. The message is the rule set's own: `Invalid Configuration: Missing Region`, or that a service has no FIPS endpoint in a partition. Or a service [declared without rules](#by-hand) is asked for a FIPS or a dual-stack endpoint. Also a call that [must go to the endpoint of an account](#account) and has none. The constant is `aws.rules.NO_ENDPOINT` |
 | `NoEndpointDiscovery` | The operation goes to a [discovered endpoint](#discovery), and no `aws.Call.Discovery` stands in the stack. The constant is `aws.NO_DISCOVERY` |
-| `InvalidEndpoint` | The `address` of the request is not `https://` and a host name: see [Endpoint discovery](#discovery). <Badge type="warning" text="coming in 0.6.0" /> Or the request has an `address` and its operation has no discovered endpoint. A [bearer token](/guide/credentials#bearer) for an address that is not HTTPS fails with this code too |
+| `EndpointDiscoveryRequired` | <Badge type="warning" text="coming in 0.6.0" /> The operation goes to a [discovered endpoint](#discovery) and nowhere else, and `endpoint_discovery` is `.Disabled`. With the layer or without. The constant is `aws.DISCOVERY_REQUIRED` |
+| `InvalidEndpoint` | The `address` of the request is not `https://` and a host name: see [Endpoint discovery](#discovery). <Badge type="warning" text="coming in 0.6.0" /> Or the request has an `address` and its operation has no discovered endpoint, or can have one while `endpoint_discovery` is not `.Enabled`. A [bearer token](/guide/credentials#bearer) for an address that is not HTTPS fails with this code too |
 | `UnsupportedAuth` | The endpoint exists, and can only be signed in a way this client does not know. In v0.5.0 that is SigV4A and the session of S3 Express: see [Limits](/project/limits#sigv4). <Badge type="warning" text="coming in 0.6.0" /> On the `main` branch both are known, and what is left is a scheme of another name, and a stream of events or a presigned URL for an endpoint that is not signed with `sigv4` |
 | `NoSigV4A` | <Badge type="warning" text="coming in 0.6.0" /> The endpoint takes SigV4A alone, and the signer in the stack does not sign it: [How an endpoint is signed](#sigv4a) |
 | `NoS3ExpressSession` | <Badge type="warning" text="coming in 0.6.0" /> The call goes to a directory bucket, and no `aws.Call.S3Express` stands in the stack. The constant is `aws.NO_S3EXPRESS_SESSION` |
+| `InvalidBucketRegion` | <Badge type="warning" text="coming in 0.6.0" /> The request carries a region for its bucket and is not a call of S3 to that bucket by its name, or `endpoint_url` is set: [A bucket in another region](/guide/s3#region-redirect). The constant is `aws.BUCKET_REGION_REFUSED` |
 | `InvalidRegion` | `region_name` is not made of lower-case letters, digits and dashes, and no `endpoint_url` is set. <Badge type="warning" text="coming in 0.6.0" /> Or `sigv4a_signing_region_set` is not `*` or region names with commas, or the source region of a [copy from another region](/guide/calling-services#presigned-copies) is not a region name |
 | `InvalidEndpointRules` | The rule set cannot be evaluated: it is not the rules language this interpreter knows. The constant is `aws.rules.INVALID_RULES` |
 
@@ -488,8 +611,11 @@ again from the new tag.
 
 - [`aws.rules`](/reference/api/rules), the interpreter: `aws.rules.resolve` and the functions of the
   rules language, `aws.rules.RuleSet` and `aws.rules.Cache`.
-- [`aws.Call.Discovery`](/reference/api/discovery#aws-Call-Discovery) and
-  [`aws.AccountIdEndpointMode`](/reference/api/config#aws-AccountIdEndpointMode).
+- [`aws.Call.Discovery`](/reference/api/discovery#aws-Call-Discovery),
+  [`aws.AccountIdEndpointMode`](/reference/api/config#aws-AccountIdEndpointMode) and
+  [`aws.EndpointDiscovery`](/reference/api/config#aws-EndpointDiscovery).
+- [`aws.Call.S3Redirect`](/reference/api/s3redirect#aws-Call-S3Redirect), the layer that follows
+  a bucket to its region.
 - [`aws.Config.target`](/reference/api/call#aws-Config-target), which turns a request into a URL and
   what to sign for.
 - <SourceLink path="aws/rules.blood" /> and <SourceLink path="aws/partitions.blood" />, the sources.

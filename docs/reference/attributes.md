@@ -64,6 +64,13 @@ This is the client the runtime's tests declare for it:
 `retryable` and `throttling` are new in 0.5.0, as are `discovery` and `discovered`. All may be left out:
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
+<Badge type="warning" text="coming in 0.6.0" /> `discoverable` is on the `main` branch and not in v0.5.0. It lists the operations that
+can go to an address the operation `discovery` returns and that the regional endpoint handles
+too, with a space between them. The generator writes it for the 46 such operations of Amazon
+DynamoDB, and `aws.Call.Discovery` reads it where `aws.Config.endpoint_discovery` is `.Enabled`:
+[Where a model allows it](/guide/endpoints#discovery-settings). The generator writes `discovery`
+with whichever of the two lists is not empty.
+
 <<< @/.vitepress/excerpts/api.blood
 
 ### `@aws.op(...)` on an operation {#op}

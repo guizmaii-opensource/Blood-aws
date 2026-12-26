@@ -199,6 +199,12 @@ The end of a body is said the same way, with a write that carries no piece. A bo
 over with the piece that fills it, and the shim says so with that piece, so the peer can answer
 without waiting for a word more. A body in chunks ends in a chunk of its own.
 
+<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch a body whose `Content-Length` is 0 is made as a request without a
+body: it is whole as its head goes out, and the CRT is not asked to wait for pieces of it. In
+v0.5.0 a peer that answers such a request at once, as one on the same machine can, is taken for
+one that [answered before the body was through](#uploads): the connection is closed, and the
+next call opens another.
+
 **One piece is in flight at a time.** The shim holds one piece, of
 {{ $size($facts.shim.stream_window_bytes) }} at most, and takes the next when that one is on the
 wire. A peer that reads slowly therefore slows the writer down instead of filling memory. The
@@ -583,6 +589,11 @@ does to that connection in between shows on a slow machine only. With the end of
 for 30 ms, it shows every time: that is how a connection that was going down, and was handed out
 again, was found.
 
+<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch the same hold comes at a second place: between the moment an
+exchange is over and the moment its connection is back in the pool. A caller that first asks for
+its outcome in that moment is kept waiting until the connection is back. Let through, it would ask
+for its next connection while the pool is without this one, and the pool would open another.
+
 It covers:
 
 - starting and stopping, and what a runtime refuses to start with;
@@ -600,6 +611,8 @@ It covers:
   call asked for its outcome early, a response taken twice, a wait inside the shim that is given a
   slice of time, and calls dropped at every moment of an exchange;
 - three hundred requests one after the other on one processor, which take one connection;
+- <Badge type="warning" text="coming in 0.6.0" /> a caller that comes for its outcome when the exchange is over and its connection is not
+  back in the pool yet, for a call and for an upload: one connection too;
 - that no descriptor and no open response is left at the end;
 - a pool whose only connection is busy: four thousand callers that leave, on CRT threads with a small
   stack, one that waits longer than the pool lets a wait last, and what all of them cost, which is one

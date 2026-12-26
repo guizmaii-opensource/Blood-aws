@@ -104,7 +104,8 @@ read from the sources when this site is built:
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
 
 <Badge type="warning" text="coming in 0.6.0" /> The table is read from the `main` branch. These codes are not in v0.5.0: `ConcurrentWrite`,
-`InvalidCredentials`, `InvalidRegionalEndpoints`, `NoS3ExpressSession`, `NoSessionSigning`,
+`EndpointDiscoveryRequired`, `InvalidBucketRegion`, `InvalidCredentials`,
+`InvalidEndpointDiscovery`, `InvalidRegionalEndpoints`, `NoS3ExpressSession`, `NoSessionSigning`,
 `NoSigV4A` and `S3ExpressSessionFailed`. And these are made in more places than in v0.5.0:
 `InvalidEndpoint`, `InvalidRegion`, `InvalidRequest`, `NoToken` and `UnsupportedAuth`.
 
@@ -160,13 +161,26 @@ Some of them, in more words:
   is not signed with `sigv4`.
 - `NoEndpointDiscovery` and `EndpointDiscoveryFailed`: see
   [Where a call goes](/guide/endpoints#errors).
+- `EndpointDiscoveryRequired`: <Badge type="warning" text="coming in 0.6.0" /> the operation goes to a discovered endpoint and nowhere
+  else, and `aws.Config.endpoint_discovery` is `.Disabled`. Nothing is sent. The constant is
+  `aws.DISCOVERY_REQUIRED`. See [Endpoint discovery](/guide/endpoints#discovery-settings).
+- `InvalidEndpointDiscovery`: <Badge type="warning" text="coming in 0.6.0" /> `AWS_ENDPOINT_DISCOVERY_ENABLED` holds a word that is not
+  `true`, `false` or `auto`. `aws.Config.from_env()` fails with it, and the message names the
+  variable.
+- `InvalidBucketRegion`: <Badge type="warning" text="coming in 0.6.0" /> a request carries a region for its bucket (`Request.bucket_region`)
+  and is not a call of Amazon S3 to that same bucket by its name, or the settings have an
+  `endpoint_url`. Nothing is sent. Only `aws.Call.S3Redirect` makes such a request, so a program
+  sees this where that layer and `aws.Call.Live` were given different settings. The constant is
+  `aws.BUCKET_REGION_REFUSED`. See [A bucket in another region](/guide/s3#region-redirect).
 
 <Badge type="warning" text="coming in 0.6.0" /> The [transfer manager](/guide/s3#transfer-manager), `aws.s3transfer`, makes codes of its own,
-which the table above does not list. Its API is under review and they may change: `InvalidOptions`,
-`ObjectTooLarge`, `TooManyParts` and `FileError` are `Config` errors, `PartsLost` and
-`RangeMismatch` are `Transport` errors, and `NoUploadId`, `NoETag` and `NoContentLength` are
-`Serialization` errors for an answer of S3 that lacks what the transfer needs. It also fails as
-`InvalidRequest`, `ChecksumMismatch` and `Cancelled`.
+which the table above does not list: it is another package. `InvalidOptions`, `InvalidRequest`,
+`NotARegularFile` and `ObjectTooLarge` are `Config` errors, made before anything is sent or, for
+the last, once the length is known. `IncompleteBody` and `TooManyParts` are `Serialization`
+errors for a body that cannot be sent as it turned out to be, and so are `NoUploadId`, `NoETag`
+and `NoContentLength` for an answer of S3 that lacks what the transfer needs. `FileError`,
+`Cancelled`, `PartsLost`, `RangeMismatch` and `ChecksumMismatch` are `Transport` errors.
+[The errors of a transfer](/guide/s3#transfer-errors) says when each is made.
 
 ## How a service's answer becomes an error
 

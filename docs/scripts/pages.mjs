@@ -399,6 +399,29 @@ function clientPage(client) {
     )
   }
 
+  // Endpoint discovery, where the model has it: the operation that is asked, the operations
+  // that must go where it says and those that can (`discovered` and `discoverable`).
+  if (api.discovery !== undefined) {
+    const marked = (key) => String(api[key] || '').split(' ').filter((name) => name !== '')
+    const must = marked('discovered')
+    const may = marked('discoverable')
+    const parts = []
+    if (must.length > 0) parts.push(`${plural(must.length, 'operation')} must go to an address that \`${api.discovery}\` returns (\`discovered\`)`)
+    if (may.length > 0) {
+      parts.push(
+        `${plural(may.length, 'operation')} can go to an address that \`${api.discovery}\` returns, and the regional endpoint handles ${may.length === 1 ? 'it' : 'them'} too (\`discoverable\`)`,
+      )
+    }
+    if (parts.length > 0) {
+      out.push(
+        `Endpoint discovery: ${parts.join(', and ')}. The layer \`aws.Call.Discovery\` looks the address up` +
+          (may.length === 0 ? '' : must.length === 0 ? ' only where `aws.Config.endpoint_discovery` is `.Enabled`' : ', for those that can only where `aws.Config.endpoint_discovery` is `.Enabled`') +
+          '. See [Endpoint discovery](../guide/endpoints#discovery).',
+        '',
+      )
+    }
+  }
+
   // What an operation answers with: a structure of the package, or one with the rest of the
   // answer as it arrives.
   const responseOf = (pkg, output) => {

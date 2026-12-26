@@ -523,7 +523,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 856 unit tests in v0.5.0 (**Coming in 0.6.0, not in v0.5.0:** 978 on the `main` branch): the runtime against a scripted transport, the binding against an in-test
+- 856 unit tests in v0.5.0 (**Coming in 0.6.0, not in v0.5.0:** 1,042 on the `main` branch, where `aws.s3control` is a twelfth generated client): the runtime against a scripted transport, the binding against an in-test
   server, the generator, the snippets of the website, and the eleven generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -594,7 +594,7 @@ part of the runs.
 
 ## How far the generator carries
 
-Eleven clients are checked in. `scripts/generate.sh --all` generates every service into a
+Eleven clients are checked in. **Coming in 0.6.0, not in v0.5.0:** twelve, with `aws.s3control`. `scripts/generate.sh --all` generates every service into a
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
@@ -834,13 +834,15 @@ arrive. What remains, in rough order of value:
 3. **The rest of endpoint resolution.** SigV4A, which the CRT signs, for Multi-Region
    Access Points, CloudFront KeyValueStore and the global endpoints of EventBridge and SES;
    S3 Express session authentication; and the Outposts ARNs of S3 Control. **Coming in 0.6.0, not in v0.5.0:** SigV4A and the
-   sessions of S3 Express, and the settings of S3's and STS's endpoints. The Outposts ARNs of S3
-   Control are still open. Three more were
+   sessions of S3 Express, the settings of S3's and STS's endpoints, and the Outposts ARNs of S3
+   Control, with `aws.s3control` checked in to test them. A layer, `aws.Call.S3Redirect`, follows
+   a bucket of S3 to its region. Three more were
    done in 0.5.0: the account of the credentials as a parameter
    of the rules, for the endpoints per account of DynamoDB and three other services;
    `smithy.rules#operationContextParams`; and a cache, so that a rule set is parsed once.
    And a layer, `aws.Call.Discovery`, asks `DescribeEndpoints` for the 32
-   operations of Amazon Timestream that go to a discovered endpoint. None of it has met AWS.
+   operations of Amazon Timestream that go to a discovered endpoint. **Coming in 0.6.0, not in v0.5.0:** and for the 46
+   of DynamoDB that can, where `endpoint_discovery` asks for it. None of it has met AWS.
 4. **Typed errors.** Each operation lists its errors in the model. Up to 0.4.0 an operation
    failed with one `aws.Error`, matched by code, and that was all. Since 0.5.0 each
    generated package has an enum of the errors of its model, each variant with the structure
@@ -884,7 +886,7 @@ arrive. What remains, in rough order of value:
    poller takes sockets only on Windows.
 10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` was
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
-    rest of the clients. Only eleven of the 459 are checked in: a repository or a branch
+    rest of the clients. Only eleven of the 459 are checked in (**Coming in 0.6.0, not in v0.5.0:** twelve): a repository or a branch
     holding every generated package of a release would put each service one command away,
     for 1.88 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.
@@ -892,7 +894,7 @@ arrive. What remains, in rough order of value:
 Smaller things known to be missing are on the [Limits](project/limits.md) page.
 
 The main risk is Blood itself: pre-alpha, with an FFI and capability model that may change.
-The split used here limits the exposure. The FFI surface is 32 C functions, the generated
+The split used here limits the exposure. The FFI surface is 32 C functions (**Coming in 0.6.0, not in v0.5.0:** 35), the generated
 packages contain no logic, and the generator's output format is the only contract between
 them.
 

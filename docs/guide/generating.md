@@ -10,7 +10,8 @@ AWS publishes a machine-readable model of every service, in
 [aws/api-models-aws](https://github.com/aws/api-models-aws). The generator of this project, written in
 Blood, turns one model into one Blood package.
 
-{{ $facts.clients.length }} packages are checked in. Any other service that speaks
+{{ $facts.clients.length }} packages are checked in (<Badge type="warning" text="coming in 0.6.0" /> `aws.s3control` is one of them on the `main`
+branch only: v0.5.0 has eleven). Any other service that speaks
 {{ $list($spoken) }} is two commands and one line away.
 
 ## Add a service to the workspace

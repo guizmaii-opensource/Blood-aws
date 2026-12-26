@@ -83,6 +83,15 @@ function main() {
       out.not_reached.push({ service: m[1], operations: named.length + (m[3] ? Number(m[3]) : 0), named, why: m[4] })
     }
   }
+  // The last line, since 0.5.0: the operation inputs of the endpoint tests, run as calls. A
+  // report of an older program has none, and the two fields are then left out.
+  const inputs = /^operation inputs of those cases, run as calls with the parameters a client finds: (\d+) of (\d+) reach what their case expects$/.exec(lines[at] || '')
+  if (inputs) {
+    out.inputs = Number(inputs[2])
+    out.inputs_reaching = Number(inputs[1])
+    if (out.inputs_reaching > out.inputs) fail(`${reportPath}:${at + 1}: more operation inputs reach their endpoint than there are`)
+    at += 1
+  }
   if (at !== lines.length) fail(`${reportPath}:${at + 1}: a line this script does not know: "${lines[at]}"`)
 
   if (out.passed > out.tests || out.model_tests + out.package_tests !== out.tests) fail(`${reportPath}: the counts of the first line do not add up`)

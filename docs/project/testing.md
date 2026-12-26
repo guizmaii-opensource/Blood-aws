@@ -16,7 +16,8 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, the C 
 | `examples` (the snippets of this site) | {{ $n($facts.tests.examples) }} |
 
 <Badge type="warning" text="coming in 0.6.0" /> These are the counts of the `main` branch. `aws.s3transfer` is not in v0.5.0, and the tests of
-what is [coming in 0.6.0](/project/limits#next) are among the others.
+what is [coming in 0.6.0](/project/limits#next) are among the others. v0.5.0 has 856 tests and
+eleven checked-in clients: `aws.s3control` is the twelfth, on `main`.
 
 With the other checks:
 
@@ -101,7 +102,8 @@ of 5 MiB and eleven bytes through the [transfer manager](/guide/s3#transfer-mana
 parts and back in three ranges, checked against the CRC32 S3 states for the whole object. The CI
 run of the commit that brought the transfer manager shows both. Nothing else of what is
 [coming in 0.6.0](/project/limits#next) has met the emulator: no call signed with SigV4A, no
-directory bucket, no SSO or login profile that is answered with credentials, no copy from another
+directory bucket, no bucket in another region, no optional endpoint discovery, no call of
+`aws.s3control`, no SSO or login profile that is answered with credentials, no copy from another
 region.
 
 No call that [goes both ways](/guide/streams#duplex) and no request over HTTP/2 has met the

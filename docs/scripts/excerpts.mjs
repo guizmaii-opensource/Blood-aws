@@ -172,6 +172,21 @@ function testSource(text, name) {
 }
 const test = (file, name) => () => `// ${file}\n\n${testSource(read(file), name)}`
 
+/**
+ * The head of a function without its comment and its body: what a caller writes against. The
+ * head ends with the line that opens the body.
+ */
+function signatureSource(text, name) {
+  const lines = declaration(text, 'fn', name, { doc: false }).split('\n')
+  const end = lines.findIndex((line) => /\{\s*$/.test(line))
+  if (end < 0) throw new Error(`the head of fn ${name} does not end`)
+  return lines
+    .slice(0, end + 1)
+    .join('\n')
+    .replace(/\s*\{\s*$/, '')
+}
+const signatures = (file, names) => () => [`// ${file}`, ...names.map((name) => signatureSource(read(file), name))].join('\n')
+
 /** `name -> parts`: the parts are joined by a blank line. */
 export const SOURCES = {
   // The landing page: what a generated package says, and nothing more.
@@ -421,6 +436,79 @@ export const SOURCES = {
     decl('aws/credentials.blood', 'layer', 'TokenProvider.Static'),
   ],
 
+  // The transfer manager, `aws.s3transfer`: its numbers, its options, what its functions take and
+  // answer, and tests that pin down what the guide says of it.
+  'transfer-constants.blood': [
+    decl('aws/s3transfer/transfer.blood', 'const', 'DEFAULT_PART_SIZE'),
+    decl('aws/s3transfer/transfer.blood', 'const', 'DEFAULT_CONCURRENCY'),
+    decl('aws/s3transfer/transfer.blood', 'const', 'MIN_PART_SIZE'),
+    decl('aws/s3transfer/transfer.blood', 'const', 'MAX_PART_SIZE'),
+    decl('aws/s3transfer/transfer.blood', 'const', 'MAX_PARTS'),
+  ],
+  'transfer-checksum.blood': [decl('aws/s3transfer/transfer.blood', 'enum', 'ObjectChecksum')],
+  'transfer-functions.blood': [
+    signatures('aws/s3transfer/upload.blood', ['upload', 'upload_bytes', 'upload_file']),
+    signatures('aws/s3transfer/download.blood', ['download', 'download_bytes', 'download_file']),
+    signatures('aws/s3transfer/transfer.blood', ['part_size_for']),
+  ],
+  'transfer-results.blood': [
+    decl('aws/s3transfer/upload.blood', 'enum', 'UploadAnswer'),
+    decl('aws/s3transfer/upload.blood', 'struct', 'Uploaded'),
+    decl('aws/s3transfer/download.blood', 'struct', 'Downloaded'),
+  ],
+  'test-transfer-found.blood': [
+    comment('aws/s3transfer/upload_tests.blood'),
+    decl('aws/s3transfer/upload_tests.blood', 'fn', 'stored_as_sent'),
+    () => testSource(read('aws/s3transfer/upload_tests.blood'), 'a completion that S3 no longer knows the upload of succeeded where the object is there'),
+  ],
+  'test-transfer-none.blood': [
+    test('aws/s3transfer/wire_tests.blood', 'an upload that states no checksum still has the checksums the client adds, until the configuration says otherwise'),
+  ],
+  'test-transfer-not-a-file.blood': [test('aws/s3transfer/upload_tests.blood', 'what is no regular file is refused, and no empty object is stored')],
+
+  // Endpoint discovery where a model allows it, the redirect to the region of a bucket, and
+  // Amazon S3 Control.
+  'endpoint-discovery.blood': [decl('aws/config.blood', 'enum', 'EndpointDiscovery')],
+  'test-discovery-optional.blood': [
+    comment('codegen/generated_endpoint_tests.blood'),
+    decl('codegen/generated_endpoint_tests.blood', 'struct', 'Found'),
+    decl('codegen/generated_endpoint_tests.blood', 'const', 'DDB_AT_ACCOUNT'),
+    decl('codegen/generated_endpoint_tests.blood', 'const', 'DDB_AT_CELL'),
+    decl('codegen/generated_endpoint_tests.blood', 'const', 'DDB_ASKED_AT_ACCOUNT'),
+    decl('codegen/generated_endpoint_tests.blood', 'const', 'DDB_ASKED_AT_REGION'),
+    () =>
+      testSource(
+        read('codegen/generated_endpoint_tests.blood'),
+        'DynamoDB asks where its calls go only when the settings turn discovery on, and a discovered address stands in for the endpoint of the account',
+      ),
+  ],
+  'test-discovery-unanswered.blood': [
+    test('aws/discovery_tests.blood', 'a discovery that gets no answer sends such a call to the regional endpoint, and the service is asked again a minute later'),
+  ],
+  'call-s3redirect.blood': [decl('aws/s3redirect.blood', 'layer', 'Call.S3Redirect', { doc: false })],
+  'bucket-region.blood': [decl('aws/s3redirect.blood', 'struct', 'BucketRegion')],
+  'test-s3redirect.blood': [
+    comment('codegen/generated_s3_redirect_tests.blood'),
+    decl('codegen/generated_s3_redirect_tests.blood', 'fn', 'redirect_config'),
+    decl('codegen/generated_s3_redirect_tests.blood', 'fn', 'elsewhere'),
+    decl('codegen/generated_s3_redirect_tests.blood', 'fn', 'permanent_redirect'),
+    () =>
+      testSource(
+        read('codegen/generated_s3_redirect_tests.blood'),
+        'a call that is refused with a 301 and the region of the bucket is sent again there, and the next call goes there at once',
+      ),
+  ],
+  'test-s3redirect-upload.blood': [
+    test('codegen/generated_s3_redirect_tests.blood', 'an upload that is written piece by piece is not sent again, and the next one starts where the bucket is'),
+  ],
+  'test-s3control-outposts.blood': [
+    comment('codegen/generated_s3control_tests.blood'),
+    decl('codegen/generated_s3control_tests.blood', 'fn', 'outpost_access_point'),
+    decl('codegen/generated_s3control_tests.blood', 'fn', 'access_point_goes'),
+    () => testSource(read('codegen/generated_s3control_tests.blood'), 'an access point on an outpost, named by its ARN, is called at the Outposts endpoint of the region'),
+  ],
+  'test-endpoint-headers.blood': [test('aws/call_tests.blood', 'a header the endpoint asks for takes the place of one of that name the request has')],
+
   // Authentication other than a signature.
   'unsigned-operation.blood': [comment('aws/sts/service.blood'), service('aws/sts/service.blood', ['assume_role_with_web_identity'])],
 }
@@ -500,6 +588,8 @@ export const TABLES = {
   },
   'crt-options.md': { file: 'aws/crt/crt.blood', struct: 'Options' },
   'upload-options.md': { file: 'aws/upload.blood', struct: 'UploadOptions' },
+  'transfer-upload-options.md': { file: 'aws/s3transfer/transfer.blood', struct: 'UploadOptions' },
+  'transfer-download-options.md': { file: 'aws/s3transfer/transfer.blood', struct: 'DownloadOptions' },
   'keys-api.md': {
     file: 'aws/call.blood',
     struct: 'Api',
