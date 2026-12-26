@@ -1,0 +1,390 @@
+/// Fuzzing of every reader of JSON a service writes: the outputs and the errors of awsJson and
+/// restJson, read by `std.json` into derived structures and into structures whose JSON the
+/// generator writes out (`json_object.blood`, `json_float.blood`, `union.blood`), the values of
+/// `types.blood`, the document a waiter looks into (`aws.jmespath`), and the answer of endpoint
+/// discovery. The driver is `aws.fuzz.Run` (`fuzz_tests.blood`).
+namespace aws
+
+/// Answers and errors as the services write them, and what JSON has beyond them.
+priv const JSON_SEEDS: [str; 16] = [
+    "{}", "[]", "null", "\"a\"", "-0.0", "1e400", "[1,2.5,-3e-2,true,false,null,\"x\",{\"k\":[]}]",
+    "{\"Name\":\"n\",\"Count\":3,\"nickName\":\"nick\",\"Enabled\":true,\"Tags\":[\"a\",\"b\"],\"Labels\":{\"k\":\"v\"},\"Leaf\":{\"Id\":\"l\",\"Weight\":1.5},\"Leaves\":[{\"Id\":\"a\"},{\"Id\":\"b\",\"Weight\":-2}],\"Data\":\"aGVsbG8=\",\"Settings\":{\"deep\":[1,{\"x\":null}]}}",
+    "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException\",\"message\":\"Requested resource not found\"}",
+    "{\"__type\":\"ValidationException:http://internal.amazon.com/coral/com.amazon.coral.validate/\",\"Message\":\"1 validation error\",\"code\":\"X\"}",
+    "{\"stringValue\":\"s\",\"floatValue\":\"NaN\",\"doubleValue\":\"-Infinity\",\"ratio\":1.25,\"samples\":[1,\"Infinity\",3.5e10]}",
+    "{\"Shape\":{\"Inner\":{\"Inner\":{\"Text\":\"t\"}}},\"Shapes\":[{\"Sizes\":[1,2]},{\"Note\":{\"Text\":\"n\"}},{\"Ratio\":\"NaN\"},{\"New\":1,\"__type\":\"x\"}]}",
+    "{\"Endpoints\":[{\"Address\":\"ingest-cell1.timestream.us-east-1.amazonaws.com\",\"CachePeriodInMinutes\":1440}]}",
+    "{\"Item\":{\"id\":{\"S\":\"1\"},\"n\":{\"N\":\"12.50\"},\"l\":{\"L\":[{\"M\":{\"a\":{\"BOOL\":true}}},{\"NULL\":true}]},\"b\":{\"B\":\"AAEC\"}},\"ConsumedCapacity\":{\"CapacityUnits\":0.5}}",
+    " { \"a\" : \"\\u00e9\\ud83d\\ude00\\n\\t\\\\\\\"\\/\" , \"at\" : 1700000000.25 , \"when\" : \"2023-11-14T22:13:20Z\" , \"big\" : 123456789012345678901234567890 } ",
+    "{\"Jobs\":[{\"Status\":\"DONE\",\"Size\":3},{\"Status\":\"RUNNING\",\"Size\":0}],\"NextToken\":null}",
+]
+
+priv const JSON_TOKENS: [str; 48] = [
+    "{", "}", "[", "]", ",", ":", "\"", "\\", "\\u", "\\ud800", "\\udc00", "\\u0000", "\\x", "null", "true", "false", "nul", "-", "+", ".", "e", "E",
+    "0", "00", "1e999", "-1e999", "9223372036854775807", "9223372036854775808", "-9223372036854775809", "18446744073709551616",
+    "1.7976931348623157e308", "5e-324", "0.1e-9999", "NaN", "Infinity", "\"NaN\"", "\"Infinity\"", "{\"a\":", "[[", "{\"Inner\":", "\"__type\":",
+    "\"Name\":", "\"Name\":1,\"Name\":\"x\"", "\u{0}", "\u{feff}", "/**/", "\t", "\"2023-11-14T22:13:20Z\"",
+]
+
+/// A value in the one way of writing it that `scripts/fuzz-diff.py` has too. A number is its
+/// text, which is what `std.json.Value` keeps of it.
+priv fn json_canon(v: std.json.Value, mut out: str) {
+    match v {
+        .Null => out.push("n"),
+        .Bool { value } => out.push(if value { "T" } else { "F" }),
+        .Number { value } => out.push("#${value.text}"),
+        .Str { value } => out.push("s${std.enc.hex_str(std.bytes.of_str(value))}"),
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                json_canon(items[i], mut out)
+                out.push(",")
+            }
+            out.push("]")
+        },
+        .Object { keys, values } => {
+            out.push("{")
+            for i in 0..keys.len() {
+                out.push("${std.enc.hex_str(std.bytes.of_str(keys[i]))}:")
+                json_canon(values[i], mut out)
+                out.push(",")
+            }
+            out.push("}")
+        },
+    }
+}
+
+priv fn json_size(v: std.json.Value) -> u64 {
+    match v {
+        .List { items } => {
+            let n: u64 = 1
+            for i in 0..items.len() {
+                n += json_size(items[i])
+            }
+            n
+        },
+        .Object { keys, values } => {
+            let n: u64 = 1 + keys.len()
+            for i in 0..values.len() {
+                n += json_size(values[i])
+            }
+            n
+        },
+        _ => 1,
+    }
+}
+
+/// Whether an object of `v`, at any depth, has a key twice.
+priv fn json_twice(v: std.json.Value) -> bool {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() {
+                if json_twice(items[i]) { return true }
+            }
+            false
+        },
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                for j in 0..i {
+                    if keys[i] == keys[j] { return true }
+                }
+                if json_twice(values[i]) { return true }
+            }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// Whether `bytes` are read as a `T`, and when they are not, whether they are refused inside
+/// the bytes: 0 for read, 1 for refused, 2 for refused past the end.
+priv fn json_reads<T: std.Json>(bytes: [u8]) -> u64 {
+    let read = try std.json.decode_bytes<T>(bytes)
+    match read {
+        .Ok(_) => 0,
+        .Err(bad) => if bad.at <= bytes.len() && !bad.expected.is_empty() { 1 } else { 2 },
+    }
+}
+
+priv fn json_text_of<T: std.Json>(bytes: [u8]) -> str {
+    let read = try std.json.decode_bytes<T>(bytes)
+    match read {
+        .Ok(value) => std.json.encode(value),
+        .Err(_) => "refused",
+    }
+}
+
+/// The paths a waiter follows, of the kinds the models have.
+priv const JMES_PATHS: [str; 10] = [
+    "Jobs[].Status", "Jobs[?Status=='DONE'].Size", "length(Jobs[]) > `1`", "Item.l.L[].M.a.BOOL", "Endpoints[].Address", "Shapes[*].Sizes[]",
+    "Name", "contains(Tags, 'a')", "Leaves[].Weight", "length(@)",
+]
+
+test "fuzz json.decode: a document is read the same by every reader, reads the same when written again, and what is not one is refused inside the bytes" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("json.decode", 4000)
+        let paths: Vec<aws.jmespath.Expr> = []
+        for path in JMES_PATHS {
+            let parsed = try aws.jmespath.parse(path)
+            match parsed {
+                .Ok(expr) => paths.push(expr),
+                .Err(bad) => run.check(false, "the path `${path}` is refused: ${bad.reason}"),
+            }
+        }
+        while run.next() {
+            let input = run.text(JSON_SEEDS.to_vec(), JSON_TOKENS.to_vec())
+            let read = try std.json.decode_bytes<std.json.Value>(input)
+            let twice = false
+            match read {
+                .Ok(v) => {
+                    twice = json_twice(v)
+                    let shown = ""
+                    json_canon(v, mut shown)
+                    run.dumped(shown)
+                    run.check(json_size(v) <= input.len(), "more values were read than the input has bytes")
+                    let again = std.json.encode(v)
+                    let reread = try std.json.decode<std.json.Value>(again)
+                    match reread {
+                        .Ok(w) => {
+                            let reshown = ""
+                            json_canon(w, mut reshown)
+                            run.check(reshown == shown, "what was read, written again, is read as something else")
+                        },
+                        .Err(_) => run.check(false, "what was read, written again, is refused"),
+                    }
+                    // What a waiter does with an answer.
+                    let doc = aws.jmespath.Value.of_json(v)
+                    for path in paths {
+                        let found = aws.jmespath.search(path, doc)
+                        let _ = found.truthy()
+                    }
+                },
+                .Err(bad) => {
+                    run.dumped("!")
+                    run.check(bad.at <= input.len(), "refused at byte ${bad.at}, which is past the end")
+                    run.check(!bad.expected.is_empty(), "refused without a reason")
+                },
+            }
+            // The two readers of a structure, derived and written out, read the same and
+            // refuse the same. A member given twice is the one thing they part on: see the test
+            // below.
+            let derived = json_text_of<Derived>(input)
+            let written = json_text_of<Written>(input)
+            run.check(derived == written || twice, "a derived structure reads `${derived}` and the one written out `${written}`")
+            run.check(json_reads<Around>(input) < 2, "Around: refused past the end")
+            run.check(json_reads<FloatScalars>(input) < 2, "FloatScalars: refused past the end")
+            run.check(json_reads<UnAsk>(input) < 2, "UnAsk: refused past the end")
+            run.check(json_reads<UnShape>(input) < 2, "UnShape: refused past the end")
+            run.check(json_reads<aws.internal.WireTime>(input) < 2, "Timestamp: refused past the end")
+            run.check(json_reads<aws.internal.WireDateTime>(input) < 2, "DateTime: refused past the end")
+            run.check(json_reads<aws.internal.WireHttpDate>(input) < 2, "HttpDate: refused past the end")
+            run.check(json_reads<aws.internal.WireEpoch>(input) < 2, "EpochSeconds: refused past the end")
+            run.check(json_reads<Blob>(input) < 2, "Blob: refused past the end")
+            run.check(json_reads<Map<str, Vec<Option<f64>>>>(input) < 2, "a map: refused past the end")
+            // The tree endpoint discovery reads: a document is one to it when it is one to
+            // `decode`, and the other way round.
+            let doc = try std.json.Doc.parse_bytes(input)
+            match doc {
+                .Ok(tree) => {
+                    run.check(read is .Ok(_), "`std.json.Doc` reads what `std.json.decode` refuses")
+                    let root = tree.root()
+                    if root.get("Endpoints") is .Some(endpoints) {
+                        if endpoints.at(0) is .Some(first) {
+                            let _ = first.get("Address")
+                            if first.get("CachePeriodInMinutes") is .Some(minutes) {
+                                let _ = minutes.as_u64()
+                            }
+                        }
+                    }
+                },
+                .Err(_) => run.check(read is .Err(_), "`std.json.Doc` refuses what `std.json.decode` reads"),
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+priv fn fuzz_leaf(mut rng: std.rand.Rng) -> Leaf {
+    Leaf { id: aws.fuzz.text(mut rng, 12), weight: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(aws.fuzz.float_finite(mut rng)) } }
+}
+
+priv fn fuzz_derived(mut rng: std.rand.Rng) -> Derived {
+    let tags: Vec<str> = []
+    for _ in 0..aws.fuzz.length(mut rng, 20) {
+        tags.push(aws.fuzz.text(mut rng, 30))
+    }
+    let labels: Map<str, str> = Map.new()
+    for _ in 0..aws.fuzz.length(mut rng, 20) {
+        let _ = labels.insert(aws.fuzz.text(mut rng, 10), aws.fuzz.text(mut rng, 10))
+    }
+    let leaves: Vec<Leaf> = []
+    for _ in 0..aws.fuzz.length(mut rng, 20) {
+        leaves.push(fuzz_leaf(mut rng))
+    }
+    Derived {
+        name: aws.fuzz.text(mut rng, 300),
+        count: aws.fuzz.integer(mut rng).to_i32(),
+        nick_name: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(aws.fuzz.text(mut rng, 8)) },
+        enabled: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(aws.fuzz.below(mut rng, 2) == 0) },
+        tags: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(tags) },
+        labels: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(labels) },
+        leaf: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(fuzz_leaf(mut rng)) },
+        leaves: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(leaves) },
+        data: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(Blob { bytes: aws.fuzz.noise(mut rng, aws.fuzz.length(mut rng, 300)) }) },
+    }
+}
+
+test "fuzz json.roundtrip: a structure that is written is read back as it was, by the derived reader and by the one written out" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("json.roundtrip", 1500)
+        while run.next() {
+            let value = fuzz_derived(mut run.rng)
+            let written = run.given(std.bytes.of_str(std.json.encode(value)))
+            let read = try std.json.decode_bytes<Derived>(written)
+            match read {
+                .Ok(back) => run.check(back == value, "a structure that was written is read back as another"),
+                .Err(bad) => run.check(false, "a structure that was written is refused: expected ${bad.expected} at byte ${bad.at}"),
+            }
+            let out = try std.json.decode_bytes<Written>(written)
+            match out {
+                .Ok(back) => run.check(std.bytes.of_str(std.json.encode(back)) == written, "the reader written out reads a structure back as another"),
+                .Err(bad) => run.check(false, "the reader written out refuses a structure: expected ${bad.expected} at byte ${bad.at}"),
+            }
+            // An instant goes out to the millisecond and comes back the same, in each form.
+            let at = aws.internal.WireTime { ns: (aws.fuzz.below(mut run.rng, 8_000_000_000_000).to_i64() - 4_000_000_000_000) * 1_000_000 }
+            let stamped = try std.json.decode<aws.internal.WireTime>(std.json.encode(at))
+            run.check((stamped.ok() ?? aws.internal.WireTime { ns: 1 }) == at, "a aws.internal.WireTime of ${at.ns} ns is read back as another")
+            let dated = try std.json.decode<aws.internal.WireDateTime>(std.json.encode(aws.internal.WireDateTime { ns: at.ns }))
+            run.check((dated.ok() ?? aws.internal.WireDateTime { ns: 1 }).ns == at.ns, "a aws.internal.WireDateTime of ${at.ns} ns is read back as another")
+            let seconds = std.i64.div_floor(at.ns, 1_000_000_000) * 1_000_000_000
+            let http = try std.json.decode<aws.internal.WireHttpDate>(std.json.encode(aws.internal.WireHttpDate { ns: seconds }))
+            run.check((http.ok() ?? aws.internal.WireHttpDate { ns: 1 }).ns == seconds, "an aws.internal.WireHttpDate of ${seconds} ns is read back as another")
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz json: a member given twice is refused by a derived reader and read as the last by one written out" {
+    // Found by `json.decode` (seed 3, case 38425). The two readers are meant to read the same
+    // JSON, and for this they do not: `@derive(std.Json)` refuses a member it knows that is
+    // given twice ("a unique field"), and the reader the generator writes out for a structure
+    // too wide to derive takes the last one, as both do for a key of a map and for a member
+    // they do not know. No service is known to send a member twice. This test holds what is,
+    // so that a change to either reader shows here.
+    let twice = "{\"Count\":1,\"Count\":2}"
+    assert as_derived(twice) == "refused: Count"
+    assert as_written(twice) == "{\"Name\":\"\",\"Count\":2,\"Settings\":null}"
+    let unknown = "{\"Count\":1,\"New\":1,\"New\":2}"
+    assert as_derived(unknown) == as_written(unknown)
+    let in_map = "{\"Labels\":{\"a\":\"1\",\"a\":\"2\"}}"
+    assert as_derived(in_map) == as_written(in_map)
+    assert std.text.contains(as_written(in_map), "{\"a\":\"2\"}")
+}
+
+priv fn json_nested(open: str, depth: u64, inner: str, close: str) -> str {
+    "${std.text.repeat(open, depth)}${inner}${std.text.repeat(close, depth)}"
+}
+
+test "fuzz json: what nests ten thousand deep is refused by every reader, closed or not" {
+    let depth: u64 = 10_000
+    for doc in [
+        json_nested("[", depth, "", "]"),
+        json_nested("[", depth, "", ""),
+        json_nested("{\"a\":", depth, "1", "}"),
+        json_nested("{\"a\":", depth, "", ""),
+        json_nested("{\"Inner\":", depth, "{\"Text\":\"t\"}", "}"),
+        json_nested("{\"Leaf\":", depth, "{}", "}"),
+        json_nested("{\"Settings\":", depth, "1", "}"),
+        json_nested("{\"Shape\":{\"Inner\":", depth, "{}", "}}"),
+        json_nested("{\"One\":{\"Settings\":[", depth, "", "]}}"),
+    ] {
+        let bytes = std.bytes.of_str(doc)
+        assert json_reads<std.json.Value>(bytes) == 1
+        assert json_reads<Derived>(bytes) == 1
+        assert json_reads<Written>(bytes) == 1
+        assert json_reads<Around>(bytes) == 1
+        assert json_reads<UnShape>(bytes) == 1
+        assert json_reads<UnAsk>(bytes) == 1
+        assert json_reads<Vec<Vec<f64>>>(bytes) == 1
+        assert (try std.json.Doc.parse_bytes(bytes)) is .Err(_)
+        let cursor = std.json.Cursor.new(bytes)
+        let _ = try cursor.opt_str("__type")
+    }
+    // A member nobody reads is passed over, however deep it is: it is refused all the same.
+    let skipped = std.bytes.of_str("{\"Unknown\":${json_nested("[", depth, "", "]")},\"Name\":\"n\"}")
+    assert json_reads<Derived>(skipped) == 1
+    assert json_reads<Written>(skipped) == 1
+}
+
+/// The seeds and the tokens, for the targets of other namespaces.
+pub fn json_fuzz_seeds() -> Vec<str> {
+    JSON_SEEDS.to_vec()
+}
+
+pub fn json_fuzz_tokens() -> Vec<str> {
+    JSON_TOKENS.to_vec()
+}
+
+namespace aws.internal
+
+@derive(std.Json, Default)
+priv struct FuzzJsonAnswer {
+    @std.Json(rename: "Name", default: true)
+    name: str
+    @std.Json(rename: "Count", omit_empty: true)
+    count: Option<i64> = .None
+    @std.Json(rename: "Tags", omit_empty: true)
+    tags: Option<Vec<str>> = .None
+    @std.Json(rename: "at", omit_empty: true)
+    at: Option<aws.internal.WireTime> = .None
+    @std.Json(rename: "Data", omit_empty: true)
+    data: Option<aws.Blob> = .None
+}
+
+test "fuzz json.answer: an answer and an error of the JSON protocols are read, or fail as MalformedResponse" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("json.answer", 3000)
+        while run.next() {
+            let input = run.text(aws.json_fuzz_seeds(), aws.json_fuzz_tokens())
+            let status: u16 = [200u16, 400u16, 404u16, 429u16, 500u16, 503u16][aws.fuzz.below(mut run.rng, 6)]
+            let headers: Vec<aws.Header> = []
+            if aws.fuzz.below(mut run.rng, 4) == 0 {
+                headers.push(aws.Header { name: "x-amzn-errortype", value: std.text.from_utf8_lossy(aws.fuzz.mutated(mut run.rng, aws.fuzz.all_bytes(["ValidationException", "com.amazonaws.sqs#QueueDoesNotExist:http://internal.amazon.com/coral/", "#", ":"]), aws.fuzz.all_bytes(["#", ":", " "]))) })
+            }
+            let resp = aws.HttpResponse { status, headers: headers.clone(), body: input.clone() }
+            let answer = try decode_body<FuzzJsonAnswer>(resp)
+            match answer {
+                .Ok(_) => {},
+                .Err(e) => run.check(e.kind == .Serialization && e.code == "MalformedResponse" && e.status == status, "awsJson: an answer failed as ${e.code}"),
+            }
+            let rest = try rest_output<aws.ThingOutput>(resp)
+            match rest {
+                .Ok(_) => {},
+                .Err(e) => run.check(e.kind == .Serialization && e.code == "MalformedResponse" && e.status == status, "restJson: an answer failed as ${e.code}: ${e.message}"),
+            }
+            let payload = try get_payload_json<FuzzJsonAnswer>(resp)
+            match payload {
+                .Ok(_) => {},
+                .Err(e) => run.check(e.kind == .Serialization && e.code == "MalformedResponse", "restJson: a payload failed as ${e.code}"),
+            }
+            let floats = try get_json_float<Vec<f64>>(resp, "samples")
+            match floats {
+                .Ok(_) => {},
+                .Err(e) => run.check(e.kind == .Serialization && e.code == "MalformedResponse", "restJson: a float failed as ${e.code}"),
+            }
+            for protocol in ["awsJson1_0", "awsJson1_1", "restJson1"] {
+                let e = error_of(protocol, aws.HttpResponse { status, headers: headers.clone(), body: input.clone() })
+                run.check(e.kind == .Service && !e.code.is_empty() && e.status == status, "${protocol}: an error without a code, or not of the service")
+                run.check(!std.text.contains(e.code, ":"), "${protocol}: the code of an error kept the address behind its name: `${e.code}`")
+                run.check(e.body.len() <= aws.ERROR_BODY_MAX, "an error that keeps more of its body than it may")
+                let _: FuzzJsonAnswer = error_json<FuzzJsonAnswer>(e)
+                let _: aws.ThingOutput = error_rest<aws.ThingOutput>(e)
+            }
+            let _: Result<FuzzJsonAnswer, aws.Error> = try event_json<FuzzJsonAnswer>(input)
+            run.done()
+        }
+        assert run.passed()
+    }
+}

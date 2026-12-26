@@ -1,0 +1,246 @@
+/// Fuzzing of the answers this package asks for on its own account and of what it holds an
+/// answer against: the session of a directory bucket (`CreateSession`), the address endpoint
+/// discovery is told, the checksum an answer states of its body, and the paths of waiters and
+/// paginators (JMESPath), which are read from text. And one test for all the formats: a
+/// document that is cut anywhere is refused, by every reader. The driver is `aws.fuzz.Run`
+/// (`fuzz_tests.blood`).
+namespace aws
+
+/// A `Call` that answers every call with the bytes `hex` stands for, written at `date`.
+priv layer FuzzAnswered(hex: str, date: str): Call {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        let body: Vec<u8> = []
+        let _ = body.push_hex_decoded(hex) ?? 0
+        let headers: Vec<Header> = [Header { name: "x-amzn-requestid", value: "req-1" }]
+        if !date.is_empty() { headers.push(Header { name: "date", value: date.clone() }) }
+        HttpResponse { status: 200, headers, body }
+    }
+
+    fn token() -> str fails { Error } {
+        "token"
+    }
+
+    fn streams() -> bool {
+        false
+    }
+
+    fn read(stream: u64, most: u64) -> Vec<u8> fails { Error } {
+        []
+    }
+
+    fn close(stream: u64) {}
+}
+
+priv const SESSION_SEEDS: [str; 6] = [
+    "<CreateSessionResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Credentials><SessionToken>tok</SessionToken><SecretAccessKey>secret</SecretAccessKey><AccessKeyId>AKID</AccessKeyId><Expiration>2030-01-01T00:05:00Z</Expiration></Credentials></CreateSessionResult>",
+    "<r><Credentials><AccessKeyId>a</AccessKeyId><SecretAccessKey>b</SecretAccessKey><SessionToken>c</SessionToken><Expiration>2030-01-01T00:00:00.000Z</Expiration></Credentials></r>",
+    "<r><Credentials><AccessKeyId>a&#10;x-amz-evil: 1</AccessKeyId><SecretAccessKey>b</SecretAccessKey><SessionToken>c</SessionToken><Expiration>9999-12-31T23:59:59Z</Expiration></Credentials></r>",
+    "<r><Credentials><AccessKeyId>a</AccessKeyId><SecretAccessKey>b</SecretAccessKey><SessionToken>c</SessionToken><Expiration>0001-01-01T00:00:00Z</Expiration></Credentials></r>",
+    "<r><Credentials/><Credentials><AccessKeyId>a</AccessKeyId></Credentials></r>",
+    "<Error><Code>AccessDenied</Code></Error>",
+]
+
+priv const SESSION_TOKENS: [str; 22] = ["<Credentials>", "</Credentials>", "<AccessKeyId>", "<SecretAccessKey>", "<SessionToken>", "<Expiration>", "</Expiration>", "&#10;", "&#13;", "&#0;", "&#x7f;", "\n", "\r", "\u{0}", "<![CDATA[", "]]>", "9999", "0000", "1969", "Z", "+14:00", ".999999999"]
+
+priv const SESSION_DATES: [str; 8] = ["", "Tue, 01 Jan 2030 00:00:00 GMT", "Thu, 01 Jan 1970 00:00:00 GMT", "Fri, 31 Dec 9999 23:59:59 GMT", "2030-01-01T00:00:00Z", "soon", "-9223372036", "1e300"]
+
+test "fuzz answers.session: the session a directory bucket answers with holds no control character and no longer than ten minutes, or the call fails as S3ExpressSessionFailed" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("answers.session", 2500)
+        let req = Request { api: Api { sdk_id: "S3", endpoint_prefix: "s3", signing_name: "s3", protocol: "restXml", version: "2006-03-01", target_prefix: "" }, operation: "GetObject", method: "GET", path: "/k", headers: [], body: [], bucket: "b--usw2-az1--x-s3" }
+        while run.next() {
+            let input = run.text(SESSION_SEEDS.to_vec(), SESSION_TOKENS.to_vec())
+            let date = SESSION_DATES[aws.fuzz.below(mut run.rng, 8)].clone()
+            let asked = Moment { wall_ns: [0i64, 1_893_456_000_000_000_000i64, std.i64.MAX, std.i64.MIN][aws.fuzz.below(mut run.rng, 4)], clock_ns: run.rng.next() >> aws.fuzz.below(mut run.rng, 64) }
+            provide { FuzzAnswered(std.enc.hex_str(input), date) } {
+                let opened = try create_session(req, asked)
+                match opened {
+                    .Ok(session) => {
+                        let c = session.creds
+                        run.check(!c.access_key_id.is_empty() && !c.secret_access_key.is_empty() && !c.session_token.is_empty(), "a session without a key or a token was taken")
+                        run.check(!has_control(c.access_key_id) && !has_control(c.secret_access_key) && !has_control(c.session_token), "a session whose key holds a control character was taken")
+                        run.check(session.lifetime_ns <= SESSION_LONGEST_NS, "a session that holds for ${session.lifetime_ns} ns was taken")
+                        // And it is kept, whatever the clocks say.
+                        let state = SessionState { held: [] }
+                        session_kept(mut state, req.bucket, "who", c, asked, session.lifetime_ns)
+                        run.check(state.held.len() <= 1, "a session was kept twice")
+                    },
+                    .Err(e) => run.check(e.kind == .Serialization && e.code == S3EXPRESS_SESSION_FAILED, "a session failed as ${e.code}"),
+                }
+                ()
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+priv const DISCOVERY_SEEDS: [str; 8] = [
+    "{\"Endpoints\":[{\"Address\":\"ingest-cell1.timestream.us-east-1.amazonaws.com\",\"CachePeriodInMinutes\":1440}]}",
+    "{\"Endpoints\":[{\"Address\":\"a.b\",\"CachePeriodInMinutes\":0},{\"Address\":\"c.d\"}]}",
+    "{\"Endpoints\":[{\"Address\":\"https://evil.example/path\",\"CachePeriodInMinutes\":1}]}",
+    "{\"Endpoints\":[{\"Address\":\"user@host:8080\",\"CachePeriodInMinutes\":18446744073709551615}]}",
+    "{\"Endpoints\":[{\"Address\":\"a.b\",\"CachePeriodInMinutes\":-1}]}",
+    "{\"Endpoints\":[]}",
+    "{\"Endpoints\":{\"Address\":\"a.b\"}}",
+    "{}",
+]
+
+priv const DISCOVERY_TOKENS: [str; 26] = ["\"Address\":", "\"CachePeriodInMinutes\":", "\"Endpoints\":", "[", "]", "{", "}", ",", "\"", "\\u0000", "\\n", "\\/", "/", ":", "@", "#", "?", ".", "..", "-", "_", "%2f", "1e99", "99999999999999999999", "null", "é"]
+
+test "fuzz answers.discovery: the address endpoint discovery is answered with is https and a host name, or the call fails as EndpointDiscoveryFailed" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("answers.discovery", 2500)
+        let req = Request { api: Api { sdk_id: "Timestream Write", endpoint_prefix: "ingest.timestream", signing_name: "timestream", protocol: "awsJson1_0", version: "2018-11-01", target_prefix: "Timestream_20181101", discovery: "DescribeEndpoints" }, operation: "WriteRecords", method: "POST", path: "/", headers: [], body: [] }
+        while run.next() {
+            let input = run.text(DISCOVERY_SEEDS.to_vec(), DISCOVERY_TOKENS.to_vec())
+            provide { FuzzAnswered(std.enc.hex_str(input), "") } {
+                let told = try discover(req)
+                match told {
+                    .Ok(found) => {
+                        let (url, minutes) = found
+                        run.check(discovered_address_ok(url), "the address `${url}` was taken")
+                        run.check(url.starts_with("https://") && url.len() <= 261, "the address `${url}` was taken")
+                        for b in std.bytes.of_str(url[8..]) {
+                            run.check((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.', "the address `${url}` holds what no host name does")
+                        }
+                        run.check(minutes >= KEPT_AT_LEAST_MIN, "an address is kept for ${minutes} minutes")
+                    },
+                    .Err(e) => run.check(e.kind == .Serialization && e.code == DISCOVERY_FAILED, "discovery failed as ${e.code}"),
+                }
+                ()
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz answers.checksum: an answer passes for whole only when the checksum it states is the checksum of its body" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("answers.checksum", 2500)
+        let algorithms = ["CRC64NVME", "CRC32C", "CRC32", "SHA1", "SHA256"]
+        let answers = "CRC64NVME CRC32C CRC32 SHA1 SHA256"
+        while run.next() {
+            let body = run.given(aws.fuzz.noise(mut run.rng, aws.fuzz.length(mut run.rng, 600)))
+            let algorithm = algorithms[aws.fuzz.below(mut run.rng, 5)].clone()
+            let right = aws.checksum.of(algorithm, body) ?? ""
+            run.check(!right.is_empty(), "no ${algorithm} checksum of a body")
+            // The right checksum, or one that is nearly it.
+            let kind = aws.fuzz.below(mut run.rng, 6)
+            let said = if kind == 0 {
+                right.clone()
+            } else {
+                std.text.from_utf8_lossy(aws.fuzz.mutated(mut run.rng, [std.bytes.of_str(right)], aws.fuzz.all_bytes(["=", "==", " ", "A", "/", "+", "-", "-1", "\t", "a"])))
+            }
+            let headers: Vec<Header> = [Header { name: aws.checksum.header_name(algorithm), value: said.clone() }]
+            if aws.fuzz.below(mut run.rng, 8) == 0 { headers.push(Header { name: "x-amz-checksum-type", value: ["FULL_OBJECT", "COMPOSITE", "full_object"][aws.fuzz.below(mut run.rng, 3)].clone() }) }
+            let status: u16 = if aws.fuzz.below(mut run.rng, 8) == 0 { 206 } else { 200 }
+            let path = ["/k", "/k?partNumber=1", "/k?x=1&partNumber=2"][aws.fuzz.below(mut run.rng, 3)]
+            let checked = try aws.checksum.check(answers, path, HttpResponse { status, headers: headers.clone(), body: body.clone() })
+            let held = aws.checksum.to_check(answers, path, status, headers)
+            match checked {
+                // Passed: nothing was to be checked, or the answer states the checksum of its
+                // body, letter for letter.
+                .Ok(_) => run.check(held is .None || said == right, "the body with the ${algorithm} checksum ${right} passed for one with `${said}`"),
+                .Err(e) => {
+                    run.check(e.kind == .Transport && e.code == "ChecksumMismatch" && e.retryable, "a checksum failed as ${e.code}")
+                    run.check(said != right, "the body with the ${algorithm} checksum ${right} was refused for stating it")
+                },
+            }
+            // What is not checked is a range, or a checksum of checksums.
+            if held is .None { run.check(status == 206 || std.text.contains(said, "-"), "the checksum `${said}` of a whole answer was not held against its body") }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+priv const PATH_TOKENS: [str; 40] = ["[", "]", "[]", "[*]", "[?", "==", "!=", "<", "<=", ">", ">=", "&&", "||", "!", "(", ")", ",", ".", "*", "@", "`", "'", "\"", "\\", "`1`", "`\"a\"`", "`true`", "'a'", "length(", "contains(", "keys(", "|", "&", "{", "}", ":", "-1", "0", " ", "é"]
+
+test "fuzz jmespath.parse: a path is read and searched for, or refused inside its text" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("jmespath.parse", 3000)
+        let seeds = JMES_PATHS.to_vec()
+        let doc = aws.jmespath.Value.of_json(std.json.decode<std.json.Value>(JSON_SEEDS[0])?)
+        while run.next() {
+            let input = run.text(seeds, PATH_TOKENS.to_vec())
+            let text = std.text.from_utf8_lossy(input)
+            let parsed = try aws.jmespath.parse(text)
+            match parsed {
+                .Ok(expr) => {
+                    let found = aws.jmespath.search(expr, doc)
+                    let _ = found.truthy()
+                },
+                .Err(bad) => run.check(bad.at <= text.len() && !bad.reason.is_empty(), "a path was refused at ${bad.at}, past its end, or for no reason"),
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz jmespath: a path that nests ten thousand deep is refused, whatever it is that nests" {
+    // An expression is read and searched by functions that call themselves, and may be 64
+    // deep: one that is deeper is refused before the stack can run out, a long chain of
+    // members (`a.a.a…`) with the rest.
+    let refused: u64 = 0
+    for open in ["(", "!", "[", "length(", "a[?", "a.", "a || ", "a[*]."] {
+        let deep = ""
+        for _ in 0..10_000u64 {
+            deep.push(open)
+        }
+        deep.push("a")
+        if (try aws.jmespath.parse(deep)) is .Err(_) { refused += 1 }
+    }
+    assert refused == 8
+}
+
+test "fuzz cuts: a document of any format that is cut short, at any byte, is refused by every reader" {
+    // CBOR: no part of an item is an item.
+    for seed in cbor_fuzz_seeds() {
+        if (try aws.cbor.decode(seed)) is .Err(_) { continue }
+        for cut in 0..seed.len() {
+            assert (try aws.cbor.decode(seed[0..cut])) is .Err(_)
+        }
+    }
+    // An event stream message: no part of a message is a message, and a decoder waits.
+    for seed in aws.eventstream.fuzz_seeds() {
+        if (try aws.eventstream.decode(seed)) is .Err(_) { continue }
+        for cut in 0..seed.len() {
+            assert (try aws.eventstream.decode(seed[0..cut])) is .Err(_)
+            let d = aws.eventstream.Decoder.new()
+            d.feed(seed[0..cut])
+            assert (try d.next()) is .Ok(.None)
+        }
+    }
+    // XML: no part of a document is a document, but for one that stops behind its root.
+    for seed in xml_fuzz_seeds() {
+        let bytes = std.bytes.of_str(seed)
+        if (try aws.xml.parse(bytes)) is .Err(_) { continue }
+        let end = seed.trim_end().len()
+        for cut in 0..end {
+            if (try aws.xml.parse(bytes[0..cut])) is .Err(_) { continue }
+            // A document may have a comment behind its root, and is whole without it.
+            let left = std.text.from_utf8_lossy(bytes[cut..end]).trim_start()
+            if !(left.starts_with("<!--") || left.starts_with("<?")) {
+                dbg("cut at ${cut} and read: ${seed}")
+                assert false
+            }
+        }
+    }
+    // JSON: no part of an object or a list is a document. (A part of a number is a number.)
+    for seed in json_fuzz_seeds() {
+        let bytes = std.bytes.of_str(seed)
+        if !(seed.starts_with("{") || seed.starts_with("[")) { continue }
+        if (try std.json.decode_bytes<std.json.Value>(bytes)) is .Err(_) { continue }
+        let end = seed.trim_end().len()
+        for cut in 0..end {
+            let part = bytes[0..cut].to_vec()
+            assert (try std.json.decode_bytes<std.json.Value>(part)) is .Err(_)
+            assert (try std.json.Doc.parse_bytes(part)) is .Err(_)
+            assert json_reads<Derived>(part) != 0
+            assert json_reads<Written>(part) != 0
+        }
+    }
+}

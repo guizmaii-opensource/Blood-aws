@@ -104,6 +104,10 @@ priv fn http_date_ns(text: str) -> Option<i64> {
     // weekday, day, month, year, time, zone
     let words = std.text.split_whitespace(text)
     if words.len() != 6 { return .None }
+    // An HTTP date is in GMT and says so. Any other zone is no HTTP date: reading its hour as
+    // one of GMT would give an instant that is hours off, and nobody would be told.
+    let zone = words[5]
+    if !(zone == "GMT" || zone == "UTC" || zone == "UT" || zone == "Z" || zone == "+0000" || zone == "-0000") { return .None }
     let month: u64 = 0
     for i in 0..12 {
         if MONTHS[i] == words[2] { month = i + 1 }

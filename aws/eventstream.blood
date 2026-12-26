@@ -13,14 +13,18 @@
 /// those over, not these.
 namespace aws.eventstream
 
-/// The most a message may be on the wire, in bytes: 1 GiB, which is what the transport takes of
-/// a response that comes whole. A message that announces more is refused before a byte of it is
-/// kept.
+/// The most a message may be on the wire, in bytes: the most a service sends, which is 24 MiB
+/// of payload and 128 KiB of headers, with the 16 bytes of lengths and checksums around them.
+/// A message that announces more is refused before a byte of it is kept, and one that would
+/// be longer is not written.
 ///
-/// Services send far less: 24 MiB of payload and 128 KiB of headers at most. The format's
-/// specification asks clients not to hold them to that, so that the limit can move; this one is
-/// only what a decoder is ready to keep in memory of a single message.
-pub const MAX_MESSAGE: u64 = 1_073_741_824
+/// A decoder keeps a message whole in memory until its last byte is there, so this is what
+/// whoever answers a call can make a client set aside for one message. The CRT's own decoder
+/// (aws-c-event-stream, `AWS_EVENT_STREAM_MAX_MESSAGE_SIZE`) stops at 24 MiB for the whole
+/// message; the bound here is that and the room for the headers, so that a payload of the
+/// full 24 MiB is still read. The format itself has room for 4 GiB, and its specification
+/// says the service's limit may grow: when it does, this number is the one to raise.
+pub const MAX_MESSAGE: u64 = 25_296_912
 
 /// The most a text or a run of bytes in a header may be, in bytes, when one is written.
 pub const MAX_HEADER_VALUE: u64 = 32_767

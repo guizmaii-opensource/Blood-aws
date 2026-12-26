@@ -227,17 +227,24 @@ impl<V: HttpValue> HttpMap for Map<str, V> {
     }
 
     fn from_pairs(pairs: Vec<Header>) -> Map<str, V> fails { Error } {
+        // The values of each name, gathered in one pass: an answer may hold as many headers
+        // as its sender likes, and looking through all of them for each would take the square
+        // of their number.
+        let slots: Map<str, u64> = []
         let names: Vec<str> = []
+        let values: Vec<Vec<str>> = []
         for pair in pairs {
-            if !names.contains(pair.name) { names.push(pair.name.clone()) }
+            if slots.lookup(pair.name) is .Some(slot) {
+                values[slot].push(pair.value.clone())
+                continue
+            }
+            slots.insert(pair.name.clone(), names.len())
+            names.push(pair.name.clone())
+            values.push([pair.value.clone()])
         }
         let out: Map<str, V> = []
-        for name in names {
-            let texts: Vec<str> = []
-            for pair in pairs {
-                if pair.name == name { texts.push(pair.value.clone()) }
-            }
-            out.insert(name.clone(), V.from_http(texts, .Header)?)
+        for i in 0..names.len() {
+            out.insert(names[i].clone(), V.from_http(values[i], .Header)?)
         }
         out
     }

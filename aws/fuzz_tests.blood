@@ -1,0 +1,482 @@
+/// The fuzzing of everything that reads what a service, or a file, controls: the driver every
+/// `fuzz …` test runs on, and the mutations they share. The targets themselves are in the
+/// `fuzz_*_tests.blood` files, each in the namespace of what it reads.
+///
+/// A target is an ordinary test. It runs a fixed number of cases from a fixed seed, so that
+/// `blood test` does the same thing every time, and `scripts/fuzz.sh` runs the same test for
+/// longer, or from another seed, through the environment:
+///
+/// - `AWS_FUZZ_SEED`: the seed of the run (a number); every target has one of its own otherwise.
+/// - `AWS_FUZZ_CASES`: how many cases to run, in place of the target's own number.
+/// - `AWS_FUZZ_SECONDS`: run for this long instead, whatever the number of cases.
+/// - `AWS_FUZZ_FROM`: the first case to run. A case depends on the seed and on its own number
+///   only, so the cases before it need not be run to get it again.
+/// - `AWS_FUZZ_TRACE`: print every case before it runs, so that the last one printed is the one
+///   a trap or a hang happened in.
+/// - `AWS_FUZZ_INPUT`: run one case on these bytes (hexadecimal) and nothing else: the way a
+///   failure is tried again while its input is made smaller.
+/// - `AWS_FUZZ_SLOW_MS`: how long one case may take before the run fails (2000).
+/// - `AWS_FUZZ_DUMP`: print every input and what the reader made of it, for
+///   `scripts/fuzz-diff.py` to hold against another implementation.
+///
+/// What a target asserts is written with it. What all of them assert is here: no case takes
+/// longer than the bound, and (by running at all) no case traps, which is what an index out of
+/// bounds, an overflow, a slice in the middle of a character or a stack that ran out would do.
+namespace aws.fuzz
+
+/// The longest input a mutation leaves: enough for every limit a reader has to be passed, and
+/// little enough that a case is a few microseconds.
+pub const MAX_INPUT: u64 = 16_384
+
+/// One run of one target.
+pub struct Run {
+    pub target: str
+    pub seed: u64
+    /// The case that is running.
+    pub index: u64 = 0
+    /// The numbers of the case that is running: seeded by `seed` and `index` and nothing else.
+    pub rng: std.rand.Rng
+    pub failed: bool = false
+    /// How many cases ran.
+    pub ran: u64 = 0
+    priv upcoming: u64 = 0
+    priv last: u64 = 0
+    priv until_ns: u64 = 0
+    priv slow_ns: u64 = 2_000_000_000
+    priv trace: bool = false
+    priv dump: bool = false
+    priv long: bool = false
+    priv replay: Option<Vec<u8>> = .None
+    priv replayed: bool = false
+    priv started_ns: u64 = 0
+    /// The input of the case that is running, for the report of a failure.
+    priv input: Vec<u8> = []
+}
+
+priv fn number_of(name: str) -> Option<u64> needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var(name) else { return .None }
+    (try std.num.parse_u64(text.trim())).ok()
+}
+
+/// A seed of its own for each target, so that two targets do not run the same numbers.
+priv fn seed_of(target: str) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for b in std.bytes.of_str(target) {
+        h = std.rand.splitmix_mix(h ^ b.to_u64())
+    }
+    h
+}
+
+/// The run of `target`: `cases` cases from the target's own seed, unless the environment says
+/// otherwise.
+pub fn Run.open(target: str, cases: u64) -> Run needs { std.sys.Env } {
+    let run = Run { target: target.clone(), seed: seed_of(target), rng: std.rand.seeded(0), last: cases }
+    if number_of("AWS_FUZZ_SEED") is .Some(seed) {
+        run.seed = seed
+        run.long = true
+    }
+    if number_of("AWS_FUZZ_FROM") is .Some(from) {
+        run.upcoming = from
+        run.last = std.u64.saturating_add(from, cases)
+    }
+    if number_of("AWS_FUZZ_CASES") is .Some(n) {
+        run.last = std.u64.saturating_add(run.upcoming, n)
+        run.long = true
+    }
+    if number_of("AWS_FUZZ_SECONDS") is .Some(seconds) {
+        run.until_ns = std.perf.now_ns() + seconds * 1_000_000_000
+        run.last = std.u64.MAX
+        run.long = true
+    }
+    if number_of("AWS_FUZZ_SLOW_MS") is .Some(ms) { run.slow_ns = ms * 1_000_000 }
+    run.trace = std.sys.Env.var("AWS_FUZZ_TRACE") is .Some(_)
+    run.dump = std.sys.Env.var("AWS_FUZZ_DUMP") is .Some(_)
+    if std.sys.Env.var("AWS_FUZZ_INPUT") is .Some(hex) {
+        run.replay = .Some((try std.enc.hex_decode_vec(hex.trim())).ok() ?? [])
+    }
+    run
+}
+
+/// Whether there is another case to run, which is then the one that is running.
+pub fn Run.next(mut r: Run) -> bool {
+    if r.failed { return false }
+    if r.replay is .Some(_) {
+        if r.replayed { return false }
+        r.replayed = true
+    } else {
+        if r.upcoming >= r.last { return false }
+        if r.until_ns != 0 && std.perf.now_ns() >= r.until_ns { return false }
+    }
+    r.index = r.upcoming
+    r.upcoming += 1
+    r.ran += 1
+    r.rng = std.rand.seeded(std.rand.splitmix_word(r.seed, r.index))
+    r.input = []
+    // A long run says where it is now and then: after a trap, the cases from the last of
+    // these lines on are the ones to run again with `AWS_FUZZ_TRACE`.
+    if r.long && r.index % 65_536 == 0 {
+        let _ = dbg("fuzz ${r.target}: seed ${r.seed}, at case ${r.index}")
+    }
+    r.started_ns = std.perf.now_ns()
+    true
+}
+
+/// Takes `bytes` as the input of the case that is running, for the report of a failure. With
+/// `AWS_FUZZ_INPUT` the bytes of the environment are the input instead.
+pub fn Run.given(mut r: Run, move bytes: Vec<u8>) -> Vec<u8> {
+    let input = if r.replay is .Some(replayed) { replayed.clone() } else { bytes }
+    if r.trace {
+        let _ = dbg("fuzz ${r.target}: seed ${r.seed}, case ${r.index}, input ${std.enc.hex_str(input)}")
+    }
+    r.input = input.clone()
+    r.started_ns = std.perf.now_ns()
+    input
+}
+
+/// The input of the case that is running: one of `seeds`, mutated, with the tokens of `dict`
+/// among what is put in.
+pub fn Run.bytes(mut r: Run, seeds: Vec<Vec<u8>>, dict: Vec<Vec<u8>>) -> Vec<u8> {
+    let made = mutated(mut r.rng, seeds, dict)
+    r.given(move made)
+}
+
+/// The same for a reader of text. The bytes are not always UTF-8: a reader is handed what
+/// arrived.
+pub fn Run.text(mut r: Run, seeds: Vec<str>, dict: Vec<str>) -> Vec<u8> {
+    r.bytes(all_bytes(seeds), all_bytes(dict))
+}
+
+/// Notes that the case that is running broke the rule `what` when `ok` is false, and prints
+/// what is needed to run it again.
+pub fn Run.check(mut r: Run, ok: bool, what: str) {
+    if ok || r.failed { return }
+    r.failed = true
+    let _ = dbg("fuzz ${r.target} FAILED: ${what}")
+    let _ = dbg("fuzz ${r.target}: seed ${r.seed}, case ${r.index}, input ${std.enc.hex_str(r.input)}")
+    let _ = dbg("again: AWS_FUZZ_SEED=${r.seed} AWS_FUZZ_FROM=${r.index} AWS_FUZZ_CASES=1 scripts/fuzz.sh ${r.target}")
+}
+
+/// The line `scripts/fuzz-diff.py` reads for the case that is running: its input, and what
+/// the reader made of it, written by the target in the form the script writes too.
+pub fn Run.dumped(r: Run, result: str) {
+    if !r.dump { return }
+    let _ = dbg("fuzz-dump ${r.target} ${std.enc.hex_str(r.input)} ${result}")
+}
+
+/// Whether the run prints for `scripts/fuzz-diff.py`.
+pub fn Run.dumps(r: Run) -> bool {
+    r.dump
+}
+
+/// Ends the case that is running: it fails when it took longer than a case may.
+pub fn Run.done(mut r: Run) {
+    let took = std.perf.now_ns() - r.started_ns
+    if took > r.slow_ns {
+        r.check(false, "the case took ${took / 1_000_000} ms, and ${r.slow_ns / 1_000_000} ms is the most one may take")
+    }
+}
+
+/// Whether every case kept every rule. A long run says how many cases it ran.
+pub fn Run.passed(r: Run) -> bool {
+    if r.long {
+        let _ = dbg("fuzz ${r.target}: seed ${r.seed}, ${r.ran} cases, the last one ${r.index}, ${if r.failed { "FAILED" } else { "passed" }}")
+    }
+    !r.failed
+}
+
+/// The bytes of each text.
+pub fn all_bytes(texts: Vec<str>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for text in texts {
+        out.push(std.bytes.of_str(text))
+    }
+    out
+}
+
+/// The bytes each text stands for in hexadecimal, spaces left out.
+pub fn all_hex(texts: Vec<str>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for text in texts {
+        out.push(unhex(text))
+    }
+    out
+}
+
+pub fn unhex(text: str) -> Vec<u8> {
+    (try std.enc.hex_decode_vec(std.text.replace(text, " ", ""))).ok() ?? []
+}
+
+/// The 16 hexadecimal digits of `n`.
+pub fn hex_u64(n: u64) -> str {
+    let out: Vec<u8> = []
+    put_be(mut out, n, 8)
+    std.enc.hex_str(out)
+}
+
+/// A number below `n`, or 0 when `n` is 0.
+pub fn below(mut rng: std.rand.Rng, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    rng.below(n)
+}
+
+/// A length: mostly small, now and then up to `most`.
+pub fn length(mut rng: std.rand.Rng, most: u64) -> u64 {
+    let kind = below(mut rng, 8)
+    if kind < 5 { return below(mut rng, std.num.min(most, 8) + 1) }
+    if kind < 7 { return below(mut rng, std.num.min(most, 64) + 1) }
+    below(mut rng, most + 1)
+}
+
+priv const BYTES: [u8; 24] = [0, 1, 0x7f, 0x80, 0xff, 0x17, 0x18, 0x1f, 0x3f, 0x5f, 0x7b, 0x9f, 0xbf, 0xc0, 0xf5, 0xfe, 0x20, 0x0a, 0x0d, 0x22, 0x26, 0x3c, 0x5c, 0x2d]
+
+/// A byte that readers treat apart, or any byte.
+pub fn byte(mut rng: std.rand.Rng) -> u8 {
+    if below(mut rng, 2) == 0 { return BYTES[below(mut rng, 24)] }
+    below(mut rng, 256).to_u8()
+}
+
+priv const NUMBERS: [u64; 16] = [
+    0, 1, 0x7f, 0x80, 0xff, 0x100, 0x7fff, 0x8000, 0xffff, 0x1_0000, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x7fff_ffff_ffff_ffff,
+    0x8000_0000_0000_0000, 0xffff_ffff_ffff_ffff,
+]
+
+/// A number at the edge of a width, or one near the length `near`.
+pub fn number(mut rng: std.rand.Rng, near: u64) -> u64 {
+    let kind = below(mut rng, 4)
+    if kind == 0 { return std.u64.saturating_add(near, below(mut rng, 5)) }
+    if kind == 1 { return std.u64.saturating_sub(near, below(mut rng, 5)) }
+    NUMBERS[below(mut rng, 16)]
+}
+
+/// `n` random bytes.
+pub fn noise(mut rng: std.rand.Rng, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    for _ in 0..n {
+        out.push(byte(mut rng))
+    }
+    out
+}
+
+priv fn put_be(mut out: Vec<u8>, n: u64, width: u64) {
+    for i in 0..width {
+        out.push(((n >> ((width - 1 - i) * 8)) & 0xff).to_u8())
+    }
+}
+
+/// `from[a..b]`, appended.
+priv fn put(mut out: Vec<u8>, from: Vec<u8>, a: u64, b: u64) {
+    if a < b { out.push_bytes(from[a..b]) }
+}
+
+/// One change to `input`.
+priv fn changed(mut rng: std.rand.Rng, input: Vec<u8>, seeds: Vec<Vec<u8>>, dict: Vec<Vec<u8>>) -> Vec<u8> {
+    let n = input.len()
+    let out: Vec<u8> = Vec.with_capacity<u8>(n + 16)
+    let at = below(mut rng, n + 1)
+    let kind = below(mut rng, 12)
+    if kind == 0 {
+        // Cut short.
+        put(mut out, input, 0, at)
+    } else if kind == 1 && n > 0 {
+        // One bit.
+        let i = below(mut rng, n)
+        put(mut out, input, 0, i)
+        out.push(input[i] ^ (1u8 << below(mut rng, 8).to_u8()))
+        put(mut out, input, i + 1, n)
+    } else if kind == 2 && n > 0 {
+        // One byte.
+        let i = below(mut rng, n)
+        put(mut out, input, 0, i)
+        out.push(byte(mut rng))
+        put(mut out, input, i + 1, n)
+    } else if kind == 3 {
+        // A run taken out.
+        let end = at + length(mut rng, n - at)
+        put(mut out, input, 0, at)
+        put(mut out, input, end, n)
+    } else if kind == 4 {
+        // A run written again, once or many times, where it stands or elsewhere.
+        let end = at + length(mut rng, n - at)
+        let times = if below(mut rng, 4) == 0 { 1 + length(mut rng, 300) } else { 1 }
+        let to = if below(mut rng, 2) == 0 { end } else { below(mut rng, n + 1) }
+        put(mut out, input, 0, to)
+        for _ in 0..times {
+            if out.len() + (end - at) > MAX_INPUT { break }
+            put(mut out, input, at, end)
+        }
+        put(mut out, input, to, n)
+    } else if kind == 5 && !dict.is_empty() {
+        // A token put in.
+        put(mut out, input, 0, at)
+        out.push_bytes(dict[below(mut rng, dict.len())])
+        put(mut out, input, at, n)
+    } else if kind == 6 && !dict.is_empty() {
+        // A token written over what was there.
+        let token = dict[below(mut rng, dict.len())].clone()
+        put(mut out, input, 0, at)
+        out.push_bytes(token)
+        put(mut out, input, std.num.min(n, at + token.len()), n)
+    } else if kind == 7 && !seeds.is_empty() {
+        // The start of this one and the end of another.
+        let other = seeds[below(mut rng, seeds.len())].clone()
+        put(mut out, input, 0, at)
+        put(mut out, other, below(mut rng, other.len() + 1), other.len())
+    } else if kind == 8 {
+        // Bytes of no meaning put in.
+        put(mut out, input, 0, at)
+        out.push_bytes(noise(mut rng, 1 + below(mut rng, 8)))
+        put(mut out, input, at, n)
+    } else if kind == 9 {
+        // A number of 1, 2, 4 or 8 bytes written over what was there, as a length would be.
+        let width: u64 = 1 << below(mut rng, 4)
+        put(mut out, input, 0, at)
+        put_be(mut out, number(mut rng, n - at), width)
+        put(mut out, input, std.num.min(n, at + width), n)
+    } else if kind == 10 && !dict.is_empty() {
+        // A token many times over: what nests, nests deep.
+        let token = dict[below(mut rng, dict.len())].clone()
+        let times = 1 + length(mut rng, 1200)
+        put(mut out, input, 0, at)
+        for _ in 0..times {
+            if out.len() + token.len() > MAX_INPUT { break }
+            out.push_bytes(token)
+        }
+        put(mut out, input, at, n)
+    } else {
+        // Two runs change places.
+        let mid = at + below(mut rng, n - at + 1)
+        let end = mid + below(mut rng, n - mid + 1)
+        let from = below(mut rng, at + 1)
+        put(mut out, input, 0, from)
+        put(mut out, input, mid, end)
+        put(mut out, input, at, mid)
+        put(mut out, input, from, at)
+        put(mut out, input, end, n)
+    }
+    if out.len() > MAX_INPUT { out.truncate(MAX_INPUT) }
+    out
+}
+
+/// One of `seeds` after one to a few changes; now and then bytes of no meaning, or a seed as
+/// it is.
+pub fn mutated(mut rng: std.rand.Rng, seeds: Vec<Vec<u8>>, dict: Vec<Vec<u8>>) -> Vec<u8> {
+    let kind = below(mut rng, 32)
+    if kind == 0 || seeds.is_empty() { return noise(mut rng, length(mut rng, 200)) }
+    let out = seeds[below(mut rng, seeds.len())].clone()
+    if kind == 1 { return out }
+    let changes = 1 + below(mut rng, 2) + (if below(mut rng, 4) == 0 { below(mut rng, 6) } else { 0 })
+    for _ in 0..changes {
+        out = changed(mut rng, out, seeds, dict)
+    }
+    out
+}
+
+/// A text of up to `most` characters: ASCII mostly, with the characters that readers treat
+/// apart and some from every length UTF-8 has.
+pub fn text(mut rng: std.rand.Rng, most: u64) -> str {
+    let out = ""
+    let n = length(mut rng, most)
+    for _ in 0..n {
+        let kind = below(mut rng, 16)
+        if kind < 9 {
+            std.text.push_scalar(mut out, 0x20 + below(mut rng, 0x5f).to_u32())
+        } else if kind == 9 {
+            out.push(["<", ">", "&", "\"", "'", "\\", ",", ":", "\n", "\r", "\t", " ", "]]>", "/", "=", ";"][below(mut rng, 16)])
+        } else if kind == 10 {
+            std.text.push_scalar(mut out, 1 + below(mut rng, 0x1f).to_u32())
+        } else if kind == 11 {
+            std.text.push_scalar(mut out, 0x80 + below(mut rng, 0x780).to_u32())
+        } else if kind == 12 {
+            std.text.push_scalar(mut out, 0x800 + below(mut rng, 0xd000).to_u32())
+        } else if kind == 13 {
+            std.text.push_scalar(mut out, 0xe000 + below(mut rng, 0x2000).to_u32())
+        } else if kind == 14 {
+            std.text.push_scalar(mut out, 0x1_0000 + below(mut rng, 0x10_0000).to_u32())
+        } else {
+            out.push(["\u{0}", "\u{7f}", "\u{80}", "\u{feff}", "\u{fffd}", "\u{2028}", "\u{d7ff}", "\u{10ffff}"][below(mut rng, 8)])
+        }
+    }
+    out
+}
+
+/// A name: letters, digits and the few signs names have.
+pub fn name(mut rng: std.rand.Rng, most: u64) -> str {
+    let out = ""
+    let n = 1 + below(mut rng, std.num.max(most, 1))
+    for i in 0..n {
+        let c = below(mut rng, if i == 0 { 52 } else { 66 })
+        if c < 26 {
+            std.text.push_scalar(mut out, 0x61 + c.to_u32())
+        } else if c < 52 {
+            std.text.push_scalar(mut out, 0x41 + (c - 26).to_u32())
+        } else if c < 62 {
+            std.text.push_scalar(mut out, 0x30 + (c - 52).to_u32())
+        } else {
+            out.push(["_", "-", ".", "_"][c - 62])
+        }
+    }
+    out
+}
+
+/// An integer: at the edge of a width mostly, anything now and then.
+pub fn integer(mut rng: std.rand.Rng) -> i64 {
+    let kind = below(mut rng, 4)
+    if kind == 0 { return below(mut rng, 256).to_i64() - 128 }
+    if kind == 1 { return rng.next().to_i64() }
+    let edge = NUMBERS[below(mut rng, 16)].to_i64()
+    if below(mut rng, 2) == 0 { edge } else { std.i64.wrapping_neg(edge) }
+}
+
+priv const FLOATS: [u64; 14] = [
+    0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0x7ff0_0000_0000_0000,
+    0xfff0_0000_0000_0000, 0x7fef_ffff_ffff_ffff, 0x0000_0000_0000_0001, 0x0010_0000_0000_0000, 0x43e0_0000_0000_0000,
+    0xc3e0_0000_0000_0000, 0x4340_0000_0000_0000, 0x3fb9_9999_9999_999a, 0x41d9_5a85_5d40_0000,
+]
+
+/// A float that is a number: at the edges mostly, any bits now and then. Never NaN, which is
+/// equal to nothing, itself included.
+pub fn float(mut rng: std.rand.Rng) -> f64 {
+    let kind = below(mut rng, 4)
+    if kind == 0 { return (below(mut rng, 2_000_001).to_f64() - 1_000_000.0) / 1000.0 }
+    let x = if kind == 1 { std.f64.from_bits(rng.next()) } else { std.f64.from_bits(FLOATS[below(mut rng, 14)]) }
+    if std.f64.is_nan(x) { 0.5 } else { x }
+}
+
+/// The same, and never an infinity.
+pub fn float_finite(mut rng: std.rand.Rng) -> f64 {
+    let x = float(mut rng)
+    if std.f64.is_finite(x) { x } else { -2.5e-7 }
+}
+
+test "fuzz driver: a case is the same whenever it is run, and cases differ" {
+    let seeds = all_bytes(["<a>text</a>", "{\"a\":[1,2,3]}"])
+    let dict = all_bytes(["<", "\"", "[["])
+    let first: Vec<Vec<u8>> = []
+    for i in 0..200u64 {
+        let rng = std.rand.seeded(std.rand.splitmix_word(7, i))
+        first.push(mutated(mut rng, seeds, dict))
+    }
+    let different: u64 = 0
+    for i in 0..200u64 {
+        let rng = std.rand.seeded(std.rand.splitmix_word(7, i))
+        let again = mutated(mut rng, seeds, dict)
+        assert again == first[i]
+        assert again.len() <= MAX_INPUT
+        if i > 0 && again != first[i - 1] { different += 1 }
+    }
+    assert different > 150
+}
+
+test "fuzz driver: a run is as many cases as it is told" {
+    provide { std.sys.Env.Empty } {
+        let run = Run.open("driver", 10)
+        let seen: u64 = 0
+        while run.next() {
+            let _ = run.given([1, 2, 3])
+            seen += 1
+            run.done()
+        }
+        assert seen == 10
+        assert !run.failed
+    }
+}

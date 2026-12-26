@@ -262,7 +262,7 @@ test "a decoder refuses a frame as soon as its lengths are there" {
     put_be(mut huge, 0, 4)
     let sum = std.hash.crc32(huge).to_u64()
     put_be(mut huge, sum, 4)
-    assert decoded_in_steps(huge, 12) == "!a message of 1073741825 bytes, which is more than the 1073741824 a message may have"
+    assert decoded_in_steps(huge, 12) == "!a message of 25296913 bytes, which is more than the 25296912 a message may have"
 
     // And one at the limit is waited for.
     let large: Vec<u8> = []

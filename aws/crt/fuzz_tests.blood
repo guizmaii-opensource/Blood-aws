@@ -1,0 +1,62 @@
+/// Fuzzing of the one thing this package reads of an answer in Blood: the headers `shim.c`
+/// hands over as `name\nvalue\n`. The parsers of the package `aws` have their targets in
+/// `aws/fuzz_*_tests.blood`; this package cannot see their driver, so the cases are drawn here.
+namespace aws.crt
+
+priv fn fuzz_cases() -> u64 needs { std.sys.Env } {
+    let said: Option<u64> = try std.text.parse_u64(std.sys.Env.var("AWS_FUZZ_CASES") ?? "")
+    said ?? 3000
+}
+
+test "fuzz crt.headers: headers that are packed are unpacked as they were, and any bytes unpack to pairs" {
+    provide { std.sys.Env.Snapshot } {
+        let seed: u64 = (try std.text.parse_u64(std.sys.Env.var("AWS_FUZZ_SEED") ?? "")).ok() ?? 1
+        let from: u64 = (try std.text.parse_u64(std.sys.Env.var("AWS_FUZZ_FROM") ?? "")).ok() ?? 0
+        let seconds: u64 = (try std.text.parse_u64(std.sys.Env.var("AWS_FUZZ_SECONDS") ?? "")).ok() ?? 0
+        let until = std.perf.now_ns() + seconds * 1_000_000_000
+        let most = if seconds != 0 { std.u64.MAX - from } else { fuzz_cases() }
+        let ran: u64 = 0
+        for step in 0..most {
+            if seconds != 0 && std.perf.now_ns() >= until { break }
+            let case = from + step
+            ran += 1
+            let rng = std.rand.seeded(std.rand.splitmix_word(seed, case))
+            // Any bytes: a pair for every two lines, and nothing read that was not there.
+            let noise: Vec<u8> = []
+            for _ in 0..rng.below(200) {
+                let kind = rng.below(4)
+                noise.push(if kind == 0 { 10 } else if kind == 1 { 0x61 + rng.below(26).to_u8() } else { rng.below(256).to_u8() })
+            }
+            let lines: u64 = 1
+            for b in noise {
+                if b == 10 { lines += 1 }
+            }
+            let pairs = unpack_headers(noise)
+            if pairs.len() != lines / 2 {
+                dbg("fuzz crt.headers FAILED: seed ${seed}, case ${case}, input ${std.enc.hex_str(noise)}: ${pairs.len()} pairs of ${lines} lines")
+                assert false
+            }
+            // What is packed is what is unpacked.
+            let headers: Vec<aws.Header> = []
+            for _ in 0..rng.below(8) {
+                let name = "h"
+                let value = ""
+                for _ in 0..rng.below(12) {
+                    name.push_byte((0x21 + rng.below(94).to_u8()) & 127)
+                }
+                for _ in 0..rng.below(40) {
+                    value.push_byte((0x20 + rng.below(95).to_u8()) & 127)
+                }
+                headers.push(aws.Header { name, value })
+            }
+            let back = unpack_headers(pack_headers(headers)?)
+            if back != headers {
+                dbg("fuzz crt.headers FAILED: seed ${seed}, case ${case}: ${headers.len()} headers were packed and ${back.len()} unpacked, or others")
+                assert false
+            }
+        }
+        if std.sys.Env.var("AWS_FUZZ_SEED") is .Some(_) {
+            let _ = dbg("fuzz crt.headers: seed ${seed}, ${ran} cases, the last one ${from + ran - 1}, passed")
+        }
+    }
+}

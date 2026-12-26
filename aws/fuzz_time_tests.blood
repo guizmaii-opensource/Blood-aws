@@ -1,0 +1,352 @@
+/// Fuzzing of timestamps as a program holds them (`std.time.Timestamp`) against the forms they
+/// travel in (`aws.internal.Wire*`), and of the members of an event that travel as headers of
+/// its message (`aws.EventHeader`, `aws.internal.event_header`). The forms themselves, read from
+/// text, JSON, CBOR and XML, are fuzzed in `fuzz_http_tests.blood` and next to each format; here
+/// a structure with plain timestamps is held against its twin whose members are the forms
+/// (the structures of `time_tests.blood`). The driver is `aws.fuzz.Run` (`fuzz_tests.blood`).
+namespace aws
+
+priv const FT_SECOND: i64 = 1_000_000_000
+
+/// The seconds every nanosecond of which a timestamp holds.
+priv const FT_SECONDS_MOST: i64 = 9_223_372_036
+
+/// An instant: small, at an edge, anywhere, or in the years a service names.
+priv fn ft_ns(mut rng: std.rand.Rng) -> i64 {
+    let kind = aws.fuzz.below(mut rng, 4)
+    if kind == 0 { return aws.fuzz.integer(mut rng) }
+    if kind == 1 { return rng.next().to_i64() }
+    if kind == 2 { return (aws.fuzz.below(mut rng, 8_000_000_000).to_i64() - 4_000_000_000) * FT_SECOND + aws.fuzz.below(mut rng, 1_000_000_000).to_i64() }
+    aws.fuzz.below(mut rng, 2_000_000).to_i64() - 1_000_000
+}
+
+/// What a header says of the instant `w` travels as, read and written again: the text that
+/// is written for what was read from the text that was written first.
+priv fn ft_again<W: aws.HttpValue>(wire: W) -> Option<[str; 2]> {
+    let first: Vec<str> = []
+    W.to_http(wire, .Header, mut first)
+    if first.len() != 1 { return .None }
+    let .Some(read) = (try W.from_http(first, .Header)).ok() else { return .None }
+    let second: Vec<str> = []
+    W.to_http(read, .Header, mut second)
+    if second.len() != 1 { return .None }
+    .Some([first[0].clone(), second[0].clone()])
+}
+
+test "fuzz time.public: seconds and instants are turned into each other without a trap, the far ends are told, and a timestamp is the instant of every form it travels in" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("time.public", 4000)
+        while run.next() {
+            let seconds: i64 = if aws.fuzz.below(mut run.rng, 3) == 0 { run.rng.next().to_i64() } else if aws.fuzz.below(mut run.rng, 2) == 0 { aws.fuzz.integer(mut run.rng) } else { FT_SECONDS_MOST - 2 + aws.fuzz.below(mut run.rng, 5).to_i64() }
+            let ns = ft_ns(mut run.rng)
+            let _ = run.given(std.bytes.of_str("${seconds} ${ns}"))
+            // Seconds: every count is an instant, the nearest end for one too far off.
+            let t = from_epoch_seconds(seconds)
+            if seconds >= -FT_SECONDS_MOST && seconds <= FT_SECONDS_MOST {
+                run.check(epoch_seconds(t) == seconds, "${seconds} s are read back as ${epoch_seconds(t)} s")
+                run.check(!is_far_future(t) && !is_far_past(t), "${seconds} s are taken for an end of the range")
+            } else {
+                run.check(if seconds > 0 { is_far_future(t) && !is_far_past(t) } else { is_far_past(t) && !is_far_future(t) }, "${seconds} s are not the end of the range they are past")
+            }
+            let mirrored = from_epoch_seconds(std.i64.saturating_sub(0, seconds))
+            run.check(seconds == std.i64.MIN || is_far_future(t) == is_far_past(mirrored), "${seconds} s and their negative are not as far")
+            // An instant: its seconds are within a second of it, towards the epoch.
+            let at = std.time.Timestamp { ns }
+            let whole = epoch_seconds(at)
+            run.check(whole == ns / FT_SECOND, "${ns} ns are ${whole} s")
+            let back = from_epoch_seconds(whole).ns
+            run.check(if ns >= 0 { back <= ns && ns - back < FT_SECOND } else { back >= ns && back - ns < FT_SECOND }, "${ns} ns are ${whole} s, which are ${back} ns")
+            run.check(is_far_future(at) == (ns == std.i64.MAX) && is_far_past(at) == (ns == std.i64.MIN), "${ns} ns are taken for an end of the range, or not for the one they are")
+            // The forms: the same instant in and out, alone, in an option, a list and a map.
+            let time: aws.internal.WireTime = aws.internal.Wire.of(at)
+            let date: aws.internal.WireDateTime = aws.internal.Wire.of(at)
+            let http: aws.internal.WireHttpDate = aws.internal.Wire.of(at)
+            let epoch: aws.internal.WireEpoch = aws.internal.Wire.of(at)
+            run.check(time.ns == ns && date.ns == ns && http.ns == ns && epoch.ns == ns, "a form of ${ns} ns holds another instant")
+            let plain: std.time.Timestamp = aws.internal.Wire.plain(http)
+            run.check(plain == at, "an instant is not what its form gives back")
+            let some: Option<aws.internal.WireEpoch> = aws.internal.Wire.of(Option.Some(at))
+            let some_back: Option<std.time.Timestamp> = aws.internal.Wire.plain(some)
+            run.check(some_back == .Some(at), "an instant in an option is not what its form gives back")
+            let both: Vec<std.time.Timestamp> = [at, t]
+            let list: Vec<aws.internal.WireDateTime> = aws.internal.Wire.of(both)
+            let list_back: Vec<std.time.Timestamp> = aws.internal.Wire.plain(list)
+            run.check(list_back == both, "instants in a list are not what their form gives back")
+            // What each form writes is read as what it writes again, and within a second of
+            // the instant: an instant within a second of an end is read as that end.
+            let edge = ns < std.i64.MIN + FT_SECOND || ns > std.i64.MAX - FT_SECOND
+            for texts in [ft_again<aws.internal.WireTime>(time), ft_again<aws.internal.WireDateTime>(date), ft_again<aws.internal.WireHttpDate>(http), ft_again<aws.internal.WireEpoch>(epoch)] {
+                match texts {
+                    .Some(pair) => {
+                        run.check(pair[0] == pair[1], "`${pair[0]}`, written for ${ns} ns, is read as what is written `${pair[1]}`")
+                        let read = (try aws.internal.instant(pair[0])).ok() ?? 0
+                        run.check(edge || (read <= ns && ns - read < FT_SECOND), "`${pair[0]}`, written for ${ns} ns, is read as ${read} ns")
+                    },
+                    .None => run.check(false, "what a form writes for ${ns} ns is not read back"),
+                }
+            }
+            // What Blood itself writes for an instant is read as that instant, to the nanosecond.
+            let own = std.time.format_rfc3339(at)
+            run.check(aws.internal.ns_of_rfc3339(own) == .Some(ns), "`${own}`, which Blood writes for ${ns} ns, is read as another instant")
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+priv const FT_TOKENS: [str; 44] = [
+    "9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "2262-04-11T23:47:16.854775807Z", "1677-09-21T00:12:43.145224192Z", "2023-11-14T22:13:20.25Z", "2023-02-30T00:00:00Z",
+    "Tue, 14 Nov 2023 22:13:20 GMT", "Tue, 14 Nov 2023 22:13:20 PST", "Fri, 31 Dec 9999 23:59:59 GMT", "Mon, 01 Jan 0001 00:00:00 GMT",
+    "1700000000.25", "253402300799", "-62135596800", "9223372036.854", "-9223372036.855", "9223372036854775807", "1e400", "-1e400", "1e-400", "NaN", "Infinity", "null", "true", "\"\"",
+    "T", "Z", ":", "-", "+", ".", "e", "0", "9", "60", "24", "GMT", "+02:00", " ", "\"", ",", "[", "]", "{", "}",
+]
+
+test "fuzz time.forms: a structure with timestamps reads a document as its twin of the forms does, and writes what was read the same" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("time.forms", 2500)
+        let xml: Vec<Vec<u8>> = []
+        let json: Vec<Vec<u8>> = []
+        let cbor: Vec<Vec<u8>> = []
+        for ns in tt_instants() {
+            xml.push(std.bytes.of_str(written<TtXml>("R", tt_xml(ns))))
+            json.push(std.bytes.of_str(std.json.encode(tt_json(ns))))
+            cbor.push(aws.fuzz.unhex(cbor_of<TtCbor>(tt_cbor(ns))))
+        }
+        xml.push(std.bytes.of_str("<R at=\"253402300799\"><Plain>9999-12-31T23:59:59Z</Plain><Opt>Fri, 31 Dec 9999 23:59:59 GMT</Opt><Date>253402300799</Date><Http>9999-12-31T23:59:59Z</Http><Epoch>0001-01-01T00:00:00Z</Epoch><List><item>-62135596800</item><item>Mon, 01 Jan 0001 00:00:00 GMT</item></List></R>"))
+        json.push(std.bytes.of_str("{\"Epoch\":\"9999-12-31T23:59:59Z\",\"Opt\":\"Fri, 31 Dec 9999 23:59:59 GMT\",\"Date\":253402300799,\"Http\":-62135596800,\"List\":[1,\"0001-01-01T00:00:00Z\"],\"Sparse\":[null,1.5],\"Map\":{\"a\":0}}"))
+        cbor.push(aws.fuzz.unhex("a2 65 706c61696e c1 1b 00000002540be400 63 6f7074 c1 3b 00000002540be3ff"))
+        let tokens = aws.fuzz.all_bytes(FT_TOKENS.to_vec())
+        let cbor_tokens = cbor_fuzz_tokens()
+        for more in aws.fuzz.all_hex(["c1", "c0", "c11a", "c11b", "c13b", "c1fb", "c1f9", "c1fa", "fb7ff0000000000000", "fbfff0000000000000", "fb7ff8000000000000", "1b7fffffffffffffff", "3b7fffffffffffffff", "c1c1", "c074323032332d31312d31345432323a31333a32305a"]) {
+            cbor_tokens.push(more.clone())
+        }
+        while run.next() {
+            let format = aws.fuzz.below(mut run.rng, 3)
+            if format == 0 {
+                let input = run.bytes(xml, tokens)
+                let parsed = try aws.xml.parse(input)
+                match parsed {
+                    .Ok(root) => {
+                        let plain = try TtXml.from_xml(root)
+                        let wire = try TtXmlWire.from_xml(root)
+                        match plain {
+                            .Ok(read) => match wire {
+                                .Ok(was) => run.check(written<TtXml>("R", read) == written<TtXmlWire>("R", was), "XML: the two read a document as different instants"),
+                                .Err(_) => run.check(false, "XML: a document is read with timestamps and refused with their forms"),
+                            },
+                            .Err(e) => run.check(wire is .Err(_) && fuzz_malformed(e), "XML: a document is refused with timestamps, as ${e.code}, and read with their forms"),
+                        }
+                    },
+                    .Err(_) => {},
+                }
+            } else if format == 1 {
+                let input = run.bytes(json, tokens)
+                let plain = try std.json.decode_bytes<TtJson>(input)
+                let wire = try std.json.decode_bytes<TtJsonWire>(input)
+                // A member given twice is what a reader written out and a derived one part
+                // on: see `fuzz_json_tests.blood`.
+                let twice = match (try std.json.decode_bytes<std.json.Value>(input)) {
+                    .Ok(value) => json_twice(value),
+                    .Err(_) => false,
+                }
+                match plain {
+                    .Ok(read) => match wire {
+                        .Ok(was) => run.check(std.json.encode(read) == std.json.encode(was), "JSON: the two read a document as different instants: `${std.json.encode(read)}` and `${std.json.encode(was)}`"),
+                        .Err(_) => run.check(twice, "JSON: a document is read with timestamps and refused with their forms"),
+                    },
+                    .Err(_) => run.check(wire is .Err(_) || twice, "JSON: a document is refused with timestamps and read with their forms"),
+                }
+            } else {
+                let input = run.bytes(cbor, cbor_tokens)
+                let decoded = try aws.cbor.decode(input)
+                match decoded {
+                    .Ok(value) => {
+                        let plain = try TtCbor.from_cbor(value)
+                        let wire = try TtCborWire.from_cbor(value)
+                        match plain {
+                            .Ok(read) => match wire {
+                                .Ok(was) => run.check(cbor_of<TtCbor>(read) == cbor_of<TtCborWire>(was), "CBOR: the two read an item as different instants"),
+                                .Err(_) => run.check(false, "CBOR: an item is read with timestamps and refused with their forms"),
+                            },
+                            .Err(e) => run.check(wire is .Err(_) && fuzz_malformed(e), "CBOR: an item is refused with timestamps, as ${e.code}, and read with their forms"),
+                        }
+                    },
+                    .Err(_) => {},
+                }
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+/// Which type of header `value` is, as the format numbers them (true and false are one here).
+priv fn ft_kind(value: aws.eventstream.Value) -> u64 {
+    match value {
+        aws.eventstream.Value.Bool { .. } => 0,
+        aws.eventstream.Value.Byte { .. } => 2,
+        aws.eventstream.Value.Short { .. } => 3,
+        aws.eventstream.Value.Int { .. } => 4,
+        aws.eventstream.Value.Long { .. } => 5,
+        aws.eventstream.Value.Bytes { .. } => 6,
+        aws.eventstream.Value.Text { .. } => 7,
+        aws.eventstream.Value.Timestamp { .. } => 8,
+        aws.eventstream.Value.Uuid { .. } => 9,
+    }
+}
+
+/// What comes of reading the header `name` of `m` as a `T`: 0 when it is read, 1 when there
+/// is none, 2 when it is refused as `MalformedEvent` with words for both types, 3 otherwise.
+priv fn ft_reads<T: aws.EventHeader>(m: aws.eventstream.Message, name: str) -> u64 {
+    let read = try aws.internal.event_header<T>(m, name)
+    match read {
+        .Ok(.Some(_)) => 0,
+        .Ok(.None) => 1,
+        .Err(e) => if e.kind == .Serialization && e.code == "MalformedEvent" && std.text.contains(e.message, aws.EventHeader.header_type<T>()) { 2 } else { 3 },
+    }
+}
+
+/// Holds reading the header `name` of `m` as a `T` against what it must come to, where
+/// `kind` is the type of the first header of that name and `own` the type a `T` travels as.
+priv fn ft_held<T: aws.EventHeader>(mut run: aws.fuzz.Run, m: aws.eventstream.Message, name: str, kind: u64, own: u64) {
+    let came = ft_reads<T>(m, name)
+    let due: u64 = if kind == own { 0 } else { 2 }
+    run.check(came == due, "a header of type ${kind} read as ${aws.EventHeader.header_type<T>()} came to ${came}, not ${due}")
+}
+
+/// The message a case is run on: one that was made, or what is read from bytes that were
+/// changed and mended.
+priv fn ft_message(mut run: aws.fuzz.Run, seeds: Vec<Vec<u8>>, tokens: Vec<Vec<u8>>) -> Option<aws.eventstream.Message> {
+    if aws.fuzz.below(mut run.rng, 2) == 0 {
+        let made = aws.eventstream.fuzz_message(mut run.rng)
+        let bytes = (try aws.eventstream.encode(made)).ok() ?? []
+        let _ = run.given(move bytes)
+        return .Some(made)
+    }
+    let changed = aws.fuzz.mutated(mut run.rng, seeds, tokens)
+    let input = run.given(aws.eventstream.fuzz_mended(changed, if aws.fuzz.below(mut run.rng, 3) == 0 { 0 } else { 5 }))
+    (try aws.eventstream.decode(input)).ok()
+}
+
+test "fuzz events.headers: a header is read as the member of its own type and as no other, a member that is written is read back, and a union with header members reads any message or fails as MalformedEvent" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("events.headers", 3000)
+        let seeds = aws.eventstream.fuzz_seeds()
+        seeds.push(hx_wire(HX_FULL_WIRE))
+        seeds.push(hx_wire(HX_LEAST_WIRE))
+        seeds.push((try hx_bytes(HxParts.Mark(HxMark { id: "m-2", when: .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 }) }))).ok() ?? [])
+        seeds.push((try hx_bytes(HxParts.Meta(HxMeta { name: "n", trace: .Some("t"), hops: 3 }))).ok() ?? [])
+        let tokens = aws.eventstream.fuzz_tokens()
+        for more in aws.fuzz.all_hex(["0446696e616c00", "0446696e616c0700016e", "0454696e7902", "05436f756e7404", "0241740800000000", "02417408ffffffffffffffff", "024174087fffffffffffffff", "03536571050000", "044b696e6406", "0448 6f7073 04 7fffffff", "0b3a6576656e742d74797065070004706172 74", "0b3a6576656e742d747970650700046d657461", "0b3a6576656e742d747970650700046d61726b"]) {
+            tokens.push(more.clone())
+        }
+        while run.next() {
+            // What a member of each type writes is the header of its type, and is read back.
+            let n = aws.fuzz.integer(mut run.rng)
+            let ns = ft_ns(mut run.rng)
+            let text = aws.fuzz.text(mut run.rng, 60)
+            let bytes = aws.fuzz.noise(mut run.rng, aws.fuzz.length(mut run.rng, 80))
+            let sent = aws.eventstream.Message {}
+            aws.internal.sent_header<bool>(mut sent, "b", n % 2 == 0)
+            aws.internal.sent_header<i8>(mut sent, "i8", n.to_i8())
+            aws.internal.sent_header<i16>(mut sent, "i16", n.to_i16())
+            aws.internal.sent_header<i32>(mut sent, "i32", n.to_i32())
+            aws.internal.sent_header<i64>(mut sent, "i64", n)
+            aws.internal.sent_header<str>(mut sent, "s", text)
+            aws.internal.sent_header<aws.Blob>(mut sent, "x", aws.Blob { bytes: bytes.clone() })
+            aws.internal.sent_header<aws.internal.WireTime>(mut sent, "t", aws.internal.WireTime { ns })
+            aws.internal.sent_header_opt<aws.internal.WireEpoch>(mut sent, "none", .None)
+            aws.internal.sent_header_opt<aws.internal.WireEpoch>(mut sent, "e", .Some(aws.internal.WireEpoch { ns }))
+            run.check(sent.headers.len() == 9, "a member that is unset wrote a header, or one that is set wrote none")
+            let over = (try aws.eventstream.decode((try aws.eventstream.encode(sent)).ok() ?? [])).ok() ?? aws.eventstream.Message {}
+            run.check((try aws.internal.event_header<bool>(over, "b")).ok() == .Some(.Some(n % 2 == 0)), "a boolean is not read back from its header")
+            run.check((try aws.internal.event_header<i8>(over, "i8")).ok() == .Some(.Some(n.to_i8())), "a byte is not read back from its header")
+            run.check((try aws.internal.event_header<i16>(over, "i16")).ok() == .Some(.Some(n.to_i16())), "a short is not read back from its header")
+            run.check((try aws.internal.event_header_req<i32>(over, "i32")).ok() == .Some(n.to_i32()), "an integer is not read back from its header")
+            run.check((try aws.internal.event_header<i64>(over, "i64")).ok() == .Some(.Some(n)), "a long is not read back from its header")
+            run.check((try aws.internal.event_header<str>(over, "s")).ok() == .Some(.Some(text)), "a text is not read back from its header")
+            let blob: Option<aws.Blob> = (try aws.internal.event_header<aws.Blob>(over, "x")).ok() ?? .None
+            run.check((blob ?? aws.Blob { bytes: [1] }).bytes == bytes, "bytes are not read back from their header")
+            // An instant: its milliseconds, the one before for an instant between two. One
+            // within a millisecond of the first a timestamp holds is read as the first.
+            let stamp: Option<aws.internal.WireTime> = (try aws.internal.event_header<aws.internal.WireTime>(over, "t")).ok() ?? .None
+            let came = (stamp ?? aws.internal.WireTime { ns: 1 }).ns
+            run.check(came == (if ns < std.i64.MIN + 1_000_000 { std.i64.MIN } else { aws.internal.floored_ns(ns, 1_000_000) }), "${ns} ns are read back from a header as ${came} ns")
+            let other: Option<aws.internal.WireEpoch> = (try aws.internal.event_header<aws.internal.WireEpoch>(over, "e")).ok() ?? .None
+            run.check((other ?? aws.internal.WireEpoch { ns: 1 }).ns == came, "an instant is read from a header as two, by the form of its member")
+            run.check((try aws.internal.event_header<i64>(over, "none")).ok() == .Some(.None), "a header that was not sent is read")
+            run.check((try aws.internal.event_header_req<i64>(over, "none")).ok() == .Some(0) && (try aws.internal.event_header_req<str>(over, "none")).ok() == .Some(""), "a member whose header was not sent is not the zero of its type")
+            // Any milliseconds a header may carry are an instant, the nearest end for those
+            // the nanoseconds have no room for, and what fits is written as it came.
+            let held = aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: n })
+            match held {
+                .Some(at) => {
+                    let fits = n >= std.i64.MIN / 1_000_000 && n <= std.i64.MAX / 1_000_000
+                    run.check(if fits { at == n * 1_000_000 } else if n > 0 { at == std.i64.MAX } else { at == std.i64.MIN }, "a header of ${n} ms is read as ${at} ns")
+                    if fits { run.check(ft_kind(aws.internal.header_of_ns(at)) == 8 && aws.internal.ns_of_header(aws.internal.header_of_ns(at)) == .Some(at), "a header of ${n} ms is not written as it came") }
+                },
+                .None => run.check(false, "a timestamp header is not read as one"),
+            }
+            run.check(aws.internal.ns_of_header(aws.eventstream.Value.Long { value: n }) is .None, "a long is read as a timestamp")
+
+            // Any message: each header is the member of its own type and of no other.
+            let .Some(m) = ft_message(mut run, seeds, tokens) else {
+                run.done()
+                continue
+            }
+            let seen: u64 = 0
+            for h in m.headers {
+                if seen == 8 { break }
+                seen += 1
+                // The first header of a name is the one that is read.
+                let kind: u64 = 99
+                for first in m.headers {
+                    if first.name == h.name {
+                        kind = ft_kind(first.value)
+                        break
+                    }
+                }
+                ft_held<bool>(mut run, m, h.name, kind, 0)
+                ft_held<i8>(mut run, m, h.name, kind, 2)
+                ft_held<i16>(mut run, m, h.name, kind, 3)
+                ft_held<i32>(mut run, m, h.name, kind, 4)
+                ft_held<i64>(mut run, m, h.name, kind, 5)
+                ft_held<aws.Blob>(mut run, m, h.name, kind, 6)
+                ft_held<str>(mut run, m, h.name, kind, 7)
+                ft_held<aws.internal.WireTime>(mut run, m, h.name, kind, 8)
+                ft_held<aws.internal.WireDateTime>(mut run, m, h.name, kind, 8)
+                ft_held<aws.internal.WireHttpDate>(mut run, m, h.name, kind, 8)
+                ft_held<aws.internal.WireEpoch>(mut run, m, h.name, kind, 8)
+            }
+            run.check(ft_reads<i64>(m, "\u{1}no such header") == 1, "a header the message does not have is read")
+            // A union whose events have header members: read as an event of each name, the
+            // message is an event or fails as MalformedEvent, and what was read is written
+            // and read as the same message.
+            let names: Vec<str> = ["part", "meta", "mark", "note", "newer"]
+            if m.text(":event-type") is .Some(own) { names.push(own) }
+            for name in names {
+                let read = try HxParts.of_message(name, m)
+                match read {
+                    .Ok(.Some(event)) => {
+                        let written = try hx_bytes(event)
+                        match written {
+                            .Ok(first) => {
+                                let again = try hx_back(event)
+                                match again {
+                                    .Ok(back) => run.check((try hx_bytes(back)).ok() == .Some(first), "`${name}`: an event that was read is written, read and written as another message"),
+                                    .Err(e) => run.check(false, "`${name}`: an event that was read and written is not read back: ${e.message}"),
+                                }
+                            },
+                            // A header may be read that is longer than one may be written.
+                            .Err(e) => run.check(std.text.contains(e.message, "more than"), "`${name}`: an event that was read cannot be written: ${e.message}"),
+                        }
+                    },
+                    .Ok(.None) => run.check(name != "part" && name != "meta" && name != "mark" && name != "note", "`${name}`: an event the union has is passed over"),
+                    .Err(e) => run.check(e.kind == .Serialization && (e.code == "MalformedEvent" || e.code == "MalformedResponse"), "`${name}`: a message failed as ${e.code}"),
+                }
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}

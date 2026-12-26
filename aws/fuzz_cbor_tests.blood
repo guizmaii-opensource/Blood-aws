@@ -1,0 +1,380 @@
+/// Fuzzing of the CBOR reader (`aws.cbor.decode`), of the values read from what it hands over
+/// (`aws.Cbor.from_cbor`), and of what the rpcv2Cbor protocol makes of an answer and of an
+/// error. The driver is `aws.fuzz.Run` (`fuzz_tests.blood`).
+namespace aws
+
+/// Bodies of the Smithy protocol tests for rpcv2Cbor and examples of RFC 8949: every major
+/// type, both kinds of length, tags, the three widths of a float.
+priv const CBOR_SEEDS: [str; 22] = [
+    "00", "1b7fffffffffffffff", "3b7fffffffffffffff", "f93e00", "fa47c35000", "fb3ffe395810624dd3", "f6", "f5",
+    "c1fb41d4d7fbf3800000", "c11a55a916d1", "5f4201024103ff", "7f657374726561646d696e67ff", "9f018202039f0405ffff",
+    "bf6161019f0203ffff", "a26161016162820203",
+    "bf7166616c7365426f6f6c65616e56616c7565f46c696e746567657256616c756500ff",
+    "bf 6a 737472696e674c697374 82 63 666f6f 63 626172 6b 696e74656765724c697374 82 01 02 ff",
+    "a1 6e 64656e73655374727563744d6170 a2 63 666f6f a1 62 6869 65 7468657265 63 62617a a1 62 6869 63 627965",
+    "bf 6f 7370617273654e756d6265724d6170 bf 61 78 00 ff 70 737061727365426f6f6c65616e4d6170 bf 61 78 f4 ff ff",
+    "bf665f5f74797065782e736d697468792e70726f746f636f6c74657374732e727063763243626f7223496e76616c69644772656574696e67674d657373616765624869ff",
+    "a1 69 626c6f6256616c7565 5f 5822 416e206578616d706c6520696e646566696e6974652d6279746520737472696e672c 51 206368756e6b6564206f6e20636f6d6d61 ff",
+    "bf 6b 646f75626c6556616c7565 f9 3e00 6a 666c6f617456616c7565 f9 47a0 6c 696e746567657256616c7565 18 38 69 6c6f6e6756616c7565 19 0100 6a 73686f727456616c7565 0a ff",
+]
+
+/// Heads that promise more than there is, the starts of what nests, and what is not well-formed.
+priv const CBOR_TOKENS: [str; 30] = [
+    "9bffffffffffffffff", "bb7fffffffffffffff", "5b8000000000000000", "7bffffffffffffffff", "9a7fffffff", "ba00010000", "5affffffff",
+    "1bffffffffffffffff", "3bffffffffffffffff", "1b8000000000000000", "9f", "bf", "5f", "7f", "ff", "81", "a161", "a16161", "c1", "d8ff",
+    "dbffffffffffffffff", "f97c01", "f90001", "fa7fc00000", "fb7ff8000000000001", "f8ff", "f7", "e0", "1c", "61ff",
+]
+
+/// A value in the one way of writing it that `scripts/fuzz-diff.py` has too.
+priv fn cbor_canon(v: aws.cbor.Value, mut out: str) {
+    match v {
+        aws.cbor.Value.Null => out.push("n"),
+        aws.cbor.Value.Bool { value } => out.push(if value { "T" } else { "F" }),
+        aws.cbor.Value.Int { value } => {
+            out.push("i")
+            std.text.push_i64(mut out, value)
+        },
+        aws.cbor.Value.Float { value } => {
+            // Every NaN is one: what its other bits are is the processor's to say.
+            if std.f64.is_nan(value) { out.push("fnan") } else { out.push("f${aws.fuzz.hex_u64(std.f64.to_bits(value))}") }
+        },
+        aws.cbor.Value.Text { value } => out.push("s${std.enc.hex_str(std.bytes.of_str(value))}"),
+        aws.cbor.Value.Bytes { value } => out.push("b${std.enc.hex_str(value)}"),
+        aws.cbor.Value.Array { items } => {
+            out.push("[")
+            for item in items {
+                cbor_canon(item, mut out)
+                out.push(",")
+            }
+            out.push("]")
+        },
+        aws.cbor.Value.Map { entries } => {
+            out.push("{")
+            for entry in entries {
+                out.push("${std.enc.hex_str(std.bytes.of_str(entry.key))}:")
+                cbor_canon(entry.value, mut out)
+                out.push(",")
+            }
+            out.push("}")
+        },
+        aws.cbor.Value.Tag { number, items } => {
+            out.push("t${number}(")
+            for inner in items {
+                cbor_canon(inner, mut out)
+            }
+            out.push(")")
+        },
+    }
+}
+
+/// How many items `v` is, itself and all it holds.
+priv fn cbor_size(v: aws.cbor.Value) -> u64 {
+    match v {
+        aws.cbor.Value.Array { items } => {
+            let n: u64 = 1
+            for item in items {
+                n += cbor_size(item)
+            }
+            n
+        },
+        aws.cbor.Value.Map { entries } => {
+            let n: u64 = 1
+            for entry in entries {
+                n += 1 + cbor_size(entry.value)
+            }
+            n
+        },
+        aws.cbor.Value.Tag { items, .. } => {
+            let n: u64 = 1
+            for inner in items {
+                n += cbor_size(inner)
+            }
+            n
+        },
+        _ => 1,
+    }
+}
+
+/// `v` written with the `put_*` functions, every length said in front.
+priv fn cbor_written(v: aws.cbor.Value, mut out: Vec<u8>) {
+    match v {
+        aws.cbor.Value.Null => aws.cbor.put_null(mut out),
+        aws.cbor.Value.Bool { value } => aws.cbor.put_bool(mut out, value),
+        aws.cbor.Value.Int { value } => aws.cbor.put_int(mut out, value),
+        aws.cbor.Value.Float { value } => aws.cbor.put_f64(mut out, value),
+        aws.cbor.Value.Text { value } => aws.cbor.put_text(mut out, value),
+        aws.cbor.Value.Bytes { value } => aws.cbor.put_bytes(mut out, value),
+        aws.cbor.Value.Array { items } => {
+            aws.cbor.put_array(mut out, items.len())
+            for item in items {
+                cbor_written(item, mut out)
+            }
+        },
+        aws.cbor.Value.Map { entries } => {
+            aws.cbor.put_map(mut out, entries.len())
+            for entry in entries {
+                aws.cbor.put_text(mut out, entry.key)
+                cbor_written(entry.value, mut out)
+            }
+        },
+        aws.cbor.Value.Tag { number, items } => {
+            aws.cbor.put_tag(mut out, number)
+            for inner in items {
+                cbor_written(inner, mut out)
+            }
+        },
+    }
+}
+
+/// Whether `e` is the one failure a body that cannot be read may end in.
+priv fn fuzz_malformed(e: Error) -> bool {
+    e.kind == .Serialization && e.code == "MalformedResponse" && !e.message.is_empty()
+}
+
+/// Whether reading `v` as a `T` ends well or in that one failure.
+priv fn cbor_reads<T: Cbor>(v: aws.cbor.Value) -> bool {
+    let read = try T.from_cbor(v)
+    match read {
+        .Ok(_) => true,
+        .Err(e) => fuzz_malformed(e),
+    }
+}
+
+test "fuzz cbor.decode: what is read is read the same when written again, and what is not is refused inside the bytes" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("cbor.decode", 6000)
+        let seeds = aws.fuzz.all_hex(CBOR_SEEDS.to_vec())
+        let tokens = aws.fuzz.all_hex(CBOR_TOKENS.to_vec())
+        while run.next() {
+            let input = run.bytes(seeds, tokens)
+            let read = try aws.cbor.decode(input)
+            match read {
+                .Ok(v) => {
+                    // An item is a byte at least: nothing read is more items than there were bytes.
+                    run.check(cbor_size(v) <= input.len(), "more items were read than the input has bytes")
+                    let shown = ""
+                    cbor_canon(v, mut shown)
+                    run.dumped(shown)
+                    let again: Vec<u8> = []
+                    cbor_written(v, mut again)
+                    let reread = try aws.cbor.decode(again)
+                    match reread {
+                        .Ok(w) => {
+                            let reshown = ""
+                            cbor_canon(w, mut reshown)
+                            run.check(reshown == shown, "what was read, written again, is read as something else")
+                        },
+                        .Err(e) => run.check(false, "what was read, written again, is refused: ${e.reason}"),
+                    }
+                    run.check(!aws.cbor.show(v).is_empty() && !aws.cbor.kind(v).is_empty(), "an item that cannot be shown")
+                    run.check(cbor_reads<Scalars>(v), "Scalars: a failure that is not MalformedResponse")
+                    run.check(cbor_reads<Lists>(v), "Lists: a failure that is not MalformedResponse")
+                    run.check(cbor_reads<Maps>(v), "Maps: a failure that is not MalformedResponse")
+                    run.check(cbor_reads<aws.internal.WireTime>(v), "Timestamp: a failure that is not MalformedResponse")
+                    run.check(cbor_reads<Blob>(v), "Blob: a failure that is not MalformedResponse")
+                    run.check(cbor_reads<Vec<Map<str, f64>>>(v), "a list of maps: a failure that is not MalformedResponse")
+                },
+                .Err(bad) => {
+                    run.dumped("!")
+                    run.check(bad.at <= input.len(), "refused at byte ${bad.at}, which is past the end")
+                    run.check(!bad.reason.is_empty(), "refused without a reason")
+                },
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+/// One of everything a member can be, to be written and read back.
+@derive(aws.Cbor, Eq, Default)
+priv struct FuzzCborAll {
+    text: str
+    maybe: Option<str> = .None
+    byte: i8
+    short: i16
+    int: i32
+    long: i64
+    double: f64
+    flag: bool
+    blob: Blob
+    at: aws.internal.WireTime
+    words: Vec<str>
+    counts: Map<str, i64>
+    pair: Option<Pair> = .None
+    pairs: Vec<Pair>
+    sparse: Option<Vec<Option<f64>>> = .None
+}
+
+priv fn fuzz_pair(mut rng: std.rand.Rng) -> Pair {
+    Pair {
+        a: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(aws.fuzz.text(mut rng, 12)) },
+        b: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(aws.fuzz.text(mut rng, 300)) },
+    }
+}
+
+priv fn fuzz_cbor_all(mut rng: std.rand.Rng) -> FuzzCborAll {
+    let words: Vec<str> = []
+    for _ in 0..aws.fuzz.length(mut rng, 40) {
+        words.push(aws.fuzz.text(mut rng, 20))
+    }
+    let counts: Map<str, i64> = Map.new()
+    for _ in 0..aws.fuzz.length(mut rng, 30) {
+        counts.insert(aws.fuzz.text(mut rng, 10), aws.fuzz.integer(mut rng))
+    }
+    let pairs: Vec<Pair> = []
+    for _ in 0..aws.fuzz.length(mut rng, 30) {
+        pairs.push(fuzz_pair(mut rng))
+    }
+    let sparse: Vec<Option<f64>> = []
+    for _ in 0..aws.fuzz.length(mut rng, 30) {
+        sparse.push(if aws.fuzz.below(mut rng, 3) == 0 { .None } else { .Some(aws.fuzz.float(mut rng)) })
+    }
+    FuzzCborAll {
+        text: aws.fuzz.text(mut rng, 400),
+        maybe: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(aws.fuzz.text(mut rng, 8)) },
+        byte: aws.fuzz.integer(mut rng).to_i8(),
+        short: aws.fuzz.integer(mut rng).to_i16(),
+        int: aws.fuzz.integer(mut rng).to_i32(),
+        long: aws.fuzz.integer(mut rng),
+        double: aws.fuzz.float(mut rng),
+        flag: aws.fuzz.below(mut rng, 2) == 0,
+        blob: Blob { bytes: aws.fuzz.noise(mut rng, aws.fuzz.length(mut rng, 600)) },
+        // To the millisecond, which is what travels, in the years a number of seconds holds one.
+        at: aws.internal.WireTime { ns: (aws.fuzz.below(mut rng, 8_000_000_000_000).to_i64() - 4_000_000_000_000) * 1_000_000 },
+        words,
+        counts,
+        pair: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(fuzz_pair(mut rng)) },
+        pairs,
+        sparse: if aws.fuzz.below(mut rng, 2) == 0 { .None } else { .Some(sparse) },
+    }
+}
+
+test "fuzz cbor.roundtrip: a structure that is written is read back as it was" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("cbor.roundtrip", 1500)
+        while run.next() {
+            let value = fuzz_cbor_all(mut run.rng)
+            let body: Vec<u8> = []
+            FuzzCborAll.to_cbor(value, mut body)
+            let written = run.given(body)
+            run.check(aws.internal.cbor_refused(written).is_empty(), "a structure was refused when written")
+            let decoded = try aws.cbor.decode(written)
+            match decoded {
+                .Ok(v) => {
+                    let read = try FuzzCborAll.from_cbor(v)
+                    match read {
+                        .Ok(back) => run.check(back == value, "a structure that was written is read back as another"),
+                        .Err(e) => run.check(false, "a structure that was written is not read back: ${e.message}"),
+                    }
+                },
+                .Err(bad) => run.check(false, "a structure that was written is no CBOR: ${bad.reason} at byte ${bad.at}"),
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+/// `depth` arrays, each in the one before, around the item `inner`.
+priv fn cbor_nested(head: [u8], depth: u64, inner: [u8], tail: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(depth * (head.len() + tail.len()) + inner.len())
+    for _ in 0..depth {
+        out.push_bytes(head)
+    }
+    out.push_bytes(inner)
+    for _ in 0..depth {
+        out.push_bytes(tail)
+    }
+    out
+}
+
+priv fn cbor_refusal(bytes: [u8]) -> str {
+    let read = try aws.cbor.decode(bytes)
+    match read {
+        .Ok(_) => "",
+        .Err(bad) => bad.reason.clone(),
+    }
+}
+
+test "fuzz cbor: what nests ten thousand deep is refused, whatever it is that nests" {
+    let depth: u64 = 10_000
+    let too_deep = "items nested deeper than 128"
+    assert cbor_refusal(cbor_nested([0x81], depth, [0x00], [])) == too_deep
+    assert cbor_refusal(cbor_nested([0x9f], depth, [0x00], [0xff])) == too_deep
+    assert cbor_refusal(cbor_nested([0xa1, 0x61, 0x61], depth, [0x00], [])) == too_deep
+    assert cbor_refusal(cbor_nested([0xbf, 0x61, 0x61], depth, [0x00], [0xff])) == too_deep
+    assert cbor_refusal(cbor_nested([0xc1], depth, [0x00], [])) == too_deep
+    // And one that ends before it closes.
+    assert cbor_refusal(cbor_nested([0x9f], depth, [], [])) == too_deep
+    // 128 is taken, and so is a million items side by side.
+    assert cbor_refusal(cbor_nested([0x81], 128, [0x00], [])) == ""
+    assert cbor_refusal(cbor_nested([0x81], 129, [0x00], [])) == too_deep
+    let wide: Vec<u8> = [0x9a, 0x00, 0x0f, 0x42, 0x40]
+    for _ in 0..1_000_000u64 {
+        wide.push(0x00)
+    }
+    assert cbor_refusal(wide) == ""
+}
+
+test "fuzz cbor: a length no input can hold is refused before anything is set aside for it" {
+    assert cbor_refusal(aws.fuzz.unhex("9bffffffffffffffff")) == "an array longer than the bytes left"
+    assert cbor_refusal(aws.fuzz.unhex("9b7fffffffffffffff00")) == "an array longer than the bytes left"
+    assert cbor_refusal(aws.fuzz.unhex("bbffffffffffffffff")) == "a map longer than the bytes left"
+    assert cbor_refusal(aws.fuzz.unhex("bb8000000000000000616100")) == "a map longer than the bytes left"
+    assert cbor_refusal(aws.fuzz.unhex("5bffffffffffffffff00")) == "a string longer than the bytes left"
+    assert cbor_refusal(aws.fuzz.unhex("7b8000000000000000")) == "a string longer than the bytes left"
+    assert cbor_refusal(aws.fuzz.unhex("5f5bffffffffffffffffff")) == "a string longer than the bytes left"
+    assert cbor_refusal(aws.fuzz.unhex("7f7b7fffffffffffffff61")) == "a string longer than the bytes left"
+}
+
+/// The seeds and the tokens, for the targets of other namespaces.
+pub fn cbor_fuzz_seeds() -> Vec<Vec<u8>> {
+    aws.fuzz.all_hex(CBOR_SEEDS.to_vec())
+}
+
+pub fn cbor_fuzz_tokens() -> Vec<Vec<u8>> {
+    aws.fuzz.all_hex(CBOR_TOKENS.to_vec())
+}
+
+namespace aws.internal
+
+@derive(aws.Cbor, Default)
+priv struct FuzzCborAnswer {
+    @aws.Cbor(name: "stringValue")
+    text: Option<str> = .None
+    @aws.Cbor(name: "integerValue")
+    int: Option<i32> = .None
+    @aws.Cbor(name: "stringList")
+    words: Option<Vec<str>> = .None
+    @aws.Cbor(name: "a")
+    at: Option<aws.internal.WireTime> = .None
+    @aws.Cbor(name: "__type")
+    kind: str
+}
+
+test "fuzz cbor.answer: an answer and an error of rpcv2Cbor are read, or fail as MalformedResponse" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("cbor.answer", 3000)
+        let seeds = aws.cbor_fuzz_seeds()
+        let tokens = aws.cbor_fuzz_tokens()
+        while run.next() {
+            let input = run.bytes(seeds, tokens)
+            let said = aws.fuzz.below(mut run.rng, 8) != 0
+            let headers: Vec<aws.Header> = if said { [aws.Header { name: "smithy-protocol", value: "rpc-v2-cbor" }] } else { [] }
+            let status: u16 = [200u16, 400u16, 500u16, 503u16][aws.fuzz.below(mut run.rng, 4)]
+            let answer = try cbor_output<FuzzCborAnswer>(aws.HttpResponse { status, headers: headers.clone(), body: input.clone() })
+            match answer {
+                .Ok(_) => run.check(said, "an answer that does not say it is rpcv2Cbor was read"),
+                .Err(e) => run.check((e.kind == .Serialization && e.code == "MalformedResponse" && !e.message.is_empty()) && e.status == status, "an answer failed as ${e.code}, not as MalformedResponse"),
+            }
+            let e = error_of("rpcv2Cbor", aws.HttpResponse { status, headers, body: input.clone() })
+            run.check(e.kind == .Service && !e.code.is_empty() && e.status == status, "an error without a code, or not of the service")
+            run.check(e.body.len() <= aws.ERROR_BODY_MAX, "an error that keeps more of its body than it may")
+            let _: FuzzCborAnswer = error_cbor<FuzzCborAnswer>(e)
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+

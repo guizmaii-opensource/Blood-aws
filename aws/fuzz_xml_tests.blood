@@ -1,0 +1,365 @@
+/// Fuzzing of the XML reader (`aws.xml.parse`), of the values read from the tree it hands over
+/// (`aws.Xml.from_xml`), and of everything that reads an XML answer: the outputs and the errors
+/// of restXml, awsQuery and ec2Query, the error document in an answer of success, the region an
+/// answer of Amazon S3 names, and the credentials of an S3 Express session. The driver is
+/// `aws.fuzz.Run` (`fuzz_tests.blood`).
+namespace aws
+
+/// Answers and errors as the services write them, and what XML has beyond them: a declaration,
+/// comments, CDATA, references, namespaces, attributes in both quotes, a byte-order mark.
+priv const XML_SEEDS: [str; 14] = [
+    "<a/>",
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message><Key>a&amp;b</Key><RequestId>4442587FB7D0A2F9</RequestId><HostId>x+y/z=</HostId></Error>",
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>PermanentRedirect</Code><Message>The bucket is elsewhere.</Message><Endpoint>b.s3.eu-west-1.amazonaws.com</Endpoint><Bucket>b</Bucket><Region>eu-west-1</Region></Error>",
+    "<ErrorResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\">\n  <Error>\n    <Type>Sender</Type>\n    <Code>NoSuchEntity</Code>\n    <Message>The user with name x cannot be found.</Message>\n  </Error>\n  <RequestId>0b9a2b5e</RequestId>\n</ErrorResponse>",
+    "<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code><Message>The instance ID 'i-0' does not exist</Message></Error></Errors><RequestID>ea966190-f9aa-478e-9ede-example</RequestID></Response>",
+    "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>b</Name><Prefix></Prefix><KeyCount>2</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated><Contents><Key>a&#x1;b</Key><LastModified>2023-11-14T22:13:20.000Z</LastModified><ETag>&quot;d41d8cd98f00b204e9800998ecf8427e&quot;</ETag><Size>0</Size><StorageClass>STANDARD</StorageClass></Contents><Contents><Key>c d</Key><Size>12</Size></Contents></ListBucketResult>",
+    "<Thing xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><Name>n</Name><Size>9223372036854775807</Size><Ratio>-1.5e3</Ratio><Public>true</Public><LastModified>2014-04-29T18:30:38Z</LastModified><Checksum>aGVsbG8=</Checksum><StorageClass>GLACIER</StorageClass><Owner xsi:type=\"CanonicalUser\"><ID>1</ID><DisplayName>o</DisplayName></Owner><TagSet><Tag><Key>k</Key><Value>v</Value></Tag><Tag><Key>k2</Key><Value/></Tag></TagSet><Aliases><member>a</member><member>b</member></Aliases><Part>1</Part><Part>2</Part><Prefix><Key>p</Key><Value>q</Value></Prefix><Labels><entry><key>a</key><value>b</value></entry></Labels><Limit><Name>x</Name><Max>3</Max></Limit><plain>p</plain></Thing>",
+    "<GetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"><GetCallerIdentityResult><Arn>arn:aws:iam::123456789012:user/x</Arn><UserId>AIDA</UserId><Account>123456789012</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>01234567-89ab-cdef-0123-456789abcdef</RequestId></ResponseMetadata></GetCallerIdentityResponse>",
+    "<CreateSessionResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Credentials><SessionToken>token</SessionToken><SecretAccessKey>secret</SecretAccessKey><AccessKeyId>ASIAEXAMPLE</AccessKeyId><Expiration>2023-11-14T22:18:20Z</Expiration></Credentials></CreateSessionResult>",
+    "\u{feff}<?xml version='1.0'?><!-- a --><r a='1' b=\"2\"><![CDATA[<raw> & ]]>text<!-- c --><e/>&lt;&gt;&amp;&quot;&apos;&#65;&#x42;<?pi x?></r><!-- end -->\n",
+    "<a:r xmlns:a=\"urn:a\" a:x=\"1\"><a:b>1</a:b><b>2</b>\r\n<c>  </c></a:r>",
+    "<r>\r\n  <a>1</a>\r\n  <a>2</a>\tx\r</r>",
+    "<r x=\"a\tb\nc&#10;d&lt;\" y='\"'>é€😀&#x10FFFF;</r>",
+    "<Error><Code>InternalError</Code><Message>We encountered an internal error. Please try again.</Message></Error>",
+]
+
+/// What a reader of XML has to tell apart, what it has to refuse, and the names the readers of
+/// answers look for.
+priv const XML_TOKENS: [str; 54] = [
+    "<", ">", "</", "/>", "<a>", "</a>", "<a", "<a/>", "=", "\"", "'", " ", "\n", "\r\n", "\t", "&", ";", "&amp;", "&lt;", "&#", "&#x", "&#0;",
+    "&#x0;", "&#xD800;", "&#x110000;", "&#99999999999;", "&#xFFFFFFFFF;", "&nbsp;", "&a;", "<!--", "-->", "<?", "?>", "<![CDATA[", "]]>",
+    "<!DOCTYPE a [<!ENTITY b \"bbbbbbbbbb\"><!ENTITY c \"&b;&b;&b;&b;\">]>", "<!ENTITY", "<!", "xmlns:a=\"b\"", "a:", ":", "a:b:c",
+    "\u{0}", "\u{feff}", "<Error>", "<Code>", "<Region>", "<Credentials>", "<Expiration>", "<Errors>", " a=\"1\"", " a=\"1\" a=\"2\"",
+    "<Message>", "<RequestId>",
+]
+
+/// How many elements `n` is, itself and all inside it.
+priv fn xml_size(n: aws.xml.Node) -> u64 {
+    let size: u64 = 1 + n.attrs.len()
+    for child in n.children {
+        size += xml_size(child)
+    }
+    size
+}
+
+priv fn xml_depth(n: aws.xml.Node) -> u64 {
+    let deepest: u64 = 0
+    for child in n.children {
+        deepest = std.num.max(deepest, xml_depth(child))
+    }
+    deepest + 1
+}
+
+priv fn xml_blank(text: str) -> bool {
+    for b in std.bytes.of_str(text) {
+        if b != ' ' && b != '\t' { return false }
+    }
+    true
+}
+
+/// Writes `n` with the writer: its attributes, its text, then its children. The one thing a
+/// reader does not hand back is left out: text of spaces and tabs beside a child element.
+priv fn xml_rewritten(n: aws.xml.Node, mut w: aws.xml.Writer) {
+    w.open(n.name)
+    for a in n.attrs {
+        w.attr(a.name, a.value)
+    }
+    if n.children.is_empty() || !xml_blank(n.text) { w.text(n.text) }
+    for child in n.children {
+        xml_rewritten(child, mut w)
+    }
+    w.close()
+}
+
+/// Whether `b` is `a` as it reads once it was written again.
+priv fn xml_same(a: aws.xml.Node, b: aws.xml.Node) -> bool {
+    if a.name != b.name || a.attrs != b.attrs || a.children.len() != b.children.len() { return false }
+    let text = if !a.children.is_empty() && xml_blank(a.text) { "" } else { a.text.clone() }
+    if text != b.text { return false }
+    for i in 0..a.children.len() {
+        if !xml_same(a.children[i], b.children[i]) { return false }
+    }
+    true
+}
+
+/// The tree in the one way of writing it that `scripts/fuzz-diff.py` has too: every name, every
+/// attribute and every text in hexadecimal.
+priv fn xml_canon(n: aws.xml.Node, mut out: str) {
+    out.push("<${std.enc.hex_str(std.bytes.of_str(n.name))}")
+    for a in n.attrs {
+        out.push(" ${std.enc.hex_str(std.bytes.of_str(a.name))}=${std.enc.hex_str(std.bytes.of_str(a.value))}")
+    }
+    out.push(">${std.enc.hex_str(std.bytes.of_str(n.text))}")
+    for child in n.children {
+        xml_canon(child, mut out)
+    }
+    out.push("/")
+}
+
+priv fn xml_reads<T: Xml>(n: aws.xml.Node) -> bool {
+    let read = try T.from_xml(n)
+    match read {
+        .Ok(_) => true,
+        .Err(e) => fuzz_malformed(e),
+    }
+}
+
+test "fuzz xml.parse: what is read is one bounded tree that reads the same when written again, and what is not is refused inside the bytes" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("xml.parse", 5000)
+        while run.next() {
+            let input = run.text(XML_SEEDS.to_vec(), XML_TOKENS.to_vec())
+            let read = try aws.xml.parse(input)
+            match read {
+                .Ok(root) => {
+                    if run.dumps() {
+                        let shown = ""
+                        xml_canon(root, mut shown)
+                        run.dumped(shown)
+                    }
+                    // An element is three bytes at least and an attribute five.
+                    run.check(xml_size(root) * 3 <= input.len(), "more elements and attributes were read than the input has room for")
+                    run.check(xml_depth(root) <= 128, "elements nested deeper than 128 were read")
+                    run.check(std.bytes.find(input, 0, input.len(), "<!DOCTYPE") >= input.len() || std.bytes.find(input, 0, input.len(), "<!--") < input.len() || std.bytes.find(input, 0, input.len(), "<![CDATA[") < input.len() || std.bytes.find(input, 0, input.len(), "<?") < input.len(), "a document with a DOCTYPE was read")
+                    let w = aws.xml.Writer.new()
+                    xml_rewritten(root, mut w)
+                    let again = w.finish()
+                    let reread = try aws.xml.parse(std.bytes.of_str(again))
+                    match reread {
+                        .Ok(second) => run.check(xml_same(root, second), "what was read, written again, is read as something else"),
+                        .Err(e) => run.check(false, "what was read, written again, is refused: ${e.reason} at byte ${e.at}"),
+                    }
+                    run.check(xml_reads<XmlThing>(root), "XmlThing: a failure that is not MalformedResponse")
+                    run.check(xml_reads<XmlOwner>(root), "XmlOwner: a failure that is not MalformedResponse")
+                    run.check(xml_reads<XmlTag>(root), "XmlTag: a failure that is not MalformedResponse")
+                    run.check(xml_reads<aws.internal.WireTime>(root), "Timestamp: a failure that is not MalformedResponse")
+                    run.check(xml_reads<Blob>(root), "Blob: a failure that is not MalformedResponse")
+                    run.check(xml_reads<f64>(root), "f64: a failure that is not MalformedResponse")
+                    let _ = root.attr("type")
+                    let _ = root.child_text("Code")
+                },
+                .Err(bad) => {
+                    run.dumped("!")
+                    run.check(bad.at <= input.len(), "refused at byte ${bad.at}, which is past the end")
+                    run.check(!bad.reason.is_empty(), "refused without a reason")
+                },
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+/// An element with random attributes, text and children, `depth` levels at most.
+priv fn fuzz_node(mut rng: std.rand.Rng, depth: u64) -> aws.xml.Node {
+    let node = aws.xml.Node { name: aws.fuzz.name(mut rng, 8) }
+    for i in 0..aws.fuzz.below(mut rng, 4) {
+        // An attribute is given once: the number keeps the names apart.
+        node.attrs.push(aws.xml.Attr { name: "${aws.fuzz.name(mut rng, 5)}${i}", value: aws.fuzz.text(mut rng, 20) })
+    }
+    if depth > 0 {
+        for _ in 0..aws.fuzz.below(mut rng, 5) {
+            node.children.push(fuzz_node(mut rng, depth - 1))
+        }
+    }
+    let text = aws.fuzz.text(mut rng, 40)
+    // NUL is the one character the reader refuses, and text of spaces and tabs beside a child
+    // is the one text it drops.
+    text = std.text.replace(text, "\u{0}", "0")
+    node.text = if !node.children.is_empty() && xml_blank(text) { "" } else { text }
+    for i in 0..node.attrs.len() {
+        node.attrs[i].value = std.text.replace(node.attrs[i].value, "\u{0}", "0")
+    }
+    node
+}
+
+test "fuzz xml.roundtrip: a tree that is written is read back as it was" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("xml.roundtrip", 2000)
+        while run.next() {
+            let tree = fuzz_node(mut run.rng, 4)
+            let w = aws.xml.Writer.new()
+            xml_rewritten(tree, mut w)
+            let written = run.given(std.bytes.of_str(w.finish()))
+            let read = try aws.xml.parse(written)
+            match read {
+                .Ok(back) => run.check(back == tree, "a tree that was written is read back as another"),
+                .Err(bad) => run.check(false, "a tree that was written is refused: ${bad.reason} at byte ${bad.at}"),
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz xml.redirect: what an answer of Amazon S3 says of a region is a region of the partition, or nothing" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("xml.redirect", 3000)
+        while run.next() {
+            let input = run.text(XML_SEEDS.to_vec(), XML_TOKENS.to_vec())
+            let status: u16 = [200u16, 301u16, 307u16, 400u16, 403u16, 404u16][aws.fuzz.below(mut run.rng, 6)]
+            let code = ["", "PermanentRedirect", "AuthorizationHeaderMalformed", "IllegalLocationConstraintException", "NoSuchKey"][aws.fuzz.below(mut run.rng, 5)]
+            let operation = ["GetObject", "HeadObject", "HeadBucket", "CreateBucket"][aws.fuzz.below(mut run.rng, 4)]
+            let named = std.text.from_utf8_lossy(aws.fuzz.mutated(mut run.rng, aws.fuzz.all_bytes(["eu-west-1", "us-gov-west-1", "cn-north-1", "fips-us-east-1", "aws-global", "evil", "us-east-1.evil.example"]), aws.fuzz.all_bytes([".", "/", "@", "-", "fips", ":", "#"])))
+            let headers: Vec<Header> = if aws.fuzz.below(mut run.rng, 3) == 0 { [Header { name: "x-amz-bucket-region", value: named.clone() }] } else { [] }
+            let said = elsewhere_said(operation, status, code, headers, input)
+            let _ = code_answered(HttpResponse { status, headers: [], body: input.clone() })
+            let _ = answer_says_elsewhere(operation, HttpResponse { status, headers: [], body: input.clone() })
+            // What is said is not believed as it is: only a name that can be written into a host
+            // name, of a region of the partition the call was aimed at, is called.
+            for there in [said ?? "", named] {
+                if !bucket_region_ok(there, "us-east-1") { continue }
+                run.check(region_ok(there) && there.len() <= 32, "a region was taken that cannot be written into a host name: `${there}`")
+                run.check(!there.starts_with("fips-") && !there.ends_with("-fips") && !there.ends_with("-global"), "a region was taken that is no region of a bucket: `${there}`")
+                run.check(aws.rules.partition_of(there).name == "aws", "a region of another partition was taken: `${there}`")
+                for b in std.bytes.of_str(there) {
+                    run.check((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-', "a region was taken with a character a host name does not have")
+                }
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz xml: what nests ten thousand deep is refused, and so are a DOCTYPE and an entity of the document's own" {
+    let deep = ""
+    for _ in 0..10_000u64 {
+        deep.push("<a>")
+    }
+    let unclosed = try aws.xml.parse(std.bytes.of_str(deep))
+    assert unclosed is .Err(_)
+    for _ in 0..10_000u64 {
+        deep.push("</a>")
+    }
+    let closed = try aws.xml.parse(std.bytes.of_str(deep))
+    match closed {
+        .Ok(_) => assert false,
+        .Err(bad) => assert bad.reason == "elements nested deeper than 128",
+    }
+    let bomb = "<?xml version=\"1.0\"?><!DOCTYPE lolz [<!ENTITY lol \"lol\"><!ENTITY lol2 \"&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;\">]><lolz>&lol2;</lolz>"
+    let refused = try aws.xml.parse(std.bytes.of_str(bomb))
+    match refused {
+        .Ok(_) => assert false,
+        .Err(bad) => assert bad.reason == "a `<!DOCTYPE` or other declaration is not accepted",
+    }
+    let external = "<!DOCTYPE r SYSTEM \"file:///etc/passwd\"><r/>"
+    assert (try aws.xml.parse(std.bytes.of_str(external))) is .Err(_)
+    let entity = try aws.xml.parse(std.bytes.of_str("<r>&lol;</r>"))
+    match entity {
+        .Ok(_) => assert false,
+        .Err(bad) => assert bad.reason == "`&` does not start a known entity",
+    }
+}
+
+test "fuzz xml: a megabyte of one thing is read in the time a megabyte takes" {
+    // What would be read in quadratic time shows here: a million of each thing a document
+    // can repeat.
+    let started = std.perf.now_ns()
+    let siblings = "<r>"
+    let references = "<r>"
+    let attributes = "<r>"
+    let comments = "<r>"
+    for _ in 0..200_000u64 {
+        siblings.push("<a/>")
+        references.push("&amp;")
+        attributes.push("<a b=\"&#x41;\"/>")
+        comments.push("<!---->")
+    }
+    for doc in [siblings, references, attributes, comments] {
+        assert (try aws.xml.parse(std.bytes.of_str("${doc}</r>"))) is .Ok(_)
+    }
+    // An end tag that never comes, behind a megabyte of text, and a comment that never ends.
+    let open = "<r>${std.text.repeat("x", 1_000_000)}"
+    assert (try aws.xml.parse(std.bytes.of_str(open))) is .Err(_)
+    let comment = "<r><!--${std.text.repeat("-", 1_000_000)}"
+    assert (try aws.xml.parse(std.bytes.of_str(comment))) is .Err(_)
+    assert std.perf.now_ns() - started < 20_000_000_000
+}
+
+/// The seeds and the tokens, for the targets of other namespaces.
+pub fn xml_fuzz_seeds() -> Vec<str> {
+    XML_SEEDS.to_vec()
+}
+
+pub fn xml_fuzz_tokens() -> Vec<str> {
+    XML_TOKENS.to_vec()
+}
+
+namespace aws.internal
+
+@derive(aws.Xml, Default)
+priv struct FuzzXmlAnswer {
+    @aws.Xml(name: "Name")
+    name: str
+    @aws.Xml(name: "KeyCount")
+    count: Option<i32> = .None
+    @aws.Xml(name: "IsTruncated")
+    truncated: Option<bool> = .None
+    @aws.Xml(name: "LastModified")
+    at: Option<aws.internal.WireTime> = .None
+    @aws.Xml(name: "Contents", flattened: true)
+    contents: Vec<FuzzXmlEntry> = []
+    @aws.Xml(name: "Arn")
+    arn: Option<str> = .None
+}
+
+@derive(aws.Xml, Default)
+priv struct FuzzXmlEntry {
+    @aws.Xml(name: "Key")
+    key: str
+    @aws.Xml(name: "Size")
+    size: Option<i64> = .None
+    @aws.Xml(name: "ETag")
+    etag: Option<str> = .None
+}
+
+priv fn fuzz_malformed_answer(e: aws.Error, status: u16) -> bool {
+    e.kind == .Serialization && e.code == "MalformedResponse" && !e.message.is_empty() && e.status == status
+}
+
+test "fuzz xml.answer: an answer and an error of the XML protocols are read, or fail as MalformedResponse or as the error the document is" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("xml.answer", 3000)
+        let query = aws.Api { sdk_id: "Fuzz", endpoint_prefix: "fuzz", signing_name: "fuzz", protocol: "awsQuery", version: "2011-06-15", target_prefix: "" }
+        let ec2 = aws.Api { sdk_id: "Fuzz", endpoint_prefix: "fuzz", signing_name: "fuzz", protocol: "ec2Query", version: "2016-11-15", target_prefix: "" }
+        while run.next() {
+            let input = run.text(aws.xml_fuzz_seeds(), aws.xml_fuzz_tokens())
+            let status: u16 = [200u16, 301u16, 400u16, 404u16, 500u16, 503u16][aws.fuzz.below(mut run.rng, 6)]
+            let resp = aws.HttpResponse { status, headers: [], body: input.clone() }
+            // An error document in an answer of success is the failure of the call: a failure of
+            // the service, with the code of the document or of the status.
+            for api in [query.clone(), ec2.clone()] {
+                let read = try query_decoded<FuzzXmlAnswer>(api, "GetCallerIdentity", resp)
+                match read {
+                    .Ok(_) => {},
+                    .Err(e) => run.check(fuzz_malformed_answer(e, status) || (e.kind == .Service && !e.code.is_empty() && e.status == status), "${api.protocol}: an answer failed as ${e.code}"),
+                }
+            }
+            let payload = try get_payload_xml<FuzzXmlAnswer>(resp)
+            match payload {
+                .Ok(_) => {},
+                .Err(e) => run.check((e.kind == .Serialization && e.code == "MalformedResponse") || (e.kind == .Service && !e.code.is_empty()), "restXml: an answer failed as ${e.code}"),
+            }
+            let late = late_error(resp)
+            if late is .Some(e) {
+                run.check(e.kind == .Service && !e.code.is_empty(), "an error document without a code")
+                let parsed = try aws.xml.parse(input)
+                match parsed {
+                    .Ok(root) => run.check(root.name == "Error", "an error document was found in an answer that is none"),
+                    .Err(_) => run.check(false, "an error document was found in what is no XML"),
+                }
+            }
+            for protocol in ["restXml", "awsQuery", "ec2Query"] {
+                let e = error_of(protocol, aws.HttpResponse { status, headers: [], body: input.clone() })
+                run.check(e.kind == .Service && !e.code.is_empty() && e.status == status, "${protocol}: an error without a code, or not of the service")
+                run.check(e.body.len() <= aws.ERROR_BODY_MAX, "an error that keeps more of its body than it may")
+                let _: FuzzXmlAnswer = error_xml<FuzzXmlAnswer>(e)
+            }
+            let _: Result<FuzzXmlAnswer, aws.Error> = try event_xml<FuzzXmlAnswer>(input)
+            run.done()
+        }
+        assert run.passed()
+    }
+}

@@ -1,0 +1,389 @@
+/// Fuzzing of the event stream: the framing of a message (`aws.eventstream.decode`), the decoder
+/// that takes a body in pieces (`Decoder`), and what `aws.Events` makes of the messages of a
+/// response. The driver is `aws.fuzz.Run` (`fuzz_tests.blood`).
+///
+/// A message carries two checksums, and bytes changed at random seldom get past them. So the
+/// targets mend a mutated message most of the time: they write the checksums it should have,
+/// and now and then the length it has, so that what is behind the checksums is fuzzed as well.
+namespace aws.eventstream
+
+priv fn fuzz_put_be(mut bytes: Vec<u8>, at: u64, n: u64) {
+    for i in 0..4u64 {
+        bytes[at + i] = ((n >> (8 * (3 - i))) & 0xff).to_u8()
+    }
+}
+
+/// `bytes` with the checksums a message of these bytes has. `how` says what is left as it is,
+/// so that a reader is tried behind each check and at each one: an even number writes the
+/// length the bytes have as well, 1 leaves the first checksum alone, 3 the last.
+pub fn fuzz_mended(bytes: Vec<u8>, how: u64) -> Vec<u8> {
+    let out = bytes.clone()
+    let n = out.len()
+    if n < 16 { return out }
+    if how % 2 == 0 { fuzz_put_be(mut out, 0, n) }
+    if how != 1 { fuzz_put_be(mut out, 8, std.hash.crc32(out[0..8]).to_u64()) }
+    if how != 3 { fuzz_put_be(mut out, n - 4, std.hash.crc32(out[0..n - 4]).to_u64()) }
+    out
+}
+
+priv fn fuzz_header(mut rng: std.rand.Rng) -> Header {
+    let name = if aws.fuzz.below(mut rng, 3) == 0 { [":message-type", ":event-type", ":content-type", ":exception-type", ":error-code", ":error-message"][aws.fuzz.below(mut rng, 6)] } else { aws.fuzz.text(mut rng, 40) }
+    // A name is 1 to 255 bytes.
+    if name.is_empty() || name.len() > 255 { name = "n" }
+    let kind = aws.fuzz.below(mut rng, 9)
+    let value = if kind == 0 {
+        Value.Bool { value: aws.fuzz.below(mut rng, 2) == 0 }
+    } else if kind == 1 {
+        Value.Byte { value: aws.fuzz.integer(mut rng).to_i8() }
+    } else if kind == 2 {
+        Value.Short { value: aws.fuzz.integer(mut rng).to_i16() }
+    } else if kind == 3 {
+        Value.Int { value: aws.fuzz.integer(mut rng).to_i32() }
+    } else if kind == 4 {
+        Value.Long { value: aws.fuzz.integer(mut rng) }
+    } else if kind == 5 {
+        Value.Bytes { value: aws.fuzz.noise(mut rng, aws.fuzz.length(mut rng, 400)) }
+    } else if kind == 6 {
+        Value.Text { value: aws.fuzz.text(mut rng, 200) }
+    } else if kind == 7 {
+        Value.Timestamp { millis: aws.fuzz.integer(mut rng) }
+    } else {
+        Value.Uuid { bytes: aws.fuzz.noise(mut rng, 16) }
+    }
+    Header { name, value }
+}
+
+pub fn fuzz_message(mut rng: std.rand.Rng) -> Message {
+    let headers: Vec<Header> = []
+    for _ in 0..aws.fuzz.length(mut rng, 12) {
+        headers.push(fuzz_header(mut rng))
+    }
+    Message { headers, payload: aws.fuzz.noise(mut rng, aws.fuzz.length(mut rng, 2000)) }
+}
+
+/// A message in the one way of writing it that `scripts/fuzz-diff.py` has too.
+priv fn fuzz_canon(m: Message) -> str {
+    let out = ""
+    for h in m.headers {
+        out.push("${std.enc.hex_str(std.bytes.of_str(h.name))}=")
+        match h.value {
+            Value.Bool { value } => out.push(if value { "T" } else { "F" }),
+            Value.Byte { value } => out.push("b${value}"),
+            Value.Short { value } => out.push("h${value}"),
+            Value.Int { value } => out.push("i${value}"),
+            Value.Long { value } => out.push("l${value}"),
+            Value.Bytes { value } => out.push("x${std.enc.hex_str(value)}"),
+            Value.Text { value } => out.push("s${std.enc.hex_str(std.bytes.of_str(value))}"),
+            Value.Timestamp { millis } => out.push("t${millis}"),
+            Value.Uuid { bytes } => out.push("u${std.enc.hex_str(bytes)}"),
+        }
+        out.push(",")
+    }
+    out.push("|${std.enc.hex_str(m.payload)}")
+    out
+}
+
+/// Whether a header of `m` holds more than a message that is written may.
+priv fn fuzz_too_large(m: Message) -> bool {
+    for h in m.headers {
+        match h.value {
+            Value.Bytes { value } => if value.len() > MAX_HEADER_VALUE { return true },
+            Value.Text { value } => if value.len() > MAX_HEADER_VALUE { return true },
+            _ => {},
+        }
+    }
+    false
+}
+
+/// Messages with every kind of header, with and without a payload.
+pub fn fuzz_seeds() -> Vec<Vec<u8>> {
+    let all = Message {
+        headers: [
+            Header { name: ":message-type", value: Value.Text { value: "event" } },
+            Header { name: "t", value: Value.Bool { value: true } },
+            Header { name: "f", value: Value.Bool { value: false } },
+            Header { name: "byte", value: Value.Byte { value: -7 } },
+            Header { name: "short", value: Value.Short { value: -30000 } },
+            Header { name: "int", value: Value.Int { value: 2_000_000_000 } },
+            Header { name: "long", value: Value.Long { value: -9_000_000_000_000 } },
+            Header { name: "bytes", value: Value.Bytes { value: [0, 1, 2, 0xff] } },
+            Header { name: "at", value: Value.Timestamp { millis: 1_700_000_000_000 } },
+            Header { name: "id", value: Value.Uuid { bytes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] } },
+        ],
+        payload: std.bytes.of_str("{\"n\":1}"),
+    }
+    let out: Vec<Vec<u8>> = []
+    for m in [
+        all,
+        Message {},
+        Message.event("tick", "application/json", std.bytes.of_str("{\"n\":2,\"note\":\"x\"}")),
+        Message.event("initial-response", "application/json", std.bytes.of_str("{\"sessionId\":\"s-1\"}")),
+        Message.event("chunk", "application/octet-stream", [0xff, 0x00, 0x7f]),
+        Message.event("done", "", []),
+        Message.exception("tooFast", "application/json", std.bytes.of_str("{\"message\":\"slow down\"}")),
+        Message.error("InternalFailure", "it broke"),
+    ] {
+        out.push(encode(m) ?? [])
+    }
+    // Two messages, one behind the other: what a body is.
+    let two = out[2].clone()
+    two.push_bytes(out[5])
+    out.push(two)
+    out
+}
+
+/// The bytes that mean something in a message: the types of a header, lengths at their edges.
+pub fn fuzz_tokens() -> Vec<Vec<u8>> {
+    aws.fuzz.all_hex([
+        "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "0a", "ff", "0000", "ffff", "7fff", "8000", "00000010", "0000000c", "40000000", "40000001",
+        "ffffffff", "0d3a6d6573736167652d74797065070005", "0b3a6576656e742d7479706507", "0161070000", "016106ffff", "01610700016101", "0161",
+    ])
+}
+
+/// What a decoder makes of `bytes` when it is fed them `piece` at a time, 0 for all at once:
+/// the messages, and how it ended. `|.` for a body that ends where a message does, `|+n` for
+/// one that ends `n` bytes into a message, `|!` and the reason for one that is refused.
+priv fn fuzz_fed(bytes: Vec<u8>, piece: u64) -> str {
+    let d = Decoder.new()
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let read = try d.next()
+        match read {
+            .Ok(.Some(m)) => {
+                out.push(fuzz_canon(m))
+                out.push(";")
+            },
+            .Ok(.None) => {
+                if at >= bytes.len() {
+                    out.push(if d.pending() == 0 { "|." } else { "|+${d.pending()}" })
+                    return out
+                }
+                let end = if piece == 0 { bytes.len() } else { std.num.min(bytes.len(), at + piece) }
+                d.feed(bytes[at..end])
+                at = end
+            },
+            .Err(bad) => {
+                // A decoder that refused something refuses again, the same way.
+                let again = try d.next()
+                match again {
+                    .Err(same) => if same != bad { out.push("|!!") },
+                    .Ok(_) => out.push("|!!"),
+                }
+                out.push("|!${bad.at}:${bad.reason}")
+                return out
+            },
+        }
+    }
+}
+
+test "fuzz eventstream.decode: a message that is read is the bytes it is written as, however the body is cut, and one that is not is refused inside its bytes" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("eventstream.decode", 5000)
+        let seeds = fuzz_seeds()
+        let tokens = fuzz_tokens()
+        while run.next() {
+            let made = aws.fuzz.mutated(mut run.rng, seeds, tokens)
+            let how = aws.fuzz.below(mut run.rng, 16)
+            let input = run.given(fuzz_mended(made, how))
+            let read = try decode(input)
+            match read {
+                .Ok(m) => {
+                    run.dumped(fuzz_canon(m))
+                    let again = try encode(m)
+                    match again {
+                        .Ok(bytes) => run.check(bytes == input, "a message that was read is written as other bytes"),
+                        .Err(_) => run.check(fuzz_too_large(m), "a message that was read cannot be written"),
+                    }
+                    run.check(m.headers.len() * 2 + m.payload.len() + 16 <= input.len(), "more was read than the message has bytes")
+                    let _ = m.text(":message-type")
+                },
+                .Err(bad) => {
+                    run.dumped("!")
+                    run.check(bad.at <= input.len(), "refused at byte ${bad.at}, which is past the end")
+                    run.check(!bad.reason.is_empty(), "refused without a reason")
+                },
+            }
+            // The same bytes as a body: whole, a byte at a time, and in pieces of any size.
+            let whole = fuzz_fed(input, 0)
+            run.check(!std.text.contains(whole, "|!!"), "a decoder that refused something then read on")
+            run.check(fuzz_fed(input, 1) == whole, "a body read a byte at a time is read as another")
+            run.check(fuzz_fed(input, 1 + aws.fuzz.below(mut run.rng, 40)) == whole, "a body read in pieces is read as another")
+            match read {
+                .Ok(m) => run.check(whole == "${fuzz_canon(m)};|.", "a decoder reads a message that is whole as something else: ${whole}"),
+                .Err(_) => {},
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz eventstream.roundtrip: a message that is written is read back as it was" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("eventstream.roundtrip", 1500)
+        while run.next() {
+            let message = fuzz_message(mut run.rng)
+            let encoded = try encode(message)
+            match encoded {
+                .Ok(bytes) => {
+                    let written = run.given(bytes)
+                    let read = try decode(written)
+                    match read {
+                        .Ok(back) => run.check(fuzz_canon(back) == fuzz_canon(message), "a message that was written is read back as another"),
+                        .Err(bad) => run.check(false, "a message that was written is refused: ${bad.reason} at byte ${bad.at}"),
+                    }
+                },
+                .Err(e) => run.check(false, "a message could not be written: ${e.what}"),
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+/// The first twelve bytes of a message that says it is `total` bytes with `headers` of headers.
+priv fn fuzz_prelude(total: u64, headers: u64) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    fuzz_put_be(mut out, 0, total)
+    fuzz_put_be(mut out, 4, headers)
+    fuzz_put_be(mut out, 8, std.hash.crc32(out[0..8]).to_u64())
+    out
+}
+
+test "fuzz eventstream: lengths a message cannot have are refused from its first twelve bytes, before anything is kept" {
+    for total in [0u64, 15u64, 0x4000_0001u64, 0x7fff_ffffu64, 0x8000_0000u64, 0xffff_ffffu64] {
+        let d = Decoder.new()
+        d.feed(fuzz_prelude(total, 0))
+        assert (try d.next()) is .Err(_)
+        assert d.pending() == 12
+    }
+    // Headers longer than the message, by one and by all a length can say.
+    for headers in [1u64, 0xffff_ffffu64] {
+        let d = Decoder.new()
+        d.feed(fuzz_prelude(16, headers))
+        assert (try d.next()) is .Err(_)
+    }
+    // The longest message there may be is waited for, not set aside: nothing is held but
+    // what was fed.
+    let d = Decoder.new()
+    d.feed(fuzz_prelude(MAX_MESSAGE, 0))
+    assert (try d.next()) is .Ok(.None)
+    assert d.pending() == 12
+    // A header that says its value is longer than the headers are.
+    let m = encode(Message { headers: [Header { name: "a", value: Value.Text { value: "xy" } }] }) ?? []
+    for at in [15u64, 16u64] {
+        let cut = m.clone()
+        cut[at] = 0xff
+        let read = try decode(fuzz_mended(cut, 5))
+        assert read is .Err(_)
+    }
+}
+
+test "fuzz eventstream: a message of 24 MiB of payload under 128 KiB of headers is the longest that is read and written, and one byte more is refused" {
+    // The bound was 1 GiB: whoever answered a call could have a client keep that much for
+    // one message that never ends. It is what a service sends at most now.
+    assert MAX_MESSAGE == 24 * 1024 * 1024 + 128 * 1024 + 16
+    let over = Decoder.new()
+    over.feed(fuzz_prelude(MAX_MESSAGE + 1, 0))
+    let refused = try over.next()
+    assert refused is .Err(bad) && bad.at == 0 && std.text.contains(bad.reason, "more than the 25296912")
+    assert over.pending() == 12
+    // What used to pass: 16 MiB over, and the gibibyte.
+    for total in [MAX_MESSAGE + 16 * 1024 * 1024, 1_073_741_824u64] {
+        let d = Decoder.new()
+        d.feed(fuzz_prelude(total, 0))
+        assert (try d.next()) is .Err(_)
+    }
+    // A whole message at the bound: written, and read back from a decoder that is fed it in
+    // pieces of a mebibyte. With one byte more of payload it is not written.
+    let headers: Vec<Header> = [Header { name: ":event-type", value: Value.Text { value: "chunk" } }]
+    let room = MAX_MESSAGE - 16 - (1 + 11 + 1 + 2 + 5)
+    let payload = std.Vec.zeroed_u8(room)
+    payload[0] = 7
+    payload[room - 1] = 9
+    let longest = Message { headers, payload }
+    let bytes = encode(longest) ?? []
+    assert bytes.len() == MAX_MESSAGE
+    let d = Decoder.new()
+    let at: u64 = 0
+    let read: Option<Message> = .None
+    while at < bytes.len() {
+        let end = std.num.min(bytes.len(), at + 1_048_576)
+        d.feed(bytes[at..end])
+        at = end
+        let next = try d.next()
+        assert next is .Ok(_)
+        if next is .Ok(.Some(m)) { read = .Some(m) }
+    }
+    assert read is .Some(m) && m.payload.len() == room && m.payload[0] == 7 && m.payload[room - 1] == 9 && m.text(":event-type") == .Some("chunk")
+    assert d.pending() == 0
+    longest.payload.push(0)
+    let written = try encode(longest)
+    assert written is .Err(e) && std.text.contains(e.what, "more than the 25296912")
+}
+
+namespace aws
+
+test "fuzz events.stream: a response of events hands over the same events however it arrives, and ends as an error of the service or as MalformedEvent" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("events.stream", 1500)
+        let seeds = aws.eventstream.fuzz_seeds()
+        let tokens = aws.eventstream.fuzz_tokens()
+        // And a whole stream, as the service of the tests sends one.
+        seeds.push(aws.fuzz.unhex(ev_json_tape()))
+        seeds.push(aws.fuzz.unhex(ev_tape([ev_event("initial-response", "{}"), ev_event("tick", "{\"n\":1}"), ev_exception("tooFast", "{\"message\":\"slow\"}")])))
+        seeds.push(aws.fuzz.unhex(ev_tape([ev_event("tick", "{\"n\":1}"), ev_error("InternalFailure", "it broke")])))
+        while run.next() {
+            let made = aws.fuzz.mutated(mut run.rng, seeds, tokens)
+            // Most of the time every message of the body is mended, not only one that fills it.
+            let input = run.given(if aws.fuzz.below(mut run.rng, 4) == 0 { made } else { aws.eventstream.fuzz_mended(made, 5) })
+            let hex = std.enc.hex_str(input)
+            let outcomes: Vec<str> = []
+            for piece in [0u64, 1u64, 1 + aws.fuzz.below(mut run.rng, 64)] {
+                provide { Spooled(hex, piece, 0, 0) } {
+                    let told = try ev_listen()
+                    match told {
+                        .Ok(text) => outcomes.push(text),
+                        .Err(e) => {
+                            run.check(e.kind == .Service || (e.kind == .Serialization && (e.code == "MalformedEvent" || e.code == "MalformedResponse")), "a stream could not be begun, and failed as ${e.code}")
+                            outcomes.push("!!${e.code}: ${e.message}")
+                        },
+                    }
+                    run.check(SpoolCtl.closed() <= 1, "a response was closed twice")
+                    ()
+                }
+            }
+            run.check(outcomes[1] == outcomes[0], "a stream read a byte at a time ends as `${outcomes[1]}`, and whole as `${outcomes[0]}`")
+            run.check(outcomes[2] == outcomes[0], "a stream read in pieces ends as `${outcomes[2]}`, and whole as `${outcomes[0]}`")
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+namespace aws.internal
+
+test "fuzz events.exception: an error a stream ends with is an error of the service, whatever its payload is" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("events.exception", 2000)
+        let seeds = aws.fuzz.all_bytes(aws.json_fuzz_seeds())
+        for more in aws.fuzz.all_bytes(aws.xml_fuzz_seeds()) {
+            seeds.push(more.clone())
+        }
+        for more in aws.cbor_fuzz_seeds() {
+            seeds.push(more.clone())
+        }
+        let tokens = aws.fuzz.all_bytes(aws.json_fuzz_tokens())
+        while run.next() {
+            let input = run.bytes(seeds, tokens)
+            for protocol in ["awsJson1_1", "restJson1", "restXml", "rpcv2Cbor"] {
+                let e = event_exception(protocol, "", 0, input, "req-1")
+                run.check(e.kind == .Service && e.code == "UnknownError" && e.request_id == "req-1", "${protocol}: an error of a stream that is not one of the service")
+                run.check(e.body.len() <= aws.ERROR_BODY_MAX, "an error that keeps more of its payload than it may")
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}

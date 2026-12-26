@@ -1,0 +1,395 @@
+/// Fuzzing of what is read from the head of an answer and from texts an answer names: the
+/// values of headers (numbers, booleans, lists, the three forms of an instant, base64), the
+/// headers under a prefix, the pause a service asks for, the checksum an answer states, the
+/// functions of the endpoint rules that take text apart (URLs, ARNs, host labels, bucket names,
+/// region names), and the address endpoint discovery is answered with. The driver is
+/// `aws.fuzz.Run` (`fuzz_tests.blood`).
+namespace aws.internal
+
+priv const VALUE_SEEDS: [str; 40] = [
+    "", "0", "-1", "127", "128", "-129", "32768", "2147483648", "9223372036854775807", "-9223372036854775808", "9223372036854775808",
+    "1.5", "-1.5e3", "1e400", "NaN", "Infinity", "-Infinity", "true", "false", "TRUE", " 12 ", "+5", "0x10", "1_000",
+    "Tue, 29 Apr 2014 18:30:38 GMT", "Mon, 16 Dec 2019 23:48:18 GMT", "Sun, 06 Nov 1994 08:49:37 GMT", "Fri, 31 Dec 9999 23:59:59 GMT",
+    "2014-04-29T18:30:38Z", "2014-04-29T18:30:38.123456789Z", "2014-04-29T20:30:38+02:00", "9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z",
+    "1398796238", "1398796238.25", "-62135596800",
+    "a, b, c", "a, \"b, c\", \"d\\\"e\"", "Mon, 16 Dec 2019 23:48:18 GMT, Mon, 16 Dec 2019 23:48:18 GMT", "1, 2,3 , ,4",
+]
+
+priv const VALUE_TOKENS: [str; 40] = [
+    ",", ", ", "\"", "\\", "\\\"", " ", "\t", "-", "+", ".", "e", "E", "0", "9", "00", "T", "Z", ":", "+00:00", "-23:59", "+24:00", "GMT", "UTC", "PST",
+    "Feb", "29", "30", "31", "60", "61", "24", "1900", "2000", "2023", "9999", "10000", "99999999999999999999", "é", "\u{0}", "\r\n",
+]
+
+/// Whether `e` is the one failure a value that cannot be read may end in.
+priv fn fuzz_unreadable(e: aws.Error) -> bool {
+    e.kind == .Serialization && e.code == "MalformedResponse" && !e.message.is_empty()
+}
+
+/// Reads `text` as a `T` in a header: 0 when it is read, 1 when it is refused as it should
+/// be, 2 when it fails any other way.
+priv fn fuzz_reads<T: aws.HttpValue>(text: str) -> u64 {
+    let texts: Vec<str> = [text.clone()]
+    let read = try T.from_http(texts, .Header)
+    match read {
+        .Ok(_) => 0,
+        .Err(e) => if fuzz_unreadable(e) { 1 } else { 2 },
+    }
+}
+
+/// `text` read as a `T` and written again, or nothing when it is not read.
+priv fn fuzz_rewritten<T: aws.HttpValue>(text: str, at: aws.Place) -> Option<Vec<str>> {
+    let texts: Vec<str> = [text.clone()]
+    let .Some(value) = (try T.from_http(texts, at)).ok() else { return .None }
+    let out: Vec<str> = []
+    T.to_http(value, at, mut out)
+    .Some(out)
+}
+
+/// Whether what is written for a value that was read is read as the same value: the text
+/// that is written the second time is the text that was written the first time.
+priv fn fuzz_stable<T: aws.HttpValue>(text: str, at: aws.Place) -> bool {
+    let .Some(first) = fuzz_rewritten<T>(text, at) else { return true }
+    if first.len() != 1 { return false }
+    let .Some(second) = fuzz_rewritten<T>(first[0], at) else { return false }
+    second == first
+}
+
+test "fuzz http.values: the value of a header is read, or refused as MalformedResponse, and what is read is written and read the same" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("http.values", 4000)
+        while run.next() {
+            // A header is text by the time it is read: bytes that are no UTF-8 were replaced.
+            let text = std.text.from_utf8_lossy(run.text(VALUE_SEEDS.to_vec(), VALUE_TOKENS.to_vec()))
+            run.check(fuzz_reads<str>(text) == 0, "str: a text was refused")
+            run.check(fuzz_reads<bool>(text) < 2, "bool: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<i8>(text) < 2, "i8: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<i16>(text) < 2, "i16: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<i32>(text) < 2, "i32: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<i64>(text) < 2, "i64: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<f32>(text) < 2, "f32: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<f64>(text) < 2, "f64: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<aws.internal.WireTime>(text) < 2, "Timestamp: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<aws.internal.WireDateTime>(text) < 2, "DateTime: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<aws.internal.WireHttpDate>(text) < 2, "HttpDate: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<aws.internal.WireEpoch>(text) < 2, "EpochSeconds: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<Vec<str>>(text) == 0, "a list of texts was refused")
+            run.check(fuzz_reads<Vec<i32>>(text) < 2, "a list of numbers: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<Vec<bool>>(text) < 2, "a list of booleans: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<Vec<aws.internal.WireTime>>(text) < 2, "a list of instants: a failure that is not MalformedResponse")
+            run.check(fuzz_reads<Option<Vec<f64>>>(text) < 2, "a list of floats: a failure that is not MalformedResponse")
+            // A list has an item for each comma outside quotes at most, and one more.
+            let items = header_list(text)
+            let commas: u64 = 0
+            for b in std.bytes.of_str(text) {
+                if b == ',' { commas += 1 }
+            }
+            run.check(items.len() <= commas + 1, "a list of ${items.len()} items was read from a text with ${commas} commas")
+            // What was read, written, is read as the same.
+            run.check(fuzz_stable<i64>(text, .Header), "i64: what is written for what was read is read as something else")
+            run.check(fuzz_stable<i8>(text, .Header), "i8: what is written for what was read is read as something else")
+            run.check(fuzz_stable<bool>(text, .Header), "bool: what is written for what was read is read as something else")
+            run.check(fuzz_stable<f64>(text, .Header), "f64: what is written for what was read is read as something else")
+            run.check(fuzz_stable<aws.internal.WireTime>(text, .Header), "Timestamp in a header: what is written for what was read is read as something else")
+            run.check(fuzz_stable<aws.internal.WireTime>(text, .Query), "Timestamp in a query: what is written for what was read is read as something else")
+            run.check(fuzz_stable<aws.internal.WireDateTime>(text, .Header), "DateTime: what is written for what was read is read as something else")
+            run.check(fuzz_stable<aws.internal.WireHttpDate>(text, .Header), "HttpDate: what is written for what was read is read as something else")
+            run.check(fuzz_stable<aws.internal.WireEpoch>(text, .Header), "EpochSeconds: what is written for what was read is read as something else")
+            run.check(fuzz_stable<Vec<str>>(text, .Header), "a list of texts: what is written for what was read is read as something else")
+            run.check(fuzz_stable<Vec<aws.internal.WireTime>>(text, .Header), "a list of instants: what is written for what was read is read as something else")
+            // An instant, in any of its three forms, for `scripts/fuzz-diff.py`.
+            let at = try instant(text)
+            match at {
+                .Ok(ns) => run.dumped("${ns}"),
+                .Err(e) => {
+                    run.dumped("!")
+                    run.check(fuzz_unreadable(e), "an instant failed as ${e.code}")
+                },
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz http.dates: an instant that is written is read back, to the precision it is written with, in every form and at both ends of the range" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("http.dates", 4000)
+        let second: i64 = 1_000_000_000
+        let ms: i64 = 1_000_000
+        while run.next() {
+            let kind = aws.fuzz.below(mut run.rng, 4)
+            let ns: i64 = if kind == 0 { aws.fuzz.integer(mut run.rng) } else if kind == 1 { run.rng.next().to_i64() } else if kind == 2 { (aws.fuzz.below(mut run.rng, 8_000_000_000).to_i64() - 4_000_000_000) * second + aws.fuzz.below(mut run.rng, 1_000_000_000).to_i64() } else { aws.fuzz.below(mut run.rng, 2_000_000).to_i64() - 1_000_000 }
+            let _ = run.given(std.bytes.of_str("${ns}"))
+            // An instant within a millisecond of either end of what the nanoseconds hold is
+            // written as a date past that end, and read back as the end: there the check is
+            // that every form is read at all.
+            let edge = ns < std.i64.MIN + second || ns > std.i64.MAX - second
+            let as_date = http_date(ns)
+            let from_date = try instant(as_date)
+            run.check(from_date is .Ok(_), "the HTTP date `${as_date}` of ${ns} ns is not read back")
+            let as_time = date_time(ns)
+            let from_time = try instant(as_time)
+            run.check(from_time is .Ok(_) && ns_of_rfc3339(as_time) is .Some(_), "the date and time `${as_time}` of ${ns} ns is not read back")
+            let as_seconds = epoch_seconds(ns)
+            let from_seconds = try instant(as_seconds)
+            run.check(from_seconds is .Ok(_), "the seconds `${as_seconds}` of ${ns} ns are not read back")
+            let stamp = aws.internal.WireTime { ns }
+            let in_json = try std.json.decode<aws.internal.WireTime>(std.json.encode(stamp))
+            run.check(in_json is .Ok(_), "the aws.internal.WireTime of ${ns} ns is not read back from JSON")
+            if !edge {
+                run.check((from_date.ok() ?? 1) == floored_ns(ns, second), "the HTTP date `${as_date}` of ${ns} ns is read back as another instant")
+                run.check((ns_of_rfc3339(as_time) ?? 1) == floored_ns(ns, ms), "the date and time `${as_time}` of ${ns} ns is read back as another instant")
+                run.check((from_time.ok() ?? 1) == floored_ns(ns, ms), "the date and time `${as_time}` of ${ns} ns is read back as another instant by `instant`")
+                run.check((from_seconds.ok() ?? 1) == floored_ns(ns, ms), "the seconds `${as_seconds}` of ${ns} ns are read back as another instant")
+                run.check((in_json.ok() ?? aws.internal.WireTime { ns: 1 }).ns == floored_ns(ns, ms), "the aws.internal.WireTime of ${ns} ns is read back from JSON as another instant")
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz http.head: the head of an answer is read into an output, or the answer fails as MalformedResponse" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("http.head", 3000)
+        let names = ["ETag", "Last-Modified", "x-count", "x-modes", "x-archived", "x-meta-a", "x-meta-B", "X-META-a", "X-Json", "x-always-json", "x-amzn-requestid", "x-meta-", "x-meta"]
+        let base64 = aws.fuzz.all_bytes(["eyJhIjoxfQ==", "dHJ1ZQ==", "", "/+8=", "_-8", "YQ", "YQ==YQ==", "=", "////", "w6k=", "/w=="])
+        while run.next() {
+            let value = std.text.from_utf8_lossy(run.text(VALUE_SEEDS.to_vec(), VALUE_TOKENS.to_vec()))
+            let headers: Vec<aws.Header> = []
+            for _ in 0..aws.fuzz.below(mut run.rng, 5) {
+                let name = names[aws.fuzz.below(mut run.rng, names.len())].clone()
+                let kind = aws.fuzz.below(mut run.rng, 3)
+                let said = if kind == 0 { value.clone() } else if kind == 1 { std.text.from_utf8_lossy(aws.fuzz.mutated(mut run.rng, base64, aws.fuzz.all_bytes(["=", "-", "_", "+", "/", " ", "\n"]))) } else { VALUE_SEEDS[aws.fuzz.below(mut run.rng, 40)].clone() }
+                headers.push(aws.Header { name, value: said })
+            }
+            let status: u16 = [200u16, 204u16, 206u16, 304u16][aws.fuzz.below(mut run.rng, 4)]
+            let body = if aws.fuzz.below(mut run.rng, 2) == 0 { [] } else { std.bytes.of_str("{\"Description\":\"d\",\"Owner\":{\"Key\":\"k\",\"Value\":\"v\"}}") }
+            let resp = aws.HttpResponse { status, headers, body }
+            let thing = try rest_output<aws.ThingOutput>(resp)
+            match thing {
+                .Ok(out) => run.check(out.status == status.to_i32(), "the status of an answer was read as another"),
+                .Err(e) => run.check(fuzz_unreadable(e) && e.status == status, "ThingOutput: an answer failed as ${e.code}"),
+            }
+            let media = try rest_output<aws.MediaHeaders>(resp)
+            match media {
+                .Ok(_) => {},
+                .Err(e) => run.check(fuzz_unreadable(e) && e.status == status, "MediaHeaders: an answer failed as ${e.code}"),
+            }
+            // What the answer says of a retry and of its checksum.
+            let pause = asked_ms(resp.headers)
+            let strategy = aws.RetryStrategy {}
+            run.check(strategy.pause_ms(aws.fuzz.below(mut run.rng, 40).to_u32(), run.rng.next(), pause) <= strategy.max_delay_ms, "a pause longer than the longest there may be")
+            let _ = aws.checksum.to_check("CRC64NVME CRC32C CRC32 SHA1 SHA256", "/k?partNumber=1", status, resp.headers)
+            let _ = request_id(resp)
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz http: an HTTP date in a zone that is not GMT is refused, and is not read as one of GMT" {
+    // Found by reading for `http.values`: the last word of a date was not looked at, so
+    // `… 18:30:38 PST` was read as 18:30:38 GMT, eight hours off, and as a success.
+    let at: i64 = 1_398_796_238_000_000_000
+    for zone in ["GMT", "UTC", "UT", "Z", "+0000", "-0000"] {
+        assert (try instant("Tue, 29 Apr 2014 18:30:38 ${zone}")).ok() == .Some(at)
+    }
+    for zone in ["PST", "EST", "CET", "+0200", "-0800", "+00:00", "gmt", "b", "GMT+1"] {
+        let read = try instant("Tue, 29 Apr 2014 18:30:38 ${zone}")
+        assert read is .Err(e) && fuzz_unreadable(e)
+    }
+    let texts: Vec<str> = ["Tue, 29 Apr 2014 18:30:38 PST"]
+    assert (try aws.internal.WireTime.from_http(texts, .Header)) is .Err(_)
+}
+
+test "fuzz http: the pause a service asks for is bounded, whatever number it names" {
+    let strategy = aws.RetryStrategy {}
+    for said in ["0", "1", "86400", "86401", "18446744073709551615", "18446744073709551616", "99999999999999999999999999", "-1", "1.5", " 7 ", "Fri, 31 Dec 1999 23:59:59 GMT", ""] {
+        for name in ["retry-after", "x-amz-retry-after"] {
+            let asked = asked_ms([aws.Header { name: name.clone(), value: said.clone() }])
+            if name == "retry-after" { assert asked <= 86_400_000 }
+            assert strategy.pause_ms(3, 12345, asked) <= strategy.max_delay_ms
+        }
+    }
+    assert asked_ms([aws.Header { name: "retry-after", value: "18446744073709551615" }]) == 86_400_000
+    assert asked_ms([aws.Header { name: "x-amz-retry-after", value: "18446744073709551615" }]) == 18_446_744_073_709_551_615
+    assert asked_ms([aws.Header { name: "retry-after", value: " 7 " }]) == 7000
+}
+
+test "fuzz http: a hundred thousand headers under one prefix are read in the time a hundred thousand take" {
+    // Found by reading for this target: the values of each name were looked for among all the
+    // headers, so ten thousand headers took 0.8 s and a hundred thousand would have taken
+    // over a minute. A service does not send that many; whoever answers in its place can.
+    let headers: Vec<aws.Header> = []
+    for i in 0..100_000u64 {
+        headers.push(aws.Header { name: "x-meta-k${i % 90_000}", value: "v" })
+    }
+    let started = std.perf.now_ns()
+    let read: Map<str, Vec<str>> = get_prefix_headers<Map<str, Vec<str>>>(aws.HttpResponse { status: 200, headers }, "x-meta-")?
+    assert read.len() == 90_000
+    assert (read.lookup("k7") ?? []).len() == 2
+    assert (read.lookup("k89999") ?? []).len() == 1
+    assert std.perf.now_ns() - started < 10_000_000_000
+}
+
+namespace aws.rules
+
+priv const RULE_SEEDS: [str; 30] = [
+    "https://example.com", "http://example.com:8080/a/b", "https://[fe80::1]:443/x", "HTTPS://Example.COM/", "https://example.com?q", "https://u@example.com",
+    "https://127.0.0.1", "https://example.com:80x", "https://:80", "ftp://example.com", "://", "https://a/b#c",
+    "arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint", "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-1/accesspoint/ap",
+    "arn:aws:iam::123456789012:user/a/b", "arn:aws:s3:::bucket", "arn::::::", "arn:aws:lambda:eu-west-1:1:function:f:1",
+    "us-east-1", "us-gov-west-1", "cn-north-1", "eu-isoe-west-1", "eusc-de-east-1", "aws-global", "fips-us-east-1", "local",
+    "my-bucket", "my.bucket.name", "192.168.5.4", "a--b",
+]
+
+priv const RULE_TOKENS: [str; 22] = [":", "/", ".", "-", "@", "#", "?", "[", "]", "://", "arn:", "aws", "é", "\u{0}", " ", "%", "0", "1", "a", "A", "_", "..",]
+
+/// Whether `host` is made of what a host name is made of and is no longer than one may be.
+priv fn fuzz_host_ok(host: str) -> bool {
+    host.len() <= 253 && fuzz_host_made(host)
+}
+
+/// Whether `host` is made of what a host name is made of: letters, digits, `-` and `.`.
+priv fn fuzz_host_made(host: str) -> bool {
+    if host.is_empty() { return false }
+    for b in std.bytes.of_str(host) {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.') { return false }
+    }
+    true
+}
+
+test "fuzz rules.text: the functions of the endpoint rules take any text apart, and what they call a host name is one" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("rules.text", 4000)
+        while run.next() {
+            let text = std.text.from_utf8_lossy(run.text(RULE_SEEDS.to_vec(), RULE_TOKENS.to_vec()))
+            let url = parse_url(text)
+            if !(url is .Unset) {
+                let scheme = url.member("scheme").as_text() ?? ""
+                run.check(scheme == "http" || scheme == "https", "a URL of the scheme `${scheme}` was taken")
+                let authority = url.member("authority").as_text() ?? ""
+                run.check(!authority.is_empty() && !std.text.contains(authority, "@") && !std.text.contains(authority, "/") && !std.text.contains(authority, "?") && !std.text.contains(authority, "#"), "a URL with the authority `${authority}` was taken")
+                let normalized = url.member("normalizedPath").as_text() ?? ""
+                run.check(normalized.starts_with("/") && normalized.ends_with("/"), "a normalized path that is not between slashes")
+                run.check(text.contains(authority), "an authority that is not in the URL")
+            }
+            let arn = parse_arn(text)
+            if !(arn is .Unset) {
+                run.check(text.starts_with("arn:"), "an ARN that does not start as one")
+                run.check(!(arn.member("partition").as_text() ?? "").is_empty() && !(arn.member("service").as_text() ?? "").is_empty(), "an ARN without a partition or a service")
+                let _ = get_attr(arn, "resourceId[0]")?
+                let _ = get_attr(arn, "resourceId[9]")?
+            }
+            if is_valid_host_label(text, false) {
+                run.check(fuzz_host_ok(text) && text.len() <= 63 && !std.text.contains(text, "."), "`${text}` was taken for a host label")
+            }
+            if is_valid_host_label(text, true) {
+                // Labels of 63 bytes at most, as many as there are: the function of the rules
+                // sets no bound on all of them together, and what takes an address from an
+                // answer (`discover`) sets its own.
+                run.check(fuzz_host_made(text) && !text.starts_with(".") && !text.ends_with(".") && !std.text.contains(text, ".."), "`${text}` was taken for a host name")
+                for label in std.text.split(text, ".") {
+                    run.check(label.len() <= 63 && !label.starts_with("-"), "`${text}` was taken for a host name, with the label `${label}`")
+                }
+            }
+            for dots in [false, true] {
+                if is_virtual_hostable_s3_bucket(text, dots) {
+                    run.check(fuzz_host_ok(text) && text.len() >= 3 && text.len() <= 63 && std.text.ascii_lower_str(text) == text, "`${text}` was taken for a bucket that can lead a host name")
+                }
+            }
+            if aws.region_ok(text) { run.check(fuzz_host_ok(text) && text.len() <= 32, "`${text}` was taken for a region") }
+            if aws.discovered_address_ok(text) {
+                run.check(text.starts_with("https://") && fuzz_host_ok(text[8..]), "`${text}` was taken for a discovered address")
+            }
+            let p = partition_of(text)
+            run.check(!p.dns_suffix.is_empty(), "a partition without a suffix")
+            if partition_matching(text) is .Some(matched) { run.check(matched.name == p.name, "a region fits one partition and belongs to another") }
+            // `substring` and `split` with any bounds.
+            let start = aws.fuzz.integer(mut run.rng)
+            let stop = aws.fuzz.integer(mut run.rng)
+            let near = aws.fuzz.below(mut run.rng, 12).to_i64()
+            for reverse in [false, true] {
+                let _ = substring(text, start, stop, reverse)
+                let cut = substring(text, near, near + 1 + aws.fuzz.below(mut run.rng, 6).to_i64(), reverse)
+                if cut.as_text() is .Some(part) { run.check(text.contains(part), "a substring that is not in the text") }
+            }
+            let _ = split(text, [":", "/", "-", "--", "a"][aws.fuzz.below(mut run.rng, 5)], aws.fuzz.below(mut run.rng, 6).to_i64() - 1)
+            let _ = uri_encode(text)
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+priv const FUZZ_RULES: str = r#"{"version": "1.1", "parameters": {"Region": {"type": "string", "required": true, "builtIn": "AWS::Region"}, "Bucket": {"type": "string"}, "Endpoint": {"type": "string", "builtIn": "SDK::Endpoint"}}, "rules": [
+  {"conditions": [{"fn": "isSet", "argv": [{"ref": "Endpoint"}]}, {"fn": "parseURL", "argv": [{"ref": "Endpoint"}], "assign": "url"}],
+   "endpoint": {"url": "{url#scheme}://{url#authority}{url#normalizedPath}"}, "type": "endpoint"},
+  {"conditions": [{"fn": "isSet", "argv": [{"ref": "Bucket"}]}, {"fn": "aws.parseArn", "argv": [{"ref": "Bucket"}], "assign": "arn"}, {"fn": "getAttr", "argv": [{"ref": "arn"}, "resourceId[1]"], "assign": "name"},
+                  {"fn": "isValidHostLabel", "argv": [{"ref": "name"}, false]}, {"fn": "isValidHostLabel", "argv": [{"fn": "getAttr", "argv": [{"ref": "arn"}, "region"]}, false]},
+                  {"fn": "isValidHostLabel", "argv": [{"fn": "getAttr", "argv": [{"ref": "arn"}, "accountId"]}, false]}],
+   "endpoint": {"url": "https://{name}-{arn#accountId}.s3-accesspoint.{arn#region}.amazonaws.com"}, "type": "endpoint"},
+  {"conditions": [{"fn": "aws.partition", "argv": [{"ref": "Region"}], "assign": "p"}, {"fn": "isValidHostLabel", "argv": [{"ref": "Region"}, false]}],
+   "rules": [
+     {"conditions": [{"fn": "isSet", "argv": [{"ref": "Bucket"}]}, {"fn": "aws.isVirtualHostableS3Bucket", "argv": [{"ref": "Bucket"}, false]}],
+      "endpoint": {"url": "https://{Bucket}.s3.{Region}.{p#dnsSuffix}"}, "type": "endpoint"},
+     {"conditions": [{"fn": "isSet", "argv": [{"ref": "Bucket"}]}, {"fn": "substring", "argv": [{"ref": "Bucket"}, 0, 4, false], "assign": "head"}, {"fn": "uriEncode", "argv": [{"ref": "Bucket"}], "assign": "path"}],
+      "endpoint": {"url": "https://s3.{Region}.{p#dnsSuffix}/{path}?h={head}"}, "type": "endpoint"},
+     {"conditions": [], "endpoint": {"url": "https://s3.{Region}.{p#dnsSuffix}"}, "type": "endpoint"}
+   ], "type": "tree"},
+  {"conditions": [], "error": "Invalid region: {Region}", "type": "error"}
+]}"#
+
+test "fuzz rules.resolve: rules that are given any text for a region, a bucket and an endpoint give an endpoint whose host is one, or end as NoEndpoint" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("rules.resolve", 3000)
+        let set = RuleSet.parse(FUZZ_RULES)?
+        while run.next() {
+            let text = std.text.from_utf8_lossy(run.text(RULE_SEEDS.to_vec(), RULE_TOKENS.to_vec()))
+            let other = RULE_SEEDS[aws.fuzz.below(mut run.rng, 30)].clone()
+            let place = aws.fuzz.below(mut run.rng, 3)
+            let params: Vec<Param> = [Param { name: "Region", value: Value.Text { value: if place == 0 { text.clone() } else { "eu-west-1" } } }]
+            if place == 1 { params.push(Param { name: "Bucket", value: Value.Text { value: text.clone() } }) }
+            if place == 0 && aws.fuzz.below(mut run.rng, 2) == 0 { params.push(Param { name: "Bucket", value: Value.Text { value: other } }) }
+            if place == 2 { params.push(Param { name: "Endpoint", value: Value.Text { value: text.clone() } }) }
+            let resolved = try set.resolve("GetObject", params, [])
+            match resolved {
+                .Ok(endpoint) => {
+                    // Where the settings do not name the endpoint, the host is made of what
+                    // the rules checked: it is a host name and nothing else.
+                    if place != 2 {
+                        run.check(endpoint.url.starts_with("https://"), "an endpoint that is not https: `${endpoint.url}`")
+                        let rest: str = endpoint.url[8..].clone()
+                        let host = std.text.split(std.text.split(rest, "/")[0], "?")[0].clone()
+                        run.check(fuzz_host_ok(host), "an endpoint whose host is no host name: `${endpoint.url}`")
+                        run.check(host.ends_with(".amazonaws.com") || host.ends_with(".amazonaws.com.cn") || host.ends_with(".c2s.ic.gov") || host.ends_with(".sc2s.sgov.gov") || host.ends_with(".cloud.adc-e.uk") || host.ends_with(".csp.hci.ic.gov") || host.ends_with(".amazonaws.eu"), "an endpoint outside the partitions: `${endpoint.url}`")
+                    }
+                },
+                .Err(e) => run.check(e.kind == .Config && (e.code == NO_ENDPOINT || e.code == INVALID_RULES), "rules failed as ${e.code}: ${e.message}"),
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
+
+test "fuzz rules.parse: a rule set that is damaged is refused as InvalidEndpointRules or evaluated, and never more" {
+    provide { std.sys.Env.Snapshot } {
+        let run = aws.fuzz.Run.open("rules.parse", 1500)
+        let seeds = aws.fuzz.all_bytes([FUZZ_RULES])
+        let tokens = aws.fuzz.all_bytes(["{", "}", "[", "]", "\"", ",", ":", "{Region}", "{url#", "#", "{", "}}", "{{", "\"fn\":", "\"ref\":", "\"argv\":", "\"assign\":", "\"rules\":", "\"tree\"", "getAttr", "[0]", "[-1]", "[99999999999999999999]", "resourceId[", "null", "true", "1"])
+        while run.next() {
+            let input = run.bytes(seeds, tokens)
+            let text = std.text.from_utf8_lossy(input)
+            let params: Vec<Param> = [Param { name: "Region", value: Value.Text { value: "eu-west-1" } }, Param { name: "Bucket", value: Value.Text { value: "arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint" } }]
+            let resolved = try resolve(text, "GetObject", params, [])
+            match resolved {
+                .Ok(_) => {},
+                .Err(e) => run.check(e.kind == .Config && (e.code == NO_ENDPOINT || e.code == INVALID_RULES), "rules failed as ${e.code}: ${e.message}"),
+            }
+            run.done()
+        }
+        assert run.passed()
+    }
+}
