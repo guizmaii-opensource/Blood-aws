@@ -754,8 +754,27 @@ priv fn read_service_traits(node: std.json.DocNode) -> ServiceTraits {
     out
 }
 
-/// Reads a Smithy 2.0 JSON AST document.
+/// Reads a Smithy 2.0 JSON AST document, and refuses one whose shape ids are not what Smithy
+/// writes: see `shape_id_fault`.
 priv fn load_model(text: str) -> Model fails { Error } {
+    let model = parse_model(text)?
+    check_shape_ids(model)?
+    model
+}
+
+/// Refuses a model one of whose shapes has an id that is none: its name would be written
+/// into the client as the name of a type.
+priv fn check_shape_ids(model: Model) fails { Error } {
+    for shape in model.shapes {
+        let fault = shape_id_fault(shape.id)
+        if !fault.is_empty() { fail refuse(fault) }
+    }
+}
+
+/// Reads a Smithy 2.0 JSON AST document as it is: `load_model` without the look at its
+/// shape ids. `add` takes the two steps apart, since a file that is no model and a model
+/// that is refused end with different statuses.
+priv fn parse_model(text: str) -> Model fails { Error } {
     let doc = try { std.json.Doc.parse(text)? } catch {
         std.json.Bad { at, expected, .. } => fail refuse("it is not JSON: expected ${expected} at byte ${at}"),
     }

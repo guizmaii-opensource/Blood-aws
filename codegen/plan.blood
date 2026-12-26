@@ -2141,6 +2141,14 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
     let times = times_of(protocol)
     if traits.sdk_id.is_empty() { fail refuse("service `${service_shape.name}` has no `aws.api#service` sdkId to name the package after") }
     let package = if name_space.is_empty() { package_name(traits.sdk_id) } else { name_space.clone() }
+    // The two names the files are written under are looked at here, where they are made.
+    if name_space.is_empty() {
+        let segment = package_segment(traits.sdk_id)
+        if is_keyword(segment) { fail refuse("its sdkId `${one_line(traits.sdk_id)}` names the package `${package}`, and `${segment}` is a keyword of Blood") }
+    } else {
+        let fault = namespace_fault(name_space)
+        if !fault.is_empty() { fail refuse("`${one_line(name_space)}` cannot be the namespace of a client: ${fault}") }
+    }
     let service_auth = auth_of(traits.auth)
     if service_auth.is_empty() {
         let declared = if traits.auth.is_empty() { "nothing" } else { join_names(traits.auth) }
@@ -2166,6 +2174,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
         signing_name.clone()
     }
     let service = service_name(traits.sdk_id)
+    if is_reserved_type(service) { fail refuse("its sdkId `${one_line(traits.sdk_id)}` names the service `${service}`, a name Blood or the runtime has taken") }
 
     // Operations, by name.
     let op_ats: Vec<u64> = []
@@ -2311,6 +2320,8 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
         let _ = taken.insert(UNIT_TYPE.clone())
     }
     for at in named {
+        // `load_model` refused such a name already; a model that came another way stops here.
+        if !is_identifier(model.shapes[at].name) { fail refuse(shape_id_fault(model.shapes[at].id)) }
         let name = unique_type(model.shapes[at].name, taken)
         let _ = taken.insert(name.clone())
         names[at] = name

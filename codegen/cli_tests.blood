@@ -45,8 +45,58 @@ test "add refuses arguments it cannot follow, with the status of a usage error" 
     assert parse_error(["kms", "--model", "a.json", "--models", "dir"]).starts_with("2: `--model` names one file and `--models` a directory")
     assert parse_error(["kms", "--models", "dir", "--models-commit", "0123456789abcdef0123456789abcdef01234567"]).starts_with("2: `--models-commit` and `--models-url` say where to fetch")
     assert parse_error(["kms", "--models-commit", "main"]).starts_with("2: `--models-commit` takes the full id of a commit")
-    assert parse_error(["kms", "--models-url", "http://mirror.example.com"]).starts_with("2: `--models-url` takes an `https://` or a `file://` address")
-    assert parse_error(["kms", "--models-url", "ftp://mirror.example.com"]).starts_with("2: `--models-url` takes")
+    assert parse_error(["kms", "--models-url", "http://mirror.example.com"]) == "2: `--models-url` takes an `https://` address with a host, or a `file://` address of a directory; of `http://mirror.example.com`: it is neither an `https://` nor a `file://` address"
+    assert parse_error(["kms", "--models-url", "ftp://mirror.example.com"]).ends_with("it is neither an `https://` nor a `file://` address")
+    // An address without a host would have the commit read as one.
+    assert parse_error(["kms", "--models-url", "https://"]).ends_with("of `https://`: it names no host")
+    assert parse_error(["kms", "--models-url=https://user:secret@mirror.example.com/models"]).ends_with("it carries a user name or a password")
+}
+
+test "an option that takes no value says so when it is given one" {
+    assert parse_error(["kms", "--no-check=1"]) == "2: `--no-check` takes no value: write it without `=1`"
+    assert parse_error(["kms", "--skip-runtime-check=yes"]) == "2: `--skip-runtime-check` takes no value: write it without `=yes`"
+    assert parse_error(["kms", "--help=me"]) == "2: `--help` takes no value: write it without `=me`"
+    // One dash is an option too, and never the name of a service.
+    assert parse_error(["kms", "-x"]) == "2: unknown option `-x`"
+    assert parse_error(["-x"]) == "2: unknown option `-x`"
+}
+
+test "the usage is asked for with -h or --help, wherever it stands" {
+    assert parse_add(["-h"])?.help
+    assert parse_add(["--help"])?.help
+    assert parse_add(["kms", "--out", "x", "--help"])?.help
+    // Nothing else is looked at: what stands beside it need not be right.
+    assert parse_add(["--force", "-h"])?.help
+    assert !parse_add(["kms"])?.help
+}
+
+/// What `run` ends with for `args`, and what it leaves on standard output and standard error.
+priv fn ran(args: Vec<str>) -> (u8, str, str) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty } {
+        let code = run(args)
+        let out = (try std.sys.Stdio.CaptureControl.stdout_text()).ok() ?? "not text"
+        let err = (try std.sys.Stdio.CaptureControl.stderr_text()).ok() ?? "not text"
+        (code, out, err)
+    }
+}
+
+test "help, -h and --help print the usage on standard output and end with 0" {
+    let usage = "${USAGE}\n"
+    let asked: Vec<Vec<str>> = [["help"], ["-h"], ["--help"], ["add", "-h"], ["add", "--help"], ["add", "kinesis", "--help"], ["list", "-h"], ["list", "--help"]]
+    for args in asked {
+        let (code, out, err) = ran(args)
+        assert code == 0
+        assert out == usage
+        assert err == ""
+    }
+    // Arguments that are wrong get it on standard error, with the status of a usage error.
+    let (code, out, err) = ran([])
+    assert code == 2 && out == "" && err == usage
+    let (code2, out2, err2) = ran(["add", "--no-check=1"])
+    assert code2 == 2 && out2 == ""
+    assert err2 == "aws.codegen: `--no-check` takes no value: write it without `=1`\n${usage}"
+    let (code3, out3, err3) = ran(["--force"])
+    assert code3 == 2 && out3 == "" && err3 == usage
 }
 
 priv const NEW_MANIFEST: str = "Package {
@@ -152,6 +202,43 @@ test "a project without a package, or without the runtime of this release, is re
     assert target_text(ProjectFacts { manifest: NEW_MANIFEST, lock: lock_at("0.1.0") }, false) == "module app"
 }
 
+/// The namespace of the client of `sdk_id` in the package `own`, or `<status>: <message>`.
+priv fn namespace_text(own: str, sdk_id: str, asked: str) -> str {
+    try { client_namespace(own, sdk_id, asked)? } catch {
+        Stop { code, message } => "${code}: ${message}",
+    }
+}
+
+test "the client is a namespace below the project's package, or the one that is named" {
+    assert namespace_text("app", "Kinesis", "") == "app.aws.kinesis"
+    assert namespace_text("my.tool", "S3 Control", "") == "my.tool.aws.s3control"
+    assert namespace_text("app", "Kinesis", "app.streams") == "app.streams"
+}
+
+test "a namespace that cannot be is refused, and the refusal says where the name comes from" {
+    // The package's name, the service's, and the reserved root: each is said to be what it is.
+    assert namespace_text("my-app", "Kinesis", "") == "2: the client would be `my-app.aws.kinesis`, after the name of your package, `my-app`, which cannot start a namespace: `my-app` holds a character that is no letter, digit or `_`. Name another with `--namespace`"
+    assert namespace_text("app", "Type", "") == "2: the client would be `app.aws.type`, after the sdkId of the service, `Type`, and `type` is a keyword of Blood. Name another with `--namespace`"
+    assert namespace_text("aws", "Kinesis", "") == "2: the client would be `aws.aws.kinesis`, after the name of your package, `aws`, and Blood gives every name under `aws.` to the runtime this project fetches. Name another with `--namespace`"
+    assert namespace_text("aws.tools", "Kinesis", "") .starts_with("2: the client would be `aws.tools.aws.kinesis`, after the name of your package, `aws.tools`, and Blood gives every name under `aws.`")
+
+    // A name that was asked for is refused as such, and the usual one is offered where it would do.
+    assert namespace_text("app", "Kinesis", "app.type") == "2: `app.type` cannot be the client's namespace: `type` is a keyword of Blood. Without `--namespace` it is `app.aws.kinesis`"
+    assert namespace_text("app", "Kinesis", "aws.kinesis") == "2: `aws.kinesis` cannot be the client's namespace: Blood gives every name under `aws.` to the runtime this project fetches. Without `--namespace` it is `app.aws.kinesis`"
+    assert namespace_text("app", "Kinesis", "aws") .starts_with("2: `aws` cannot be the client's namespace: Blood gives every name under `aws.`")
+    // No name is offered that would be refused in its turn.
+    assert namespace_text("aws", "Kinesis", "aws.kinesis") == "2: `aws.kinesis` cannot be the client's namespace: Blood gives every name under `aws.` to the runtime this project fetches"
+    assert namespace_text("my-app", "Kinesis", "aws.kinesis") == "2: `aws.kinesis` cannot be the client's namespace: Blood gives every name under `aws.` to the runtime this project fetches"
+    assert namespace_text("app", "Type", "app.2") == "2: `app.2` cannot be the client's namespace: `2` starts with a digit"
+}
+
+test "the namespace of the package itself is not the client's" {
+    assert namespace_text("app", "Kinesis", "app") == "2: `app` cannot be the client's namespace: it is that of your package itself, and the client would put its types, and its `endpoint`, `error`, `pages` and `waiters`, among your own. Name one below it. Without `--namespace` it is `app.aws.kinesis`"
+    assert namespace_text("my.tool", "Kinesis", "my.tool").starts_with("2: `my.tool` cannot be the client's namespace: it is that of your package itself")
+    // Below it, any name will do.
+    assert namespace_text("app", "Kinesis", "app.kinesis") == "app.kinesis"
+}
+
 test "a namespace is words of letters, digits and underscores, none a keyword" {
     assert namespace_fault("app.aws.kinesis") == ""
     assert namespace_fault("my_app.streams2") == ""
@@ -177,7 +264,7 @@ priv fn source_text(args: Vec<str>, entry: Option<Entry>) -> str {
 }
 
 test "a model comes from the pinned commit unless another place is named" {
-    let e = Entry { dir: "kinesis", version: "2013-12-02", sdk_id: "Kinesis", title: "Amazon Kinesis", shape: "com.amazonaws.kinesis#Kinesis_20131202", bytes: 3, sha256: "" }
+    let e = a_kinesis()
     let path = "models/kinesis/service/2013-12-02/kinesis-2013-12-02.json"
     assert source_text(["kinesis"], .Some(e.clone())) == "pinned https://raw.githubusercontent.com/aws/api-models-aws/${MODELS_COMMIT}/${path}"
     // A mirror at the pinned commit serves the same bytes, and is held to them.
@@ -187,6 +274,41 @@ test "a model comes from the pinned commit unless another place is named" {
     assert source_text(["kinesis", "--models", "checkout/models"], .Some(e.clone())) == "dir checkout/models kinesis"
     assert source_text(["kinesis", "--model", "k.json"], .Some(e.clone())) == "file k.json"
     assert source_text(["--model", "k.json"], .None) == "file k.json"
+}
+
+priv fn a_kinesis() -> Entry {
+    Entry { dir: "kinesis", version: "2013-12-02", sdk_id: "Kinesis", title: "Amazon Kinesis", shape: "com.amazonaws.kinesis#Kinesis_20131202", bytes: 3, sha256: "" }
+}
+
+/// What is said of a model read for `args` from `origin` when nothing checks it.
+priv fn note_text(args: Vec<str>, origin: str) -> str {
+    try { unverified_note(source_of(parse_add(args)?, .Some(a_kinesis()))?, origin) } catch {
+        Stop { code, message } => "${code}: ${message}",
+    }
+}
+
+test "a model that is not checked against the catalog is said to be unchecked" {
+    let said = "was not checked against the catalog: the size and the SHA-256 it has are those of the models at commit b62fee37db08daa9e8155b8217b59c755bf40ea0"
+    assert note_text(["kinesis", "--model", "k.json"], "k.json") == "k.json ${said}"
+    assert note_text(["kinesis", "--models", "checkout/models"], "checkout/models/kinesis/service/2013-12-02/kinesis-2013-12-02.json") == "checkout/models/kinesis/service/2013-12-02/kinesis-2013-12-02.json ${said}"
+    assert note_text(["kinesis", "--models-commit", "0123456789abcdef0123456789abcdef01234567"], "https://example.com/k.json") == "https://example.com/k.json ${said}"
+    // At the pinned commit the size and the SHA-256 are checked, wherever it is fetched from.
+    assert note_text(["kinesis"], "https://example.com/k.json") == ""
+    assert note_text(["kinesis", "--models-commit", "b62fee37db08daa9e8155b8217b59c755bf40ea0"], "https://example.com/k.json") == ""
+    assert note_text(["kinesis", "--models-url", "https://mirror.example.com/models"], "https://example.com/k.json") == ""
+}
+
+test "curl is started with these arguments, the first of which keeps its own settings file out" {
+    assert curl_args("https://raw.githubusercontent.com/aws/api-models-aws/b62f/models/kinesis.json", 1234) == [
+        "-q", "--fail", "--silent", "--show-error", "--globoff", "--location", "--max-redirs", "5",
+        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "600",
+        "--max-filesize", "1234", "--", "https://raw.githubusercontent.com/aws/api-models-aws/b62f/models/kinesis.json",
+    ]
+    assert curl_args("file:///mirror/b62f/models/kinesis.json", 7) == [
+        "-q", "--fail", "--silent", "--show-error", "--globoff", "--location", "--max-redirs", "5",
+        "--proto", "=file", "--proto-redir", "=file", "--connect-timeout", "30", "--max-time", "600",
+        "--max-filesize", "7", "--", "file:///mirror/b62f/models/kinesis.json",
+    ]
 }
 
 priv fn pinned_error(bytes: Vec<u8>, e: Entry) -> str {
@@ -207,8 +329,15 @@ test "what is fetched at the pinned commit has the size and the SHA-256 of the c
     assert pinned_error(std.bytes.of_str("abd"), e).starts_with("1: what was fetched for `kinesis` is not its model at the pinned commit: its SHA-256 is a52d159f262b2c6ddb724a61840befc36eb30c88877a4030b65cbe86298449c9 where the catalog says ba7816bf")
 }
 
+/// A file of the client `app.aws.kinesis` as the generator writes it, with `body` below its
+/// first two lines.
 priv fn ours(name: str, body: str) -> Seen {
-    Seen { name: name.clone(), kind: .File, text: "${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\n${body}" }
+    of_client(name, owner_in(name, "app.aws.kinesis"), body)
+}
+
+/// A generated file that says it is of the namespace `owner`.
+priv fn of_client(name: str, owner: str, body: str) -> Seen {
+    Seen { name: name.clone(), kind: .File, text: "${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\nnamespace ${owner}\n${body}" }
 }
 
 priv fn theirs(name: str) -> Seen {
@@ -217,7 +346,7 @@ priv fn theirs(name: str) -> Seen {
 
 priv fn claim_error(seen: Vec<Seen>) -> str {
     try {
-        claim("aws/kinesis", seen)?
+        claim("aws/kinesis", seen, "app.aws.kinesis")?
         "no error"
     } catch {
         Stop { code, message } => "${code}: ${message}",
@@ -229,6 +358,65 @@ test "the generator writes into an empty directory and into one it wrote" {
     assert claim_error([ours("service.blood", ""), ours("types.blood", "")]) == "no error"
     // Next to its files, what is no Blood source is left alone.
     assert claim_error([ours("service.blood", ""), Seen { name: "NOTES.md", kind: .File }, Seen { name: "fixtures", kind: .Dir }]) == "no error"
+    // Every file the generator writes, each in the namespace it has in this client.
+    let all: Vec<Seen> = [Seen { name: "package.blood", kind: .File, text: "${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\n/// Amazon Kinesis.\nPackage {\n    name: \"app.aws.kinesis\"\n    deps: [Dep { name: \"aws\" }]\n}\n" }]
+    for name in GENERATED_FILES {
+        if name != "package.blood" { all.push(ours(name, "")) }
+    }
+    assert all.len() == 9
+    assert claim_error(all) == "no error"
+}
+
+test "a generated file says which client it is of" {
+    assert owner_of(ours("service.blood", "pub shareable service Kinesis {}\n")) == "app.aws.kinesis"
+    assert owner_of(ours("errors.blood", "")) == "app.aws.kinesis.error"
+    assert owner_of(ours("pages.blood", "")) == "app.aws.kinesis.pages"
+    assert owner_of(ours("waiters.blood", "")) == "app.aws.kinesis.waiters"
+    assert owner_of(ours("presign.blood", "")) == "app.aws.kinesis.presign"
+    // The rules start in the client's namespace, and go on in one of their own.
+    assert owner_of(ours("endpoint_rules.blood", "\nnamespace app.aws.kinesis.endpoint\n")) == "app.aws.kinesis"
+    assert owner_of(Seen { name: "package.blood", kind: .File, text: "${GENERATED_MARK}sqs-2012-11-05.json. Do not edit.\nPackage {\n    name: \"aws.sqs\"\n}\n" }) == "aws.sqs"
+    // The second line, and no other.
+    assert owner_of(Seen { name: "types.blood", kind: .File, text: "${GENERATED_MARK}x.json. Do not edit.\n\nnamespace app.aws.kinesis\n" }) == ""
+    assert owner_of(Seen { name: "types.blood", kind: .File, text: "${GENERATED_MARK}x.json. Do not edit." }) == ""
+    assert owner_of(Seen { name: "types.blood", kind: .File, text: "" }) == ""
+}
+
+test "the generator does not replace the client of another service, or the same under another name" {
+    // `add sfn --out aws/kinesis`: every file there is another client's.
+    let kinesis: Vec<Seen> = [of_client("service.blood", "app.aws.kinesis", ""), of_client("errors.blood", "app.aws.kinesis.error", "")]
+    let refused = try {
+        claim("aws/kinesis", kinesis, "app.aws.sfn")?
+        "no error"
+    } catch {
+        Stop { code, message } => "${code}: ${message}",
+    }
+    assert refused == "4: `aws/kinesis` holds another generated client (`service.blood` of `app.aws.kinesis`, `errors.blood` of `app.aws.kinesis.error`), and this run writes `app.aws.sfn`: nothing was written. Name another directory with `--out`, or remove that client first"
+    // The same service under the name `--namespace` gave an earlier run.
+    assert claim_error([of_client("service.blood", "app.streams", ""), ours("types.blood", "")]) == "4: `aws/kinesis` holds another generated client (`service.blood` of `app.streams`), and this run writes `app.aws.kinesis`: nothing was written. Name another directory with `--out`, or remove that client first"
+    // The errors of this client are in its `error`, and nowhere else.
+    assert claim_error([of_client("errors.blood", "app.aws.kinesis", "")]).starts_with("4: `aws/kinesis` holds another generated client (`errors.blood` of `app.aws.kinesis`)")
+    assert claim_error([of_client("types.blood", "app.aws.kinesis.error", "")]).starts_with("4: `aws/kinesis` holds another generated client (`types.blood` of `app.aws.kinesis.error`)")
+    // A file with the generator's line and no namespace below it is nobody's.
+    assert claim_error([Seen { name: "types.blood", kind: .File, text: "${GENERATED_MARK}x.json. Do not edit.\n" }]).starts_with("4: `aws/kinesis` holds another generated client (`types.blood`, which names no client)")
+}
+
+test "a file someone wrote is not the generator's because it starts with the generator's line" {
+    // A copy of a generated file under a name of its own: kept, and the run is refused.
+    let copy = of_client("helpers.blood", "app.aws.kinesis", "pub fn mine() {}\n")
+    assert !is_ours(copy)
+    assert claim_error([ours("service.blood", ""), copy]) == "4: `aws/kinesis` holds Blood files this generator did not write (`helpers.blood`): nothing was written. Name another directory with `--out`, or move them"
+    for name in GENERATED_FILES {
+        assert is_ours(ours(name, ""))
+        assert is_generated_name(name)
+    }
+    assert !is_generated_name("main.blood") && !is_generated_name("service.blood.bak") && !is_generated_name("")
+    // Every file a model is rendered into has one of those names.
+    for model in [SAMPLE_MODEL, PAGED_MODEL, REST_MODEL] {
+        for f in render(plan(load_model(model)?, "m.json")?) {
+            assert is_generated_name(f.name)
+        }
+    }
 }
 
 test "the generator does not write into a directory that is someone else's" {
@@ -241,7 +429,7 @@ test "the generator does not write into a directory that is someone else's" {
 }
 
 priv fn file(name: str, body: str) -> OutFile {
-    OutFile { name: name.clone(), text: "${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\n${body}" }
+    OutFile { name: name.clone(), text: ours(name, body).text }
 }
 
 priv fn changes_text(seen: Vec<Seen>, files: Vec<OutFile>) -> str {
@@ -307,20 +495,23 @@ test "a client written under another name says that name everywhere" {
 }
 
 test "the index of one model names its service, its size and its SHA-256" {
-    let bytes = std.bytes.of_str(TINY_MODEL)
-    let size = bytes.len()
-    let hash = sha256_hex(bytes)
-    let e = entry_of_model("tiny", "2020-01-01", bytes)?
+    // The size and the SHA-256 of `TINY_MODEL` as `wc -c` and `sha256sum` give them for the
+    // text between its quotes.
+    let e = entry_of_model("tiny", "2020-01-01", std.bytes.of_str(TINY_MODEL))?
     assert e.dir == "tiny" && e.version == "2020-01-01"
-    assert !e.sdk_id.is_empty() && !e.title.is_empty()
-    assert std.text.contains(e.shape, "#")
-    assert e.bytes == size && e.sha256 == hash
+    // A model without a title is called by its sdkId.
+    assert e.sdk_id == "tiny" && e.title == "tiny"
+    assert e.shape == "com.example#Tiny"
+    assert e.endpoint_prefix == "" && e.signing_name == "tiny-sign" && e.arn_namespace == ""
+    assert e.bytes == 341
+    assert e.sha256 == "6220989e60a1e42047ae7c09262c43b6d7d600fe4aef2fe07ed8e828fa4025c1"
+    let named = entry_of_model("pager", "2024-01-01", std.bytes.of_str(std.text.replace(PAGED_MODEL, "\"endpointPrefix\": \"pager\"", "\"endpointPrefix\": \"pages\", \"arnNamespace\": \"pgr\"")))?
+    assert named.endpoint_prefix == "pages" && named.signing_name == "pager" && named.arn_namespace == "pgr"
 
     let source = index_source("0123456789abcdef0123456789abcdef01234567", [e])
     assert source.starts_with("// Written by scripts/index-models.sh")
     // Not a file an earlier run of the generator may remove.
     assert !source.starts_with(GENERATED_MARK)
     assert std.text.contains(source, "\npriv const MODELS_COMMIT: str = \"0123456789abcdef0123456789abcdef01234567\"\n")
-    assert std.text.contains(source, "\npriv const MODELS_INDEX: [str; 1] = [\n    \"tiny\\t2020-01-01\\t")
-    assert source.ends_with("\\t${size}\\t${hash}\",\n]\n")
+    assert source.ends_with("\npriv const MODELS_INDEX: [str; 1] = [\n    \"tiny\\t2020-01-01\\ttiny\\ttiny\\tcom.example#Tiny\\t\\ttiny-sign\\t\\t341\\t6220989e60a1e42047ae7c09262c43b6d7d600fe4aef2fe07ed8e828fa4025c1\",\n]\n")
 }

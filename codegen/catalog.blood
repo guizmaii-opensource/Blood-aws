@@ -32,6 +32,15 @@ priv struct Entry {
     priv title: str
     /// The id of the service shape: `com.amazonaws.s3control#AWSS3ControlServiceV20180820`.
     priv shape: str
+    /// `aws.api#service`'s endpointPrefix, the first label of the service's host names:
+    /// `monitoring` for Amazon CloudWatch. Empty where the model gives none.
+    priv endpoint_prefix: str = ""
+    /// `aws.auth#sigv4`'s name, which requests are signed for: `states` for AWS Step
+    /// Functions. Empty where the model gives none.
+    priv signing_name: str = ""
+    /// `aws.api#service`'s arnNamespace, the service in an ARN: `lex`. Empty where the model
+    /// gives none.
+    priv arn_namespace: str = ""
     /// The size of the model file at the pinned commit.
     priv bytes: u64
     /// Its SHA-256, in lower-case hexadecimal.
@@ -52,16 +61,19 @@ priv fn is_checked_in(dir: str) -> bool {
 }
 
 /// The line of the index for one model: its fields with a tab between them. A tab or a line
-/// break inside a title would break the line, and no title has one: `one_line` sees to it.
+/// break inside a field would break the line, and none has one: `one_line` sees to it.
 priv fn index_line(e: Entry) -> str {
-    "${e.dir}\t${e.version}\t${one_line(e.sdk_id)}\t${one_line(e.title)}\t${e.shape}\t${e.bytes}\t${e.sha256}"
+    "${e.dir}\t${e.version}\t${one_line(e.sdk_id)}\t${one_line(e.title)}\t${one_line(e.shape)}\t${one_line(e.endpoint_prefix)}\t${one_line(e.signing_name)}\t${one_line(e.arn_namespace)}\t${e.bytes}\t${e.sha256}"
 }
+
+/// How many fields a line of the index has.
+priv const INDEX_FIELDS: u64 = 10
 
 /// Reads one line of the index.
 priv fn read_index_line(line: str) -> Entry fails { Error } {
     let parts = std.text.split(line, "\t")
-    if parts.len() != 7 { fail refuse("the catalog has a line of ${parts.len()} fields where 7 are expected: `${line}`") }
-    let bytes = try { std.text.parse_u64(parts[5])? } catch {
+    if parts.len() != INDEX_FIELDS { fail refuse("the catalog has a line of ${parts.len()} fields where ${INDEX_FIELDS} are expected: `${line}`") }
+    let bytes = try { std.text.parse_u64(parts[8])? } catch {
         std.Malformed { .. } => fail refuse("the catalog has a size that is no number: `${line}`"),
         std.Overflow { .. } => fail refuse("the catalog has a size that is no number: `${line}`"),
     }
@@ -71,8 +83,11 @@ priv fn read_index_line(line: str) -> Entry fails { Error } {
         sdk_id: parts[2].clone(),
         title: parts[3].clone(),
         shape: parts[4].clone(),
+        endpoint_prefix: parts[5].clone(),
+        signing_name: parts[6].clone(),
+        arn_namespace: parts[7].clone(),
         bytes,
-        sha256: parts[6].clone(),
+        sha256: parts[9].clone(),
     }
 }
 
@@ -152,15 +167,25 @@ priv fn edit_distance(a: str, b: str) -> u64 {
     row[n]
 }
 
+/// Whether the folded text `want` is in one of the names of `e`: its directory, its sdkId,
+/// its title without the vendor it starts with, or one of the three names its model has for
+/// it elsewhere. The vendor is left out because it is in nearly every title: `aws` would be
+/// the name of some three hundred services.
+priv fn holds(e: Entry, want: str) -> bool {
+    for k in [fold(e.dir), fold(e.sdk_id), without_vendor(fold(e.title)), fold(e.endpoint_prefix), fold(e.signing_name), fold(e.arn_namespace)] {
+        if std.text.contains(k, want) { return true }
+    }
+    false
+}
+
 /// How far the folded name `want` is from the service `e`: 0 when one of its names holds
-/// `want` or `want` holds it, else the fewest edits to its directory or its sdkId.
+/// `want` or `want` holds its directory, else the fewest edits to its directory or its sdkId.
 priv fn distance_to(e: Entry, want: str) -> u64 {
     let dir = fold(e.dir)
-    let id = fold(e.sdk_id)
-    if want.len() >= 3 && (std.text.contains(dir, want) || std.text.contains(id, want) || std.text.contains(fold(e.title), want)) { return 0 }
+    if want.len() >= 3 && holds(e, want) { return 0 }
     if dir.len() >= 3 && std.text.contains(want, dir) { return 0 }
     let a = edit_distance(dir, want)
-    let b = edit_distance(id, want)
+    let b = edit_distance(fold(e.sdk_id), want)
     if a < b { a } else { b }
 }
 
@@ -168,9 +193,11 @@ priv fn distance_to(e: Entry, want: str) -> u64 {
 priv const SUGGESTIONS: u64 = 6
 
 /// The directories of the services closest to the folded name `want`: those within two
-/// edits or that share the name in part, the closest first, then in catalog order.
+/// edits or that share the name in part, the closest first, then in catalog order. None for
+/// the vendor alone: `aws` and `amazon` say nothing of which service is meant.
 priv fn closest(entries: Vec<Entry>, want: str) -> Vec<str> {
     let out: Vec<str> = []
+    if want == "aws" || want == "amazon" { return out }
     let limit: u64 = 0
     while limit <= 2 && out.len() < SUGGESTIONS {
         for e in entries {
@@ -181,12 +208,63 @@ priv fn closest(entries: Vec<Entry>, want: str) -> Vec<str> {
     out
 }
 
+/// The parts of `name` that white space and punctuation set apart, in lower case:
+/// `Elastic Load Balancing v2` is `elastic`, `load`, `balancing`, `v2`.
+priv fn name_parts(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let part = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if is_upper(c) || is_lower(c) || is_digit(c) {
+            part.push(std.text.ascii_lower_str(name[i..i + 1].clone()))
+        } else if !part.is_empty() {
+            out.push(part)
+            part = ""
+        }
+    }
+    if !part.is_empty() { out.push(part) }
+    out
+}
+
+/// Whether `part` is a version or a number, which an abbreviation keeps whole: `v2`, `53`.
+priv fn is_version_part(part: str) -> bool {
+    let from: u64 = if part.starts_with("v") && part.len() > 1 { 1 } else { 0 }
+    for i in from..part.len() {
+        if !is_digit(part.byte(i)) { return false }
+    }
+    true
+}
+
+/// The abbreviation of an sdkId of several words: the first letter of each, with a version
+/// kept whole. `Elastic Load Balancing` is `elb`, `Elastic Load Balancing v2` is `elbv2`.
+/// Empty for an sdkId of one word, and for an abbreviation of fewer than three characters,
+/// which says too little to pick a service by.
+priv fn abbreviation(sdk_id: str) -> str {
+    let parts = name_parts(sdk_id)
+    if parts.len() < 2 { return "" }
+    let out = ""
+    for part in parts {
+        if is_version_part(part) { out.push(part) } else { out.push(part[0..1].clone()) }
+    }
+    if out.len() < 3 { return "" }
+    out
+}
+
+/// How many ways a lookup compares a name: `name_at` says which.
+priv const TIERS: u64 = 7
+
 /// The name of `e` that tier `tier` of a lookup compares: 0 its directory, 1 its sdkId, 2 its
-/// title without the vendor it starts with.
+/// title without the vendor it starts with, 3 its endpoint prefix, 4 the name its requests
+/// are signed for, 5 its ARN namespace, 6 the abbreviation of its sdkId. Empty where the
+/// service has no such name.
 priv fn name_at(e: Entry, tier: u64) -> str {
     if tier == 0 { return fold(e.dir) }
     if tier == 1 { return fold(e.sdk_id) }
-    without_vendor(fold(e.title))
+    if tier == 2 { return without_vendor(fold(e.title)) }
+    if tier == 3 { return fold(e.endpoint_prefix) }
+    if tier == 4 { return fold(e.signing_name) }
+    if tier == 5 { return fold(e.arn_namespace) }
+    abbreviation(e.sdk_id)
 }
 
 /// The places in `entries` of the services whose name of tier `tier` is `want` or `bare`.
@@ -195,36 +273,98 @@ priv fn matching(entries: Vec<Entry>, want: str, bare: str, tier: u64) -> Vec<u6
     let at: u64 = 0
     for e in entries {
         let k = name_at(e, tier)
-        if k == want || k == bare { out.push(at) }
+        if !k.is_empty() && (k == want || k == bare) { out.push(at) }
         at += 1
+    }
+    out
+}
+
+/// The places of the services whose directory has the parts of the folded name `want` among
+/// its own, next to each other: `cognito` is in `cognito-identity` and in `cognito-sync`.
+priv fn sharing_parts(entries: Vec<Entry>, want: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for e in entries {
+        let parts = name_parts(e.dir)
+        let found = false
+        for from in 0..parts.len() {
+            let run = ""
+            for to in from..parts.len() {
+                run.push(parts[to])
+                if run == want { found = true }
+            }
+        }
+        if found { out.push(at) }
+        at += 1
+    }
+    out
+}
+
+/// The directories of the services at `places`.
+priv fn dirs_at(entries: Vec<Entry>, places: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for at in places {
+        out.push(entries[at].dir.clone())
     }
     out
 }
 
 /// Finds the service a person calls `name`. A name is compared without its case, spaces and
 /// punctuation, and with or without a leading `aws` or `amazon`, so `kinesis`, `Amazon
-/// Kinesis` and `aws.kinesis` are one service. The directory of the models repository is
-/// tried first, then the sdkId, which the package is named after, then the title: the first
-/// of the three that fits decides, so the directory of one service is never ambiguous
-/// because the title of another reads the same.
+/// Kinesis` and `aws.kinesis` are one service. The names of a service are tried in this
+/// order, and the first that fits decides:
+///
+///   - the directory of the models repository, then the sdkId, which the package is named
+///     after, then the title: the directory of one service is never ambiguous because the
+///     title of another reads the same;
+///   - the names the model has for the service elsewhere: its endpoint prefix (`monitoring`
+///     is Amazon CloudWatch), the name its requests are signed for (`states` is AWS Step
+///     Functions), its ARN namespace;
+///   - the abbreviation of an sdkId of several words (`elb`, `elbv2`).
+///
+/// A name written in several words is read as a title would be, not as an identifier: the
+/// directory, the sdkId and the title are compared together, so `elastic load balancing`,
+/// the sdkId of one service and the title of two, is said to be both, where
+/// `elastic-load-balancing`, `elasticloadbalancing` and `aws.elasticloadbalancing` are the
+/// one whose directory and package they are.
+///
+/// A name that fits nothing and is a part of the directories of several services
+/// (`cognito`) is said to be those, and one service is never picked by a part of its name.
 priv fn find_service(entries: Vec<Entry>, name: str) -> Lookup {
     let want = fold(name)
     if want.is_empty() { return .None([]) }
     let bare = without_vendor(want)
-    let tier: u64 = 0
-    while tier < 3 {
-        let hits = matching(entries, want, bare, tier)
-        if hits.len() == 1 { return .One(entries[hits[0]].clone()) }
-        if hits.len() > 1 {
-            let dirs: Vec<str> = []
-            for at in hits {
-                dirs.push(entries[at].dir.clone())
-            }
-            return .Many(dirs)
-        }
-        tier += 1
-    }
+    let hits = named(entries, want, bare, std.text.split_whitespace(name).len() > 1)
+    if hits.len() == 1 { return .One(entries[hits[0]].clone()) }
+    if hits.len() > 1 { return .Many(dirs_at(entries, hits)) }
+    let parts = sharing_parts(entries, bare)
+    if parts.len() > 1 { return .Many(dirs_at(entries, parts)) }
     .None(closest(entries, bare))
+}
+
+/// The places of the services of the first tier at which one is called `want` or `bare`, in
+/// the order of the catalog; none when no tier has one. `phrase` says the name was written
+/// in several words: the directory, the sdkId and the title are then one tier.
+priv fn named(entries: Vec<Entry>, want: str, bare: str, phrase: bool) -> Vec<u64> {
+    let by_dir = matching(entries, want, bare, 0)
+    let by_id = matching(entries, want, bare, 1)
+    let by_title = matching(entries, want, bare, 2)
+    if phrase {
+        let any: Vec<u64> = []
+        for at in 0..entries.len() {
+            if by_dir.contains(at) || by_id.contains(at) || by_title.contains(at) { any.push(at) }
+        }
+        if !any.is_empty() { return any }
+    } else {
+        if !by_dir.is_empty() { return by_dir }
+        if !by_id.is_empty() { return by_id }
+        if !by_title.is_empty() { return by_title }
+    }
+    for tier in 3..TIERS {
+        let hits = matching(entries, want, bare, tier)
+        if !hits.is_empty() { return hits }
+    }
+    []
 }
 
 /// The path of the model of `e` inside the models repository.
@@ -249,19 +389,58 @@ priv fn is_commit_id(commit: str) -> bool {
     true
 }
 
+/// Why `base` cannot be where the models are fetched from, or empty when it can: an
+/// `https://` address with a host, or a `file://` address of a path of this machine. No
+/// name and password, no query and no fragment: `<commit>/<path>` is put behind it, and the
+/// address goes to `curl` as it is.
+priv fn models_base_fault(base: str) -> str {
+    for i in 0..base.len() {
+        let c = base.byte(i)
+        if c <= ' ' || c == 127 { return "it holds a space or a control character" }
+        if c == '?' || c == '#' { return "it has a query or a fragment, and the path of a model is put behind it" }
+    }
+    if base.starts_with("file://") {
+        if !base.starts_with("file:///") { return "a `file://` address names a path of this machine, `file:///dir`, not a host" }
+        return ""
+    }
+    if !base.starts_with("https://") { return "it is neither an `https://` nor a `file://` address" }
+    let rest: str = base[8..].clone()
+    let authority: str = match (try std.text.find(rest, "/")).ok() {
+        .Some(slash) => rest[0..slash].clone(),
+        .None => rest.clone(),
+    }
+    if std.text.contains(authority, "@") { return "it carries a user name or a password" }
+    // What is left is `host` or `host:port`.
+    let host: str = match (try std.text.find(authority, ":")).ok() {
+        .Some(colon) => authority[0..colon].clone(),
+        .None => authority.clone(),
+    }
+    if host.is_empty() { return "it names no host" }
+    ""
+}
+
+/// `base` without the slashes it ends with. The two of `https://` are not such slashes:
+/// what `models_base_fault` refuses stays an address `curl` refuses too, and never becomes
+/// one of another host.
+priv fn without_trailing_slashes(base: str) -> str {
+    let end = base.len()
+    while end > 0 && base.byte(end - 1) == '/' && !base[0..end].ends_with("://") { end -= 1 }
+    base[0..end].clone()
+}
+
 /// Where the model of `e` is fetched from, under `base` at `commit`.
 priv fn model_url(base: str, commit: str, e: Entry) -> str {
-    "${std.text.trim_matches(base, "/")}/${commit}/${model_path(e)}"
+    "${without_trailing_slashes(base)}/${commit}/${model_path(e)}"
 }
 
 /// The catalog as `list` prints it: one line a service, its directory, the package, the
 /// sdkId and the title, with a mark on the packages that are checked in. `filter` keeps the
-/// services one of whose names holds it; empty keeps all.
+/// services one of whose names holds it (see `holds`); empty keeps all.
 priv fn catalog_lines(entries: Vec<Entry>, filter: str) -> Vec<str> {
     let want = fold(filter)
     let out: Vec<str> = []
     for e in entries {
-        if !want.is_empty() && !(std.text.contains(fold(e.dir), want) || std.text.contains(fold(e.sdk_id), want) || std.text.contains(fold(e.title), want)) { continue }
+        if !want.is_empty() && !holds(e, want) { continue }
         let mark = if is_checked_in(e.dir) { "\tchecked in" } else { "" }
         out.push("${e.dir}\taws.${segment_of(e)}\t${e.sdk_id}\t${e.title}${mark}")
     }

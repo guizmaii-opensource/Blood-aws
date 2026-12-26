@@ -51,7 +51,8 @@ priv fn is_generated(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Writes `files` into `dir`, and removes the files an earlier run generated there that this
-/// run did not write again. A file this generator did not write is left alone.
+/// run did not write again. A file this generator did not write is left alone, and so is
+/// one under a name it does not write, whatever its first line says.
 priv fn write_package(dir: str, files: Vec<OutFile>) needs { std.sys.Fs } fails { Error } {
     try {
         std.sys.Fs.make_dir_all(dir)?
@@ -62,7 +63,7 @@ priv fn write_package(dir: str, files: Vec<OutFile>) needs { std.sys.Fs } fails 
             std.sys.Fs.write_atomic(std.path.join(dir, f.name), f.text)?
         }
         for entry in std.sys.Fs.list(dir)? {
-            if entry.kind != .File || !entry.name.ends_with(".blood") || fresh.contains(entry.name) { continue }
+            if entry.kind != .File || !is_generated_name(entry.name) || fresh.contains(entry.name) { continue }
             let path = std.path.join(dir, entry.name)
             if is_generated(path) { std.sys.Fs.remove(path)? }
         }

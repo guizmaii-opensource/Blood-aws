@@ -306,13 +306,14 @@ priv fn char_count(s: str) -> u64 {
 }
 
 /// `text` as `///` lines behind `indent`, wrapped at `DOC_WIDTH` columns; a word longer than a
-/// line (a URL) gets its own. Nothing for empty text.
+/// line (a URL) gets its own. Nothing for empty text. A control character in `text` is a
+/// space: the names of a model are in these lines, and none of them ends a comment.
 priv fn doc_lines(text: str, indent: str) -> str {
     let out = ""
     let prefix = "${indent}///"
     let width = DOC_WIDTH - char_count(prefix)
     let used: u64 = 0
-    for word in text.split(" ") {
+    for word in without_controls(text).split(" ") {
         if word.is_empty() { continue }
         let len = char_count(word) + 1
         if used > 0 && used + len > width {

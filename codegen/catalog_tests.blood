@@ -4,6 +4,16 @@ priv fn entry(dir: str, sdk_id: str, title: str) -> Entry {
     Entry { dir: dir.clone(), version: "2020-01-01", sdk_id: sdk_id.clone(), title: title.clone(), shape: "com.amazonaws.${fold(dir)}#Service", bytes: 10, sha256: "00" }
 }
 
+/// A service with the names its model has for it elsewhere: its endpoint prefix, the name
+/// its requests are signed for and its ARN namespace.
+priv fn known_as(dir: str, sdk_id: str, title: str, endpoint_prefix: str, signing_name: str, arn_namespace: str) -> Entry {
+    let e = entry(dir, sdk_id, title)
+    e.endpoint_prefix = endpoint_prefix.clone()
+    e.signing_name = signing_name.clone()
+    e.arn_namespace = arn_namespace.clone()
+    e
+}
+
 priv fn some_services() -> Vec<Entry> {
     [
         entry("dynamodb", "DynamoDB", "Amazon DynamoDB"),
@@ -15,6 +25,52 @@ priv fn some_services() -> Vec<Entry> {
         entry("events-one", "Events One", "Amazon Events"),
         entry("events-two", "Events Two", "Amazon Events"),
     ]
+}
+
+/// Services as the models repository has them, with the names of their models.
+priv fn named_services() -> Vec<Entry> {
+    [
+        known_as("cloudwatch", "CloudWatch", "Amazon CloudWatch", "monitoring", "monitoring", "monitoring"),
+        known_as("cloudwatch-events", "CloudWatch Events", "Amazon CloudWatch Events", "events", "events", "events"),
+        known_as("cognito-identity", "Cognito Identity", "Amazon Cognito Identity", "cognito-identity", "cognito-identity", "cognito-identity"),
+        known_as("cognito-sync", "Cognito Sync", "Amazon Cognito Sync", "cognito-sync", "cognito-sync", "cognito-sync"),
+        known_as("dynamodb-streams", "DynamoDB Streams", "Amazon DynamoDB Streams", "streams.dynamodb", "dynamodb", "dynamodb"),
+        known_as("elastic-load-balancing", "Elastic Load Balancing", "Elastic Load Balancing", "elasticloadbalancing", "elasticloadbalancing", "elasticloadbalancing"),
+        known_as("elastic-load-balancing-v2", "Elastic Load Balancing v2", "Elastic Load Balancing", "elasticloadbalancing", "elasticloadbalancing", "elasticloadbalancing"),
+        known_as("eventbridge", "EventBridge", "Amazon EventBridge", "events", "events", "events"),
+        known_as("lex-models-v2", "Lex Models V2", "Amazon Lex Model Building V2", "models-v2-lex", "lex", "lex"),
+        known_as("lex-runtime-v2", "Lex Runtime V2", "Amazon Lex Runtime V2", "runtime-v2-lex", "lex", "lex"),
+        known_as("monitoring-one", "Watcher", "Amazon Watcher", "", "watch", "monitoring"),
+        known_as("sfn", "SFN", "AWS Step Functions", "states", "states", "states"),
+    ]
+}
+
+/// What `name` is found as among `named_services`, as `found` says it.
+priv fn known(name: str) -> str {
+    match find_service(named_services(), name) {
+        .One(e) => e.dir.clone(),
+        .Many(dirs) => "many: ${std.text.join(dirs, ", ")}",
+        .None(close) => "none: ${std.text.join(close, ", ")}",
+    }
+}
+
+/// What `name` is found as in the catalog that is shipped, as `found` says it.
+priv fn shipped(name: str) -> str {
+    match find_service(catalog_or_empty(), name) {
+        .One(e) => e.dir.clone(),
+        .Many(dirs) => "many: ${std.text.join(dirs, ", ")}",
+        .None(close) => "none: ${std.text.join(close, ", ")}",
+    }
+}
+
+/// Whether `text` is `digits` hexadecimal digits in lower case.
+priv fn is_lower_hex(text: str, digits: u64) -> bool {
+    if text.len() != digits { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
 }
 
 /// The directory `name` is found as, or `many: a, b`, or `none: a, b`.
@@ -57,11 +113,94 @@ test "a service is found by its directory, its sdkId, its package and its title"
     assert found("kinesis-analytics-v2") == "kinesis-analytics-v2"
 }
 
-test "a directory or an sdkId wins over another service's title" {
+test "a directory, a package or an sdkId in one word wins over another service's title" {
     // `Amazon Kinesis Analytics` is the title of two services and, without the vendor, the
-    // sdkId of one.
-    assert found("Amazon Kinesis Analytics") == "kinesis-analytics"
-    assert found("kinesis analytics") == "kinesis-analytics"
+    // sdkId of one, whose package is `aws.kinesisanalytics`.
+    assert found("kinesis-analytics") == "kinesis-analytics"
+    assert found("kinesisanalytics") == "kinesis-analytics"
+    assert found("aws.kinesisanalytics") == "kinesis-analytics"
+    assert found("KinesisAnalytics") == "kinesis-analytics"
+    assert known("elasticloadbalancing") == "elastic-load-balancing"
+    assert known("aws.elasticloadbalancing") == "elastic-load-balancing"
+    assert known("elasticloadbalancingv2") == "elastic-load-balancing-v2"
+}
+
+test "a name in several words that is the sdkId of one service and the title of two is both" {
+    assert found("Amazon Kinesis Analytics") == "many: kinesis-analytics, kinesis-analytics-v2"
+    assert found("kinesis analytics") == "many: kinesis-analytics, kinesis-analytics-v2"
+    assert known("elastic load balancing") == "many: elastic-load-balancing, elastic-load-balancing-v2"
+    assert known("Elastic Load Balancing") == "many: elastic-load-balancing, elastic-load-balancing-v2"
+    // In several words too, an sdkId no title repeats is its service.
+    assert known("elastic load balancing v2") == "elastic-load-balancing-v2"
+    assert found("S3 Control") == "s3-control"
+    assert found("kinesis analytics v2") == "kinesis-analytics-v2"
+}
+
+test "a service is found by the names its model has for it elsewhere" {
+    // The endpoint prefix, as in `monitoring.us-east-1.amazonaws.com`.
+    assert known("monitoring") == "cloudwatch"
+    assert known("states") == "sfn"
+    assert known("STATES") == "sfn"
+    assert known("streams.dynamodb") == "dynamodb-streams"
+    // Two models of one API have one prefix: both are named, and neither is picked.
+    assert known("events") == "many: cloudwatch-events, eventbridge"
+    // The name requests are signed for comes after it, then the ARN namespace.
+    assert known("watch") == "monitoring-one"
+    assert known("lex") == "many: lex-models-v2, lex-runtime-v2"
+    assert known("dynamodb") == "dynamodb-streams"
+    // A directory, an sdkId or a title wins over all three.
+    assert known("cloudwatch") == "cloudwatch"
+    assert known("EventBridge") == "eventbridge"
+}
+
+test "an sdkId of several words is found by its abbreviation" {
+    assert abbreviation("Elastic Load Balancing") == "elb"
+    assert abbreviation("Elastic Load Balancing v2") == "elbv2"
+    assert abbreviation("Route 53 Domains") == "r53d"
+    // One word abbreviates to nothing, and two letters say too little.
+    assert abbreviation("Kinesis") == ""
+    assert abbreviation("S3 Control") == ""
+    assert abbreviation("") == ""
+    assert known("elb") == "elastic-load-balancing"
+    assert known("ELBv2") == "elastic-load-balancing-v2"
+    assert known("elbv2") == "elastic-load-balancing-v2"
+}
+
+test "a part of the directories of several services names them all, and picks none" {
+    assert known("cognito") == "many: cognito-identity, cognito-sync"
+    assert known("load balancing") == "many: elastic-load-balancing, elastic-load-balancing-v2"
+    // One service is not picked by a part of its name: it is the closest, and is said to be.
+    assert known("streams") == "none: dynamodb-streams"
+    assert known("identity") == "none: cognito-identity"
+}
+
+test "the vendor alone names no service and comes close to none" {
+    assert known("aws") == "none: "
+    assert known("amazon") == "none: "
+    assert known("AWS") == "none: "
+    assert shipped("aws") == "none: "
+    assert shipped("amazon") == "none: "
+    // Nor is it in the names `list` looks through: it starts nearly every title.
+    assert catalog_lines(named_services(), "amazon").is_empty()
+    assert catalog_lines(named_services(), "aws").is_empty()
+    assert catalog_lines(named_services(), "monitoring").len() == 2
+    assert catalog_lines(named_services(), "states") == ["sfn\taws.sfn\tSFN\tAWS Step Functions"]
+}
+
+test "the names people type for the services of the catalog are found" {
+    assert shipped("monitoring") == "cloudwatch"
+    assert shipped("logs") == "cloudwatch-logs"
+    assert shipped("states") == "sfn"
+    assert shipped("events") == "many: cloudwatch-events, eventbridge"
+    assert shipped("elb") == "elastic-load-balancing"
+    assert shipped("elasticloadbalancing") == "elastic-load-balancing"
+    assert shipped("elbv2") == "elastic-load-balancing-v2"
+    assert shipped("elasticloadbalancingv2") == "elastic-load-balancing-v2"
+    assert shipped("elastic load balancing") == "many: elastic-load-balancing, elastic-load-balancing-v2"
+    assert shipped("cognito") == "many: cognito-identity, cognito-identity-provider, cognito-sync"
+    assert shipped("lex") == "many: lex-model-building-service, lex-models-v2, lex-runtime-service, lex-runtime-v2"
+    assert shipped("email") == "many: pinpoint-email, ses, sesv2"
+    assert shipped("streams").starts_with("none: dynamodb-streams, ")
 }
 
 test "a title two services share is said to be both" {
@@ -89,17 +228,22 @@ test "the distance between two names counts single edits" {
 }
 
 test "a line of the index is read back as it was written" {
-    let e = Entry { dir: "s3-control", version: "2018-08-20", sdk_id: "S3 Control", title: "AWS S3\tControl\n", shape: "com.amazonaws.s3control#AWSS3ControlServiceV20180820", bytes: 646_021, sha256: "ab12" }
+    let e = Entry { dir: "s3-control", version: "2018-08-20", sdk_id: "S3 Control", title: "AWS S3\tControl\n", shape: "com.amazonaws.s3control#AWSS3ControlServiceV20180820", endpoint_prefix: "s3-control", signing_name: "s3", arn_namespace: "s3\r", bytes: 646_021, sha256: "ab12" }
     let line = index_line(e)
-    assert line == "s3-control\t2018-08-20\tS3 Control\tAWS S3 Control\tcom.amazonaws.s3control#AWSS3ControlServiceV20180820\t646021\tab12"
+    assert line == "s3-control\t2018-08-20\tS3 Control\tAWS S3 Control\tcom.amazonaws.s3control#AWSS3ControlServiceV20180820\ts3-control\ts3\ts3\t646021\tab12"
     let back = read_index_line(line)?
     assert back.dir == "s3-control"
     assert back.version == "2018-08-20"
     assert back.sdk_id == "S3 Control"
     assert back.title == "AWS S3 Control"
     assert back.shape == "com.amazonaws.s3control#AWSS3ControlServiceV20180820"
+    assert back.endpoint_prefix == "s3-control" && back.signing_name == "s3" && back.arn_namespace == "s3"
     assert back.bytes == 646_021
     assert back.sha256 == "ab12"
+    // A model that has none of the three names leaves their fields empty.
+    let bare = read_index_line(index_line(entry("kinesis", "Kinesis", "Amazon Kinesis")))?
+    assert bare.dir == "kinesis" && bare.endpoint_prefix == "" && bare.signing_name == "" && bare.arn_namespace == ""
+    assert bare.bytes == 10 && bare.sha256 == "00"
     assert segment_of(back) == "s3control"
     assert model_file(back) == "s3-control-2018-08-20.json"
     assert model_path(back) == "models/s3-control/service/2018-08-20/s3-control-2018-08-20.json"
@@ -115,14 +259,54 @@ priv fn index_error(line: str) -> str {
 }
 
 test "a line of the index that is not one is refused" {
-    assert index_error("sqs\t2012-11-05") == "the catalog has a line of 2 fields where 7 are expected: `sqs\t2012-11-05`"
-    assert index_error("a\tb\tc\td\te\tmany\tg").starts_with("the catalog has a size that is no number")
+    assert index_error("sqs\t2012-11-05") == "the catalog has a line of 2 fields where 10 are expected: `sqs\t2012-11-05`"
+    // The line of an index written before the three names were in it.
+    assert index_error("a\tb\tc\td\te\t12\tg") == "the catalog has a line of 7 fields where 10 are expected: `a\tb\tc\td\te\t12\tg`"
+    assert index_error("a\tb\tc\td\te\tf\tg\th\tmany\tj").starts_with("the catalog has a size that is no number")
 }
 
 test "a model is fetched at a commit, under the path of the models repository" {
     let e = entry("kinesis", "Kinesis", "Amazon Kinesis")
     assert model_url(MODELS_BASE, "0123456789abcdef0123456789abcdef01234567", e) == "https://raw.githubusercontent.com/aws/api-models-aws/0123456789abcdef0123456789abcdef01234567/models/kinesis/service/2020-01-01/kinesis-2020-01-01.json"
     assert model_url("file:///mirror/", "0123456789abcdef0123456789abcdef01234567", e) == "file:///mirror/0123456789abcdef0123456789abcdef01234567/models/kinesis/service/2020-01-01/kinesis-2020-01-01.json"
+    assert model_url("https://mirror.example.com/models///", "0123456789abcdef0123456789abcdef01234567", e).starts_with("https://mirror.example.com/models/0123456789abcdef0123456789abcdef01234567/models/")
+}
+
+test "only the slashes an address ends with are cut, and never those of its scheme" {
+    assert without_trailing_slashes("https://mirror.example.com/models/") == "https://mirror.example.com/models"
+    assert without_trailing_slashes("https://mirror.example.com") == "https://mirror.example.com"
+    assert without_trailing_slashes("file:///mirror//") == "file:///mirror"
+    // The root of this machine keeps its slash, and an address without a host stays one
+    // without a host: the commit that follows is not read as the host.
+    assert without_trailing_slashes("file:///") == "file://"
+    assert without_trailing_slashes("https://") == "https://"
+    assert without_trailing_slashes("https:///") == "https://"
+    let e = entry("kinesis", "Kinesis", "Amazon Kinesis")
+    assert model_url("https://", "0123456789abcdef0123456789abcdef01234567", e).starts_with("https:///0123456789abcdef0123456789abcdef01234567/models/")
+    assert without_trailing_slashes("") == ""
+}
+
+test "the models are fetched from an https address with a host, or from a directory of this machine" {
+    assert models_base_fault("https://raw.githubusercontent.com/aws/api-models-aws") == ""
+    assert models_base_fault("https://mirror.example.com") == ""
+    assert models_base_fault("https://mirror.example.com:8443/models/") == ""
+    assert models_base_fault("file:///srv/mirror") == ""
+    assert models_base_fault("file:///") == ""
+    assert models_base_fault("https://") == "it names no host"
+    assert models_base_fault("https:///models") == "it names no host"
+    assert models_base_fault("https://:8443/models") == "it names no host"
+    assert models_base_fault("https://user@mirror.example.com/models") == "it carries a user name or a password"
+    assert models_base_fault("https://user:secret@mirror.example.com") == "it carries a user name or a password"
+    assert models_base_fault("https://mirror.example.com/models?ref=main") == "it has a query or a fragment, and the path of a model is put behind it"
+    assert models_base_fault("https://mirror.example.com/models#top") == "it has a query or a fragment, and the path of a model is put behind it"
+    assert models_base_fault("file:///srv/mirror?x") == "it has a query or a fragment, and the path of a model is put behind it"
+    assert models_base_fault("file://server/share") == "a `file://` address names a path of this machine, `file:///dir`, not a host"
+    assert models_base_fault("file://") == "a `file://` address names a path of this machine, `file:///dir`, not a host"
+    assert models_base_fault("http://mirror.example.com") == "it is neither an `https://` nor a `file://` address"
+    assert models_base_fault("mirror.example.com") == "it is neither an `https://` nor a `file://` address"
+    assert models_base_fault("https://mirror.example.com/a b") == "it holds a space or a control character"
+    assert models_base_fault("https://mirror.example.com/\r\n") == "it holds a space or a control character"
+    assert models_base_fault("") == "it is neither an `https://` nor a `file://` address"
 }
 
 test "a commit is named by its full id" {
@@ -161,34 +345,48 @@ test "the catalog that is shipped is whole" {
         assert !e.version.is_empty() && !e.sdk_id.is_empty() && !e.title.is_empty()
         assert std.text.contains(e.shape, "#")
         assert e.bytes > 0 && e.bytes <= MAX_MODEL_BYTES
-        assert e.sha256.len() == 64 && fold(e.sha256) == e.sha256
+        assert is_lower_hex(e.sha256, 64)
+        // What the models call their services elsewhere is letters, digits, dots and dashes.
+        for alias in [e.endpoint_prefix.clone(), e.signing_name.clone(), e.arn_namespace.clone()] {
+            for i in 0..alias.len() {
+                let c = alias.byte(i)
+                assert is_upper(c) || is_lower(c) || is_digit(c) || c == '-' || c == '.'
+            }
+        }
+        assert shape_id_fault(e.shape) == ""
     }
+    assert entries.len() == 459
+    assert !is_lower_hex("6220989E60A1E42047AE7C09262C43B6D7D600FE4AEF2FE07ED8E828FA4025C1", 64)
+    assert !is_lower_hex("zz20989e60a1e42047ae7c09262c43b6d7d600fe4aef2fe07ed8e828fa4025c1", 64)
+    assert !is_lower_hex("6220989e", 64)
     for dir in CHECKED_IN {
         assert dirs.contains(dir)
     }
 }
 
 test "every service of the catalog is found by its directory, its sdkId and its package" {
-    let entries = catalog_or_empty()
-    assert !entries.is_empty()
+    let entries = catalog()?
+    assert entries.len() == 459
+    // The two whose sdkId, written in several words as it is, is also the title of their
+    // second version: such a name is said to be both.
+    let both: u64 = 0
     for e in entries {
-        for name in [e.dir.clone(), e.sdk_id.clone(), "aws.${segment_of(e)}", std.text.ascii_upper_str(e.dir)] {
-            match find_service(entries, name) {
-                .One(got) => assert got.dir == e.dir,
-                .Many(dirs) => assert dirs.is_empty(),
-                .None(close) => assert close.len() > SUGGESTIONS,
-            }
+        assert shipped(e.dir) == e.dir
+        assert shipped(std.text.ascii_upper_str(e.dir)) == e.dir
+        assert shipped("aws.${segment_of(e)}") == e.dir
+        assert shipped(segment_of(e)) == e.dir
+        if e.dir == "elastic-load-balancing" || e.dir == "kinesis-analytics" {
+            assert shipped(e.sdk_id) == "many: ${e.dir}, ${e.dir}-v2"
+            both += 1
+        } else {
+            assert shipped(e.sdk_id) == e.dir
         }
     }
+    assert both == 2
 }
 
 test "the services of the catalog people name by their title are found" {
-    let entries = catalog_or_empty()
     for pair in [("Amazon Kinesis", "kinesis"), ("AWS Key Management Service", "kms"), ("Amazon Simple Queue Service", "sqs"), ("Amazon Route 53", "route-53"), ("AWS Lambda", "lambda"), ("Amazon EventBridge", "eventbridge")] {
-        match find_service(entries, pair.0) {
-            .One(got) => assert got.dir == pair.1,
-            .Many(dirs) => assert dirs.is_empty(),
-            .None(close) => assert close.len() > SUGGESTIONS,
-        }
+        assert shipped(pair.0) == pair.1
     }
 }

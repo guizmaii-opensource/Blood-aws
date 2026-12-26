@@ -1,6 +1,7 @@
 #!/bin/sh
 # Writes codegen/index.blood, the catalog the generator's `add` and `list` read: for each
 # service of AWS's models repository its directory, API version, sdkId, title, service shape,
+# the names its model has for it elsewhere (endpoint prefix, signing name, ARN namespace),
 # and the size and SHA-256 of its model file, with the commit all of that holds for.
 #
 #     scripts/fetch-models.sh DIR          # every service, at the pinned commit

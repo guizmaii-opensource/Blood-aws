@@ -15,7 +15,9 @@ priv const USAGE: str = "usage: aws.codegen add SERVICE [--project DIR] [--out D
        aws.codegen list [TEXT]
            The services of the catalog, or those whose name holds TEXT.
        aws.codegen <model.json> <out-dir>
-           Generates the package of one model file into a directory, as it is."
+           Generates the package of one model file into a directory, as it is.
+       aws.codegen help
+           This text; `-h` and `--help` say it too, after `add` and `list` as well."
 
 /// The package was written.
 priv const EXIT_OK: u8 = 0
@@ -28,7 +30,8 @@ priv const EXIT_USAGE: u8 = 2
 /// The model is refused, and nothing was written: it was read, and it asks for something no
 /// client can be generated for. `scripts/generate.sh --all` counts such a model and goes on.
 priv const EXIT_REFUSED: u8 = 3
-/// The directory holds files the generator did not write, and nothing was written.
+/// The directory holds files the generator did not write, or the client of another service
+/// or under another name, and nothing was written.
 priv const EXIT_NOT_OURS: u8 = 4
 /// The service is one of the packages checked into this repository, which a project depends
 /// on directly, and nothing was written.
@@ -64,6 +67,8 @@ priv struct AddOptions {
     priv base: str = ""
     priv check: bool = true
     priv runtime_checked: bool = true
+    /// `-h` or `--help`: the usage is all that was asked for.
+    priv help: bool = false
 }
 
 /// The options that take a value.
@@ -76,15 +81,37 @@ priv fn takes_value(name: str) -> bool {
     false
 }
 
+/// The options that take none.
+priv const FLAGS: [str; 4] = ["--no-check", "--skip-runtime-check", "--help", "-h"]
+
+priv fn is_flag(name: str) -> bool {
+    for f in FLAGS {
+        if f == name { return true }
+    }
+    false
+}
+
+/// Whether `arg` asks for the usage.
+priv fn asks_help(arg: str) -> bool {
+    arg == "help" || arg == "--help" || arg == "-h"
+}
+
 /// Reads the arguments that follow `add`. An option's value is the next argument, or what
-/// follows `=` in the same one.
+/// follows `=` in the same one. An argument that starts with `-` is an option: no service
+/// is named so.
 priv fn parse_add(args: Vec<str>) -> AddOptions fails { Stop } {
     let o = AddOptions {}
+    for arg in args {
+        if arg == "--help" || arg == "-h" {
+            o.help = true
+            return o
+        }
+    }
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i].clone()
         i += 1
-        if !arg.starts_with("--") {
+        if !arg.starts_with("-") {
             if !o.service.is_empty() { fail stop(EXIT_USAGE, "one service at a time: `${o.service}` and `${arg}` were both named") }
             if arg.is_empty() { fail stop(EXIT_USAGE, "the service's name is empty") }
             o.service = arg
@@ -106,6 +133,7 @@ priv fn parse_add(args: Vec<str>) -> AddOptions fails { Stop } {
             value = arg[at + 1..arg.len()].clone()
             inline = true
         }
+        if inline && is_flag(name) { fail stop(EXIT_USAGE, "`${name}` takes no value: write it without `=${value}`") }
         if !takes_value(name) { fail stop(EXIT_USAGE, "unknown option `${name}`") }
         if !inline {
             if i >= args.len() { fail stop(EXIT_USAGE, "`${name}` takes a value") }
@@ -128,7 +156,10 @@ priv fn parse_add(args: Vec<str>) -> AddOptions fails { Stop } {
     if local && (!o.commit.is_empty() || !o.base.is_empty()) { fail stop(EXIT_USAGE, "`--models-commit` and `--models-url` say where to fetch the model from; with `--model` or `--models` nothing is fetched") }
     if o.service.is_empty() && o.model.is_empty() { fail stop(EXIT_USAGE, "no service was named") }
     if !o.commit.is_empty() && !is_commit_id(o.commit) { fail stop(EXIT_USAGE, "`--models-commit` takes the full id of a commit, forty hexadecimal digits in lower case; `${o.commit}` is not one") }
-    if !o.base.is_empty() && !(o.base.starts_with("https://") || o.base.starts_with("file://")) { fail stop(EXIT_USAGE, "`--models-url` takes an `https://` or a `file://` address; `${o.base}` is neither") }
+    if !o.base.is_empty() {
+        let fault = models_base_fault(o.base)
+        if !fault.is_empty() { fail stop(EXIT_USAGE, "`--models-url` takes an `https://` address with a host, or a `file://` address of a directory; of `${one_line(o.base)}`: ${fault}") }
+    }
     o
 }
 
@@ -312,6 +343,40 @@ priv fn namespace_fault(name: str) -> str {
     ""
 }
 
+/// The namespace of the client of the service `sdk_id` in a project whose package is `own`:
+/// `asked`, which `--namespace` names, or when that is empty `<own>.aws.<segment>`. Fails
+/// with what stands in the way, and says where the name that does comes from: the package,
+/// the service, or the option.
+priv fn client_namespace(own: str, sdk_id: str, asked: str) -> str fails { Stop } {
+    let segment = package_segment(sdk_id)
+    let default = "${own}.aws.${segment}"
+    let taken = own == "aws" || own.starts_with("aws.")
+    let usual = if !namespace_fault(own).is_empty() {
+        "the client would be `${default}`, after the name of your package, `${own}`, which cannot start a namespace: ${namespace_fault(own)}"
+    } else if is_keyword(segment) {
+        "the client would be `${default}`, after the sdkId of the service, `${one_line(sdk_id)}`, and `${segment}` is a keyword of Blood"
+    } else if taken {
+        "the client would be `${default}`, after the name of your package, `${own}`, and Blood gives every name under `aws.` to the runtime this project fetches"
+    } else {
+        ""
+    }
+    if asked.is_empty() {
+        if !usual.is_empty() { fail stop(EXIT_USAGE, "${usual}. Name another with `--namespace`") }
+        return default
+    }
+    // The usual name is offered only where the client could have it.
+    let offer = if usual.is_empty() { ". Without `--namespace` it is `${default}`" } else { "" }
+    let fault = namespace_fault(asked)
+    if !fault.is_empty() { fail stop(EXIT_USAGE, "`${one_line(asked)}` cannot be the client's namespace: ${fault}${offer}") }
+    if asked == "aws" || asked.starts_with("aws.") {
+        fail stop(EXIT_USAGE, "`${asked}` cannot be the client's namespace: Blood gives every name under `aws.` to the runtime this project fetches${offer}")
+    }
+    if asked == own {
+        fail stop(EXIT_USAGE, "`${asked}` cannot be the client's namespace: it is that of your package itself, and the client would put its types, and its `endpoint`, `error`, `pages` and `waiters`, among your own. Name one below it${offer}")
+    }
+    asked.clone()
+}
+
 /// Where the model is read from.
 priv enum ModelSource {
     File { path: str }
@@ -331,6 +396,16 @@ priv fn source_of(o: AddOptions, entry: Option<Entry>) -> ModelSource fails { St
     let base = if o.base.is_empty() { MODELS_BASE } else { o.base.clone() }
     let commit = if o.commit.is_empty() { MODELS_COMMIT } else { o.commit.clone() }
     .Url { url: model_url(base, commit, e), exact: commit == MODELS_COMMIT }
+}
+
+/// What is said of a model that is used without a check against the catalog, read from
+/// `origin`: one line. Empty for a model fetched at the pinned commit, whose size and
+/// SHA-256 are checked.
+priv fn unverified_note(source: ModelSource, origin: str) -> str {
+    if source is .Url { exact, .. } {
+        if exact { return "" }
+    }
+    "${origin} was not checked against the catalog: the size and the SHA-256 it has are those of the models at commit ${MODELS_COMMIT}"
 }
 
 /// The SHA-256 of `bytes` in lower-case hexadecimal.
@@ -369,26 +444,69 @@ priv struct Seen {
     priv text: str = ""
 }
 
+/// Whether `s` is a file a run of the generator wrote: it has one of the names the
+/// generator writes (`GENERATED_FILES`) and starts with its line. Which client it is of,
+/// `owner_of` says.
 priv fn is_ours(s: Seen) -> bool {
-    s.kind == .File && s.name.ends_with(".blood") && s.text.starts_with(GENERATED_MARK)
+    s.kind == .File && is_generated_name(s.name) && s.text.starts_with(GENERATED_MARK)
 }
 
-/// Whether the generator may write into a directory that holds `seen`: an empty one, or one
-/// an earlier run wrote. Fails when a `.blood` file in it is not the generator's, since it
-/// would be compiled with the client or replaced by it, and when the directory holds things
-/// and none is the generator's.
-priv fn claim(dir: str, seen: Vec<Seen>) fails { Stop } {
+/// The client the generated file `s` is of: the package its manifest names, or the
+/// namespace its second line names, which every other generated file has there. Empty when
+/// it says neither.
+priv fn owner_of(s: Seen) -> str {
+    if s.name == "package.blood" { return manifest_name(s.text) ?? "" }
+    let .Some(first) = (try std.text.find(s.text, "\n")).ok() else { return "" }
+    let rest: str = s.text[first + 1..].clone()
+    let line: str = match (try std.text.find(rest, "\n")).ok() {
+        .Some(end) => rest[0..end].clone(),
+        .None => rest.clone(),
+    }
+    if !line.starts_with("namespace ") { return "" }
+    std.text.trim(line[10..].clone())
+}
+
+/// What `owner_of` says of the file called `name` in the client `package`: the errors, the
+/// pages, the waiters and the presigned requests are in a namespace of their own below it.
+priv fn owner_in(name: str, package: str) -> str {
+    match name {
+        "errors.blood" => "${package}.error",
+        "pages.blood" => "${package}.pages",
+        "waiters.blood" => "${package}.waiters",
+        "presign.blood" => "${package}.presign",
+        _ => package.clone(),
+    }
+}
+
+/// Whether the generator may write the client `package` into a directory that holds `seen`:
+/// an empty one, or one an earlier run wrote the same client into. Fails, and nothing is
+/// written or removed:
+///
+///   - when a `.blood` file in it is not the generator's, since it would be compiled with
+///     the client or replaced by it. A file that starts with the generator's line under a
+///     name the generator does not write is such a file: someone made it;
+///   - when a generated file in it is of another client, another service or the same under
+///     another name: this run would replace the one by the other without a word;
+///   - when the directory holds things and none is the generator's.
+priv fn claim(dir: str, seen: Vec<Seen>, package: str) fails { Stop } {
     let foreign: Vec<str> = []
+    let others: Vec<str> = []
     let ours: u64 = 0
     for s in seen {
-        if is_ours(s) {
-            ours += 1
-        } else if s.name.ends_with(".blood") {
-            foreign.push("`${s.name}`")
+        if !is_ours(s) {
+            if s.name.ends_with(".blood") { foreign.push("`${s.name}`") }
+            continue
         }
+        ours += 1
+        let owner = owner_of(s)
+        if owner == owner_in(s.name, package) { continue }
+        others.push(if owner.is_empty() { "`${s.name}`, which names no client" } else { "`${s.name}` of `${one_line(owner)}`" })
     }
     if !foreign.is_empty() {
         fail stop(EXIT_NOT_OURS, "`${dir}` holds Blood files this generator did not write (${std.text.join(foreign, ", ")}): nothing was written. Name another directory with `--out`, or move them")
+    }
+    if !others.is_empty() {
+        fail stop(EXIT_NOT_OURS, "`${dir}` holds another generated client (${std.text.join(others, ", ")}), and this run writes `${package}`: nothing was written. Name another directory with `--out`, or remove that client first")
     }
     if ours == 0 && !seen.is_empty() {
         fail stop(EXIT_NOT_OURS, "`${dir}` is not empty and no earlier run of this generator wrote it: nothing was written. Name another directory with `--out`")
@@ -456,6 +574,20 @@ priv fn change_report(dir: str, all: Vec<FileChange>) -> str {
     "${dir}: ${std.text.join(parts, "; ")}"
 }
 
+/// Whether the resolved path `path` is the resolved directory `project` or inside it.
+priv fn path_inside(project: str, path: str) -> bool {
+    if project == path || project == "/" { return true }
+    path.starts_with("${project}/")
+}
+
+/// Whether the directory `dir`, which is there, is the project's directory or inside it,
+/// links followed.
+priv fn in_project(project: str, dir: str) -> bool needs { std.sys.Fs } fails { Stop } {
+    try { path_inside(std.sys.Fs.resolve(project)?, std.sys.Fs.resolve(dir)?) } catch {
+        std.sys.IoError { kind, path } => fail stop(EXIT_FAILED, "cannot tell where `${path}` is: ${kind.message()}"),
+    }
+}
+
 /// `path` under `base` unless it is absolute.
 priv fn under(base: str, path: str) -> str {
     if std.path.is_abs(path) || base == "." { path.clone() } else { std.path.join(base, path) }
@@ -475,6 +607,10 @@ priv fn text_or_empty(path: str) -> str needs { std.sys.Fs } fails { Stop } {
 /// The `package.lock` of the project at `dir`: its own, or that of the nearest directory
 /// above it, where a workspace keeps it. Empty when there is none.
 priv fn nearest_lock(dir: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let kind = try { std.sys.Fs.stat(dir)?.kind } catch {
+        std.sys.IoError { kind, .. } => fail stop(EXIT_USAGE, "no project at `${dir}`: ${kind.message()}"),
+    }
+    if kind != .Dir { fail stop(EXIT_USAGE, "no project at `${dir}`: it is not a directory") }
     let at = try { std.sys.Fs.resolve(dir)? } catch {
         std.sys.IoError { kind, .. } => fail stop(EXIT_USAGE, "no project at `${dir}`: ${kind.message()}"),
     }
@@ -543,15 +679,22 @@ priv fn newest_model(models: str, dir: str) -> str needs { std.sys.Fs } fails { 
     found
 }
 
-/// Fetches `url` with `curl`, which follows the proxy settings of the environment
-/// (`HTTPS_PROXY`, `NO_PROXY`) and its certificate settings. Nothing past `limit` bytes is
-/// kept, and only the scheme of `url` is spoken, through redirects too. `hint` ends the
-/// message of a fetch that fails.
-priv fn download(url: str, limit: u64, hint: str) -> Vec<u8> needs { std.sys.Process } fails { Stop } {
+/// The arguments `curl` fetches `url` with, keeping nothing past `limit` bytes. `-q` comes
+/// first, where alone `curl` reads it: no `~/.curlrc` adds an option. Only the scheme of
+/// `url` is spoken, through redirects too, of which five are followed. `--globoff` takes
+/// the braces and brackets of an address as they are, and what follows `--` is the address
+/// whatever it starts with.
+priv fn curl_args(url: str, limit: u64) -> Vec<str> {
     let scheme = if url.starts_with("file://") { "=file" } else { "=https" }
+    ["-q", "--fail", "--silent", "--show-error", "--globoff", "--location", "--max-redirs", "5", "--proto", scheme.clone(), "--proto-redir", scheme.clone(), "--connect-timeout", "30", "--max-time", "600", "--max-filesize", "${limit}", "--", url.clone()]
+}
+
+/// Fetches `url` with `curl`, which follows the proxy settings of the environment
+/// (`HTTPS_PROXY`, `NO_PROXY`) and its certificate settings: see `curl_args`. `hint` ends
+/// the message of a fetch that fails.
+priv fn download(url: str, limit: u64, hint: str) -> Vec<u8> needs { std.sys.Process } fails { Stop } {
     let cmd = std.sys.command("curl")
-    let args: Vec<str> = ["--fail", "--silent", "--show-error", "--location", "--proto", scheme.clone(), "--proto-redir", scheme.clone(), "--connect-timeout", "30", "--max-time", "600", "--max-filesize", "${limit}", url.clone()]
-    for a in args {
+    for a in curl_args(url, limit) {
         std.sys.arg(mut cmd, a)
     }
     let started = try std.sys.run_bytes(cmd, limit + 1)
@@ -592,7 +735,8 @@ priv fn fetch(source: ModelSource, entry: Option<Entry>) -> Fetched needs { std.
     }
 }
 
-/// Reads what the directory `dir` holds; nothing when it is not there.
+/// Reads what the directory `dir` holds, in the order of the names, so that what a run says
+/// of it does not depend on the order the system lists it in; nothing when it is not there.
 priv fn scan(dir: str) -> Vec<Seen> needs { std.sys.Fs } fails { Stop } {
     let listed = try { std.sys.Fs.list(dir)? } catch {
         std.sys.IoError { kind, .. } => {
@@ -614,6 +758,7 @@ priv fn scan(dir: str) -> Vec<Seen> needs { std.sys.Fs } fails { Stop } {
         }
         out.push(Seen { name: entry.name.clone(), kind: entry.kind, text })
     }
+    out.sort_by { a, b => std.text.cmp(a.name, b.name) }
     out
 }
 
@@ -681,6 +826,9 @@ priv struct Added {
     priv service: str
     /// Whether the client is a package of its own, which its callers name in their `deps`.
     priv member: bool
+    /// Where the files are when that is outside the project, which then does not compile
+    /// them; empty when they are inside it.
+    priv outside: str = ""
 }
 
 /// What a project that fetches the runtime is told when it asks for a service whose package,
@@ -723,18 +871,24 @@ priv fn add(o: AddOptions) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.P
     let source = source_of(o, entry)?
 
     let fetched = fetch(source, entry)?
+    // Said before anything is made of it: nothing vouches for this model but its origin.
+    let note = unverified_note(source, fetched.origin)
+    if !note.is_empty() { std.sys.Stdio.eprintln("aws.codegen: ${note}") }
     let text = try { std.text.from_utf8(fetched.bytes)? } catch {
         std.Malformed { .. } => fail stop(EXIT_FAILED, "${fetched.origin} is not UTF-8 text: not a model"),
     }
-    let loaded = try load_model(text)
+    // What a model says of itself is shown on one line, without its control characters.
+    let loaded = try parse_model(text)
     let model = match loaded {
         .Ok(model) => model,
-        .Err(e) => fail stop(EXIT_FAILED, "${fetched.origin}: ${e.message}"),
+        .Err(e) => fail stop(EXIT_FAILED, "${fetched.origin}: ${one_line(e.message)}"),
     }
+    let vetted = try check_shape_ids(model)
+    if vetted is .Err(e) { fail stop(EXIT_REFUSED, "${fetched.origin}: ${one_line(e.message)}") }
     let found = try service_id(model)
     let shape = match found {
         .Ok(shape) => shape,
-        .Err(e) => fail stop(EXIT_REFUSED, "${fetched.origin}: ${e.message}"),
+        .Err(e) => fail stop(EXIT_REFUSED, "${fetched.origin}: ${one_line(e.message)}"),
     }
     if entry is .Some(e) {
         if shape != e.shape {
@@ -755,22 +909,14 @@ priv fn add(o: AddOptions) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.P
             if entry_of_shape(entries, shape) is .Some(e) {
                 if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment)) }
             }
-            chosen = if o.name_space.is_empty() { "${own}.aws.${segment}" } else { o.name_space.clone() }
-            let fault = namespace_fault(chosen)
-            if !fault.is_empty() {
-                let hint = if o.name_space.is_empty() { ", which comes from the package's name `${own}`: name one with `--namespace`" } else { "" }
-                fail stop(EXIT_USAGE, "`${chosen}` cannot be the client's namespace: ${fault}${hint}")
-            }
-            if chosen == "aws" || chosen.starts_with("aws.") {
-                fail stop(EXIT_USAGE, "`${chosen}` cannot be the client's namespace: Blood gives every name under `aws.` to the runtime this project fetches. The default is `${own}.aws.${segment}`")
-            }
+            chosen = client_namespace(own, model.service.sdk_id, o.name_space)?
         },
     }
     let member = chosen.is_empty()
     let planned = try plan_as(model, fetched.name, chosen)
     let decided = match planned {
         .Ok(decided) => decided,
-        .Err(e) => fail stop(EXIT_REFUSED, "${fetched.origin}: ${e.message}"),
+        .Err(e) => fail stop(EXIT_REFUSED, "${fetched.origin}: ${one_line(e.message)}"),
     }
     let files: Vec<OutFile> = []
     for f in render(decided) {
@@ -781,11 +927,15 @@ priv fn add(o: AddOptions) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.P
     let relative = if o.out.is_empty() { std.path.join("aws", segment) } else { o.out.clone() }
     let dir = under(o.project, relative)
     let seen = scan(dir)?
-    claim(dir, seen)?
+    claim(dir, seen, decided.package)?
     let all = changes(seen, files)
     apply(dir, files, all)?
-    let done = Added { summary: summary(decided), report: change_report(relative, all), name_space: decided.package.clone(), service: decided.service.clone(), member }
-    if o.check {
+    // A directory outside the project is written all the same: someone may want the files
+    // to read them or to move them. The project does not compile them there, so there is
+    // nothing `blood check` could say of them, and the last lines say so.
+    let outside = if in_project(o.project, dir)? { "" } else { dir.clone() }
+    let done = Added { summary: summary(decided), report: change_report(relative, all), name_space: decided.package.clone(), service: decided.service.clone(), member, outside }
+    if o.check && done.outside.is_empty() {
         // The lines so far are said before the check, which may take a while and may fail.
         std.sys.Stdio.write_out("${done.summary}\n${done.report}\n") ?? ()
         blood_check(o.project, relative)?
@@ -796,6 +946,9 @@ priv fn add(o: AddOptions) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.P
 /// The lines `add` ends with: how the client is named in the project's code.
 priv fn closing(done: Added) -> str {
     let named = "The client is `${done.name_space}.${done.service}`, and its layer `${done.name_space}.${done.service}.Live`."
+    if !done.outside.is_empty() {
+        return "${named}\n`${done.outside}` is outside the project, which does not compile it there: `blood check` was not run. Move the files into the project to use the client.\n"
+    }
     if done.member {
         "${named}\nA package that calls it names it in its `deps`: Dep { name: \"${done.name_space}\", caps: [.Clock, .Env, .Random] }\n"
     } else {
@@ -812,11 +965,16 @@ priv fn run_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             return e.code
         },
     }
+    if o.help {
+        let printed = try std.sys.Stdio.write_out("${USAGE}\n")
+        return if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
+    }
     let check = o.check
     let added = try add(o)
     match added {
         .Ok(done) => {
-            let lines = if check { closing(done) } else { "${done.summary}\n${done.report}\n${closing(done)}" }
+            // What `add` said before the check is not said twice.
+            let lines = if check && done.outside.is_empty() { closing(done) } else { "${done.summary}\n${done.report}\n${closing(done)}" }
             let printed = try std.sys.Stdio.write_out(lines)
             if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
         },
@@ -828,7 +986,13 @@ priv fn run_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
 }
 
 priv fn run_list(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
-    if args.len() > 1 {
+    for arg in args {
+        if arg == "--help" || arg == "-h" {
+            let printed = try std.sys.Stdio.write_out("${USAGE}\n")
+            return if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
+        }
+    }
+    if args.len() > 1 || (args.len() == 1 && args[0].starts_with("-")) {
         std.sys.Stdio.eprintln(USAGE)
         return EXIT_USAGE
     }
@@ -865,7 +1029,7 @@ priv fn run_plain(model: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs 
     let done = match made {
         .Ok(done) => done,
         .Err(e) => {
-            std.sys.Stdio.eprintln("aws.codegen: ${model}: ${e.message}")
+            std.sys.Stdio.eprintln("aws.codegen: ${model}: ${one_line(e.message)}")
             return EXIT_REFUSED
         }
     }
@@ -887,11 +1051,13 @@ priv fn run_plain(model: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs 
 ///     2  the arguments were wrong, the service is not in the catalog, or the project is
 ///        not one the client can be written into
 ///     3  the model is refused, and nothing was written
-///     4  the directory holds files the generator did not write, and nothing was written
+///     4  the directory holds files the generator did not write, or the client of another
+///        service or under another name, and nothing was written
 ///     5  the service is a package of this library already, and nothing was written
 ///     6  the client was written, and `blood check` did not pass on it
 ///
-/// A command that is not `add` or `list` is the older form, `<model.json> <out-dir>`.
+/// `help`, `-h` and `--help` print the usage on standard output and end with 0. A command
+/// that is not `add`, `list` or one of those is the older form, `<model.json> <out-dir>`.
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if args.is_empty() {
         std.sys.Stdio.eprintln(USAGE)
@@ -903,6 +1069,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
         rest.push(args[i].clone())
         i += 1
     }
+    if asks_help(args[0]) {
+        let printed = try std.sys.Stdio.write_out("${USAGE}\n")
+        return if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
+    }
     match args[0] {
         "add" => run_add(rest),
         "list" => run_list(rest),
@@ -911,12 +1081,8 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
             let printed = try std.sys.Stdio.write_out("${MODELS_COMMIT}\n")
             if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
         },
-        "help" => {
-            let printed = try std.sys.Stdio.write_out("${USAGE}\n")
-            if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
-        },
         _ => {
-            if args.len() != 2 || args[0].starts_with("--") {
+            if args.len() != 2 || args[0].starts_with("-") {
                 std.sys.Stdio.eprintln(USAGE)
                 return EXIT_USAGE
             }

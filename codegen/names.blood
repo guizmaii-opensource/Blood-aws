@@ -174,6 +174,83 @@ priv fn package_name(sdk_id: str) -> str {
     "aws.${package_segment(sdk_id)}"
 }
 
+/// Whether `name` can be written as it is where Blood expects a name: an ASCII letter or `_`,
+/// then ASCII letters, digits and `_`. It is also what Smithy calls an identifier.
+priv fn is_identifier(name: str) -> bool {
+    if name.is_empty() || is_digit(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(is_upper(c) || is_lower(c) || is_digit(c) || c == '_') { return false }
+    }
+    true
+}
+
+/// How many bytes the control character that starts at `text[at]` takes; 0 when none starts
+/// there. The control characters are those below the space, DEL, those of the second control
+/// block (U+0080 to U+009F), and the line and paragraph separators (U+2028, U+2029). Blood
+/// ends a `//` comment at a carriage return as it does at a line feed, and a terminal obeys
+/// an escape sequence: no such character of a model may reach either.
+priv fn control_len(text: str, at: u64) -> u64 {
+    let c = text.byte(at)
+    if c < ' ' || c == 127 { return 1 }
+    if c == 0xc2 && byte_at(text, at + 1) >= 0x80 && byte_at(text, at + 1) <= 0x9f { return 2 }
+    if c == 0xe2 && byte_at(text, at + 1) == 0x80 && (byte_at(text, at + 2) == 0xa8 || byte_at(text, at + 2) == 0xa9) { return 3 }
+    0
+}
+
+/// `text` with a space in place of each control character (see `control_len`), line breaks
+/// and tabs included: what is written behind `//` or shown on a terminal.
+priv fn without_controls(text: str) -> str {
+    let clean = for i in 0..text.len() {
+        if control_len(text, i) > 0 { break false }
+    } else {
+        true
+    }
+    if clean { return text.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < text.len() {
+        let n = control_len(text, i)
+        if n == 0 {
+            out.push_byte(text.byte(i))
+            i += 1
+        } else {
+            out.push_byte(' ')
+            i += n
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Why `id` cannot be the id of a shape of a model, or empty when it can. Smithy writes one
+/// `namespace#Name`: the namespace is identifiers with dots between, the name one identifier.
+///
+/// This is the door every model comes through, because of where its strings go:
+///
+///   - the name of a structure, a union or an enum is written as it is, as the name of a
+///     type (`unique_type`), in `types.blood`, `enums.blood`, `errors.blood` and in the
+///     signatures of `service.blood`: only an identifier may be one, and `plan_as` looks
+///     again before it writes one;
+///   - the name of a member, of an operation, of a waiter or of an error is rebuilt from its
+///     ASCII letters and digits (`field_name`, `variant_name`, `upper_snake`), and so is
+///     the sdkId (`package_segment`, `service_name`): nothing else of it reaches a name;
+///   - every other string of a model is written inside a string literal (`string_literal`,
+///     `raw_literal`), or behind `//` and `///` through `doc_lines`, `note_line` and
+///     `one_line`, which let no control character through.
+priv fn shape_id_fault(id: str) -> str {
+    let shown = "`${one_line(id)}`"
+    let .Some(hash) = (try id.find("#")).ok() else { return "the shape id ${shown} has no `#` between a namespace and a name" }
+    let name_space: str = id[0..hash].clone()
+    let name: str = id[hash + 1..].clone()
+    if name_space.is_empty() { return "the shape id ${shown} has no namespace before its `#`" }
+    for i in 0..name_space.len() {
+        let c = name_space.byte(i)
+        if !(is_upper(c) || is_lower(c) || is_digit(c) || c == '_' || c == '.') { return "the shape id ${shown} has a namespace that holds something else than ASCII letters, digits, `_` and `.`" }
+    }
+    if !is_identifier(name) { return "the shape id ${shown} names a shape that is no identifier: an ASCII letter or `_`, then ASCII letters, digits and `_`" }
+    ""
+}
+
 /// The part of a shape id after `#`: `com.amazonaws.sqs#SendMessage` is `SendMessage`.
 priv fn shape_name(id: str) -> str {
     let hash = (try id.find("#")).ok()

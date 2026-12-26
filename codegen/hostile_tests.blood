@@ -1,0 +1,284 @@
+/// A model that was not checked against the catalog (`--model`, `--models`, another commit)
+/// can say anything. These tests give the generator models whose strings are Blood source,
+/// line breaks and escape sequences, and look at what reaches the files and the terminal.
+namespace aws.codegen
+
+priv const PLAIN_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#Plain": {
+            "type": "service",
+            "version": "2020-01-01",
+            "operations": [{"target": "com.example#GetThing"}],
+            "traits": {
+                "smithy.api#title": "Plain Service",
+                "aws.api#service": {"sdkId": "Plain"},
+                "aws.auth#sigv4": {"name": "plain"},
+                "aws.protocols#awsJson1_0": {}
+            }
+        },
+        "com.example#GetThing": {
+            "type": "operation",
+            "input": {"target": "com.example#GetThingInput"},
+            "output": {"target": "com.example#GetThingOutput"},
+            "errors": [{"target": "com.example#NoSuchThing"}],
+            "traits": {"smithy.api#documentation": "Gets a thing."}
+        },
+        "com.example#GetThingInput": {"type": "structure", "members": {"Name": {"target": "smithy.api#String"}}},
+        "com.example#GetThingOutput": {"type": "structure", "members": {"Size": {"target": "com.example#Size"}}},
+        "com.example#Size": {"type": "enum", "members": {"BIG": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "big"}}}},
+        "com.example#NoSuchThing": {"type": "structure", "members": {"message": {"target": "smithy.api#String"}}, "traits": {"smithy.api#error": "client"}}
+    }
+}"#
+
+/// `PLAIN_MODEL` with `to` where it says `from`. `to` is written as JSON writes a string:
+/// `\\r` is a carriage return in the model.
+priv fn plain_with(from: str, to: str) -> str {
+    std.text.replace(PLAIN_MODEL, from, to)
+}
+
+/// Why `text` is not generated, or `generated`.
+priv fn refusal(text: str) -> str {
+    try {
+        let _ = generate(text, "plain.json")?
+        "generated"
+    } catch {
+        Error { message } => message.clone(),
+    }
+}
+
+/// The files `text` is generated into, one after the other, or nothing when it is refused.
+priv fn all_files(text: str) -> str {
+    let made = try generate(text, "plain.json")
+    let .Ok(done) = made else { return "" }
+    let out = ""
+    for f in done.files {
+        out.push(f.text)
+    }
+    out
+}
+
+/// Whether `text` holds a control character other than the line feed that ends its lines.
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) != '\n' && control_len(text, i) > 0 { return true }
+    }
+    false
+}
+
+/// Whether every line of `text` that holds `needle` is a comment.
+priv fn only_in_comments(text: str, needle: str) -> bool {
+    for line in std.text.lines(text) {
+        if std.text.contains(line, needle) && !std.text.trim(line).starts_with("//") { return false }
+    }
+    true
+}
+
+test "the plain model is generated, and its names are the model's" {
+    assert refusal(PLAIN_MODEL) == "generated"
+    let files = all_files(PLAIN_MODEL)
+    assert std.text.contains(files, "\npub struct NoSuchThing {\n")
+    assert std.text.contains(files, "    /// Errors: `NoSuchThing`.\n")
+    assert std.text.contains(files, "    NoSuchThing(aws.plain.NoSuchThing),\n")
+    assert !has_control(files)
+}
+
+test "a shape id is a namespace, a hash sign and an identifier" {
+    assert shape_id_fault("com.amazonaws.sqs#SendMessage") == ""
+    assert shape_id_fault("smithy.api#String") == ""
+    assert shape_id_fault("com.amazonaws.s3control#AWSS3ControlServiceV20180820") == ""
+    assert shape_id_fault("com.amazonaws.kinesis#Kinesis_20131202") == ""
+    assert shape_id_fault("a_b.c1#_x") == ""
+    // A keyword is an identifier: `unique_type` gives its type another name.
+    assert shape_id_fault("com.example#type") == ""
+
+    let no_name = "names a shape that is no identifier: an ASCII letter or `_`, then ASCII letters, digits and `_`"
+    assert shape_id_fault("com.example#Err\"} pub fn pwned() -> u64 { 1 } //") == "the shape id `com.example#Err\"} pub fn pwned() -> u64 { 1 } //` ${no_name}"
+    assert shape_id_fault("com.example#No Such") == "the shape id `com.example#No Such` ${no_name}"
+    assert shape_id_fault("com.example#9Lives") == "the shape id `com.example#9Lives` ${no_name}"
+    assert shape_id_fault("com.example#") == "the shape id `com.example#` ${no_name}"
+    assert shape_id_fault("com.example#A#B") == "the shape id `com.example#A#B` ${no_name}"
+    // The member of a shape is no shape of its own.
+    assert shape_id_fault("com.example#Thing$$name") == "the shape id `com.example#Thing$$name` ${no_name}"
+    assert shape_id_fault("com.example#Erreur\u{e9}") == "the shape id `com.example#Erreur\u{e9}` ${no_name}"
+    // What the refusal shows of the id is on one line, without its control characters.
+    assert shape_id_fault("com.example#A\rpub fn pwned() {}") == "the shape id `com.example#A pub fn pwned() {}` ${no_name}"
+    assert shape_id_fault("com.example#A\nB") == "the shape id `com.example#A B` ${no_name}"
+    assert shape_id_fault("com.example#A\x1b[2JB") == "the shape id `com.example#A [2JB` ${no_name}"
+
+    assert shape_id_fault("NoNamespace") == "the shape id `NoNamespace` has no `#` between a namespace and a name"
+    assert shape_id_fault("#Name") == "the shape id `#Name` has no namespace before its `#`"
+    assert shape_id_fault("com.exa mple#Name") == "the shape id `com.exa mple#Name` has a namespace that holds something else than ASCII letters, digits, `_` and `.`"
+    assert shape_id_fault("com.x\npub fn pwned() {}\n#Name") == "the shape id `com.x pub fn pwned() {} #Name` has a namespace that holds something else than ASCII letters, digits, `_` and `.`"
+    assert shape_id_fault("") == "the shape id `` has no `#` between a namespace and a name"
+}
+
+test "a name is an ASCII letter or an underscore, then letters, digits and underscores" {
+    assert is_identifier("SendMessage") && is_identifier("_x") && is_identifier("a1_b2") && is_identifier("type")
+    assert !is_identifier("") && !is_identifier("1a") && !is_identifier("a-b") && !is_identifier("a b") && !is_identifier("a.b")
+    assert !is_identifier("a\r") && !is_identifier("caf\u{e9}") && !is_identifier("a\"") && !is_identifier("a{")
+}
+
+test "a model whose shape name is source text is refused, and the refusal names the shape" {
+    let no_name = "names a shape that is no identifier: an ASCII letter or `_`, then ASCII letters, digits and `_`"
+    // What the reviewer's model did: the name closes a string and a block, and goes on.
+    let quoted = plain_with("NoSuchThing", "Err\\\"} pub fn pwned() -> u64 { 1 } //")
+    assert refusal(quoted) == "the shape id `com.example#Err\"} pub fn pwned() -> u64 { 1 } //` ${no_name}"
+    assert all_files(quoted) == ""
+    // A carriage return ends a `//` comment as a line feed does: the name is in "Errors:".
+    let returned = plain_with("NoSuchThing", "Gone\\rpub fn pwned() -> u64 { 1 }")
+    assert refusal(returned) == "the shape id `com.example#Gone pub fn pwned() -> u64 { 1 }` ${no_name}"
+    let broken = plain_with("NoSuchThing", "Gone {}\\npub fn pwned() -> u64 { 1 }\\npub struct More")
+    assert refusal(broken) == "the shape id `com.example#Gone {} pub fn pwned() -> u64 { 1 } pub struct More` ${no_name}"
+    assert refusal(plain_with("NoSuchThing", "Introuvable\\u00e9")) == "the shape id `com.example#Introuvable\u{e9}` ${no_name}"
+    // The same for the shape of an input, of an enum, of an operation and of the service.
+    for name in ["GetThingInput", "Size", "GetThing\"", "Plain\""] {
+        let said = refusal(plain_with("com.example#${name}", "com.example#X }\\npub fn pwned() {}\\n${name}"))
+        assert said.starts_with("the shape id `com.example#X } pub fn pwned() {} ")
+        assert said.ends_with(no_name)
+    }
+    // And for the namespace, which is in no file and in every message.
+    assert refusal(std.text.replace(PLAIN_MODEL, "com.example#", "com.x\\npub fn pwned() {}\\n#")).starts_with("the shape id `com.x pub fn pwned() {} #")
+}
+
+test "a name that is no identifier stops the plan of a model that came past the door" {
+    let text = plain_with("NoSuchThing", "Gone\\rpub fn pwned() -> u64 { 1 }")
+    let model = parse_model(text)?
+    let planned = try plan(model, "plain.json")
+    let .Err(e) = planned else {
+        assert false
+        return
+    }
+    assert e.message == "the shape id `com.example#Gone pub fn pwned() -> u64 { 1 }` names a shape that is no identifier: an ASCII letter or `_`, then ASCII letters, digits and `_`"
+    // The model that is read whole is the same one, refused at the door.
+    assert (try load_model(text)).is_err()
+    assert (try check_shape_ids(model)).is_err()
+    assert (try check_shape_ids(parse_model(PLAIN_MODEL)?)).is_ok()
+}
+
+test "a shape named like a keyword or a type of Blood gets another name" {
+    let files = all_files(plain_with("NoSuchThing", "type"))
+    assert std.text.contains(files, "\npub struct typeShape {\n")
+    // The service calls the error what its model does, and so does the operation's doc.
+    assert std.text.contains(files, "    /// Errors: `type`.\n")
+    assert std.text.contains(files, "    Type(aws.plain.typeShape),\n")
+    assert std.text.contains(files, "pub const TYPE: str = \"type\"\n")
+    assert !std.text.contains(files, "struct type ")
+    let option = all_files(plain_with("NoSuchThing", "Option"))
+    assert std.text.contains(option, "\npub struct OptionShape {\n")
+    let underscore = all_files(plain_with("NoSuchThing", "_"))
+    assert std.text.contains(underscore, "\npub struct _Shape {\n")
+}
+
+test "an sdkId that names a keyword or a name that is taken is refused" {
+    assert refusal(plain_with("\"sdkId\": \"Plain\"", "\"sdkId\": \"Type\"")) == "its sdkId `Type` names the package `aws.type`, and `type` is a keyword of Blood"
+    assert refusal(plain_with("\"sdkId\": \"Plain\"", "\"sdkId\": \"fn\\r\"")) == "its sdkId `fn` names the package `aws.fn`, and `fn` is a keyword of Blood"
+    assert refusal(plain_with("\"sdkId\": \"Plain\"", "\"sdkId\": \"Option\"")) == "its sdkId `Option` names the service `Option`, a name Blood or the runtime has taken"
+    assert refusal(plain_with("\"sdkId\": \"Plain\"", "\"sdkId\": \"Json\"")) == "its sdkId `Json` names the service `Json`, a name Blood or the runtime has taken"
+    // Under a name of its own the package is not what the sdkId says, and a keyword in that
+    // name is refused where it is made.
+    let model = load_model(plain_with("\"sdkId\": \"Plain\"", "\"sdkId\": \"Type\""))?
+    assert plan_as(model, "plain.json", "app.aws.kind")?.package == "app.aws.kind"
+    let planned = try plan_as(model, "plain.json", "app.aws.type")
+    let .Err(e) = planned else {
+        assert false
+        return
+    }
+    assert e.message == "`app.aws.type` cannot be the namespace of a client: `type` is a keyword of Blood"
+    assert (try plan_as(model, "plain.json", "app\n.x")).is_err()
+}
+
+test "no control character of a model reaches a file, and its text stays behind the comment marks" {
+    let payload = "pub fn pwned() -> u64 { 1 }"
+    // An authentication scheme the generator does not know: the operation is skipped, and the
+    // reason, with the scheme's name, is written behind `//`.
+    let skipped = plain_with("\"traits\": {\"smithy.api#documentation\": \"Gets a thing.\"}", "\"traits\": {\"smithy.api#auth\": [\"x\\r${payload}\\u001b[2J\\u0000\\u0085\\u2028\"]}")
+    let files = all_files(skipped)
+    assert std.text.contains(files, "    // skipped: GetThing: it authenticates with x ${payload} [2J   , which is not supported\n")
+    assert !has_control(files)
+    assert only_in_comments(files, "pwned")
+
+    // The title, the version and the documentation, in the manifest and above the service.
+    let titled = plain_with("\"smithy.api#title\": \"Plain Service\"", "\"smithy.api#title\": \"Plain\\r${payload}\\u001b[31m\\u009b\"")
+    titled = std.text.replace(titled, "Gets a thing.", "Gets\\r${payload}\\u000b${payload}\\u0085${payload}\\u2028${payload}")
+    let docs = all_files(titled)
+    assert std.text.contains(docs, "/// Plain ${payload} [31m (`Plain`, API version 2020-01-01), generated from its\n/// Smithy model.\n")
+    assert std.text.contains(docs, "    /// Gets ${payload} ${payload} ${payload} pub\n    /// fn pwned() -> u64 { 1 }\n")
+    assert !has_control(docs)
+    assert only_in_comments(docs, "pwned")
+
+    // What an awsQuery service calls an error on the wire, which the doc of every operation
+    // that fails with it says: "Errors: `NoSuchEntity`."
+    let coded = all_files(std.text.replace(QUERY_MODEL, "\"code\": \"NoSuchEntity\"", "\"code\": \"Gone\\r${payload}\""))
+    assert std.text.contains(coded, "`Gone pub")
+    assert std.text.contains(coded, "pub const NO_SUCH_ENTRY: str = \"Gone\\r${payload}\"\n")
+    assert !has_control(coded)
+
+    // The name of the model's file, which the first line of every file says.
+    let made = generate(PLAIN_MODEL, "x\r${payload}\x1b[2J.json")?
+    for f in made.files {
+        assert f.text.starts_with("// Generated by aws.codegen from x ${payload} [2J.json. Do not edit.\n")
+        assert !has_control(f.text)
+    }
+}
+
+test "text behind a comment mark has no control character" {
+    assert without_controls("plain text, as it is") == "plain text, as it is"
+    assert without_controls("a\rb\nc\td\x00e\x1bf\x7fg") == "a b c d e f g"
+    // The second control block and the two separators are one character each.
+    assert without_controls("a\u{85}b\u{9b}c\u{2028}d\u{2029}e") == "a b c d e"
+    // What only looks like them stays: the letters around them in UTF-8.
+    assert without_controls("caf\u{e9} \u{a0}\u{2027}\u{202a}\u{c0}") == "caf\u{e9} \u{a0}\u{2027}\u{202a}\u{c0}"
+    assert without_controls("") == ""
+    assert control_len("\r", 0) == 1 && control_len("\u{85}", 0) == 2 && control_len("\u{2028}", 0) == 3 && control_len("a", 0) == 0
+
+    assert one_line("a\x1b[2J\x00b\u{2028}c\r\nd") == "a [2J b c d"
+    assert doc_lines("Errors: `Gone\rpub fn pwned() {}`.", "    ") == "    /// Errors: `Gone pub fn pwned() {}`.\n"
+    assert doc_lines("one\ntwo\x0bthree\u{2029}four", "") == "/// one two three four\n"
+    assert note_line("    ", "skipped: Op: its member `a\rb` is a stream") == "    // skipped: Op: its member `a b` is a stream\n"
+    assert note_line("", "not written: W\n: x\x1b[0m") == "// not written: W : x [0m\n"
+}
+
+test "the line a run prints has no control character of the model" {
+    let dressed = plain_with("\"sdkId\": \"Plain\"", "\"sdkId\": \"Plain\\u001b[31m\\r\"")
+    dressed = std.text.replace(dressed, "\"version\": \"2020-01-01\"", "\"version\": \"2020\\u001b]0;owned\\u0007\\n-01\"")
+    dressed = std.text.replace(dressed, "\"traits\": {\"smithy.api#documentation\": \"Gets a thing.\"}", "\"traits\": {\"smithy.api#auth\": [\"x\\u001b[2J\"]}")
+    let made = generate(dressed, "plain.json")?
+    assert made.summary == "aws.plain31m: service Plain31m (Plain [31m  2020 ]0;owned  -01), protocol awsJson1_0, 0 operations, 0 structures, 0 enums, 0 errors, 1 skipped (GetThing)"
+    assert !has_control(made.summary)
+    // The plain model's line is what it was.
+    assert generate(PLAIN_MODEL, "plain.json")?.summary == "aws.plain: service Plain (Plain 2020-01-01), protocol awsJson1_0, 1 operation, 3 structures, 1 enum, 1 error, 0 skipped"
+}
+
+priv const UNCHECKED: str = "was not checked against the catalog: the size and the SHA-256 it has are those of the models at commit b62fee37db08daa9e8155b8217b59c755bf40ea0\n"
+
+test "add writes the client of a model file, and says that nothing checked the model" {
+    let (code, out, err) = added(PLAIN_MODEL, ["--model", "/m/plain.json"])
+    assert err == "aws.codegen: /m/plain.json ${UNCHECKED}"
+    assert out == "app.aws.plain: service Plain (Plain 2020-01-01), protocol awsJson1_0, 1 operation, 3 structures, 1 enum, 1 error, 0 skipped\naws/plain: 4 files written\nThe client is `app.aws.plain.Plain`, and its layer `app.aws.plain.Plain.Live`.\nIt is part of your package: nothing changes in `package.blood`. Running this again writes it again.\nwrote /p/aws\n"
+    assert code == 0
+}
+
+test "add refuses a model whose shape name is source text with the status of a refused model, and writes nothing" {
+    let (code, out, err) = added(plain_with("NoSuchThing", "Gone\\rpub fn pwned() -> u64 { 1 }\\u001b[2J"), ["--model", "/m/hostile.json"])
+    assert code == 3
+    assert out == ""
+    assert err == "aws.codegen: /m/hostile.json ${UNCHECKED}aws.codegen: /m/hostile.json: the shape id `com.example#Gone pub fn pwned() -> u64 { 1 } [2J` names a shape that is no identifier: an ASCII letter or `_`, then ASCII letters, digits and `_`\n"
+    // A file that is no model is another matter, and another status.
+    let (code2, out2, err2) = added("not a model", ["--model", "/m/hostile.json"])
+    assert code2 == 1 && out2 == ""
+    assert err2.starts_with("aws.codegen: /m/hostile.json ${UNCHECKED}aws.codegen: /m/hostile.json: it is not JSON: ")
+}
+
+test "what add says of a model on the terminal has none of its control characters" {
+    let dressed = plain_with("\"sdkId\": \"Plain\"", "\"sdkId\": \"Plain\\u001b[31m\"")
+    let (code, out, err) = added(dressed, ["--model", "/m/hostile.json"])
+    assert code == 0
+    assert out.starts_with("app.aws.plain31m: service Plain31m (Plain [31m 2020-01-01), protocol awsJson1_0, ")
+    assert !has_control(out) && !has_control(err)
+    // A refusal that quotes the model: a protocol trait of its own making.
+    let refused = plain_with("aws.protocols#awsJson1_0", "x.protocols#odd\\u001b[2J\\rone")
+    let (code2, out2, err2) = added(refused, ["--model", "/m/hostile.json"])
+    assert code2 == 3 && out2 == ""
+    assert err2 == "aws.codegen: /m/hostile.json ${UNCHECKED}aws.codegen: /m/hostile.json: service `Plain` speaks odd [2J one; only awsJson1_0, awsJson1_1, restJson1, restXml, awsQuery, ec2Query and rpcv2Cbor are supported\n"
+}

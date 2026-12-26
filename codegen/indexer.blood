@@ -16,7 +16,18 @@ priv fn entry_of_model(dir: str, version: str, bytes: Vec<u8>) -> Entry fails { 
     let shape = service_id(model)?
     if model.service.sdk_id.is_empty() { fail refuse("its service has no sdkId") }
     let title = if model.service.title.is_empty() { model.service.sdk_id.clone() } else { model.service.title.clone() }
-    Entry { dir: dir.clone(), version: version.clone(), sdk_id: model.service.sdk_id.clone(), title, shape, bytes: size, sha256 }
+    Entry {
+        dir: dir.clone(),
+        version: version.clone(),
+        sdk_id: model.service.sdk_id.clone(),
+        title,
+        shape,
+        endpoint_prefix: model.service.endpoint_prefix.clone(),
+        signing_name: model.service.signing_name.clone(),
+        arn_namespace: model.service.arn_namespace.clone(),
+        bytes: size,
+        sha256,
+    }
 }
 
 /// The text of `index.blood` for the services `entries` at `commit`.
@@ -29,7 +40,9 @@ priv fn index_source(commit: str, entries: Vec<Entry>) -> str {
     out.push("priv const MODELS_COMMIT: str = ${string_literal(commit)}\n\n")
     out.push("/// One line a service of that commit, in the order of their directories, with a tab\n")
     out.push("/// between the fields: the directory under `models/`, the API version, the sdkId, the title,\n")
-    out.push("/// the id of the service shape, and the size in bytes and the SHA-256 of the model file.\n")
+    out.push("/// the id of the service shape, the endpoint prefix, the name requests are signed for and\n")
+    out.push("/// the ARN namespace, each empty where the model has none, and the size in bytes and the\n")
+    out.push("/// SHA-256 of the model file.\n")
     out.push("priv const MODELS_INDEX: [str; ${entries.len()}] = [\n")
     for e in entries {
         out.push("    ${string_literal(index_line(e))},\n")
