@@ -79,6 +79,96 @@ pub fn sent_text_opt(value: Option<str>) -> Vec<u8> {
     []
 }
 
+/// The header of an event that carries the instant `ns`, in nanoseconds since 1970: its
+/// milliseconds, the one before for an instant between two.
+pub fn header_of_ns(ns: i64) -> aws.eventstream.Value {
+    let millis = ns / 1_000_000
+    if ns % 1_000_000 < 0 { millis -= 1 }
+    aws.eventstream.Value.Timestamp { millis }
+}
+
+/// The instant a header carries, in nanoseconds since 1970; `.None` for a header that is no
+/// timestamp. One the nanoseconds have no room for is the nearest end of their range.
+pub fn ns_of_header(value: aws.eventstream.Value) -> Option<i64> {
+    let aws.eventstream.Value.Timestamp { millis } = value else { return .None }
+    if millis > std.i64.MAX / 1_000_000 { return .Some(std.i64.MAX) }
+    if millis < std.i64.MIN / 1_000_000 { return .Some(std.i64.MIN) }
+    .Some(millis * 1_000_000)
+}
+
+/// Adds the member `name` of an event to the headers of its message `m`
+/// (`smithy.api#eventHeader`).
+pub fn sent_header<T: aws.EventHeader>(mut m: aws.eventstream.Message, name: str, value: T) {
+    m.headers.push(aws.eventstream.Header { name: name.clone(), value: aws.EventHeader.to_header<T>(value) })
+}
+
+/// The same for a member that may be unset, which sends no header.
+pub fn sent_header_opt<T: aws.EventHeader>(mut m: aws.eventstream.Message, name: str, value: Option<T>) {
+    if value is .Some(set) { sent_header<T>(mut m, name, set) }
+}
+
+/// The member `name` of an event, read from the headers of its message: `.None` when the
+/// message has no such header. A header of another type than the member's is a message the
+/// model does not describe, and fails as `MalformedEvent`.
+pub fn event_header<T: aws.EventHeader>(m: aws.eventstream.Message, name: str) -> Option<T> fails { aws.Error } {
+    for h in m.headers {
+        if h.name != name { continue }
+        let .Some(value) = aws.EventHeader.of_header<T>(h.value) else {
+            fail bad_event("its header `${name}` is ${header_kind(h.value)}, not ${aws.EventHeader.header_type<T>()}")
+        }
+        return .Some(value)
+    }
+    .None
+}
+
+/// The same for a member the event has without an `Option`: a message without the header
+/// leaves the zero value of its type, as a payload without a required member does.
+pub fn event_header_req<T: aws.EventHeader + std.Default>(m: aws.eventstream.Message, name: str) -> T fails { aws.Error } {
+    match event_header<T>(m, name)? {
+        .Some(value) => value,
+        .None => std.Default.default(),
+    }
+}
+
+priv fn header_kind(value: aws.eventstream.Value) -> str {
+    match value {
+        aws.eventstream.Value.Bool { .. } => "a boolean",
+        aws.eventstream.Value.Byte { .. } => "a byte",
+        aws.eventstream.Value.Short { .. } => "a short",
+        aws.eventstream.Value.Int { .. } => "an integer",
+        aws.eventstream.Value.Long { .. } => "a long",
+        aws.eventstream.Value.Bytes { .. } => "bytes",
+        aws.eventstream.Value.Text { .. } => "a text",
+        aws.eventstream.Value.Timestamp { .. } => "a timestamp",
+        aws.eventstream.Value.Uuid { .. } => "a UUID",
+    }
+}
+
+/// The payload of an event a program sends whose members share it with headers: the event in
+/// JSON without the members `headers`, called by their keys there, which travel as headers.
+pub fn sent_json_without<T: std.Json>(value: T, headers: Vec<str>) -> Vec<u8> fails { aws.Error } {
+    let whole = std.bytes.of_str(json_text<T>(value)?)
+    let out = "{"
+    let kept = try {
+        let at: u64 = 0
+        let first = true
+        json_open(whole, mut at, 0)?
+        loop {
+            let .Some(key) = json_key(whole, mut at, mut first)? else { break }
+            let from = std.json.skip_ws(whole, at)
+            json_skip(whole, mut at, 0)?
+            if headers.contains(key) { continue }
+            if out.len() > 1 { out.push(",") }
+            out.push(std.json.encode(key))
+            out.push(":")
+            out.push(std.text.from_utf8_lossy(whole[from..at]))
+        }
+    }
+    if kept is .Err(_) { fail unsendable("the event is not written as a JSON object: its members cannot be told from its headers") }
+    out.push("}")
+    std.bytes.of_str(out)
+}
+
 /// `e`, the failure of a read, as the failure of a read of the response whose request was
 /// `request_id`: a failure that names a request already keeps the one it names.
 pub fn in_request(e: aws.Error, request_id: str) -> aws.Error {

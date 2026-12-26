@@ -4,9 +4,18 @@ namespace aws
 /// those that are errors. The generator writes one `impl` for each such union, next to the
 /// `enum` the union is generated as; nothing here is meant to be written by hand.
 pub trait EventUnion {
-    /// The event called `name`, read from the payload of its message. `.None` for a name this
-    /// client does not know: an event a newer service sends, which is passed over.
+    /// The event called `name`, read from the payload of its message, as one is whose message
+    /// had no header for a member. `.None` for a name this client does not know: an event a
+    /// newer service sends, which is passed over.
     fn of_event(name: str, payload: [u8]) -> Option<Self> fails { Error }
+
+    /// The event called `name`, read from its message: what `aws.Events.next` asks for. A
+    /// union whose events keep everything in their payload has the body below, which hands
+    /// the payload to `of_event`. One with an event that has members in the headers of its
+    /// message (`smithy.api#eventHeader`) reads those here too.
+    fn of_message(name: str, message: aws.eventstream.Message) -> Option<Self> fails { Error } {
+        Self.of_event(name, message.payload)?
+    }
 
     /// The code of the error whose member of the union is called `name`, as `Error.code` holds
     /// it: `throttlingException` is `ThrottlingException`. A name the union does not have is
@@ -23,6 +32,145 @@ pub trait EventUnion {
     /// Whether the model marks the error whose member is called `name` as one another try can
     /// get past (`smithy.api#retryable`): it is one then, whatever its status says.
     fn error_retryable(name: str) -> bool { false }
+}
+
+/// A value that can travel as a header of the message of an event: the type of a member of
+/// an event that the model marks `smithy.api#eventHeader`. The format of an event stream has
+/// a type of header for each: a boolean, a number of 1, 2, 4 or 8 bytes, bytes, a text and a
+/// timestamp. The generated unions of events read and write such members with these.
+pub trait EventHeader {
+    /// The value as the header carries it.
+    fn to_header(value: Self) -> aws.eventstream.Value
+
+    /// The value a header carries; `.None` when the header is of another type.
+    fn of_header(value: aws.eventstream.Value) -> Option<Self>
+
+    /// What the header is, for the failure that says another came: `a text`.
+    fn header_type() -> str
+}
+
+impl EventHeader for bool {
+    fn to_header(value: bool) -> aws.eventstream.Value { aws.eventstream.Value.Bool { value } }
+    fn of_header(value: aws.eventstream.Value) -> Option<bool> {
+        match value {
+            aws.eventstream.Value.Bool { value: held } => .Some(held),
+            _ => .None,
+        }
+    }
+    fn header_type() -> str { "a boolean" }
+}
+
+impl EventHeader for i8 {
+    fn to_header(value: i8) -> aws.eventstream.Value { aws.eventstream.Value.Byte { value } }
+    fn of_header(value: aws.eventstream.Value) -> Option<i8> {
+        match value {
+            aws.eventstream.Value.Byte { value: held } => .Some(held),
+            _ => .None,
+        }
+    }
+    fn header_type() -> str { "a byte" }
+}
+
+impl EventHeader for i16 {
+    fn to_header(value: i16) -> aws.eventstream.Value { aws.eventstream.Value.Short { value } }
+    fn of_header(value: aws.eventstream.Value) -> Option<i16> {
+        match value {
+            aws.eventstream.Value.Short { value: held } => .Some(held),
+            _ => .None,
+        }
+    }
+    fn header_type() -> str { "a short" }
+}
+
+impl EventHeader for i32 {
+    fn to_header(value: i32) -> aws.eventstream.Value { aws.eventstream.Value.Int { value } }
+    fn of_header(value: aws.eventstream.Value) -> Option<i32> {
+        match value {
+            aws.eventstream.Value.Int { value: held } => .Some(held),
+            _ => .None,
+        }
+    }
+    fn header_type() -> str { "an integer" }
+}
+
+impl EventHeader for i64 {
+    fn to_header(value: i64) -> aws.eventstream.Value { aws.eventstream.Value.Long { value } }
+    fn of_header(value: aws.eventstream.Value) -> Option<i64> {
+        match value {
+            aws.eventstream.Value.Long { value: held } => .Some(held),
+            _ => .None,
+        }
+    }
+    fn header_type() -> str { "a long" }
+}
+
+impl EventHeader for str {
+    fn to_header(value: str) -> aws.eventstream.Value { aws.eventstream.Value.Text { value: value.clone() } }
+    fn of_header(value: aws.eventstream.Value) -> Option<str> {
+        match value {
+            aws.eventstream.Value.Text { value: held } => .Some(held.clone()),
+            _ => .None,
+        }
+    }
+    fn header_type() -> str { "a text" }
+}
+
+impl EventHeader for Blob {
+    fn to_header(value: Blob) -> aws.eventstream.Value { aws.eventstream.Value.Bytes { value: value.bytes.clone() } }
+    fn of_header(value: aws.eventstream.Value) -> Option<Blob> {
+        match value {
+            aws.eventstream.Value.Bytes { value: held } => .Some(Blob { bytes: held.clone() }),
+            _ => .None,
+        }
+    }
+    fn header_type() -> str { "bytes" }
+}
+
+/// A header carries an instant in milliseconds: what is finer is dropped when one is written,
+/// towards the past, and one too far off for the nanoseconds of a timestamp is read as the
+/// nearest end of their range, as a far-off date is anywhere else.
+impl EventHeader for Timestamp {
+    fn to_header(value: Timestamp) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
+    fn of_header(value: aws.eventstream.Value) -> Option<Timestamp> {
+        match aws.internal.ns_of_header(value) {
+            .Some(ns) => .Some(Timestamp { ns }),
+            .None => .None,
+        }
+    }
+    fn header_type() -> str { "a timestamp" }
+}
+
+impl EventHeader for DateTime {
+    fn to_header(value: DateTime) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
+    fn of_header(value: aws.eventstream.Value) -> Option<DateTime> {
+        match aws.internal.ns_of_header(value) {
+            .Some(ns) => .Some(DateTime { ns }),
+            .None => .None,
+        }
+    }
+    fn header_type() -> str { "a timestamp" }
+}
+
+impl EventHeader for HttpDate {
+    fn to_header(value: HttpDate) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
+    fn of_header(value: aws.eventstream.Value) -> Option<HttpDate> {
+        match aws.internal.ns_of_header(value) {
+            .Some(ns) => .Some(HttpDate { ns }),
+            .None => .None,
+        }
+    }
+    fn header_type() -> str { "a timestamp" }
+}
+
+impl EventHeader for EpochSeconds {
+    fn to_header(value: EpochSeconds) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
+    fn of_header(value: aws.eventstream.Value) -> Option<EpochSeconds> {
+        match aws.internal.ns_of_header(value) {
+            .Some(ns) => .Some(EpochSeconds { ns }),
+            .None => .None,
+        }
+    }
+    fn header_type() -> str { "a timestamp" }
 }
 
 /// The answer of an operation that answers with events: the rest of its output, and the events
@@ -142,7 +290,7 @@ pub fn Events.next<O, E: EventUnion>(mut ev: Events<O, E>) -> Option<E> needs { 
             fail e
         }
         let name = message.text(":event-type") ?? ""
-        let event = try E.of_event(name, message.payload)
+        let event = try E.of_message(name, message)
         match event {
             .Ok(.Some(known)) => return .Some(known),
             // An event this client does not know: the next one is asked for.

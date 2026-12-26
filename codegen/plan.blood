@@ -72,6 +72,22 @@ priv struct Field {
     priv query: str = ""
 }
 
+/// A member of an event that travels as a header of its message (`smithy.api#eventHeader`).
+priv struct HeaderDef {
+    /// What the header is called, which is the member's name in the model: `DataType`.
+    priv wire: str
+    /// The member's key in the JSON of its event, which a payload the members share leaves
+    /// it out of.
+    priv key: str
+    /// Its field in the event, the type of that field, and whether it is there without an
+    /// `Option`.
+    priv field: str
+    priv ty: str
+    priv required: bool
+    /// The member is an enum: its header is the text of its value.
+    priv is_enum: bool = false
+}
+
 /// One event of a stream: a member of the stream's union that is no error.
 priv struct EventDef {
     /// What a message calls the event, which is the member's name in the model:
@@ -91,6 +107,10 @@ priv struct EventDef {
     /// The type of that member, and whether the event has it without an `Option`.
     priv payload_ty: str = ""
     priv payload_required: bool = false
+    /// The members of the event that are headers of its message, in the order of the model.
+    priv headers: Vec<HeaderDef> = []
+    /// Every member of the event is such a header: its message has no payload.
+    priv bare: bool = false
 }
 
 priv struct StructDef {
@@ -890,11 +910,22 @@ priv fn is_exception(model: Model, m: Member) -> bool {
     shape_at(model, m.target) is .Some(target) && target.error
 }
 
+/// Whether a member of the kind `kind` can travel as a header of the message of an event: the
+/// format has a header for a boolean, a whole number of up to eight bytes, bytes, a text and
+/// a timestamp. An enum is its text, and an enum of integers its number.
+priv fn header_kind_ok(kind: Option<Kind>) -> bool {
+    match kind {
+        .Some(.Boolean) | .Some(.Byte) | .Some(.Short) | .Some(.Integer) | .Some(.Long) => true,
+        .Some(.Blob) | .Some(.String) | .Some(.Timestamp) | .Some(.Enum) | .Some(.IntEnum) => true,
+        _ => false,
+    }
+}
+
 /// Why the events of the stream whose union is `union` cannot be read, or with `sent` cannot
-/// be written; empty when they can. An event is a structure that is the payload of its
-/// message as a whole, or that has one member which is. A member that travels as a header of
-/// the message is neither read nor written. An error of the model ends a stream that is read,
-/// and has no place in one that is sent.
+/// be written; empty when they can. The members of an event that the model marks as headers
+/// travel as headers of its message. The rest is the payload: one member that the model marks
+/// as such, or the members together, in the body format of the protocol. An error of the
+/// model ends a stream that is read, and has no place in one that is sent.
 priv fn events_reason(model: Model, union: Shape, sent: bool) -> str {
     let what = if sent { "its input event" } else { "its event" }
     for m in union.members {
@@ -909,8 +940,17 @@ priv fn events_reason(model: Model, union: Shape, sent: bool) -> str {
         let .Some(event) = shape_at(model, m.target) else { continue }
         if event.kind != .Structure { return "${what} `${m.name}` is not a structure (`${event.name}`)" }
         let payloads: u64 = 0
+        let headers: u64 = 0
         for part in event.members {
-            if part.event_header { return "${what} `${m.name}` has a member that travels as a header of the message (`${part.name}`)" }
+            if part.event_header {
+                if part.event_payload { return "${what} `${m.name}` has a member that is both a header and the payload of the message (`${part.name}`)" }
+                let streamed = shape_at(model, part.target) is .Some(target) && target.streaming
+                if streamed || !header_kind_ok(kind_at(model, part.target)) {
+                    return "${what} `${m.name}` has a header that is neither a boolean, a whole number, a blob, a string nor a timestamp (`${part.name}`)"
+                }
+                headers += 1
+                continue
+            }
             if !part.event_payload { continue }
             payloads += 1
             let kind = kind_at(model, part.target)
@@ -918,7 +958,7 @@ priv fn events_reason(model: Model, union: Shape, sent: bool) -> str {
                 return "${what} `${m.name}` has a payload that is neither a blob, a string nor a structure (`${part.name}`)"
             }
         }
-        if payloads > 1 || (payloads == 1 && event.members.len() != 1) {
+        if payloads > 1 || (payloads == 1 && event.members.len() != 1 + headers) {
             return "${what} `${m.name}` has members beside its payload"
         }
     }
@@ -1654,6 +1694,19 @@ priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64
         if find_shape(model, m.target) is .Some(event_at) {
             let target = model.shapes[event_at]
             for pi in 0..target.members.len() {
+                if target.members[pi].event_header {
+                    let .Some(def) = find_struct(structs, names[event_at]) else { continue }
+                    let part = structs[def].fields[pi]
+                    event.headers.push(HeaderDef {
+                        wire: target.members[pi].name.clone(),
+                        key: part.wire.clone(),
+                        field: part.name.clone(),
+                        ty: part.ty.clone(),
+                        required: part.required,
+                        is_enum: kind_at(model, target.members[pi].target) is .Some(.Enum),
+                    })
+                    continue
+                }
                 if !target.members[pi].event_payload { continue }
                 let .Some(def) = find_struct(structs, names[event_at]) else { continue }
                 let part = structs[def].fields[pi]
@@ -1662,6 +1715,7 @@ priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64
                 event.payload_ty = part.ty.clone()
                 event.payload_required = part.required
             }
+            event.bare = !event.headers.is_empty() && event.headers.len() == target.members.len()
         }
         events.push(event)
     }

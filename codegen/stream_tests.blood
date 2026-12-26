@@ -270,7 +270,7 @@ test "the errors a stream can end with are errors of its operation" {
     assert the_error(p, "NO_SUCH_TOPIC") == "NoSuchTopic"
     assert p.errors.len() == 3
     // The errors of a stream nobody reads are no errors of the client.
-    let unread = feed_planned(FEED_TEXT, "\"Text\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#eventHeader\": {}}}")
+    let unread = feed_planned(FEED_TEXT, "\"Text\": {\"target\": \"smithy.api#Double\", \"traits\": {\"smithy.api#eventHeader\": {}}}")
     assert !the_op(unread, "Follow").skipped.is_empty()
     assert the_error(unread, "SESSION_TIMEOUT") == "missing SESSION_TIMEOUT"
     assert the_error(unread, "THROTTLED") == "Throttled"
@@ -400,7 +400,10 @@ test "an event stream the client cannot read skips its operation, and says why" 
 
     let cases: Vec<(str, str, str)> = [
         ("\"input\": {\"target\": \"com.example#FollowRequest\"}", "\"input\": {\"target\": \"smithy.api#Unit\"}", "its output member `Posts` is an event stream, and the operation has no input (`Posts`)"),
-        (FEED_TEXT, "\"Text\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#eventHeader\": {}}}", "its event `post` has a member that travels as a header of the message (`Text`)"),
+        (FEED_TEXT, "\"Text\": {\"target\": \"smithy.api#Double\", \"traits\": {\"smithy.api#eventHeader\": {}}}", "its event `post` has a header that is neither a boolean, a whole number, a blob, a string nor a timestamp (`Text`)"),
+        (FEED_TEXT, "\"Text\": {\"target\": \"com.example#Post\", \"traits\": {\"smithy.api#eventHeader\": {}}}", "its event `post` has a header that is neither a boolean, a whole number, a blob, a string nor a timestamp (`Text`)"),
+        (FEED_BYTES, "{\"Bytes\": {\"target\": \"smithy.api#Blob\", \"traits\": {\"smithy.api#eventPayload\": {}, \"smithy.api#eventHeader\": {}}}}", "its event `attachment` has a member that is both a header and the payload of the message (`Bytes`)"),
+        (FEED_BYTES, "{\"Bytes\": {\"target\": \"smithy.api#Blob\", \"traits\": {\"smithy.api#eventPayload\": {}}}, \"Kind\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#eventHeader\": {}}}, \"Name\": {\"target\": \"smithy.api#String\"}}", "its event `attachment` has members beside its payload"),
         (FEED_QUIET, "\"quiet\": {\"target\": \"smithy.api#String\"}", "its event `quiet` is not a structure (`smithy.api#String`)"),
         (FEED_QUIET, "\"quiet\": {\"target\": \"com.example#Bytes\"}", "its event `quiet` is not a structure (`Bytes`)"),
         (FEED_BYTES, "{\"Bytes\": {\"target\": \"smithy.api#Integer\", \"traits\": {\"smithy.api#eventPayload\": {}}}}", "its event `attachment` has a payload that is neither a blob, a string nor a structure (`Bytes`)"),

@@ -475,26 +475,71 @@ priv fn unboxed(ty: str) -> str {
     if ty.starts_with("aws.Boxed<") { ty[10..ty.len() - 1].clone() } else { ty.clone() }
 }
 
-/// The event `e` as it is read from the payload of its message by the function `read`.
-priv fn event_value(e: EventDef, read: str) -> str {
+/// The member `h` of an event as it is read from the headers of the message `message`.
+priv fn header_read(h: HeaderDef) -> str {
+    let name = string_literal(h.wire)
+    if !h.is_enum {
+        return if h.required { "aws.internal.event_header_req<${h.ty}>(message, ${name})?" } else { "aws.internal.event_header<${h.ty}>(message, ${name})?" }
+    }
+    // An enum is the text of its value.
+    if h.required { return "${h.ty} { value: aws.internal.event_header_req<str>(message, ${name})? }" }
+    "match aws.internal.event_header<str>(message, ${name})? { .Some(value) => .Some(${h.ty} { value }), .None => .None }"
+}
+
+/// The event `e` as it is read by the function `read` from the payload of its message, which
+/// the generated code calls `payload`. The members an event has in the headers are read from
+/// the message, which that code calls `message`.
+priv fn event_value(e: EventDef, read: str, payload: str) -> str {
+    let boxed = e.ty.starts_with("aws.Boxed<")
+    if !e.headers.is_empty() && e.payload_field.is_empty() && !e.bare {
+        // The members that are no headers share the payload: the event is read from it, and
+        // the headers fill in theirs.
+        let out = "{\n                let e = ${read}<${unboxed(e.ty)}>(${payload})?\n"
+        for h in e.headers {
+            out.push("                e.${h.field} = ${header_read(h)}\n")
+        }
+        out.push(if boxed { "                aws.Boxed.new(e)\n" } else { "                e\n" })
+        out.push("            }")
+        return out
+    }
     let value = if e.payload_kind == "unit" {
         // The event carries nothing: whatever its payload holds is not looked at.
         "${unboxed(e.ty)} {}"
-    } else if e.payload_field.is_empty() {
-        "${read}<${unboxed(e.ty)}>(payload)?"
+    } else if e.payload_field.is_empty() && !e.bare {
+        "${read}<${unboxed(e.ty)}>(${payload})?"
     } else {
-        let part = if e.payload_kind == "blob" {
-            "aws.Blob.from_bytes(payload)"
-        } else if e.payload_kind == "text" {
-            "std.text.from_utf8_lossy(payload)"
-        } else {
-            "${read}<${unboxed(e.payload_ty)}>(payload)?"
+        let parts: Vec<str> = []
+        if !e.payload_field.is_empty() {
+            let part = if e.payload_kind == "blob" {
+                "aws.Blob.from_bytes(${payload})"
+            } else if e.payload_kind == "text" {
+                "std.text.from_utf8_lossy(${payload})"
+            } else {
+                "${read}<${unboxed(e.payload_ty)}>(${payload})?"
+            }
+            if e.payload_ty.starts_with("aws.Boxed<") { part = "aws.Boxed.new(${part})" }
+            if !e.payload_required { part = ".Some(${part})" }
+            parts.push("${e.payload_field}: ${part}")
         }
-        if e.payload_ty.starts_with("aws.Boxed<") { part = "aws.Boxed.new(${part})" }
-        if !e.payload_required { part = ".Some(${part})" }
-        "${unboxed(e.ty)} { ${e.payload_field}: ${part} }"
+        for h in e.headers {
+            parts.push("${h.field}: ${header_read(h)}")
+        }
+        if e.headers.is_empty() {
+            "${unboxed(e.ty)} { ${std.text.join(parts, ", ")} }"
+        } else {
+            // One member a line: a header is read by a call of its own.
+            "${unboxed(e.ty)} {\n                ${std.text.join(parts, ",\n                ")},\n            }"
+        }
     }
-    if e.ty.starts_with("aws.Boxed<") { "aws.Boxed.new(${value})" } else { value }
+    if boxed { "aws.Boxed.new(${value})" } else { value }
+}
+
+/// Whether an event of the union has a member in the headers of its message.
+priv fn has_headers(d: StructDef) -> bool {
+    for e in d.events {
+        if !e.headers.is_empty() { return true }
+    }
+    false
 }
 
 /// `impl aws.EventUnion` for the union of an event stream: which member a message is by the
@@ -502,10 +547,20 @@ priv fn event_value(e: EventDef, read: str) -> str {
 priv fn render_events(d: StructDef) -> str {
     let read = "aws.internal.event_${d.event_format}"
     let out = "\nimpl aws.EventUnion for ${d.name} {\n"
-    out.push("    fn of_event(name: str, payload: [u8]) -> Option<${d.name}> fails { aws.Error } {\n")
+    if has_headers(d) {
+        // An event has members in the headers of its message: the events are read from their
+        // messages, and a payload alone is a message without headers.
+        out.push("    fn of_event(name: str, payload: [u8]) -> Option<${d.name}> fails { aws.Error } {\n")
+        out.push("        ${d.name}.of_message(name, aws.eventstream.Message { payload: payload.to_vec() })?\n")
+        out.push("    }\n\n")
+        out.push("    fn of_message(name: str, message: aws.eventstream.Message) -> Option<${d.name}> fails { aws.Error } {\n")
+    } else {
+        out.push("    fn of_event(name: str, payload: [u8]) -> Option<${d.name}> fails { aws.Error } {\n")
+    }
+    let payload = if has_headers(d) { "message.payload" } else { "payload" }
     out.push("        match name {\n")
     for e in d.events {
-        out.push("            ${string_literal(e.wire)} => .Some(.${e.variant}(${event_value(e, read)})),\n")
+        out.push("            ${string_literal(e.wire)} => .Some(.${e.variant}(${event_value(e, read, payload)})),\n")
     }
     out.push("            _ => .None,\n")
     out.push("        }\n")
@@ -551,7 +606,15 @@ priv fn render_events(d: StructDef) -> str {
 /// The payload of the message that carries the event `e`, which `value` is, and what the
 /// message says it is: empty for an event without one.
 priv fn event_payload(e: EventDef, value: str) -> (str, str) {
-    if e.payload_kind == "unit" { return ("", "[]") }
+    if e.payload_kind == "unit" || e.bare { return ("", "[]") }
+    if e.payload_field.is_empty() && !e.headers.is_empty() {
+        // The members that are headers are no part of the payload the others share.
+        let keys: Vec<str> = []
+        for h in e.headers {
+            keys.push(string_literal(h.key))
+        }
+        return ("application/json", "aws.internal.sent_json_without<${e.ty}>(${value}, [${std.text.join(keys, ", ")}])?")
+    }
     if e.payload_field.is_empty() { return ("application/json", "aws.internal.sent_json<${e.ty}>(${value})?") }
     // A member on a cycle of structures is behind its box.
     let owner = if e.ty.starts_with("aws.Boxed<") { "${value}.view()" } else { value.clone() }
@@ -573,7 +636,28 @@ priv fn render_sends(d: StructDef) -> str {
         let (content_type, payload) = event_payload(e, "e")
         // An event that carries nothing has nothing to look at.
         let bound = if e.payload_kind == "unit" { "_" } else { "e" }
-        out.push("            .${e.variant}(${bound}) => aws.eventstream.Message.event(${string_literal(e.wire)}, ${string_literal(content_type)}, ${payload}),\n")
+        if e.headers.is_empty() {
+            out.push("            .${e.variant}(${bound}) => aws.eventstream.Message.event(${string_literal(e.wire)}, ${string_literal(content_type)}, ${payload}),\n")
+            continue
+        }
+        // The members that are headers follow the headers that say what the message is.
+        let owner = if e.ty.starts_with("aws.Boxed<") { "e.view()" } else { "e" }
+        out.push("            .${e.variant}(e) => {\n")
+        out.push("                let message = aws.eventstream.Message.event(${string_literal(e.wire)}, ${string_literal(content_type)}, ${payload})\n")
+        for h in e.headers {
+            let name = string_literal(h.wire)
+            let part = "${owner}.${h.field}"
+            if !h.is_enum {
+                let opt = if h.required { "" } else { "_opt" }
+                out.push("                aws.internal.sent_header${opt}<${h.ty}>(mut message, ${name}, ${part})\n")
+            } else if h.required {
+                out.push("                aws.internal.sent_header<str>(mut message, ${name}, ${part}.value)\n")
+            } else {
+                out.push("                if ${part} is .Some(set) { aws.internal.sent_header<str>(mut message, ${name}, set.value) }\n")
+            }
+        }
+        out.push("                message\n")
+        out.push("            },\n")
     }
     out.push("            .Unknown(name) => fail aws.internal.unknown_event(${string_literal(d.name)}, name),\n")
     out.push("        }\n")

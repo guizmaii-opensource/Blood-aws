@@ -5,7 +5,8 @@ namespace aws
 /// here is meant to be written by hand.
 pub trait EventInput {
     /// The message that carries the event: its name and what its payload is in the headers,
-    /// and the payload as the protocol of the service writes it.
+    /// with the members the model puts there (`smithy.api#eventHeader`), and the payload as
+    /// the protocol of the service writes it.
     fn to_message(event: Self) -> aws.eventstream.Message fails { Error }
 }
 

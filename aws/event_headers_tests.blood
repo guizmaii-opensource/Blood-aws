@@ -1,0 +1,580 @@
+/// Members of an event that travel as headers of its message (`smithy.api#eventHeader`): a
+/// union of events written as the generator writes one for the model of
+/// `codegen/event_header_tests.blood`, with the names of this file, sent and read back. The
+/// transports are those `events_tests.blood` and `duplex_tests.blood` play.
+namespace aws
+
+@derive(aws.HttpValue, Eq, Default)
+priv struct HxMode {
+    value: str
+}
+
+impl std.Json for HxMode {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.value, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> HxMode fails { std.json.Bad } { HxMode.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> HxMode fails { std.json.Bad } { HxMode { value: std.Json.from_json_at(bytes, mut at, depth)? } }
+    fn absent() -> HxMode fails { std.json.Bad } { HxMode { value: std.Json.absent()? } }
+}
+
+@derive(std.Json, Default)
+priv struct HxMark {
+    @std.Json(rename: "Id", default: true)
+    id: str
+    @std.Json(rename: "When", omit_empty: true)
+    when: Option<aws.DateTime> = .None
+}
+
+@derive(std.Json, Default)
+priv struct HxMeta {
+    @std.Json(rename: "Name", default: true)
+    name: str
+    @std.Json(rename: "Size", omit_empty: true)
+    size: Option<i32> = .None
+    @std.Json(rename: "trace", omit_empty: true)
+    trace: Option<str> = .None
+    @std.Json(rename: "Hops", default: true)
+    hops: i32
+}
+
+@derive(std.Json, Default)
+priv struct HxNote {
+    @std.Json(rename: "Text", omit_empty: true)
+    text: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+priv struct HxPart {
+    @std.Json(rename: "Bytes", omit_empty: true)
+    bytes: Option<aws.Blob> = .None
+    @std.Json(rename: "DataType", omit_empty: true)
+    data_type: Option<str> = .None
+    @std.Json(rename: "Final", omit_empty: true)
+    final: Option<bool> = .None
+    @std.Json(rename: "Tiny", omit_empty: true)
+    tiny: Option<i8> = .None
+    @std.Json(rename: "Small", omit_empty: true)
+    small: Option<i16> = .None
+    @std.Json(rename: "Count", omit_empty: true)
+    count: Option<i32> = .None
+    @std.Json(rename: "Offset", omit_empty: true)
+    offset: Option<i64> = .None
+    @std.Json(rename: "Digest", omit_empty: true)
+    digest: Option<aws.Blob> = .None
+    @std.Json(rename: "At", omit_empty: true)
+    at: Option<aws.Timestamp> = .None
+    @std.Json(rename: "Mode", omit_empty: true)
+    mode: Option<HxMode> = .None
+    @std.Json(rename: "Seq", default: true)
+    seq: i64
+    @std.Json(rename: "Kind", default: true)
+    kind: HxMode
+}
+
+/// What the generator writes for the union `Parts` of that model, which is sent and read.
+priv enum HxParts {
+    Part(HxPart),
+    Meta(HxMeta),
+    Mark(HxMark),
+    Note(HxNote),
+    Unknown(str),
+}
+
+impl std.Default for HxParts {
+    fn default() -> HxParts { .Unknown("") }
+}
+
+impl aws.EventUnion for HxParts {
+    fn of_event(name: str, payload: [u8]) -> Option<HxParts> fails { aws.Error } {
+        HxParts.of_message(name, aws.eventstream.Message { payload: payload.to_vec() })?
+    }
+
+    fn of_message(name: str, message: aws.eventstream.Message) -> Option<HxParts> fails { aws.Error } {
+        match name {
+            "part" => .Some(.Part(HxPart {
+                bytes: .Some(aws.Blob.from_bytes(message.payload)),
+                data_type: aws.internal.event_header<str>(message, "DataType")?,
+                final: aws.internal.event_header<bool>(message, "Final")?,
+                tiny: aws.internal.event_header<i8>(message, "Tiny")?,
+                small: aws.internal.event_header<i16>(message, "Small")?,
+                count: aws.internal.event_header<i32>(message, "Count")?,
+                offset: aws.internal.event_header<i64>(message, "Offset")?,
+                digest: aws.internal.event_header<aws.Blob>(message, "Digest")?,
+                at: aws.internal.event_header<aws.Timestamp>(message, "At")?,
+                mode: match aws.internal.event_header<str>(message, "Mode")? { .Some(value) => .Some(HxMode { value }), .None => .None },
+                seq: aws.internal.event_header_req<i64>(message, "Seq")?,
+                kind: HxMode { value: aws.internal.event_header_req<str>(message, "Kind")? },
+            })),
+            "meta" => .Some(.Meta({
+                let e = aws.internal.event_json<HxMeta>(message.payload)?
+                e.trace = aws.internal.event_header<str>(message, "Trace")?
+                e.hops = aws.internal.event_header_req<i32>(message, "Hops")?
+                e
+            })),
+            "mark" => .Some(.Mark(HxMark {
+                id: aws.internal.event_header_req<str>(message, "Id")?,
+                when: aws.internal.event_header<aws.DateTime>(message, "When")?,
+            })),
+            "note" => .Some(.Note(aws.internal.event_json<HxNote>(message.payload)?)),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        name.clone()
+    }
+}
+
+impl aws.EventInput for HxParts {
+    fn to_message(event: HxParts) -> aws.eventstream.Message fails { aws.Error } {
+        match event {
+            .Part(e) => {
+                let message = aws.eventstream.Message.event("part", "application/octet-stream", aws.internal.sent_blob_opt(e.bytes))
+                aws.internal.sent_header_opt<str>(mut message, "DataType", e.data_type)
+                aws.internal.sent_header_opt<bool>(mut message, "Final", e.final)
+                aws.internal.sent_header_opt<i8>(mut message, "Tiny", e.tiny)
+                aws.internal.sent_header_opt<i16>(mut message, "Small", e.small)
+                aws.internal.sent_header_opt<i32>(mut message, "Count", e.count)
+                aws.internal.sent_header_opt<i64>(mut message, "Offset", e.offset)
+                aws.internal.sent_header_opt<aws.Blob>(mut message, "Digest", e.digest)
+                aws.internal.sent_header_opt<aws.Timestamp>(mut message, "At", e.at)
+                if e.mode is .Some(set) { aws.internal.sent_header<str>(mut message, "Mode", set.value) }
+                aws.internal.sent_header<i64>(mut message, "Seq", e.seq)
+                aws.internal.sent_header<str>(mut message, "Kind", e.kind.value)
+                message
+            },
+            .Meta(e) => {
+                let message = aws.eventstream.Message.event("meta", "application/json", aws.internal.sent_json_without<HxMeta>(e, ["trace", "Hops"])?)
+                aws.internal.sent_header_opt<str>(mut message, "Trace", e.trace)
+                aws.internal.sent_header<i32>(mut message, "Hops", e.hops)
+                message
+            },
+            .Mark(e) => {
+                let message = aws.eventstream.Message.event("mark", "", [])
+                aws.internal.sent_header<str>(mut message, "Id", e.id)
+                aws.internal.sent_header_opt<aws.DateTime>(mut message, "When", e.when)
+                message
+            },
+            .Note(e) => aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<HxNote>(e)?),
+            .Unknown(name) => fail aws.internal.unknown_event("HxParts", name),
+        }
+    }
+}
+
+/// An event with every member set: a header of each type the format has for a member.
+priv fn hx_full() -> HxPart {
+    HxPart {
+        bytes: .Some(Blob.from_text("abc")),
+        data_type: .Some("UTF8"),
+        final: .Some(true),
+        tiny: .Some(-2),
+        small: .Some(-300),
+        count: .Some(70000),
+        offset: .Some(-5_000_000_000),
+        digest: .Some(Blob { bytes: [0, 255, 7] }),
+        at: .Some(Timestamp { ns: 1_700_000_000_250_000_000 }),
+        mode: .Some(HxMode { value: "slow" }),
+        seq: 9,
+        kind: HxMode { value: "fast" },
+    }
+}
+
+/// An event with no member set.
+priv fn hx_part() -> HxPart {
+    std.Default.default()
+}
+
+priv fn hx_test_error(what: str) -> Error {
+    Error { kind: .Config, code: "Test", message: what.clone() }
+}
+
+priv fn hx_bytes(event: HxParts) -> Vec<u8> fails { Error } {
+    let message = HxParts.to_message(event)?
+    try { aws.eventstream.encode(message)? } catch {
+        aws.eventstream.TooLarge { what } => fail hx_test_error(what),
+    }
+}
+
+priv fn hx_decoded(bytes: [u8]) -> aws.eventstream.Message fails { Error } {
+    try { aws.eventstream.decode(bytes)? } catch {
+        aws.eventstream.Bad { reason, .. } => fail hx_test_error(reason),
+    }
+}
+
+/// `event` sent and read back: what `of_message` makes of the message `to_message` wrote,
+/// once it went over the wire.
+priv fn hx_back(event: HxParts) -> HxParts fails { Error } {
+    let m = hx_decoded(hx_bytes(event)?)?
+    let .Some(read) = HxParts.of_message(m.text(":event-type") ?? "", m)? else { fail hx_test_error("no such event") }
+    read
+}
+
+/// One header of `m`, as a line: its name, the type of its value and the value.
+priv fn hx_header(h: aws.eventstream.Header) -> str {
+    let value = match h.value {
+        aws.eventstream.Value.Bool { value } => "bool ${value}",
+        aws.eventstream.Value.Byte { value } => "byte ${value}",
+        aws.eventstream.Value.Short { value } => "short ${value}",
+        aws.eventstream.Value.Int { value } => "int ${value}",
+        aws.eventstream.Value.Long { value } => "long ${value}",
+        aws.eventstream.Value.Bytes { value } => "bytes ${std.enc.hex_str(value)}",
+        aws.eventstream.Value.Text { value } => "text ${value}",
+        aws.eventstream.Value.Timestamp { millis } => "time ${millis}",
+        aws.eventstream.Value.Uuid { bytes } => "uuid ${std.enc.hex_str(bytes)}",
+    }
+    "${h.name}=${value}"
+}
+
+priv fn hx_headers(m: aws.eventstream.Message) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in m.headers {
+        out.push(hx_header(h))
+    }
+    out
+}
+
+/// The message of the event `part` with `headers` after those that say what it is.
+priv fn hx_part_message(headers: Vec<aws.eventstream.Header>, payload: str) -> aws.eventstream.Message {
+    let m = aws.eventstream.Message.event("part", "application/octet-stream", std.bytes.of_str(payload))
+    for h in headers {
+        m.headers.push(aws.eventstream.Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    m
+}
+
+priv fn hx_wire(hex: str) -> Vec<u8> {
+    (try std.enc.hex_decode_vec(hex)).ok() ?? []
+}
+
+priv fn hx_named(name: str, value: aws.eventstream.Value) -> aws.eventstream.Header {
+    aws.eventstream.Header { name: name.clone(), value: value.clone() }
+}
+
+// The bytes below were not written by this library: `frame.py`, a few lines of Python that
+// frame a message from the description of the format (lengths, CRC-32 of the lengths, headers,
+// payload, CRC-32 of it all, with `zlib.crc32`), wrote them, and botocore's decoder read them
+// back as the same headers and payload.
+priv const HX_FULL_WIRE: str = "000000e5000000d2edcb243e0d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070004706172740d3a636f6e74656e742d747970650700186170706c69636174696f6e2f6f637465742d73747265616d084461746154797065070004555446380546696e616c000454696e7902fe05536d616c6c03fed405436f756e740400011170064f666673657405fffffffed5fa0e000644696765737406000300ff07024174080000018bcfe568fa044d6f6465070004736c6f7703536571050000000000000009044b696e6407000466617374616263b0ebc28b"
+priv const HX_LEAST_WIRE: str = "0000007e0000006e89cacd980d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070004706172740d3a636f6e74656e742d747970650700186170706c69636174696f6e2f6f637465742d73747265616d0546696e616c0103536571050000000000000000044b696e640700003053a141"
+
+test "the members of an event that are headers go out as headers, each of the type of its member" {
+    let message = HxParts.to_message(HxParts.Part(hx_full()))?
+    assert hx_headers(message) == [
+        ":message-type=text event",
+        ":event-type=text part",
+        ":content-type=text application/octet-stream",
+        "DataType=text UTF8",
+        "Final=bool true",
+        "Tiny=byte -2",
+        "Small=short -300",
+        "Count=int 70000",
+        "Offset=long -5000000000",
+        "Digest=bytes 00ff07",
+        "At=time 1700000000250",
+        "Mode=text slow",
+        "Seq=long 9",
+        "Kind=text fast",
+    ]
+    // The payload holds the member that is the payload, and nothing of the headers.
+    assert message.payload == std.bytes.of_str("abc")
+
+    // On the wire, byte for byte.
+    assert std.enc.hex_str(hx_bytes(HxParts.Part(hx_full()))?) == HX_FULL_WIRE
+
+    // A member that is not set sends no header; one the event always has sends its value,
+    // the zero of its type included, and `false` is a header as `true` is.
+    let least = hx_part()
+    least.final = .Some(false)
+    assert hx_headers(HxParts.to_message(HxParts.Part(least))?) == [
+        ":message-type=text event",
+        ":event-type=text part",
+        ":content-type=text application/octet-stream",
+        "Final=bool false",
+        "Seq=long 0",
+        "Kind=text ",
+    ]
+    let again = hx_part()
+    again.final = .Some(false)
+    assert std.enc.hex_str(hx_bytes(HxParts.Part(again))?) == HX_LEAST_WIRE
+}
+
+test "the members of an event that are headers are read from the headers of its message" {
+    let wire = hx_wire(HX_FULL_WIRE)
+    let m = hx_decoded(wire)?
+    let read = HxParts.of_message("part", m)?
+    let .Some(.Part(p)) = read else { fail hx_test_error("no part") }
+    assert p.bytes == .Some(Blob.from_text("abc"))
+    assert p.data_type == .Some("UTF8") && p.final == .Some(true)
+    assert p.tiny == .Some(-2) && p.small == .Some(-300) && p.count == .Some(70000) && p.offset == .Some(-5_000_000_000)
+    assert p.digest == .Some(Blob { bytes: [0, 255, 7] })
+    assert p.at == .Some(Timestamp { ns: 1_700_000_000_250_000_000 })
+    assert p.mode == .Some(HxMode { value: "slow" }) && p.seq == 9 && p.kind == HxMode { value: "fast" }
+
+    // A message without a header leaves its member unset, or at the zero of its type where
+    // the event always has it.
+    let least = HxParts.of_message("part", hx_decoded(hx_wire(HX_LEAST_WIRE))?)?
+    let .Some(.Part(l)) = least else { fail hx_test_error("no part") }
+    assert l.final == .Some(false) && l.seq == 0 && l.kind.value == ""
+    assert l.data_type == .None && l.tiny == .None && l.small == .None && l.count == .None && l.offset == .None
+    assert l.digest == .None && l.at == .None && l.mode == .None
+    let bare = HxParts.of_message("part", aws.eventstream.Message.event("part", "application/octet-stream", []))?
+    let .Some(.Part(b)) = bare else { fail hx_test_error("no part") }
+    assert b.final == .None && b.seq == 0 && b.kind.value == "" && b.data_type == .None
+
+    // A payload alone is a message without headers.
+    let alone = HxParts.of_event("part", std.bytes.of_str("xyz"))?
+    let .Some(.Part(a)) = alone else { fail hx_test_error("no part") }
+    assert a.bytes == .Some(Blob.from_text("xyz")) && a.data_type == .None
+
+    // Headers the event has no member for are passed over, the ones of the format included.
+    let more = hx_part_message([hx_named("Later", aws.eventstream.Value.Int { value: 4 }), hx_named("DataType", aws.eventstream.Value.Text { value: "BINARY" })], "q")
+    let .Some(.Part(known)) = HxParts.of_message("part", more)? else { fail hx_test_error("no part") }
+    assert known.data_type == .Some("BINARY") && known.bytes == .Some(Blob.from_text("q"))
+}
+
+test "what a union with headers writes is what it reads" {
+    let .Part(p) = hx_back(HxParts.Part(hx_full()))? else { fail hx_test_error("no part") }
+    assert p.bytes == .Some(Blob.from_text("abc")) && p.data_type == .Some("UTF8") && p.final == .Some(true)
+    assert p.tiny == .Some(-2) && p.small == .Some(-300) && p.count == .Some(70000) && p.offset == .Some(-5_000_000_000)
+    assert p.digest == .Some(Blob { bytes: [0, 255, 7] }) && p.at == .Some(Timestamp { ns: 1_700_000_000_250_000_000 })
+    assert p.mode == .Some(HxMode { value: "slow" }) && p.seq == 9 && p.kind.value == "fast"
+
+    // The ends of each number.
+    let wide = HxPart { tiny: .Some(-128), small: .Some(32767), count: .Some(std.i32.MIN), offset: .Some(std.i64.MAX), seq: std.i64.MIN, kind: HxMode { value: "" } }
+    let .Part(w) = hx_back(HxParts.Part(wide))? else { fail hx_test_error("no part") }
+    assert w.tiny == .Some(-128) && w.small == .Some(32767) && w.count == .Some(std.i32.MIN) && w.offset == .Some(std.i64.MAX) && w.seq == std.i64.MIN
+
+    // An event whose members share the payload: the headers are no part of it, and come back.
+    let meta = HxMeta { name: "a, \"b\" {c}", size: .Some(3), trace: .Some("t-1"), hops: 2 }
+    let sent = HxParts.to_message(HxParts.Meta(meta))?
+    assert std.text.from_utf8_lossy(sent.payload) == "{\"Name\":\"a, \\\"b\\\" {c}\",\"Size\":3}"
+    assert hx_headers(sent) == [":message-type=text event", ":event-type=text meta", ":content-type=text application/json", "Trace=text t-1", "Hops=int 2"]
+    let .Meta(m) = hx_back(HxParts.Meta(HxMeta { name: "a, \"b\" {c}", size: .Some(3), trace: .Some("t-1"), hops: 2 }))? else { fail hx_test_error("no meta") }
+    assert m.name == "a, \"b\" {c}" && m.size == .Some(3) && m.trace == .Some("t-1") && m.hops == 2
+    // What the payload says of a member that is a header does not count: the header does.
+    let said = aws.eventstream.Message.event("meta", "application/json", std.bytes.of_str("{\"Name\":\"n\",\"trace\":\"body\",\"Hops\":7}"))
+    let .Some(.Meta(quiet)) = HxParts.of_message("meta", said)? else { fail hx_test_error("no meta") }
+    assert quiet.name == "n" && quiet.trace == .None && quiet.hops == 0
+
+    // An event that is headers and nothing else: no payload, and nothing said of one.
+    let mark = HxParts.to_message(HxParts.Mark(HxMark { id: "m-1", when: .Some(DateTime { ns: 1_500_000_000 }) }))?
+    assert hx_headers(mark) == [":message-type=text event", ":event-type=text mark", "Id=text m-1", "When=time 1500"]
+    assert mark.payload.is_empty()
+    let .Mark(k) = hx_back(HxParts.Mark(HxMark { id: "m-1", when: .Some(DateTime { ns: 1_500_000_000 }) }))? else { fail hx_test_error("no mark") }
+    assert k.id == "m-1" && k.when == .Some(DateTime { ns: 1_500_000_000 })
+
+    // An event without headers in such a union is read and written as in any other.
+    let .Note(n) = hx_back(HxParts.Note(HxNote { text: .Some("hi") }))? else { fail hx_test_error("no note") }
+    assert n.text == .Some("hi")
+    assert HxParts.of_message("later", aws.eventstream.Message.event("later", "", []))? is .None
+}
+
+/// The failure of reading the event `part` whose message has the one header `h`.
+priv fn hx_refused(h: aws.eventstream.Header) -> str {
+    let read = try HxParts.of_message("part", hx_part_message([hx_named(h.name, h.value)], "x"))
+    match read {
+        .Ok(_) => "read",
+        .Err(e) => "${e.kind.name()} ${e.code}: ${e.message}",
+    }
+}
+
+test "a header of another type than its member is an event that cannot be read" {
+    let text = aws.eventstream.Value.Text { value: "1" }
+    let long = aws.eventstream.Value.Long { value: 1 }
+    assert hx_refused(hx_named("DataType", long)) == "serialization MalformedEvent: its header `DataType` is a long, not a text"
+    assert hx_refused(hx_named("Final", text)) == "serialization MalformedEvent: its header `Final` is a text, not a boolean"
+    assert hx_refused(hx_named("Tiny", aws.eventstream.Value.Short { value: 1 })) == "serialization MalformedEvent: its header `Tiny` is a short, not a byte"
+    assert hx_refused(hx_named("Small", aws.eventstream.Value.Byte { value: 1 })) == "serialization MalformedEvent: its header `Small` is a byte, not a short"
+    assert hx_refused(hx_named("Count", long)) == "serialization MalformedEvent: its header `Count` is a long, not an integer"
+    assert hx_refused(hx_named("Offset", aws.eventstream.Value.Int { value: 1 })) == "serialization MalformedEvent: its header `Offset` is an integer, not a long"
+    assert hx_refused(hx_named("Digest", text)) == "serialization MalformedEvent: its header `Digest` is a text, not bytes"
+    assert hx_refused(hx_named("At", long)) == "serialization MalformedEvent: its header `At` is a long, not a timestamp"
+    assert hx_refused(hx_named("Mode", aws.eventstream.Value.Bool { value: true })) == "serialization MalformedEvent: its header `Mode` is a boolean, not a text"
+    assert hx_refused(hx_named("Seq", aws.eventstream.Value.Timestamp { millis: 1 })) == "serialization MalformedEvent: its header `Seq` is a timestamp, not a long"
+    assert hx_refused(hx_named("Kind", aws.eventstream.Value.Bytes { value: [1] })) == "serialization MalformedEvent: its header `Kind` is bytes, not a text"
+    assert hx_refused(hx_named("DataType", aws.eventstream.Value.Uuid { bytes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] })) == "serialization MalformedEvent: its header `DataType` is a UUID, not a text"
+    // Of two headers of one name the first is the member's, as it is for the headers that say
+    // what a message is.
+    let twice = hx_part_message([hx_named("DataType", text), hx_named("DataType", long)], "x")
+    let .Some(.Part(first)) = HxParts.of_message("part", twice)? else { fail hx_test_error("no part") }
+    assert first.data_type == .Some("1")
+}
+
+priv fn hx_listen(asks: u64) -> str needs { Call } fails { Error } {
+    let op = RestOp { name: "Listen", method: "POST", uri: "/feeds/{Feed}/listen" }
+    let feed = aws.internal.call_rest_events<EvRestAsk, EvRestStarted, HxParts>(ev_api("restJson1"), op, EvRestAsk { feed: "f" })?
+    defer feed.close()
+    let out = ""
+    for _ in 0..asks {
+        let next = try feed.next()
+        match next {
+            .Ok(.Some(.Part(p))) => out.push("part ${p.data_type ?? "-"} ${std.text.from_utf8_lossy((p.bytes ?? Blob { bytes: [] }).bytes)}|"),
+            .Ok(.Some(.Mark(k))) => out.push("mark ${k.id}|"),
+            .Ok(.Some(_)) => out.push("other|"),
+            .Ok(.None) => out.push(".|"),
+            .Err(e) => out.push("!${e.kind.name()} ${e.code}: ${e.message} [${e.request_id}]|"),
+        }
+    }
+    out
+}
+
+test "an answer hands over events with the members their headers carry, and fails the one whose header is of another type" {
+    let tape: Vec<u8> = []
+    tape.push_bytes(hx_wire(HX_FULL_WIRE))
+    tape.push_bytes(aws.eventstream.encode(hx_part_message([hx_named("DataType", aws.eventstream.Value.Int { value: 7 })], "bad")) ?? [])
+    tape.push_bytes(hx_bytes(HxParts.Mark(HxMark { id: "m-2" }))?)
+    provide { Spooled(std.enc.hex_str(tape), 16, 0, 0) } {
+        // The event that cannot be read is the failure of one `next`, as one whose payload
+        // cannot be read is, and the events after it are still there.
+        assert hx_listen(4)? == "part UTF8 abc|!serialization MalformedEvent: event `part`: its header `DataType` is an integer, not a text [req-1]|mark m-2|.|"
+    }
+}
+
+test "the events of a call that goes both ways are signed with their headers, and its answer read with them" {
+    let tape: Vec<u8> = []
+    tape.push_bytes(hx_wire(HX_FULL_WIRE))
+    tape.push_bytes(hx_bytes(HxParts.Mark(HxMark { id: "m-3" }))?)
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape, 0),
+        Call.Live(Config { region_name: "eu-west-1" }),
+    } {
+        let op = RestOp { name: "Pass", method: "POST", uri: "/feeds/{Feed}/pass" }
+        let call = aws.internal.call_rest_duplex<EvRestAsk, HxParts, EvRestStarted, HxParts>(talk_api(AUTH_SIGV4), op, EvRestAsk { feed: "f1" })?
+        defer call.close()
+        call.send(HxParts.Part(hx_full()))?
+        call.send(HxParts.Meta(HxMeta { name: "n", trace: .Some("t-1"), hops: 2 }))?
+        call.end()?
+        assert call.sent() == 2
+
+        // Each message that went out wraps the message of an event whole, its headers
+        // included, and its signature is over those bytes: a header that changed on the way
+        // would not be the one that was signed.
+        let prior = aws.sigv4.signature_of(TalkerCtl.begun()[0])
+        let sent = messages_in(TalkerCtl.written())
+        assert sent.len() == 3
+        let inner: Vec<Vec<u8>> = []
+        for outer in sent {
+            assert outer.headers.len() == 2 && outer.headers[0].name == ":date" && outer.headers[1].name == ":chunk-signature"
+            let aws.eventstream.Value.Timestamp { millis } = outer.headers[0].value else { fail hx_test_error("no date") }
+            let aws.eventstream.Value.Bytes { value } = outer.headers[1].value else { fail hx_test_error("no signature") }
+            let again = aws.sigv4.sign_event(prior, outer.payload, talk_creds(), "eu-west-1", "demo", std.time.Timestamp { ns: millis * 1_000_000 })?
+            assert again.signature == std.enc.hex_str(value)
+            prior = again.signature.clone()
+            inner.push(outer.payload.clone())
+        }
+        // What was signed first is the event as it is on the wire, byte for byte.
+        assert std.enc.hex_str(inner[0]) == HX_FULL_WIRE
+        // The same event with one header another is another signature.
+        let other = hx_full()
+        other.data_type = .Some("BINARY")
+        let first_prior = aws.sigv4.signature_of(TalkerCtl.begun()[0])
+        let aws.eventstream.Value.Timestamp { millis: at } = sent[0].headers[0].value else { fail hx_test_error("no date") }
+        let now = std.time.Timestamp { ns: at * 1_000_000 }
+        let signed = aws.sigv4.sign_event(first_prior, inner[0], talk_creds(), "eu-west-1", "demo", now)?
+        let changed = aws.sigv4.sign_event(first_prior, hx_bytes(HxParts.Part(other))?, talk_creds(), "eu-west-1", "demo", now)?
+        assert signed.signature != changed.signature
+        let second = hx_decoded(inner[1])?
+        assert hx_headers(second) == [":message-type=text event", ":event-type=text meta", ":content-type=text application/json", "Trace=text t-1", "Hops=int 2"]
+        assert std.text.from_utf8_lossy(second.payload) == "{\"Name\":\"n\"}"
+        assert inner[2].is_empty()
+
+        // And the answer: its events, with what their headers carry.
+        let answer = call.answer()?
+        defer answer.close()
+        let .Some(.Part(p)) = answer.next()? else { fail hx_test_error("no part") }
+        assert p.data_type == .Some("UTF8") && p.offset == .Some(-5_000_000_000) && p.bytes == .Some(Blob.from_text("abc"))
+        let .Some(.Mark(k)) = answer.next()? else { fail hx_test_error("no mark") }
+        assert k.id == "m-3" && k.when == .None
+        assert answer.next()? is .None
+    }
+}
+
+test "a header that has no room for its value fails the send, and nothing goes out" {
+    let long = std.text.repeat("x", 32768)
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape_of_ticks(), 0),
+        Call.Live(Config { region_name: "eu-west-1" }),
+    } {
+        let op = RestOp { name: "Pass", method: "POST", uri: "/feeds/{Feed}/pass" }
+        let call = aws.internal.call_rest_duplex<EvRestAsk, HxParts, EvRestStarted, HxParts>(talk_api(AUTH_SIGV4), op, EvRestAsk { feed: "f1" })?
+        defer call.close()
+        let wordy = hx_part()
+        wordy.data_type = .Some(long)
+        let refused = try call.send(HxParts.Part(wordy))
+        assert refused is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && e.message == "Demo Pass: the event is too large to send: the value of `DataType` is 32768 bytes, more than 32767"
+        assert call.sent() == 0 && TalkerCtl.written().is_empty()
+        // The order of the signatures is not broken: the next event goes out.
+        call.send(HxParts.Mark(HxMark { id: "m" }))?
+        assert call.sent() == 1
+    }
+}
+
+test "every type a header member can have is the header of its type, both ways" {
+    assert hx_header(hx_named("h", EventHeader.to_header<bool>(true))) == "h=bool true"
+    assert hx_header(hx_named("h", EventHeader.to_header<i8>(-7))) == "h=byte -7"
+    assert hx_header(hx_named("h", EventHeader.to_header<i16>(-7))) == "h=short -7"
+    assert hx_header(hx_named("h", EventHeader.to_header<i32>(-7))) == "h=int -7"
+    assert hx_header(hx_named("h", EventHeader.to_header<i64>(-7))) == "h=long -7"
+    assert hx_header(hx_named("h", EventHeader.to_header<str>("né"))) == "h=text né"
+    assert hx_header(hx_named("h", EventHeader.to_header<Blob>(Blob { bytes: [1, 2] }))) == "h=bytes 0102"
+    assert hx_header(hx_named("h", EventHeader.to_header<Timestamp>(Timestamp { ns: 2_000_000 }))) == "h=time 2"
+    assert hx_header(hx_named("h", EventHeader.to_header<DateTime>(DateTime { ns: 3_000_000 }))) == "h=time 3"
+    assert hx_header(hx_named("h", EventHeader.to_header<HttpDate>(HttpDate { ns: 4_000_000_000 }))) == "h=time 4000"
+    assert hx_header(hx_named("h", EventHeader.to_header<EpochSeconds>(EpochSeconds { ns: 5_000_000_000 }))) == "h=time 5000"
+
+    let time = aws.eventstream.Value.Timestamp { millis: 1500 }
+    assert EventHeader.of_header<bool>(aws.eventstream.Value.Bool { value: false }) == .Some(false)
+    assert EventHeader.of_header<i8>(aws.eventstream.Value.Byte { value: -7 }) == .Some(-7)
+    assert EventHeader.of_header<i16>(aws.eventstream.Value.Short { value: -7 }) == .Some(-7)
+    assert EventHeader.of_header<i32>(aws.eventstream.Value.Int { value: -7 }) == .Some(-7)
+    assert EventHeader.of_header<i64>(aws.eventstream.Value.Long { value: -7 }) == .Some(-7)
+    assert EventHeader.of_header<str>(aws.eventstream.Value.Text { value: "né" }) == .Some("né")
+    assert EventHeader.of_header<Blob>(aws.eventstream.Value.Bytes { value: [1, 2] }) == .Some(Blob { bytes: [1, 2] })
+    assert EventHeader.of_header<Timestamp>(time) == .Some(Timestamp { ns: 1_500_000_000 })
+    assert EventHeader.of_header<DateTime>(time) == .Some(DateTime { ns: 1_500_000_000 })
+    assert EventHeader.of_header<HttpDate>(time) == .Some(HttpDate { ns: 1_500_000_000 })
+    assert EventHeader.of_header<EpochSeconds>(time) == .Some(EpochSeconds { ns: 1_500_000_000 })
+    // No type reads the header of another: a number is not widened, and a text is no bytes.
+    assert EventHeader.of_header<i64>(aws.eventstream.Value.Int { value: 1 }) is .None
+    assert EventHeader.of_header<i32>(aws.eventstream.Value.Short { value: 1 }) is .None
+    assert EventHeader.of_header<Blob>(aws.eventstream.Value.Text { value: "x" }) is .None
+    assert EventHeader.of_header<str>(aws.eventstream.Value.Bytes { value: [120] }) is .None
+    assert EventHeader.of_header<Timestamp>(aws.eventstream.Value.Long { value: 1 }) is .None
+    assert EventHeader.of_header<bool>(aws.eventstream.Value.Byte { value: 1 }) is .None
+}
+
+test "a timestamp in a header is its milliseconds, the one before for an instant between two" {
+    assert hx_header(hx_named("h", aws.internal.header_of_ns(1_999_999))) == "h=time 1"
+    assert hx_header(hx_named("h", aws.internal.header_of_ns(0))) == "h=time 0"
+    assert hx_header(hx_named("h", aws.internal.header_of_ns(-1))) == "h=time -1"
+    assert hx_header(hx_named("h", aws.internal.header_of_ns(-1_000_000))) == "h=time -1"
+    assert hx_header(hx_named("h", aws.internal.header_of_ns(-1_000_001))) == "h=time -2"
+    assert hx_header(hx_named("h", aws.internal.header_of_ns(std.i64.MIN))) == "h=time -9223372036855"
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: -2 }) == .Some(-2_000_000)
+    // An instant the nanoseconds have no room for is the nearest end of their range.
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: 9_223_372_036_854 }) == .Some(9_223_372_036_854_000_000)
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: 9_223_372_036_855 }) == .Some(std.i64.MAX)
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: 253_402_300_799_000 }) == .Some(std.i64.MAX)
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: -9_223_372_036_855 }) == .Some(std.i64.MIN)
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Long { value: 5 }) is .None
+}
+
+test "the payload the members of an event share leaves out the ones that are headers" {
+    let meta = HxMeta { name: "n", size: .Some(3), trace: .Some("t"), hops: 2 }
+    assert std.text.from_utf8_lossy(aws.internal.sent_json_without<HxMeta>(meta, ["trace", "Hops"])?) == "{\"Name\":\"n\",\"Size\":3}"
+    assert std.text.from_utf8_lossy(aws.internal.sent_json_without<HxMeta>(meta, [])?) == "{\"Name\":\"n\",\"Size\":3,\"trace\":\"t\",\"Hops\":2}"
+    assert std.text.from_utf8_lossy(aws.internal.sent_json_without<HxMeta>(meta, ["Name", "Size", "trace", "Hops"])?) == "{}"
+    // A value is kept as it was written, whatever it holds.
+    let tricky = HxMeta { name: "\"trace\":1,{}[]\\", trace: .Some("}"), hops: 1 }
+    assert std.text.from_utf8_lossy(aws.internal.sent_json_without<HxMeta>(tricky, ["trace"])?) == "{\"Name\":\"\\\"trace\\\":1,{}[]\\\\\",\"Hops\":1}"
+    // What is no object has no members to tell from headers.
+    let refused = try aws.internal.sent_json_without<str>("x", ["trace"])
+    assert refused is .Err(e) && e.kind == .Config && e.code == "InvalidRequest"
+}

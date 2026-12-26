@@ -1,0 +1,398 @@
+/// Members of an event that travel as headers of its message (`smithy.api#eventHeader`): what
+/// the generator makes of the one operation of the AWS models that has them, SageMaker
+/// Runtime HTTP/2's `InvokeEndpointWithBidirectionalStream`, and of a model with a header of
+/// every type one can have.
+namespace aws.codegen
+
+/// The model of SageMaker Runtime HTTP/2 (2025-10-01) as AWS publishes it, without its
+/// documentation, its endpoint rules and the constraints on its strings.
+priv const SAGEMAKER_H2_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.amazonaws.sagemakerruntimehttp2#AmazonSageMakerRuntimeHttp2": {"type": "service", "version": "2025-10-01", "operations": [{"target": "com.amazonaws.sagemakerruntimehttp2#InvokeEndpointWithBidirectionalStream"}], "traits": {"aws.api#service": {"sdkId": "SageMaker Runtime HTTP2", "arnNamespace": "sagemaker", "cloudFormationName": "SageMakerRuntime", "endpointPrefix": "runtime.sagemaker"}, "aws.auth#sigv4": {"name": "sagemaker"}, "aws.protocols#restJson1": {"http": ["h2"], "eventStreamHttp": ["h2"]}, "smithy.api#title": "Amazon SageMaker Runtime HTTP2"}},
+        "com.amazonaws.sagemakerruntimehttp2#InputValidationError": {"type": "structure", "members": {"Message": {"target": "smithy.api#String", "traits": {}}, "ErrorCode": {"target": "smithy.api#String", "traits": {}}}, "traits": {"smithy.api#error": "client", "smithy.api#httpError": 400}},
+        "com.amazonaws.sagemakerruntimehttp2#InternalServerError": {"type": "structure", "members": {"Message": {"target": "smithy.api#String", "traits": {}}, "ErrorCode": {"target": "smithy.api#String", "traits": {}}}, "traits": {"smithy.api#error": "server", "smithy.api#httpError": 500}},
+        "com.amazonaws.sagemakerruntimehttp2#InternalStreamFailure": {"type": "structure", "members": {"Message": {"target": "smithy.api#String", "traits": {}}}, "traits": {"smithy.api#error": "server"}},
+        "com.amazonaws.sagemakerruntimehttp2#InvokeEndpointWithBidirectionalStream": {"type": "operation", "input": {"target": "com.amazonaws.sagemakerruntimehttp2#InvokeEndpointWithBidirectionalStreamInput"}, "output": {"target": "com.amazonaws.sagemakerruntimehttp2#InvokeEndpointWithBidirectionalStreamOutput"}, "errors": [{"target": "com.amazonaws.sagemakerruntimehttp2#InputValidationError"}, {"target": "com.amazonaws.sagemakerruntimehttp2#InternalServerError"}, {"target": "com.amazonaws.sagemakerruntimehttp2#InternalStreamFailure"}, {"target": "com.amazonaws.sagemakerruntimehttp2#ModelError"}, {"target": "com.amazonaws.sagemakerruntimehttp2#ModelStreamError"}, {"target": "com.amazonaws.sagemakerruntimehttp2#ServiceUnavailableError"}], "traits": {"smithy.api#http": {"method": "POST", "uri": "/endpoints/{EndpointName}/invocations-bidirectional-stream"}}},
+        "com.amazonaws.sagemakerruntimehttp2#InvokeEndpointWithBidirectionalStreamInput": {"type": "structure", "members": {"EndpointName": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}}, "Body": {"target": "com.amazonaws.sagemakerruntimehttp2#RequestStreamEvent", "traits": {"smithy.api#httpPayload": {}, "smithy.api#required": {}}}, "TargetVariant": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "X-Amzn-SageMaker-Target-Variant"}}, "ModelInvocationPath": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "X-Amzn-SageMaker-Model-Invocation-Path"}}, "ModelQueryString": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "X-Amzn-SageMaker-Model-Query-String"}}}, "traits": {"smithy.api#input": {}}},
+        "com.amazonaws.sagemakerruntimehttp2#InvokeEndpointWithBidirectionalStreamOutput": {"type": "structure", "members": {"Body": {"target": "com.amazonaws.sagemakerruntimehttp2#ResponseStreamEvent", "traits": {"smithy.api#httpPayload": {}, "smithy.api#required": {}}}, "InvokedProductionVariant": {"target": "smithy.api#String", "traits": {"smithy.api#httpHeader": "X-Amzn-Invoked-Production-Variant"}}}, "traits": {"smithy.api#output": {}}},
+        "com.amazonaws.sagemakerruntimehttp2#ModelError": {"type": "structure", "members": {"Message": {"target": "smithy.api#String", "traits": {}}, "OriginalStatusCode": {"target": "smithy.api#Integer", "traits": {}}, "OriginalMessage": {"target": "smithy.api#String", "traits": {}}, "LogStreamArn": {"target": "smithy.api#String", "traits": {}}, "ErrorCode": {"target": "smithy.api#String", "traits": {}}}, "traits": {"smithy.api#error": "client", "smithy.api#httpError": 424}},
+        "com.amazonaws.sagemakerruntimehttp2#ModelStreamError": {"type": "structure", "members": {"Message": {"target": "smithy.api#String", "traits": {}}, "ErrorCode": {"target": "smithy.api#String", "traits": {}}}, "traits": {"smithy.api#error": "client"}},
+        "com.amazonaws.sagemakerruntimehttp2#RequestPayloadPart": {"type": "structure", "members": {"Bytes": {"target": "com.amazonaws.sagemakerruntimehttp2#SensitiveBlob", "traits": {"smithy.api#eventPayload": {}}}, "DataType": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}}}, "CompletionState": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}}}, "P": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}}}}, "traits": {}},
+        "com.amazonaws.sagemakerruntimehttp2#RequestStreamEvent": {"type": "union", "members": {"PayloadPart": {"target": "com.amazonaws.sagemakerruntimehttp2#RequestPayloadPart", "traits": {}}}, "traits": {"smithy.api#streaming": {}}},
+        "com.amazonaws.sagemakerruntimehttp2#ResponsePayloadPart": {"type": "structure", "members": {"Bytes": {"target": "com.amazonaws.sagemakerruntimehttp2#SensitiveBlob", "traits": {"smithy.api#eventPayload": {}}}, "DataType": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}}}, "CompletionState": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}}}, "P": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}}}}, "traits": {}},
+        "com.amazonaws.sagemakerruntimehttp2#ResponseStreamEvent": {"type": "union", "members": {"PayloadPart": {"target": "com.amazonaws.sagemakerruntimehttp2#ResponsePayloadPart", "traits": {}}, "ModelStreamError": {"target": "com.amazonaws.sagemakerruntimehttp2#ModelStreamError", "traits": {}}, "InternalStreamFailure": {"target": "com.amazonaws.sagemakerruntimehttp2#InternalStreamFailure", "traits": {}}}, "traits": {"smithy.api#streaming": {}}},
+        "com.amazonaws.sagemakerruntimehttp2#SensitiveBlob": {"type": "blob", "traits": {}},
+        "com.amazonaws.sagemakerruntimehttp2#ServiceUnavailableError": {"type": "structure", "members": {"Message": {"target": "smithy.api#String", "traits": {}}, "ErrorCode": {"target": "smithy.api#String", "traits": {}}}, "traits": {"smithy.api#error": "server", "smithy.api#httpError": 503}}
+    }
+}"#
+
+priv const RELAY_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#RelayService": {
+            "type": "service",
+            "version": "2025-01-01",
+            "operations": [{"target": "com.example#Pass"}],
+            "traits": {
+                "aws.api#service": {"sdkId": "Relay", "endpointPrefix": "relay"},
+                "aws.auth#sigv4": {"name": "relay"},
+                "aws.protocols#restJson1": {"http": ["http/1.1", "h2"], "eventStreamHttp": ["h2"]},
+                "smithy.api#title": "Relay"
+            }
+        },
+        "com.example#Pass": {
+            "type": "operation",
+            "input": {"target": "com.example#PassRequest"},
+            "output": {"target": "com.example#PassResponse"},
+            "traits": {"smithy.api#http": {"method": "POST", "uri": "/rooms/{Room}/pass", "code": 200}}
+        },
+        "com.example#PassRequest": {
+            "type": "structure",
+            "members": {
+                "Room": {"target": "smithy.api#String", "traits": {"smithy.api#httpLabel": {}, "smithy.api#required": {}}},
+                "Said": {"target": "com.example#Parts", "traits": {"smithy.api#httpPayload": {}, "smithy.api#required": {}}}
+            }
+        },
+        "com.example#PassResponse": {
+            "type": "structure",
+            "members": {"Heard": {"target": "com.example#Parts", "traits": {"smithy.api#httpPayload": {}}}}
+        },
+        "com.example#Parts": {
+            "type": "union",
+            "members": {
+                "part": {"target": "com.example#Part"},
+                "meta": {"target": "com.example#Meta"},
+                "mark": {"target": "com.example#Mark"},
+                "note": {"target": "com.example#Note"}
+            },
+            "traits": {"smithy.api#streaming": {}}
+        },
+        "com.example#Part": {
+            "type": "structure",
+            "members": {
+                "Bytes": {"target": "smithy.api#Blob", "traits": {"smithy.api#eventPayload": {}}},
+                "DataType": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}}},
+                "Final": {"target": "smithy.api#Boolean", "traits": {"smithy.api#eventHeader": {}}},
+                "Tiny": {"target": "smithy.api#Byte", "traits": {"smithy.api#eventHeader": {}}},
+                "Small": {"target": "smithy.api#Short", "traits": {"smithy.api#eventHeader": {}}},
+                "Count": {"target": "smithy.api#Integer", "traits": {"smithy.api#eventHeader": {}}},
+                "Offset": {"target": "smithy.api#Long", "traits": {"smithy.api#eventHeader": {}}},
+                "Digest": {"target": "smithy.api#Blob", "traits": {"smithy.api#eventHeader": {}}},
+                "At": {"target": "smithy.api#Timestamp", "traits": {"smithy.api#eventHeader": {}}},
+                "Mode": {"target": "com.example#Mode", "traits": {"smithy.api#eventHeader": {}}},
+                "Seq": {"target": "smithy.api#Long", "traits": {"smithy.api#eventHeader": {}, "smithy.api#required": {}}},
+                "Kind": {"target": "com.example#Mode", "traits": {"smithy.api#eventHeader": {}, "smithy.api#required": {}}}
+            }
+        },
+        "com.example#Meta": {
+            "type": "structure",
+            "members": {
+                "Name": {"target": "smithy.api#String", "traits": {"smithy.api#required": {}}},
+                "Size": {"target": "smithy.api#Integer"},
+                "Trace": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}, "smithy.api#jsonName": "trace"}},
+                "Hops": {"target": "smithy.api#Integer", "traits": {"smithy.api#eventHeader": {}, "smithy.api#required": {}}}
+            }
+        },
+        "com.example#Mark": {
+            "type": "structure",
+            "members": {
+                "Id": {"target": "smithy.api#String", "traits": {"smithy.api#eventHeader": {}, "smithy.api#required": {}}},
+                "When": {"target": "smithy.api#Timestamp", "traits": {"smithy.api#eventHeader": {}, "smithy.api#timestampFormat": "date-time"}}
+            }
+        },
+        "com.example#Note": {"type": "structure", "members": {"Text": {"target": "smithy.api#String"}}},
+        "com.example#Mode": {"type": "enum", "members": {"FAST": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "fast"}}, "SLOW": {"target": "smithy.api#Unit", "traits": {"smithy.api#enumValue": "slow"}}}}
+    }
+}"#
+
+priv fn relay_plan() -> Plan {
+    plan_text(RELAY_MODEL).ok() ?? empty_plan()
+}
+
+priv fn relay_planned(from: str, to: str) -> Plan {
+    assert (try RELAY_MODEL.find(from)).is_ok()
+    plan_text(std.text.replace(RELAY_MODEL, from, to)).ok() ?? empty_plan()
+}
+
+/// One line for each member of the event `wire` of the union `d` that is a header.
+priv fn headers_of(d: StructDef, wire: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in d.events {
+        if e.wire != wire { continue }
+        for h in e.headers {
+            let must = if h.required { ", required" } else { "" }
+            let text = if h.is_enum { ", enum" } else { "" }
+            out.push("${h.wire}=${h.field}: ${h.ty} (${h.key}${must}${text})")
+        }
+    }
+    out
+}
+
+test "the SageMaker call that goes both ways is generated, with the headers of its events" {
+    let p = plan_text(SAGEMAKER_H2_MODEL).ok() ?? empty_plan()
+    let call = the_op(p, "InvokeEndpointWithBidirectionalStream")
+    assert call.skipped == "" && call.answer == "duplex"
+    assert call.sends == "RequestStreamEvent" && call.events == "ResponseStreamEvent"
+    assert generated_ops(p) == 1
+    assert render_op(call).ends_with("    @aws.op(name: \"InvokeEndpointWithBidirectionalStream\", method: \"POST\", uri: \"/endpoints/{EndpointName}/invocations-bidirectional-stream\")\n    fn invoke_endpoint_with_bidirectional_stream(input: InvokeEndpointWithBidirectionalStreamInput) -> aws.Duplex<RequestStreamEvent, InvokeEndpointWithBidirectionalStreamOutput, ResponseStreamEvent> fails { aws.Error }\n")
+
+    let sent = the_struct(p, "RequestStreamEvent")
+    assert sent.is_sent && !sent.is_events
+    assert events_of(sent) == ["PayloadPart=PayloadPart: RequestPayloadPart (bytes: blob aws.Blob)"]
+    assert headers_of(sent, "PayloadPart") == ["DataType=data_type: str (DataType)", "CompletionState=completion_state: str (CompletionState)", "P=p: str (P)"]
+    assert render_struct(sent) == r#"/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: each
+/// is one variant.
+pub enum RequestStreamEvent {
+    PayloadPart(RequestPayloadPart),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for RequestStreamEvent {
+    fn default() -> RequestStreamEvent { .Unknown("") }
+}
+
+impl aws.EventInput for RequestStreamEvent {
+    fn to_message(event: RequestStreamEvent) -> aws.eventstream.Message fails { aws.Error } {
+        match event {
+            .PayloadPart(e) => {
+                let message = aws.eventstream.Message.event("PayloadPart", "application/octet-stream", aws.internal.sent_blob_opt(e.bytes))
+                aws.internal.sent_header_opt<str>(mut message, "DataType", e.data_type)
+                aws.internal.sent_header_opt<str>(mut message, "CompletionState", e.completion_state)
+                aws.internal.sent_header_opt<str>(mut message, "P", e.p)
+                message
+            },
+            .Unknown(name) => fail aws.internal.unknown_event("RequestStreamEvent", name),
+        }
+    }
+}
+"#
+
+    let read = the_struct(p, "ResponseStreamEvent")
+    assert read.is_events && !read.is_sent
+    assert events_of(read) == ["PayloadPart=PayloadPart: ResponsePayloadPart (bytes: blob aws.Blob)"]
+    assert headers_of(read, "PayloadPart") == ["DataType=data_type: str (DataType)", "CompletionState=completion_state: str (CompletionState)", "P=p: str (P)"]
+    assert exceptions_of(read) == ["ModelStreamError=ModelStreamError 400", "InternalStreamFailure=InternalStreamFailure 500"]
+    assert render_struct(read) == r#"/// The events of a stream, as an `aws.Events` hands them over: each is one variant. An
+/// error the model has in this union ends the stream as the failure of `next`, and an
+/// event this client does not know is passed over.
+pub enum ResponseStreamEvent {
+    PayloadPart(ResponsePayloadPart),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for ResponseStreamEvent {
+    fn default() -> ResponseStreamEvent { .Unknown("") }
+}
+
+impl aws.EventUnion for ResponseStreamEvent {
+    fn of_event(name: str, payload: [u8]) -> Option<ResponseStreamEvent> fails { aws.Error } {
+        ResponseStreamEvent.of_message(name, aws.eventstream.Message { payload: payload.to_vec() })?
+    }
+
+    fn of_message(name: str, message: aws.eventstream.Message) -> Option<ResponseStreamEvent> fails { aws.Error } {
+        match name {
+            "PayloadPart" => .Some(.PayloadPart(ResponsePayloadPart {
+                bytes: .Some(aws.Blob.from_bytes(message.payload)),
+                data_type: aws.internal.event_header<str>(message, "DataType")?,
+                completion_state: aws.internal.event_header<str>(message, "CompletionState")?,
+                p: aws.internal.event_header<str>(message, "P")?,
+            })),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        match name {
+            "ModelStreamError" => "ModelStreamError",
+            "InternalStreamFailure" => "InternalStreamFailure",
+            _ => name.clone(),
+        }
+    }
+
+    fn error_status(name: str) -> u16 {
+        match name {
+            "ModelStreamError" => 400,
+            "InternalStreamFailure" => 500,
+            _ => 0,
+        }
+    }
+}
+"#
+}
+
+test "a header of every type a member can have is written and read as its type" {
+    let p = relay_plan()
+    let pass = the_op(p, "Pass")
+    assert pass.skipped == "" && pass.answer == "duplex" && pass.sends == "Parts" && pass.events == "Parts"
+    let parts = the_struct(p, "Parts")
+    assert parts.is_sent && parts.is_events
+    // An event with a payload of its own, one whose members share the payload, one that is
+    // headers and nothing else, and one without a header.
+    assert events_of(parts) == ["part=Part: Part (bytes: blob aws.Blob)", "meta=Meta: Meta", "mark=Mark: Mark", "note=Note: Note"]
+    assert headers_of(parts, "part") == [
+        "DataType=data_type: str (DataType)",
+        "Final=final: bool (Final)",
+        "Tiny=tiny: i8 (Tiny)",
+        "Small=small: i16 (Small)",
+        "Count=count: i32 (Count)",
+        "Offset=offset: i64 (Offset)",
+        "Digest=digest: aws.Blob (Digest)",
+        "At=at: aws.Timestamp (At)",
+        "Mode=mode: Mode (Mode, enum)",
+        "Seq=seq: i64 (Seq, required)",
+        "Kind=kind: Mode (Kind, required, enum)",
+    ]
+    // A header is called what the model calls its member, whatever its key in JSON is.
+    assert headers_of(parts, "meta") == ["Trace=trace: str (trace)", "Hops=hops: i32 (Hops, required)"]
+    assert headers_of(parts, "mark") == ["Id=id: str (Id, required)", "When=when: aws.DateTime (When)"]
+    assert headers_of(parts, "note").is_empty()
+    for e in parts.events {
+        assert e.bare == (e.wire == "mark")
+    }
+    assert render_struct(parts) == r#"/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: each
+/// is one variant.
+///
+/// The events of a stream, as an `aws.Events` hands them over: each is one variant. An
+/// error the model has in this union ends the stream as the failure of `next`, and an
+/// event this client does not know is passed over.
+pub enum Parts {
+    Part(Part),
+    Meta(Meta),
+    Mark(Mark),
+    Note(Note),
+    /// A member this client does not know, by its name: the service has it and the model
+    /// this was generated from does not. Empty for a value of which no member is set,
+    /// which is the default. It cannot be sent: a call whose input holds one fails.
+    Unknown(str),
+}
+
+impl std.Default for Parts {
+    fn default() -> Parts { .Unknown("") }
+}
+
+impl aws.EventUnion for Parts {
+    fn of_event(name: str, payload: [u8]) -> Option<Parts> fails { aws.Error } {
+        Parts.of_message(name, aws.eventstream.Message { payload: payload.to_vec() })?
+    }
+
+    fn of_message(name: str, message: aws.eventstream.Message) -> Option<Parts> fails { aws.Error } {
+        match name {
+            "part" => .Some(.Part(Part {
+                bytes: .Some(aws.Blob.from_bytes(message.payload)),
+                data_type: aws.internal.event_header<str>(message, "DataType")?,
+                final: aws.internal.event_header<bool>(message, "Final")?,
+                tiny: aws.internal.event_header<i8>(message, "Tiny")?,
+                small: aws.internal.event_header<i16>(message, "Small")?,
+                count: aws.internal.event_header<i32>(message, "Count")?,
+                offset: aws.internal.event_header<i64>(message, "Offset")?,
+                digest: aws.internal.event_header<aws.Blob>(message, "Digest")?,
+                at: aws.internal.event_header<aws.Timestamp>(message, "At")?,
+                mode: match aws.internal.event_header<str>(message, "Mode")? { .Some(value) => .Some(Mode { value }), .None => .None },
+                seq: aws.internal.event_header_req<i64>(message, "Seq")?,
+                kind: Mode { value: aws.internal.event_header_req<str>(message, "Kind")? },
+            })),
+            "meta" => .Some(.Meta({
+                let e = aws.internal.event_json<Meta>(message.payload)?
+                e.trace = aws.internal.event_header<str>(message, "Trace")?
+                e.hops = aws.internal.event_header_req<i32>(message, "Hops")?
+                e
+            })),
+            "mark" => .Some(.Mark(Mark {
+                id: aws.internal.event_header_req<str>(message, "Id")?,
+                when: aws.internal.event_header<aws.DateTime>(message, "When")?,
+            })),
+            "note" => .Some(.Note(aws.internal.event_json<Note>(message.payload)?)),
+            _ => .None,
+        }
+    }
+
+    fn error_code(name: str) -> str {
+        name.clone()
+    }
+}
+
+impl aws.EventInput for Parts {
+    fn to_message(event: Parts) -> aws.eventstream.Message fails { aws.Error } {
+        match event {
+            .Part(e) => {
+                let message = aws.eventstream.Message.event("part", "application/octet-stream", aws.internal.sent_blob_opt(e.bytes))
+                aws.internal.sent_header_opt<str>(mut message, "DataType", e.data_type)
+                aws.internal.sent_header_opt<bool>(mut message, "Final", e.final)
+                aws.internal.sent_header_opt<i8>(mut message, "Tiny", e.tiny)
+                aws.internal.sent_header_opt<i16>(mut message, "Small", e.small)
+                aws.internal.sent_header_opt<i32>(mut message, "Count", e.count)
+                aws.internal.sent_header_opt<i64>(mut message, "Offset", e.offset)
+                aws.internal.sent_header_opt<aws.Blob>(mut message, "Digest", e.digest)
+                aws.internal.sent_header_opt<aws.Timestamp>(mut message, "At", e.at)
+                if e.mode is .Some(set) { aws.internal.sent_header<str>(mut message, "Mode", set.value) }
+                aws.internal.sent_header<i64>(mut message, "Seq", e.seq)
+                aws.internal.sent_header<str>(mut message, "Kind", e.kind.value)
+                message
+            },
+            .Meta(e) => {
+                let message = aws.eventstream.Message.event("meta", "application/json", aws.internal.sent_json_without<Meta>(e, ["trace", "Hops"])?)
+                aws.internal.sent_header_opt<str>(mut message, "Trace", e.trace)
+                aws.internal.sent_header<i32>(mut message, "Hops", e.hops)
+                message
+            },
+            .Mark(e) => {
+                let message = aws.eventstream.Message.event("mark", "", [])
+                aws.internal.sent_header<str>(mut message, "Id", e.id)
+                aws.internal.sent_header_opt<aws.DateTime>(mut message, "When", e.when)
+                message
+            },
+            .Note(e) => aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<Note>(e)?),
+            .Unknown(name) => fail aws.internal.unknown_event("Parts", name),
+        }
+    }
+}
+"#
+}
+
+test "a union without a header member is read from the payload, as before" {
+    let p = parley_plan()
+    let heard = render_struct(the_struct(p, "Heard"))
+    assert heard.contains("    fn of_event(name: str, payload: [u8]) -> Option<Heard> fails { aws.Error } {\n        match name {\n")
+    assert !heard.contains("of_message") && !heard.contains("event_header")
+    assert !render_struct(the_struct(p, "Said")).contains("sent_header")
+}
+
+test "the events of an awsJson answer are read with their headers too" {
+    let p = feed_planned(FEED_TEXT, "\"Text\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#eventHeader\": {}, \"smithy.api#required\": {}}}")
+    assert the_op(p, "Follow").skipped == "" && the_op(p, "Follow").answer == "events"
+    let posts = the_struct(p, "Posts")
+    assert headers_of(posts, "post") == ["Text=text: str (Text, required)"]
+    let text = render_struct(posts)
+    assert text.contains("    fn of_message(name: str, message: aws.eventstream.Message) -> Option<Posts> fails { aws.Error } {\n")
+    assert text.contains("                let e = aws.internal.event_json<Post>(message.payload)?\n                e.text = aws.internal.event_header_req<str>(message, \"Text\")?\n")
+    assert text.contains("            \"attachment\" => .Some(.Attachment(Attachment { bytes: aws.Blob.from_bytes(message.payload) })),\n")
+}
+
+test "a header member the format has no type for skips its operation, and says why" {
+    let no_type = "has a header that is neither a boolean, a whole number, a blob, a string nor a timestamp"
+    let cases: Vec<(str, str)> = [
+        ("smithy.api#Double", "its input event `part` ${no_type} (`DataType`)"),
+        ("smithy.api#Float", "its input event `part` ${no_type} (`DataType`)"),
+        ("smithy.api#BigInteger", "its input event `part` ${no_type} (`DataType`)"),
+        ("smithy.api#Document", "its input event `part` ${no_type} (`DataType`)"),
+        ("com.example#Note", "its input event `part` ${no_type} (`DataType`)"),
+    ]
+    for (target, reason) in cases {
+        let q = relay_planned("\"DataType\": {\"target\": \"smithy.api#String\"", "\"DataType\": {\"target\": \"${target}\"")
+        assert the_op(q, "Pass").skipped == reason
+        assert generated_ops(q) == 0 && q.structs.is_empty()
+    }
+    // A member is a header or the payload, and beside a payload of its own every other
+    // member is a header.
+    let both = relay_planned("\"Bytes\": {\"target\": \"smithy.api#Blob\", \"traits\": {\"smithy.api#eventPayload\": {}}}", "\"Bytes\": {\"target\": \"smithy.api#Blob\", \"traits\": {\"smithy.api#eventPayload\": {}, \"smithy.api#eventHeader\": {}}}")
+    assert the_op(both, "Pass").skipped == "its input event `part` has a member that is both a header and the payload of the message (`Bytes`)"
+    let beside = relay_planned("\"Final\": {\"target\": \"smithy.api#Boolean\", \"traits\": {\"smithy.api#eventHeader\": {}}}", "\"Final\": {\"target\": \"smithy.api#Boolean\"}")
+    assert the_op(beside, "Pass").skipped == "its input event `part` has members beside its payload"
+}
