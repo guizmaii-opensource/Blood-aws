@@ -126,6 +126,11 @@ pub struct HttpAttrs {
     /// On an output structure: the root element of the XML body is the member itself, with
     /// no element around it. Amazon S3 answers `GetBucketLocation` this way.
     pub unwrapped: bool = false
+    /// A member that is a `std.time.Timestamp`, or an `Option`, a list or a map of them: the
+    /// form it travels in, `date-time` (RFC 3339), `http-date` or `epoch-seconds`, where that
+    /// is not the form its place gives it: an HTTP date in a header, RFC 3339 in a
+    /// query parameter, a label or an XML body, epoch seconds in a JSON body.
+    pub time: str = ""
 }
 
 /// Owns the `@aws.Http(...)` attribute; nothing derives it.
@@ -151,6 +156,8 @@ pub trait Http {}
         aws.internal.put_payload_xml_opt, aws.internal.put_xml, aws.internal.put_xml_opt,
         aws.internal.put_xml_list, aws.internal.put_xml_opt_list, aws.internal.put_xml_flat,
         aws.internal.put_xml_opt_flat, aws.internal.put_xml_map, aws.internal.put_xml_opt_map,
+        aws.internal.to_wire, aws.internal.from_wire, aws.internal.WireTime,
+        aws.internal.WireDateTime, aws.internal.WireHttpDate, aws.internal.WireEpoch,
     ],
 )
 pub trait RestInput {
@@ -170,6 +177,8 @@ pub trait RestInput {
         aws.internal.get_xml_opt, aws.internal.get_xml_list, aws.internal.get_xml_opt_list,
         aws.internal.get_xml_flat, aws.internal.get_xml_opt_flat, aws.internal.get_xml_map,
         aws.internal.get_xml_opt_map,
+        aws.internal.to_wire, aws.internal.from_wire, aws.internal.WireTime,
+        aws.internal.WireDateTime, aws.internal.WireHttpDate, aws.internal.WireEpoch,
     ],
 )
 pub trait RestOutput {

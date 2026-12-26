@@ -30,6 +30,10 @@ pub struct XmlAttrs {
     /// own. A generated enum travels the same way, with the `impl` this key derives written
     /// out under its constants.
     pub text: bool = false
+    /// A member that is a `std.time.Timestamp`, or an `Option`, a list or a map of them: the
+    /// form it travels in, `date-time` (RFC 3339), `http-date` or `epoch-seconds`, where that
+    /// is not the form an XML body gives it, RFC 3339.
+    pub time: str = ""
 }
 
 /// A value that travels in an XML document, as what one element holds.
@@ -57,6 +61,8 @@ pub struct XmlAttrs {
         aws.internal.get_xml_list, aws.internal.get_xml_opt_list, aws.internal.get_xml_flat,
         aws.internal.get_xml_opt_flat, aws.internal.get_xml_map, aws.internal.get_xml_opt_map,
         aws.internal.get_xml_attr, aws.internal.get_xml_inner,
+        aws.internal.to_wire, aws.internal.from_wire, aws.internal.WireTime,
+        aws.internal.WireDateTime, aws.internal.WireHttpDate, aws.internal.WireEpoch,
     ],
 )
 pub trait Xml {
@@ -148,42 +154,42 @@ impl Xml for f64 {
 }
 
 /// RFC 3339, which is what a timestamp in an XML body is unless its model says otherwise.
-impl Xml for Timestamp {
+impl Xml for aws.internal.WireTime {
     fn to_xml(x: Self, mut w: aws.xml.Writer) {
         aws.internal.put_xml_text(x, mut w)
     }
 
-    fn from_xml(node: aws.xml.Node) -> Timestamp fails { Error } {
+    fn from_xml(node: aws.xml.Node) -> aws.internal.WireTime fails { Error } {
         aws.internal.get_xml_text(node)?
     }
 }
 
-impl Xml for DateTime {
+impl Xml for aws.internal.WireDateTime {
     fn to_xml(x: Self, mut w: aws.xml.Writer) {
         aws.internal.put_xml_text(x, mut w)
     }
 
-    fn from_xml(node: aws.xml.Node) -> DateTime fails { Error } {
+    fn from_xml(node: aws.xml.Node) -> aws.internal.WireDateTime fails { Error } {
         aws.internal.get_xml_text(node)?
     }
 }
 
-impl Xml for HttpDate {
+impl Xml for aws.internal.WireHttpDate {
     fn to_xml(x: Self, mut w: aws.xml.Writer) {
         aws.internal.put_xml_text(x, mut w)
     }
 
-    fn from_xml(node: aws.xml.Node) -> HttpDate fails { Error } {
+    fn from_xml(node: aws.xml.Node) -> aws.internal.WireHttpDate fails { Error } {
         aws.internal.get_xml_text(node)?
     }
 }
 
-impl Xml for EpochSeconds {
+impl Xml for aws.internal.WireEpoch {
     fn to_xml(x: Self, mut w: aws.xml.Writer) {
         aws.internal.put_xml_text(x, mut w)
     }
 
-    fn from_xml(node: aws.xml.Node) -> EpochSeconds fails { Error } {
+    fn from_xml(node: aws.xml.Node) -> aws.internal.WireEpoch fails { Error } {
         aws.internal.get_xml_text(node)?
     }
 }

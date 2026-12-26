@@ -286,9 +286,9 @@ test "a boxed member is written and read as the value it holds" {
 
 test "blobs, timestamps, enums and unions" {
     assert blob_round_trip()? == "hello"
-    assert an_hour_after(1_700_000_000).epoch_seconds() == 1_700_003_600
+    assert aws.epoch_seconds(an_hour_after(1_700_000_000)) == 1_700_003_600
     assert created_at(aws.scheduler.GetScheduleOutput {}) == "unknown"
-    assert created_at(aws.scheduler.GetScheduleOutput { creation_date: .Some(aws.Timestamp.from_epoch_seconds(1_700_000_000)) }) == "2023-11-14T22:13:20Z"
+    assert created_at(aws.scheduler.GetScheduleOutput { creation_date: .Some(aws.from_epoch_seconds(1_700_000_000)) }) == "2023-11-14T22:13:20Z"
 
     assert is_usable(aws.dynamodb.TableDescription { table_status: .Some(aws.dynamodb.TableStatus.ACTIVE) })
     assert !is_usable(aws.dynamodb.TableDescription {})

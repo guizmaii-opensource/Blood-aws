@@ -264,8 +264,8 @@ test "an awsQuery service is planned as forms to send and XML to read" {
     assert field_named(p, "GetEntryResult", "entry").query == ""
 
     // Without a format a timestamp is written as its place has it: RFC 3339 here.
-    assert field_named(p, "PutEntryRequest", "expires").ty == "aws.Timestamp"
-    assert field_named(p, "PutEntryRequest", "created").ty == "aws.EpochSeconds"
+    assert field_named(p, "PutEntryRequest", "expires").wire_ty == "aws.internal.WireTime"
+    assert field_named(p, "PutEntryRequest", "created").wire_ty == "aws.internal.WireEpoch"
     assert field_named(p, "PutEntryRequest", "payload").ty == "aws.Blob"
 
     // The operation names the key of its token, which no caller has to give.
@@ -314,9 +314,9 @@ pub struct PutEntryRequest {
     @aws.Query(name: "owner")
     pub owner: Option<Owner> = .None
     @aws.Query(name: "Expires")
-    pub expires: Option<aws.Timestamp> = .None
-    @aws.Query(name: "Created")
-    pub created: Option<aws.EpochSeconds> = .None
+    pub expires: Option<std.time.Timestamp> = .None
+    @aws.Query(name: "Created", time: "epoch-seconds")
+    pub created: Option<std.time.Timestamp> = .None
     @aws.Query(name: "Payload")
     pub payload: Option<aws.Blob> = .None
     @aws.Query(name: "Source")
@@ -333,7 +333,7 @@ pub struct Owner {
     pub id: Option<str> = .None
     @aws.Query(name: "Since")
     @aws.Xml(name: "Since")
-    pub since: Option<aws.Timestamp> = .None
+    pub since: Option<std.time.Timestamp> = .None
 }
 "#
     assert render_struct(the_struct(p, "Entry")) == r#"@derive(aws.Xml, Default)
@@ -353,7 +353,7 @@ pub struct Entry {
     @aws.Xml(name: "Settings", key: "Name", value: "Setting")
     pub settings: Option<Map<str, str>> = .None
     @aws.Xml(name: "Created")
-    pub created: Option<aws.Timestamp> = .None
+    pub created: Option<std.time.Timestamp> = .None
 }
 "#
     assert render_struct(the_struct(p, "ListEntriesResult")).contains("    @aws.Xml(name: \"entrySet\", list: \"item\")\n    pub entries: Option<Vec<Entry>> = .None\n")
@@ -467,7 +467,7 @@ pub struct Owner {
     pub id: Option<str> = .None
     @aws.Query(name: "Since")
     @aws.Xml(name: "Since")
-    pub since: Option<aws.Timestamp> = .None
+    pub since: Option<std.time.Timestamp> = .None
 }
 "#
     assert render_service(p).contains("@aws.api(sdk_id: \"Registry\", endpoint_prefix: \"registry\", signing_name: \"registry\", protocol: \"ec2Query\", version: \"2021-01-01\")\n")

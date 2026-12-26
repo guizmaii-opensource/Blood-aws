@@ -136,6 +136,7 @@ test "a required member starts at the model's default where that is not the zero
     assert field_of(p, "Endpoint", "Unset") == "unset: i32"
     // A timestamp, a blob and a document keep their zero value.
     assert init_of(p, "Endpoint", "Since") == "-"
+    assert field_of(p, "Endpoint", "Since") == "since: std.time.Timestamp as aws.internal.WireTime"
     assert init_of(p, "Endpoint", "Data") == "-"
     assert init_of(p, "Endpoint", "Extra") == "-"
 
@@ -165,7 +166,7 @@ test "a default that is not what its type can hold is left out" {
     assert default_init(.String, "str", "7") == ""
     assert default_init(.Enum, "Mode", "\"A\"") == "Mode { value: \"A\" }"
     assert default_init(.Enum, "Mode", "\"\"") == ""
-    assert default_init(.Timestamp, "aws.Timestamp", "1") == ""
+    assert default_init(.Timestamp, "aws.internal.WireTime", "1") == ""
     assert default_init(.Blob, "aws.Blob", "\"YWJj\"") == ""
     assert default_init(.Document, "std.json.Value", "{\"a\":1}") == ""
     assert default_init(.List, "Vec<str>", "[]") == ""
@@ -184,7 +185,7 @@ test "a default that is not written and is not zero has a reason, and zero has n
     assert default_dropped(.Boolean, "bool", "false") == ""
     assert default_dropped(.String, "str", "\"\"") == ""
     assert default_dropped(.Enum, "Mode", "\"\"") == ""
-    assert default_dropped(.Timestamp, "aws.Timestamp", "0") == ""
+    assert default_dropped(.Timestamp, "aws.internal.WireTime", "0") == ""
     assert default_dropped(.Blob, "aws.Blob", "\"\"") == ""
     assert default_dropped(.List, "Vec<str>", "[]") == ""
     assert default_dropped(.Map, "Map<str, str>", "{}") == ""
@@ -211,8 +212,8 @@ test "a default that is not written and is not zero has a reason, and zero has n
     assert default_dropped(.Boolean, "bool", "1") == "`1` is no boolean"
     assert default_dropped(.String, "str", "7") == "`7` is no string"
     // The kinds that keep their zero value.
-    assert default_dropped(.Timestamp, "aws.Timestamp", "1") == "the default of a timestamp is not written"
-    assert default_dropped(.Timestamp, "aws.Timestamp", "\"1985-04-12T23:20:50Z\"") == "the default of a timestamp is not written"
+    assert default_dropped(.Timestamp, "aws.internal.WireTime", "1") == "the default of a timestamp is not written"
+    assert default_dropped(.Timestamp, "aws.internal.WireTime", "\"1985-04-12T23:20:50Z\"") == "the default of a timestamp is not written"
     assert default_dropped(.Blob, "aws.Blob", "\"YWJj\"") == "the default of a blob is not written"
     assert default_dropped(.Document, "std.json.Value", "{\"a\":1}") == "the default of a document is not written"
     assert default_dropped(.List, "Vec<str>", "[\"a\"]") == "the default of a list is not written"
@@ -229,12 +230,14 @@ test "the report of the generator names each default it did not write" {
     // and the report says so.
     let text = std.text.replace(DEFAULTS_MODEL, "\"smithy.api#default\": 2.5", "\"smithy.api#default\": 1e30")
     text = std.text.replace(text, "\"smithy.api#default\": 3128", "\"smithy.api#default\": 4294967296")
+    let odd_text = text.clone()
     let .Ok(odd) = plan_text(text) else {
         assert false
         return
     }
     assert init_of(odd, "Proxy", "Scale") == "-" && init_of(odd, "Endpoint", "Port") == "-"
-    assert std.text.contains(render_struct(the_struct(odd, "Endpoint")), "    @std.Json(rename: \"Port\", default: true)\n    pub port: i32\n")
+    assert std.text.contains(render_struct(the_struct(odd, "Endpoint")), "    pub port: i32\n")
+    assert std.text.contains(render_struct(the_struct(without_since(odd_text), "Endpoint")), "    @std.Json(rename: \"Port\", default: true)\n    pub port: i32\n")
     let said = summary(odd)
     assert std.text.contains(said, ", 0 skipped, 5 defaults not written (Endpoint.Port: `4294967296` does not fit `i32`; Endpoint.Since: ")
     // The model's `1e30` is kept as the JSON reader writes it back.
@@ -252,8 +255,23 @@ test "the report of the generator names each default it did not write" {
     assert !std.text.contains(summary(sample_plan()), "not written")
 }
 
+/// The plan of `model` without the timestamp of `Endpoint`, whose JSON is then derived: a
+/// structure that holds a timestamp has it written out.
+priv fn without_since(model: str) -> Plan {
+    let since = "\"Since\": {\"target\": \"smithy.api#Timestamp\", \"traits\": {\"smithy.api#required\": {}, \"smithy.api#default\": \"1985-04-12T23:20:50Z\"}},"
+    assert std.text.contains(model, since)
+    match plan_text(std.text.replace(model, since, "")) {
+        .Ok(p) => p,
+        .Err(message) => {
+            assert message == ""
+            empty_plan()
+        },
+    }
+}
+
 test "the types file writes the default as the initializer of the field" {
-    let text = render_struct(the_struct(defaults_plan("awsJson1_0"), "Endpoint"))
+    let text = render_struct(the_struct(without_since(DEFAULTS_MODEL), "Endpoint"))
+    assert text.starts_with("@derive(std.Json, Default)\n")
     // The JSON deriver takes the initializer for a member that is missing; `default: true`
     // beside one is refused.
     assert std.text.contains(text, "    @std.Json(rename: \"Port\")\n    pub port: i32 = 3128\n")
@@ -268,6 +286,21 @@ test "the types file writes the default as the initializer of the field" {
     assert std.text.contains(text, "    @std.Json(rename: \"Asked\", omit_empty: true)\n    pub asked: Option<i32> = .None\n")
     assert std.text.contains(text, "    @std.Json(rename: \"Optional\", omit_empty: true)\n    pub optional: Option<i32> = .None\n")
     assert std.text.contains(text, "    @std.Json(rename: \"Extra\")\n    pub extra: std.json.Value = .Null\n")
+
+    // With its timestamp the JSON of the structure is written out, and the members say only
+    // where they start. The timestamp says so too, having no default of its own.
+    let timed = render_struct(the_struct(defaults_plan("awsJson1_0"), "Endpoint"))
+    // `std.time.Timestamp` has no `std.Default` either: the structure's own is written out,
+    // so that the timestamp stays a member a program has to write, like `retries`.
+    assert timed.starts_with("pub struct Endpoint {\n")
+    assert std.text.contains(timed, "    pub port: i32 = 3128\n    pub retries: i32\n")
+    assert std.text.contains(timed, "    pub since: std.time.Timestamp\n")
+    assert std.text.contains(timed, "\nimpl std.Default for Endpoint {\n    fn default() -> Endpoint {\n        Endpoint {\n            retries: std.Default.default(),\n")
+    assert std.text.contains(timed, "            since: std.time.Timestamp { ns: 0 },\n")
+    assert !std.text.contains(timed, "            port: ") && !std.text.contains(timed, "            asked: ") && !std.text.contains(timed, "            extra: ")
+    assert std.text.contains(timed, "\n// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.\nimpl std.Json for Endpoint {\n")
+    assert std.text.contains(timed, "        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, \"Since\", aws.internal.Wire.of(x.since))\n")
+    assert std.text.contains(timed, "                \"Since\" => out.since = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),\n")
 
     // The other formats have nothing to say about it.
     let xml = render_struct(the_struct(defaults_plan("restXml"), "Endpoint"))
@@ -284,7 +317,7 @@ test "a float is a float behind lists, maps and the options of sparse ones" {
     assert is_float_type("Vec<f64>") && is_float_type("Vec<Option<f32>>")
     assert is_float_type("Map<str, f64>") && is_float_type("Map<str, Vec<Vec<f32>>>") && is_float_type("Map<str, Option<f64>>")
     assert !is_float_type("i64") && !is_float_type("str") && !is_float_type("Vec<str>")
-    assert !is_float_type("Map<str, Score>") && !is_float_type("aws.Boxed<Score>") && !is_float_type("aws.Timestamp")
+    assert !is_float_type("Map<str, Score>") && !is_float_type("aws.Boxed<Score>") && !is_float_type("aws.internal.WireTime")
 }
 
 test "a structure of a JSON body with a float among its members has its JSON written out" {
@@ -292,8 +325,11 @@ test "a structure of a JSON body with a float among its members has its JSON wri
     let proxy = the_struct(p, "Proxy")
     assert proxy.floats && !proxy.wide
     let endpoint = the_struct(p, "Endpoint")
-    assert !endpoint.floats && !endpoint.wide
-    assert render_struct(endpoint).starts_with("@derive(std.Json, Default)\n")
+    assert !endpoint.floats && !endpoint.wide && endpoint.times
+    assert render_struct(endpoint).starts_with("pub struct Endpoint {\n")
+    let plain = the_struct(without_since(DEFAULTS_MODEL), "Endpoint")
+    assert !plain.floats && !plain.wide && !plain.times
+    assert render_struct(plain).starts_with("@derive(std.Json, Default)\n")
     assert render_struct(proxy) == r#"@derive(Default)
 pub struct Proxy {
     pub endpoint: Option<Endpoint> = .None

@@ -2,9 +2,15 @@
 namespace aws.internal
 
 /// The call that writes the member `value`, laid out as `m` says, under the key `key`.
-priv fn query_put(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, w: std.meta.Expr, key: std.meta.Expr, value: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+priv fn query_put(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, w: std.meta.Expr, key: std.meta.Expr, given: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
     let optional = m.kind.starts_with("opt")
     let over = m.over
+    let value = given
+    if m.timed {
+        let (_, wired) = timed_put(s, mut b, m.ty, m.time, m.name, given)?
+        value = wired
+        over = wire_ty(s, mut b, m.over, wire_time(s, m.time, m.name)?)
+    }
     let name = std.meta.str_lit(mut b, m.name)
     if m.kind == "plain" || m.kind == "opt" {
         let f = std.meta.declared_use(s, if optional { "aws.internal.put_form_opt" } else { "aws.internal.put_form" })?
@@ -33,13 +39,13 @@ priv fn query_field(s: std.meta.Schema, f: std.meta.Field) -> XmlMember fails { 
     if std.meta.attr_bool(f.attrs, "text")? {
         fail refused(f.name, "`text` goes on the structure: `@aws.Query(text: true)` above a structure with one field")
     }
-    let m = xml_member(s, f.ty, name, list, flattened)
+    let m = xml_member(s, f.ty, name, list, flattened, time_attr(s, f)?)
     let is_list = m.kind == "list" || m.kind == "opt_list" || m.kind == "flat" || m.kind == "opt_flat"
     let is_map = m.kind == "map" || m.kind == "opt_map"
     if !list.is_empty() && !is_list { fail refused(f.name, "`list` names the part of the key before the number of an item of a `Vec`, and `${f.name}` is not one") }
     if flattened && !is_list && !is_map { fail refused(f.name, "only a `Vec` or a `Map<str, V>` can be flattened") }
     if flattened && !list.is_empty() { fail refused(f.name, "a flattened list has nothing before the number of an item: give `flattened` or `list`, not both") }
-    XmlMember { kind: m.kind, over: m.over, name: m.name, item: m.item, flattened, key, value }
+    XmlMember { kind: m.kind, over: m.over, name: m.name, item: m.item, flattened, key, value, ty: m.ty, timed: m.timed, time: m.time }
 }
 
 priv fn build_query(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {

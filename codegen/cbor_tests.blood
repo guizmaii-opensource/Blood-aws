@@ -198,10 +198,10 @@ test "an rpcv2Cbor service is planned as CBOR maps both ways" {
     assert field_of(p, "PutEntryRequest", "Parent") == "?parent: aws.Boxed<PutEntryRequest>"
 
     // CBOR has one form for a timestamp, whatever a member or its shape asks for.
-    assert field_of(p, "PutEntryRequest", "Expires") == "?expires: aws.Timestamp"
-    assert field_of(p, "PutEntryRequest", "Created") == "?created: aws.Timestamp"
-    assert field_of(p, "PutEntryRequest", "Stamped") == "?stamped: aws.Timestamp"
-    assert field_of(p, "Entry", "Created") == "created: aws.Timestamp"
+    assert field_of(p, "PutEntryRequest", "Expires") == "?expires: std.time.Timestamp as aws.internal.WireTime"
+    assert field_of(p, "PutEntryRequest", "Created") == "?created: std.time.Timestamp as aws.internal.WireTime"
+    assert field_of(p, "PutEntryRequest", "Stamped") == "?stamped: std.time.Timestamp as aws.internal.WireTime"
+    assert field_of(p, "Entry", "Created") == "created: std.time.Timestamp as aws.internal.WireTime"
 
     // The operation names the key of its token, which no caller has to give.
     assert the_op(p, "PutEntry").token == "ClientToken"
@@ -241,11 +241,11 @@ pub struct PutEntryRequest {
     @aws.Cbor(name: "Amounts")
     pub amounts: Option<Map<str, Option<i32>>> = .None
     @aws.Cbor(name: "Expires")
-    pub expires: Option<aws.Timestamp> = .None
+    pub expires: Option<std.time.Timestamp> = .None
     @aws.Cbor(name: "Created")
-    pub created: Option<aws.Timestamp> = .None
+    pub created: Option<std.time.Timestamp> = .None
     @aws.Cbor(name: "Stamped")
-    pub stamped: Option<aws.Timestamp> = .None
+    pub stamped: Option<std.time.Timestamp> = .None
     @aws.Cbor(name: "Payload")
     pub payload: Option<aws.Blob> = .None
     @aws.Cbor(name: "Source")
@@ -264,18 +264,29 @@ pub struct PutEntryRequest {
 "#
     // A required member has no attribute to ask for its default: `aws.Cbor` reads a missing
     // one so without being asked.
-    assert render_struct(the_struct(p, "Entry")) == r#"@derive(aws.Cbor, Default)
+    assert render_struct(the_struct(p, "Entry")) == r#"@derive(aws.Cbor)
 pub struct Entry {
     @aws.Cbor(name: "Name")
     pub name: str
     @aws.Cbor(name: "Kind")
     pub kind: Kind
     @aws.Cbor(name: "Created")
-    pub created: aws.Timestamp
+    pub created: std.time.Timestamp
     @aws.Cbor(name: "Labels")
     pub labels: Option<Vec<Label>> = .None
     @aws.Cbor(name: "Payload")
     pub payload: aws.Blob
+}
+
+impl std.Default for Entry {
+    fn default() -> Entry {
+        Entry {
+            name: std.Default.default(),
+            kind: std.Default.default(),
+            created: std.time.Timestamp { ns: 0 },
+            payload: std.Default.default(),
+        }
+    }
 }
 "#
     assert render_struct(the_struct(p, "Source")) == r#"/// A union: a value is one variant, the member that is set.
@@ -380,10 +391,13 @@ test "a service that speaks another protocol too keeps the client it had" {
     }
     assert p.protocol == "awsJson1_0"
     assert !the_struct(p, "Entry").cbor
-    assert render_struct(the_struct(p, "Entry")).starts_with("@derive(std.Json, Default)\n")
+    // `Entry` holds a timestamp, so its JSON is written out; `Label` holds none.
+    // It is required, so `Default` is written out as well.
+    assert the_struct(p, "Entry").times && render_struct(the_struct(p, "Entry")).starts_with("pub struct Entry {\n")
+    assert render_struct(the_struct(p, "Label")).starts_with("@derive(std.Json, Default)\n")
     // And there the model's formats count again.
-    assert field_of(p, "PutEntryRequest", "Created") == "?created: aws.DateTime"
-    assert field_of(p, "PutEntryRequest", "Stamped") == "?stamped: aws.HttpDate"
+    assert field_of(p, "PutEntryRequest", "Created") == "?created: std.time.Timestamp as aws.internal.WireDateTime"
+    assert field_of(p, "PutEntryRequest", "Stamped") == "?stamped: std.time.Timestamp as aws.internal.WireHttpDate"
 
     // Whatever order the model names them in: rpcv2Cbor is the last of `PROTOCOLS`, so a
     // service that also speaks another one gets that one. Here it is awsQuery, which finds
@@ -407,12 +421,12 @@ test "a wide structure of an rpcv2Cbor service is derived like any other" {
 }
 
 test "the timestamps of an rpcv2Cbor service have one type" {
-    assert (try timestamp_type("", "x", .Cbor)).ok() == .Some("aws.Timestamp")
-    assert (try timestamp_type("date-time", "x", .Cbor)).ok() == .Some("aws.Timestamp")
-    assert (try timestamp_type("http-date", "x", .Cbor)).ok() == .Some("aws.Timestamp")
-    assert (try timestamp_type("epoch-seconds", "x", .Cbor)).ok() == .Some("aws.Timestamp")
+    assert (try timestamp_type("", "x", .Cbor)).ok() == .Some("aws.internal.WireTime")
+    assert (try timestamp_type("date-time", "x", .Cbor)).ok() == .Some("aws.internal.WireTime")
+    assert (try timestamp_type("http-date", "x", .Cbor)).ok() == .Some("aws.internal.WireTime")
+    assert (try timestamp_type("epoch-seconds", "x", .Cbor)).ok() == .Some("aws.internal.WireTime")
     // Not even a format nobody knows is looked at.
-    assert (try timestamp_type("fortnights", "x", .Cbor)).ok() == .Some("aws.Timestamp")
+    assert (try timestamp_type("fortnights", "x", .Cbor)).ok() == .Some("aws.internal.WireTime")
     assert (try timestamp_type("fortnights", "x", .Json)).is_err()
     assert times_of("rpcv2Cbor") == .Cbor
     assert times_of("awsJson1_1") == .Json && times_of("awsJson1_0") == .Json

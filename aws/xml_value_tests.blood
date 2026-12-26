@@ -37,7 +37,7 @@ priv struct XmlThing {
     @aws.Xml(name: "Public")
     priv public: Option<bool> = .None
     @aws.Xml(name: "LastModified")
-    priv last_modified: Option<aws.Timestamp> = .None
+    priv last_modified: Option<std.time.Timestamp> = .None
     @aws.Xml(name: "Checksum")
     priv checksum: Option<aws.Blob> = .None
     @aws.Xml(name: "StorageClass")
@@ -87,7 +87,7 @@ priv fn full_thing() -> XmlThing {
         size: 9_007_199_254_740_993,
         ratio: .Some(0.5),
         public: .Some(true),
-        last_modified: .Some(aws.Timestamp.from_epoch_seconds(1_700_000_000)),
+        last_modified: .Some(from_epoch_seconds(1_700_000_000)),
         checksum: .Some(aws.Blob.from_text("hello")),
         kind: .Some(XmlKind { value: "STANDARD" }),
         owner: .Some(XmlOwner { kind: .Some(XmlKind { value: "CanonicalUser" }), id: .Some("abc"), display_name: .None }),
@@ -113,7 +113,7 @@ test "a structure reads back what it wrote" {
     assert thing.name == "a <b> & c"
     assert thing.size == 9_007_199_254_740_993
     assert thing.public == .Some(true)
-    assert (thing.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
+    assert (thing.last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
     assert (thing.checksum ?? aws.Blob { bytes: [] }).to_text()? == "hello"
     assert thing.kind == .Some(XmlKind { value: "STANDARD" })
     assert thing.owner == .Some(XmlOwner { kind: .Some(XmlKind { value: "CanonicalUser" }), id: .Some("abc") })
@@ -168,14 +168,14 @@ test "elements are found by name wherever they stand, and unknown ones are skipp
     assert thing.parts == [7, 8]
     assert thing.tags == [XmlTag { key: "k", value: "v" }]
     assert thing.public == .Some(true)
-    assert (thing.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_704_164_645_250_000_000
+    assert (thing.last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_704_164_645_250_000_000
 }
 
 test "a timestamp is read in whichever form it is written" {
     let http_date = read_back<XmlThing>("<Thing><LastModified>Tue, 14 Nov 2023 22:13:20 GMT</LastModified></Thing>")?
-    assert (http_date.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
+    assert (http_date.last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
     let seconds = read_back<XmlThing>("<Thing><LastModified>1700000000.5</LastModified></Thing>")?
-    assert (seconds.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
+    assert (seconds.last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
 }
 
 test "a value that cannot be read says where it stands" {

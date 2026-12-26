@@ -377,7 +377,7 @@ pub struct CborAttrs {
 
 /// A value that travels in CBOR, in the body of an rpcv2Cbor request or answer.
 ///
-/// A text, a boolean, an integer, a float, a `Blob` (a byte string) and a `Timestamp` (the
+/// A text, a boolean, an integer, a float, a `Blob` (a byte string) and a timestamp (the
 /// seconds since the Unix epoch under tag 1) are one item, a `Vec` is an array and a
 /// `Map<str, V>` a map. `@derive(aws.Cbor)` makes a structure a map with one pair for each
 /// member:
@@ -400,6 +400,8 @@ pub struct CborAttrs {
         aws.internal.put_cbor, aws.internal.put_cbor_opt, aws.internal.get_cbor,
         aws.internal.get_cbor_opt, aws.internal.put_cbor_inner, aws.internal.get_cbor_inner,
         aws.cbor.put_map_open, aws.cbor.put_break,
+        aws.internal.to_wire, aws.internal.from_wire, aws.internal.WireTime,
+        aws.internal.WireDateTime, aws.internal.WireHttpDate, aws.internal.WireEpoch,
     ],
 )
 pub trait Cbor {
@@ -516,19 +518,19 @@ impl Cbor for Blob {
 /// form for an instant, whatever format its model asks for. It is sent to the millisecond.
 /// An integer or a float of any size is read, with the tag or without: seconds beyond what
 /// the nanoseconds hold are the nearest end of their range, and NaN is refused.
-impl Cbor for Timestamp {
+impl Cbor for aws.internal.WireTime {
     fn to_cbor(x: Self, mut out: Vec<u8>) {
         aws.cbor.put_tag(mut out, 1)
         aws.cbor.put_f64(mut out, std.i64.div_floor(x.ns, 1_000_000).to_f64() / 1000.0)
     }
 
-    fn from_cbor(v: aws.cbor.Value) -> Timestamp fails { Error } {
+    fn from_cbor(v: aws.cbor.Value) -> aws.internal.WireTime fails { Error } {
         match v {
             aws.cbor.Value.Tag { number, items } => {
                 if number != 1 || items.len() != 1 { fail aws.internal.not_cbor(v, "a timestamp") }
-                Timestamp { ns: aws.internal.cbor_instant(items[0])? }
+                aws.internal.WireTime { ns: aws.internal.cbor_instant(items[0])? }
             },
-            _ => Timestamp { ns: aws.internal.cbor_instant(v)? },
+            _ => aws.internal.WireTime { ns: aws.internal.cbor_instant(v)? },
         }
     }
 }

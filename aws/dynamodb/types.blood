@@ -2,19 +2,52 @@
 namespace aws.dynamodb
 
 /// Contains details of a table archival operation.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ArchivalSummary {
     /// The date and time when table archival was initiated by DynamoDB, in UNIX epoch time format.
-    @std.Json(rename: "ArchivalDateTime", omit_empty: true)
-    pub archival_date_time: Option<aws.Timestamp> = .None
+    pub archival_date_time: Option<std.time.Timestamp> = .None
     /// The reason DynamoDB archived the table.
-    @std.Json(rename: "ArchivalReason", omit_empty: true)
     pub archival_reason: Option<str> = .None
     /// The Amazon Resource Name (ARN) of the backup the table was archived to, when applicable in
     /// the archival reason. If you wish to restore this backup to the same table name, you will
     /// need to delete the original table.
-    @std.Json(rename: "ArchivalBackupArn", omit_empty: true)
     pub archival_backup_arn: Option<str> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ArchivalSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "ArchivalDateTime", aws.internal.Wire.of(x.archival_date_time))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ArchivalReason", x.archival_reason)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ArchivalBackupArn", x.archival_backup_arn)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ArchivalSummary fails { std.json.Bad } {
+        ArchivalSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ArchivalSummary fails { std.json.Bad } {
+        let out: ArchivalSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "ArchivalDateTime" => out.archival_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ArchivalReason" => out.archival_reason = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ArchivalBackupArn" => out.archival_backup_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ArchivalSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ArchivalSummary", found: .Missing }
+    }
 }
 
 /// Represents an attribute for describing the schema for the table and indexes.
@@ -339,31 +372,79 @@ pub struct BackupDescription {
 }
 
 /// Contains the details of the backup created for the table.
-@derive(std.Json, Default)
 pub struct BackupDetails {
     /// ARN associated with the backup.
-    @std.Json(rename: "BackupArn", default: true)
     pub backup_arn: str
     /// Name of the requested backup.
-    @std.Json(rename: "BackupName", default: true)
     pub backup_name: str
     /// Size of the backup in bytes. DynamoDB updates this value approximately every six hours.
     /// Recent changes might not be reflected in this value.
-    @std.Json(rename: "BackupSizeBytes", omit_empty: true)
     pub backup_size_bytes: Option<i64> = .None
     /// Backup can be in one of the following states: CREATING, ACTIVE, DELETED.
-    @std.Json(rename: "BackupStatus", default: true)
     pub backup_status: BackupStatus
     /// BackupType:
-    @std.Json(rename: "BackupType", default: true)
     pub backup_type: BackupType
     /// Time at which the backup was created. This is the request time of the backup.
-    @std.Json(rename: "BackupCreationDateTime", default: true)
-    pub backup_creation_date_time: aws.Timestamp
+    pub backup_creation_date_time: std.time.Timestamp
     /// Time at which the automatic on-demand backup created by DynamoDB will expire. This SYSTEM
     /// on-demand backup expires automatically 35 days after its creation.
-    @std.Json(rename: "BackupExpiryDateTime", omit_empty: true)
-    pub backup_expiry_date_time: Option<aws.Timestamp> = .None
+    pub backup_expiry_date_time: Option<std.time.Timestamp> = .None
+}
+
+impl std.Default for BackupDetails {
+    fn default() -> BackupDetails {
+        BackupDetails {
+            backup_arn: std.Default.default(),
+            backup_name: std.Default.default(),
+            backup_status: std.Default.default(),
+            backup_type: std.Default.default(),
+            backup_creation_date_time: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for BackupDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "BackupArn", x.backup_arn)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "BackupName", x.backup_name)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "BackupSizeBytes", x.backup_size_bytes)
+        aws.internal.json_member<BackupStatus>(mut out, mut at, mut more, "BackupStatus", x.backup_status)
+        aws.internal.json_member<BackupType>(mut out, mut at, mut more, "BackupType", x.backup_type)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "BackupCreationDateTime", aws.internal.Wire.of(x.backup_creation_date_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "BackupExpiryDateTime", aws.internal.Wire.of(x.backup_expiry_date_time))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> BackupDetails fails { std.json.Bad } {
+        BackupDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> BackupDetails fails { std.json.Bad } {
+        let out: BackupDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "BackupArn" => out.backup_arn = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "BackupName" => out.backup_name = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "BackupSizeBytes" => out.backup_size_bytes = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "BackupStatus" => out.backup_status = aws.internal.json_value<BackupStatus>(bytes, mut at, depth, key)?,
+                "BackupType" => out.backup_type = aws.internal.json_value<BackupType>(bytes, mut at, depth, key)?,
+                "BackupCreationDateTime" => out.backup_creation_date_time = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "BackupExpiryDateTime" => out.backup_expiry_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> BackupDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "BackupDetails", found: .Missing }
+    }
 }
 
 /// There is another ongoing conflicting backup control plane operation on the table. The backup is
@@ -382,39 +463,79 @@ pub struct BackupNotFoundException {
 }
 
 /// Contains details for the backup.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct BackupSummary {
     /// Name of the table.
-    @std.Json(rename: "TableName", omit_empty: true)
     pub table_name: Option<str> = .None
     /// Unique identifier for the table.
-    @std.Json(rename: "TableId", omit_empty: true)
     pub table_id: Option<str> = .None
     /// ARN associated with the table.
-    @std.Json(rename: "TableArn", omit_empty: true)
     pub table_arn: Option<str> = .None
     /// ARN associated with the backup.
-    @std.Json(rename: "BackupArn", omit_empty: true)
     pub backup_arn: Option<str> = .None
     /// Name of the specified backup.
-    @std.Json(rename: "BackupName", omit_empty: true)
     pub backup_name: Option<str> = .None
     /// Time at which the backup was created.
-    @std.Json(rename: "BackupCreationDateTime", omit_empty: true)
-    pub backup_creation_date_time: Option<aws.Timestamp> = .None
+    pub backup_creation_date_time: Option<std.time.Timestamp> = .None
     /// Time at which the automatic on-demand backup created by DynamoDB will expire. This SYSTEM
     /// on-demand backup expires automatically 35 days after its creation.
-    @std.Json(rename: "BackupExpiryDateTime", omit_empty: true)
-    pub backup_expiry_date_time: Option<aws.Timestamp> = .None
+    pub backup_expiry_date_time: Option<std.time.Timestamp> = .None
     /// Backup can be in one of the following states: CREATING, ACTIVE, DELETED.
-    @std.Json(rename: "BackupStatus", omit_empty: true)
     pub backup_status: Option<BackupStatus> = .None
     /// BackupType:
-    @std.Json(rename: "BackupType", omit_empty: true)
     pub backup_type: Option<BackupType> = .None
     /// Size of the backup in bytes.
-    @std.Json(rename: "BackupSizeBytes", omit_empty: true)
     pub backup_size_bytes: Option<i64> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for BackupSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableName", x.table_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableId", x.table_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableArn", x.table_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "BackupArn", x.backup_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "BackupName", x.backup_name)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "BackupCreationDateTime", aws.internal.Wire.of(x.backup_creation_date_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "BackupExpiryDateTime", aws.internal.Wire.of(x.backup_expiry_date_time))
+        aws.internal.json_member_opt<BackupStatus>(mut out, mut at, mut more, "BackupStatus", x.backup_status)
+        aws.internal.json_member_opt<BackupType>(mut out, mut at, mut more, "BackupType", x.backup_type)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "BackupSizeBytes", x.backup_size_bytes)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> BackupSummary fails { std.json.Bad } {
+        BackupSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> BackupSummary fails { std.json.Bad } {
+        let out: BackupSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "TableName" => out.table_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "TableId" => out.table_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "TableArn" => out.table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "BackupArn" => out.backup_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "BackupName" => out.backup_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "BackupCreationDateTime" => out.backup_creation_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "BackupExpiryDateTime" => out.backup_expiry_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "BackupStatus" => out.backup_status = aws.internal.json_value<Option<BackupStatus>>(bytes, mut at, depth, key)?,
+                "BackupType" => out.backup_type = aws.internal.json_value<Option<BackupType>>(bytes, mut at, depth, key)?,
+                "BackupSizeBytes" => out.backup_size_bytes = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> BackupSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "BackupSummary", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -554,15 +675,47 @@ pub struct BatchWriteItemOutput {
 /// Contains the details for the read/write capacity mode. This page talks about PROVISIONED and
 /// PAY_PER_REQUEST billing modes. For more information about these modes, see Read/write capacity
 /// mode.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct BillingModeSummary {
     /// Controls how you are charged for read and write throughput and how you manage capacity. This
     /// setting can be changed later.
-    @std.Json(rename: "BillingMode", omit_empty: true)
     pub billing_mode: Option<BillingMode> = .None
     /// Represents the time when PAY_PER_REQUEST was last set as the read/write capacity mode.
-    @std.Json(rename: "LastUpdateToPayPerRequestDateTime", omit_empty: true)
-    pub last_update_to_pay_per_request_date_time: Option<aws.Timestamp> = .None
+    pub last_update_to_pay_per_request_date_time: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for BillingModeSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<BillingMode>(mut out, mut at, mut more, "BillingMode", x.billing_mode)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastUpdateToPayPerRequestDateTime", aws.internal.Wire.of(x.last_update_to_pay_per_request_date_time))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> BillingModeSummary fails { std.json.Bad } {
+        BillingModeSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> BillingModeSummary fails { std.json.Bad } {
+        let out: BillingModeSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "BillingMode" => out.billing_mode = aws.internal.json_value<Option<BillingMode>>(bytes, mut at, depth, key)?,
+                "LastUpdateToPayPerRequestDateTime" => out.last_update_to_pay_per_request_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> BillingModeSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "BillingModeSummary", found: .Missing }
+    }
 }
 
 /// Contains the bulk put bytes used during a bulk operation.
@@ -574,85 +727,175 @@ pub struct BulkOperationBytes {
 }
 
 /// Contains detailed information about a bulk operation.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct BulkOperationDescription {
     /// The Amazon Resource Name (ARN) of the bulk operation.
-    @std.Json(rename: "BulkOperationArn", omit_empty: true)
     pub bulk_operation_arn: Option<str> = .None
     /// The current status of the bulk operation can be one of the following values:
-    @std.Json(rename: "BulkOperationStatus", omit_empty: true)
     pub bulk_operation_status: Option<BulkOperationStatus> = .None
     /// A list containing identifying information for the table targeted by the bulk operation.
-    @std.Json(rename: "TableDetails", omit_empty: true)
     pub table_details: Option<Vec<BulkOperationTableDetail>> = .None
     /// The idempotency token associated with the start request.
-    @std.Json(rename: "ClientToken", omit_empty: true)
     pub client_token: Option<str> = .None
     /// The Amazon S3 input configuration associated with the bulk operation.
-    @std.Json(rename: "InputS3Configuration", omit_empty: true)
     pub input_s3_configuration: Option<InputS3Configuration> = .None
     /// The Amazon S3 output configuration associated with the bulk operation.
-    @std.Json(rename: "OutputS3Configuration", omit_empty: true)
     pub output_s3_configuration: Option<OutputS3Configuration> = .None
     /// The time when DynamoDB accepted the start request.
-    @std.Json(rename: "StartTime", omit_empty: true)
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The time when the operation reached a terminal status. DynamoDB omits this value while the
     /// operation remains in progress.
-    @std.Json(rename: "EndTime", omit_empty: true)
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The number of input items that DynamoDB has processed. This count includes successful
     /// writes, parsing or validation failures, and condition-check failures.
-    @std.Json(rename: "ProcessedItemCount", omit_empty: true)
     pub processed_item_count: Option<i64> = .None
     /// The number of bytes that DynamoDB has read from the Amazon S3 input objects.
-    @std.Json(rename: "ProcessedInputBytes", omit_empty: true)
     pub processed_input_bytes: Option<i64> = .None
     /// The total size, in bytes, of the Amazon S3 input objects. DynamoDB omits this value until
     /// the initial input-size calculation completes.
-    @std.Json(rename: "TotalInputBytes", omit_empty: true)
     pub total_input_bytes: Option<i64> = .None
     /// Usage information for the table and its indexes.
-    @std.Json(rename: "BulkOperationUsage", omit_empty: true)
     pub bulk_operation_usage: Option<Vec<BulkOperationUsage>> = .None
     /// The number of processed input items that failed because of parsing or validation errors.
     /// This count is included in ProcessedItemCount. Condition-check failures do not increase this
     /// count.
-    @std.Json(rename: "FailedItemCount", omit_empty: true)
     pub failed_item_count: Option<i64> = .None
     /// A code that identifies why the bulk operation failed or was cancelled. DynamoDB returns this
     /// value only when BulkOperationStatus is FAILED or CANCELLED.
-    @std.Json(rename: "FailureCode", omit_empty: true)
     pub failure_code: Option<str> = .None
     /// A message that describes why the bulk operation failed or was cancelled. DynamoDB returns
     /// this value only when BulkOperationStatus is FAILED or CANCELLED.
-    @std.Json(rename: "FailureMessage", omit_empty: true)
     pub failure_message: Option<str> = .None
     /// The maximum write request unit rate configured for the bulk operation.
-    @std.Json(rename: "MaxWriteRequestUnits", omit_empty: true)
     pub max_write_request_units: Option<i64> = .None
     /// The performance tier selected for the bulk operation. Valid values are STANDARD and
     /// ACCELERATED. If the start request omitted this value, DynamoDB uses STANDARD.
-    @std.Json(rename: "PerformanceTier", omit_empty: true)
     pub performance_tier: Option<BulkOperationPerformanceTier> = .None
 }
 
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for BulkOperationDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "BulkOperationArn", x.bulk_operation_arn)
+        aws.internal.json_member_opt<BulkOperationStatus>(mut out, mut at, mut more, "BulkOperationStatus", x.bulk_operation_status)
+        aws.internal.json_member_opt<Vec<BulkOperationTableDetail>>(mut out, mut at, mut more, "TableDetails", x.table_details)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ClientToken", x.client_token)
+        aws.internal.json_member_opt<InputS3Configuration>(mut out, mut at, mut more, "InputS3Configuration", x.input_s3_configuration)
+        aws.internal.json_member_opt<OutputS3Configuration>(mut out, mut at, mut more, "OutputS3Configuration", x.output_s3_configuration)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "StartTime", aws.internal.Wire.of(x.start_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EndTime", aws.internal.Wire.of(x.end_time))
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ProcessedItemCount", x.processed_item_count)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ProcessedInputBytes", x.processed_input_bytes)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "TotalInputBytes", x.total_input_bytes)
+        aws.internal.json_member_opt<Vec<BulkOperationUsage>>(mut out, mut at, mut more, "BulkOperationUsage", x.bulk_operation_usage)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "FailedItemCount", x.failed_item_count)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "FailureCode", x.failure_code)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "FailureMessage", x.failure_message)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "MaxWriteRequestUnits", x.max_write_request_units)
+        aws.internal.json_member_opt<BulkOperationPerformanceTier>(mut out, mut at, mut more, "PerformanceTier", x.performance_tier)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> BulkOperationDescription fails { std.json.Bad } {
+        BulkOperationDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> BulkOperationDescription fails { std.json.Bad } {
+        let out: BulkOperationDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "BulkOperationArn" => out.bulk_operation_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "BulkOperationStatus" => out.bulk_operation_status = aws.internal.json_value<Option<BulkOperationStatus>>(bytes, mut at, depth, key)?,
+                "TableDetails" => out.table_details = aws.internal.json_value<Option<Vec<BulkOperationTableDetail>>>(bytes, mut at, depth, key)?,
+                "ClientToken" => out.client_token = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "InputS3Configuration" => out.input_s3_configuration = aws.internal.json_value<Option<InputS3Configuration>>(bytes, mut at, depth, key)?,
+                "OutputS3Configuration" => out.output_s3_configuration = aws.internal.json_value<Option<OutputS3Configuration>>(bytes, mut at, depth, key)?,
+                "StartTime" => out.start_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "EndTime" => out.end_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ProcessedItemCount" => out.processed_item_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "ProcessedInputBytes" => out.processed_input_bytes = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "TotalInputBytes" => out.total_input_bytes = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "BulkOperationUsage" => out.bulk_operation_usage = aws.internal.json_value<Option<Vec<BulkOperationUsage>>>(bytes, mut at, depth, key)?,
+                "FailedItemCount" => out.failed_item_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "FailureCode" => out.failure_code = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "FailureMessage" => out.failure_message = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "MaxWriteRequestUnits" => out.max_write_request_units = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "PerformanceTier" => out.performance_tier = aws.internal.json_value<Option<BulkOperationPerformanceTier>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> BulkOperationDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "BulkOperationDescription", found: .Missing }
+    }
+}
+
 /// Contains summary information about a bulk operation.
-@derive(std.Json, Default)
 pub struct BulkOperationSummary {
     /// The Amazon Resource Name (ARN) of the bulk operation.
-    @std.Json(rename: "BulkOperationArn", default: true)
     pub bulk_operation_arn: str
     /// The current status of the bulk operation.
-    @std.Json(rename: "BulkOperationStatus", default: true)
     pub bulk_operation_status: BulkOperationStatus
     /// The time when DynamoDB accepted the start request.
-    @std.Json(rename: "StartTime", default: true)
-    pub start_time: aws.Timestamp
+    pub start_time: std.time.Timestamp
     /// The time when the operation reached a terminal status. DynamoDB omits this value while the
     /// operation remains in progress.
-    @std.Json(rename: "EndTime", omit_empty: true)
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
+}
+
+impl std.Default for BulkOperationSummary {
+    fn default() -> BulkOperationSummary {
+        BulkOperationSummary {
+            bulk_operation_arn: std.Default.default(),
+            bulk_operation_status: std.Default.default(),
+            start_time: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for BulkOperationSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "BulkOperationArn", x.bulk_operation_arn)
+        aws.internal.json_member<BulkOperationStatus>(mut out, mut at, mut more, "BulkOperationStatus", x.bulk_operation_status)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "StartTime", aws.internal.Wire.of(x.start_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EndTime", aws.internal.Wire.of(x.end_time))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> BulkOperationSummary fails { std.json.Bad } {
+        BulkOperationSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> BulkOperationSummary fails { std.json.Bad } {
+        let out: BulkOperationSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "BulkOperationArn" => out.bulk_operation_arn = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "BulkOperationStatus" => out.bulk_operation_status = aws.internal.json_value<BulkOperationStatus>(bytes, mut at, depth, key)?,
+                "StartTime" => out.start_time = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "EndTime" => out.end_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> BulkOperationSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "BulkOperationSummary", found: .Missing }
+    }
 }
 
 /// Contains identifying information for a table associated with a bulk operation.
@@ -1440,30 +1683,67 @@ pub struct DescribeContributorInsightsInput {
     pub index_name: Option<str> = .None
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 pub struct DescribeContributorInsightsOutput {
     /// The name of the table being described.
-    @std.Json(rename: "TableName", omit_empty: true)
     pub table_name: Option<str> = .None
     /// The name of the global secondary index being described.
-    @std.Json(rename: "IndexName", omit_empty: true)
     pub index_name: Option<str> = .None
     /// List of names of the associated contributor insights rules.
-    @std.Json(rename: "ContributorInsightsRuleList", omit_empty: true)
     pub contributor_insights_rule_list: Option<Vec<str>> = .None
     /// Current status of contributor insights.
-    @std.Json(rename: "ContributorInsightsStatus", omit_empty: true)
     pub contributor_insights_status: Option<ContributorInsightsStatus> = .None
     /// Timestamp of the last time the status was changed.
-    @std.Json(rename: "LastUpdateDateTime", omit_empty: true)
-    pub last_update_date_time: Option<aws.Timestamp> = .None
+    pub last_update_date_time: Option<std.time.Timestamp> = .None
     /// Returns information about the last failure that was encountered.
-    @std.Json(rename: "FailureException", omit_empty: true)
     pub failure_exception: Option<FailureException> = .None
     /// The mode of CloudWatch Contributor Insights for DynamoDB that determines which events are
     /// emitted. Can be set to track all access and throttled events or throttled events only.
-    @std.Json(rename: "ContributorInsightsMode", omit_empty: true)
     pub contributor_insights_mode: Option<ContributorInsightsMode> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for DescribeContributorInsightsOutput {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableName", x.table_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "IndexName", x.index_name)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "ContributorInsightsRuleList", x.contributor_insights_rule_list)
+        aws.internal.json_member_opt<ContributorInsightsStatus>(mut out, mut at, mut more, "ContributorInsightsStatus", x.contributor_insights_status)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastUpdateDateTime", aws.internal.Wire.of(x.last_update_date_time))
+        aws.internal.json_member_opt<FailureException>(mut out, mut at, mut more, "FailureException", x.failure_exception)
+        aws.internal.json_member_opt<ContributorInsightsMode>(mut out, mut at, mut more, "ContributorInsightsMode", x.contributor_insights_mode)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> DescribeContributorInsightsOutput fails { std.json.Bad } {
+        DescribeContributorInsightsOutput.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DescribeContributorInsightsOutput fails { std.json.Bad } {
+        let out: DescribeContributorInsightsOutput = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "TableName" => out.table_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "IndexName" => out.index_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ContributorInsightsRuleList" => out.contributor_insights_rule_list = aws.internal.json_value<Option<Vec<str>>>(bytes, mut at, depth, key)?,
+                "ContributorInsightsStatus" => out.contributor_insights_status = aws.internal.json_value<Option<ContributorInsightsStatus>>(bytes, mut at, depth, key)?,
+                "LastUpdateDateTime" => out.last_update_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "FailureException" => out.failure_exception = aws.internal.json_value<Option<FailureException>>(bytes, mut at, depth, key)?,
+                "ContributorInsightsMode" => out.contributor_insights_mode = aws.internal.json_value<Option<ContributorInsightsMode>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> DescribeContributorInsightsOutput fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "DescribeContributorInsightsOutput", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -1783,78 +2063,130 @@ pub struct ExportConflictException {
 }
 
 /// Represents the properties of the exported table.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ExportDescription {
     /// The Amazon Resource Name (ARN) of the table export.
-    @std.Json(rename: "ExportArn", omit_empty: true)
     pub export_arn: Option<str> = .None
     /// Export can be in one of the following states: IN_PROGRESS, COMPLETED, or FAILED.
-    @std.Json(rename: "ExportStatus", omit_empty: true)
     pub export_status: Option<ExportStatus> = .None
     /// The time at which the export task began.
-    @std.Json(rename: "StartTime", omit_empty: true)
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The time at which the export task completed.
-    @std.Json(rename: "EndTime", omit_empty: true)
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The name of the manifest file for the export task.
-    @std.Json(rename: "ExportManifest", omit_empty: true)
     pub export_manifest: Option<str> = .None
     /// The Amazon Resource Name (ARN) of the table that was exported.
-    @std.Json(rename: "TableArn", omit_empty: true)
     pub table_arn: Option<str> = .None
     /// Unique ID of the table that was exported.
-    @std.Json(rename: "TableId", omit_empty: true)
     pub table_id: Option<str> = .None
     /// Point in time from which table data was exported.
-    @std.Json(rename: "ExportTime", omit_empty: true)
-    pub export_time: Option<aws.Timestamp> = .None
+    pub export_time: Option<std.time.Timestamp> = .None
     /// The client token that was provided for the export task. A client token makes calls to
     /// ExportTableToPointInTimeInput idempotent, meaning that multiple identical calls have the
     /// same effect as one single call.
-    @std.Json(rename: "ClientToken", omit_empty: true)
     pub client_token: Option<str> = .None
     /// The name of the Amazon S3 bucket containing the export.
-    @std.Json(rename: "S3Bucket", omit_empty: true)
     pub s3_bucket: Option<str> = .None
     /// The ID of the Amazon Web Services account that owns the bucket containing the export.
-    @std.Json(rename: "S3BucketOwner", omit_empty: true)
     pub s3_bucket_owner: Option<str> = .None
     /// The Amazon S3 bucket prefix used as the file name and path of the exported snapshot.
-    @std.Json(rename: "S3Prefix", omit_empty: true)
     pub s3_prefix: Option<str> = .None
     /// Type of encryption used on the bucket where export data is stored.
-    @std.Json(rename: "S3SseAlgorithm", omit_empty: true)
     pub s3_sse_algorithm: Option<S3SseAlgorithm> = .None
     /// The ID of the KMS managed key used to encrypt the S3 bucket where export data is stored (if
     /// applicable).
-    @std.Json(rename: "S3SseKmsKeyId", omit_empty: true)
     pub s3_sse_kms_key_id: Option<str> = .None
     /// Status code for the result of the failed export.
-    @std.Json(rename: "FailureCode", omit_empty: true)
     pub failure_code: Option<str> = .None
     /// Export failure reason description.
-    @std.Json(rename: "FailureMessage", omit_empty: true)
     pub failure_message: Option<str> = .None
     /// The format of the exported data. Valid values for ExportFormat are DYNAMODB_JSON or ION.
-    @std.Json(rename: "ExportFormat", omit_empty: true)
     pub export_format: Option<ExportFormat> = .None
     /// The billable size of the table export.
-    @std.Json(rename: "BilledSizeBytes", omit_empty: true)
     pub billed_size_bytes: Option<i64> = .None
     /// The number of items exported.
-    @std.Json(rename: "ItemCount", omit_empty: true)
     pub item_count: Option<i64> = .None
     /// The type of export that was performed. Valid values are FULL_EXPORT or INCREMENTAL_EXPORT.
-    @std.Json(rename: "ExportType", omit_empty: true)
     pub export_type: Option<ExportType> = .None
     /// Optional object containing the parameters specific to an incremental export.
-    @std.Json(rename: "IncrementalExportSpecification", omit_empty: true)
     pub incremental_export_specification: Option<IncrementalExportSpecification> = .None
     /// The filter criteria applied to the export. When present, only items that match the specified
     /// key conditions and filter expressions are included in the export output.
-    @std.Json(rename: "FilterSpecification", omit_empty: true)
     pub filter_specification: Option<FilterSpecification> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ExportDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ExportArn", x.export_arn)
+        aws.internal.json_member_opt<ExportStatus>(mut out, mut at, mut more, "ExportStatus", x.export_status)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "StartTime", aws.internal.Wire.of(x.start_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EndTime", aws.internal.Wire.of(x.end_time))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ExportManifest", x.export_manifest)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableArn", x.table_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableId", x.table_id)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "ExportTime", aws.internal.Wire.of(x.export_time))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ClientToken", x.client_token)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "S3Bucket", x.s3_bucket)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "S3BucketOwner", x.s3_bucket_owner)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "S3Prefix", x.s3_prefix)
+        aws.internal.json_member_opt<S3SseAlgorithm>(mut out, mut at, mut more, "S3SseAlgorithm", x.s3_sse_algorithm)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "S3SseKmsKeyId", x.s3_sse_kms_key_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "FailureCode", x.failure_code)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "FailureMessage", x.failure_message)
+        aws.internal.json_member_opt<ExportFormat>(mut out, mut at, mut more, "ExportFormat", x.export_format)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "BilledSizeBytes", x.billed_size_bytes)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ItemCount", x.item_count)
+        aws.internal.json_member_opt<ExportType>(mut out, mut at, mut more, "ExportType", x.export_type)
+        aws.internal.json_member_opt<IncrementalExportSpecification>(mut out, mut at, mut more, "IncrementalExportSpecification", x.incremental_export_specification)
+        aws.internal.json_member_opt<FilterSpecification>(mut out, mut at, mut more, "FilterSpecification", x.filter_specification)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ExportDescription fails { std.json.Bad } {
+        ExportDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ExportDescription fails { std.json.Bad } {
+        let out: ExportDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "ExportArn" => out.export_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ExportStatus" => out.export_status = aws.internal.json_value<Option<ExportStatus>>(bytes, mut at, depth, key)?,
+                "StartTime" => out.start_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "EndTime" => out.end_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ExportManifest" => out.export_manifest = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "TableArn" => out.table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "TableId" => out.table_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ExportTime" => out.export_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ClientToken" => out.client_token = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3Bucket" => out.s3_bucket = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3BucketOwner" => out.s3_bucket_owner = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3Prefix" => out.s3_prefix = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3SseAlgorithm" => out.s3_sse_algorithm = aws.internal.json_value<Option<S3SseAlgorithm>>(bytes, mut at, depth, key)?,
+                "S3SseKmsKeyId" => out.s3_sse_kms_key_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "FailureCode" => out.failure_code = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "FailureMessage" => out.failure_message = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ExportFormat" => out.export_format = aws.internal.json_value<Option<ExportFormat>>(bytes, mut at, depth, key)?,
+                "BilledSizeBytes" => out.billed_size_bytes = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "ItemCount" => out.item_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "ExportType" => out.export_type = aws.internal.json_value<Option<ExportType>>(bytes, mut at, depth, key)?,
+                "IncrementalExportSpecification" => out.incremental_export_specification = aws.internal.json_value<Option<IncrementalExportSpecification>>(bytes, mut at, depth, key)?,
+                "FilterSpecification" => out.filter_specification = aws.internal.json_value<Option<FilterSpecification>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ExportDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ExportDescription", found: .Missing }
+    }
 }
 
 /// The specified export was not found.
@@ -1878,51 +2210,93 @@ pub struct ExportSummary {
     pub export_type: Option<ExportType> = .None
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ExportTableToPointInTimeInput {
     /// The Amazon Resource Name (ARN) associated with the table to export.
-    @std.Json(rename: "TableArn", default: true)
     pub table_arn: str
     /// Time in the past from which to export table data, counted in seconds from the start of the
     /// Unix epoch. The table export will be a snapshot of the table's state at this point in time.
-    @std.Json(rename: "ExportTime", omit_empty: true)
-    pub export_time: Option<aws.Timestamp> = .None
+    pub export_time: Option<std.time.Timestamp> = .None
     /// Providing a ClientToken makes the call to ExportTableToPointInTimeInput idempotent, meaning
     /// that multiple identical calls have the same effect as one single call.
-    @std.Json(rename: "ClientToken", omit_empty: true)
     pub client_token: Option<str> = .None
     /// The name of the Amazon S3 bucket to export the snapshot to.
-    @std.Json(rename: "S3Bucket", default: true)
     pub s3_bucket: str
     /// The ID of the Amazon Web Services account that owns the bucket the export will be stored in.
-    @std.Json(rename: "S3BucketOwner", omit_empty: true)
     pub s3_bucket_owner: Option<str> = .None
     /// The Amazon S3 bucket prefix to use as the file name and path of the exported snapshot.
-    @std.Json(rename: "S3Prefix", omit_empty: true)
     pub s3_prefix: Option<str> = .None
     /// Type of encryption used on the bucket where export data will be stored.
-    @std.Json(rename: "S3SseAlgorithm", omit_empty: true)
     pub s3_sse_algorithm: Option<S3SseAlgorithm> = .None
     /// The ID of the KMS managed key used to encrypt the S3 bucket where export data will be stored
     /// (if applicable).
-    @std.Json(rename: "S3SseKmsKeyId", omit_empty: true)
     pub s3_sse_kms_key_id: Option<str> = .None
     /// The format for the exported data. Valid values for ExportFormat are DYNAMODB_JSON or ION.
-    @std.Json(rename: "ExportFormat", omit_empty: true)
     pub export_format: Option<ExportFormat> = .None
     /// Choice of whether to execute as a full export or incremental export. Valid values are
     /// FULL_EXPORT or INCREMENTAL_EXPORT. The default value is FULL_EXPORT. If INCREMENTAL_EXPORT
     /// is provided, the IncrementalExportSpecification must also be used.
-    @std.Json(rename: "ExportType", omit_empty: true)
     pub export_type: Option<ExportType> = .None
     /// Optional object containing the parameters specific to an incremental export.
-    @std.Json(rename: "IncrementalExportSpecification", omit_empty: true)
     pub incremental_export_specification: Option<IncrementalExportSpecification> = .None
     /// The criteria used to filter which items are included in the point-in-time export. When you
     /// specify this parameter, only items that match the key conditions and filter expressions are
     /// exported.
-    @std.Json(rename: "FilterSpecification", omit_empty: true)
     pub filter_specification: Option<FilterSpecification> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ExportTableToPointInTimeInput {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "TableArn", x.table_arn)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "ExportTime", aws.internal.Wire.of(x.export_time))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ClientToken", x.client_token)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "S3Bucket", x.s3_bucket)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "S3BucketOwner", x.s3_bucket_owner)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "S3Prefix", x.s3_prefix)
+        aws.internal.json_member_opt<S3SseAlgorithm>(mut out, mut at, mut more, "S3SseAlgorithm", x.s3_sse_algorithm)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "S3SseKmsKeyId", x.s3_sse_kms_key_id)
+        aws.internal.json_member_opt<ExportFormat>(mut out, mut at, mut more, "ExportFormat", x.export_format)
+        aws.internal.json_member_opt<ExportType>(mut out, mut at, mut more, "ExportType", x.export_type)
+        aws.internal.json_member_opt<IncrementalExportSpecification>(mut out, mut at, mut more, "IncrementalExportSpecification", x.incremental_export_specification)
+        aws.internal.json_member_opt<FilterSpecification>(mut out, mut at, mut more, "FilterSpecification", x.filter_specification)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ExportTableToPointInTimeInput fails { std.json.Bad } {
+        ExportTableToPointInTimeInput.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ExportTableToPointInTimeInput fails { std.json.Bad } {
+        let out: ExportTableToPointInTimeInput = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "TableArn" => out.table_arn = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "ExportTime" => out.export_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ClientToken" => out.client_token = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3Bucket" => out.s3_bucket = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "S3BucketOwner" => out.s3_bucket_owner = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3Prefix" => out.s3_prefix = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3SseAlgorithm" => out.s3_sse_algorithm = aws.internal.json_value<Option<S3SseAlgorithm>>(bytes, mut at, depth, key)?,
+                "S3SseKmsKeyId" => out.s3_sse_kms_key_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ExportFormat" => out.export_format = aws.internal.json_value<Option<ExportFormat>>(bytes, mut at, depth, key)?,
+                "ExportType" => out.export_type = aws.internal.json_value<Option<ExportType>>(bytes, mut at, depth, key)?,
+                "IncrementalExportSpecification" => out.incremental_export_specification = aws.internal.json_value<Option<IncrementalExportSpecification>>(bytes, mut at, depth, key)?,
+                "FilterSpecification" => out.filter_specification = aws.internal.json_value<Option<FilterSpecification>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ExportTableToPointInTimeInput fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ExportTableToPointInTimeInput", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -2228,23 +2602,58 @@ pub struct GlobalTableAlreadyExistsException {
 }
 
 /// Contains details about the global table.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct GlobalTableDescription {
     /// The Regions where the global table has replicas.
-    @std.Json(rename: "ReplicationGroup", omit_empty: true)
     pub replication_group: Option<Vec<ReplicaDescription>> = .None
     /// The unique identifier of the global table.
-    @std.Json(rename: "GlobalTableArn", omit_empty: true)
     pub global_table_arn: Option<str> = .None
     /// The creation time of the global table.
-    @std.Json(rename: "CreationDateTime", omit_empty: true)
-    pub creation_date_time: Option<aws.Timestamp> = .None
+    pub creation_date_time: Option<std.time.Timestamp> = .None
     /// The current state of the global table:
-    @std.Json(rename: "GlobalTableStatus", omit_empty: true)
     pub global_table_status: Option<GlobalTableStatus> = .None
     /// The global table name.
-    @std.Json(rename: "GlobalTableName", omit_empty: true)
     pub global_table_name: Option<str> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for GlobalTableDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<Vec<ReplicaDescription>>(mut out, mut at, mut more, "ReplicationGroup", x.replication_group)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "GlobalTableArn", x.global_table_arn)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "CreationDateTime", aws.internal.Wire.of(x.creation_date_time))
+        aws.internal.json_member_opt<GlobalTableStatus>(mut out, mut at, mut more, "GlobalTableStatus", x.global_table_status)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "GlobalTableName", x.global_table_name)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> GlobalTableDescription fails { std.json.Bad } {
+        GlobalTableDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> GlobalTableDescription fails { std.json.Bad } {
+        let out: GlobalTableDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "ReplicationGroup" => out.replication_group = aws.internal.json_value<Option<Vec<ReplicaDescription>>>(bytes, mut at, depth, key)?,
+                "GlobalTableArn" => out.global_table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "CreationDateTime" => out.creation_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "GlobalTableStatus" => out.global_table_status = aws.internal.json_value<Option<GlobalTableStatus>>(bytes, mut at, depth, key)?,
+                "GlobalTableName" => out.global_table_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> GlobalTableDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "GlobalTableDescription", found: .Missing }
+    }
 }
 
 /// Represents the settings of a global secondary index for a global table that will be modified.
@@ -2320,103 +2729,190 @@ pub struct ImportNotFoundException {
 }
 
 /// Summary information about the source file for the import.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ImportSummary {
     /// The Amazon Resource Number (ARN) corresponding to the import request.
-    @std.Json(rename: "ImportArn", omit_empty: true)
     pub import_arn: Option<str> = .None
     /// The status of the import operation.
-    @std.Json(rename: "ImportStatus", omit_empty: true)
     pub import_status: Option<ImportStatus> = .None
     /// The Amazon Resource Number (ARN) of the table being imported into.
-    @std.Json(rename: "TableArn", omit_empty: true)
     pub table_arn: Option<str> = .None
     /// The path and S3 bucket of the source file that is being imported. This includes the S3Bucket
     /// (required), S3KeyPrefix (optional) and S3BucketOwner (optional if the bucket is owned by the
     /// requester).
-    @std.Json(rename: "S3BucketSource", omit_empty: true)
     pub s3_bucket_source: Option<S3BucketSource> = .None
     /// The Amazon Resource Number (ARN) of the Cloudwatch Log Group associated with this import
     /// task.
-    @std.Json(rename: "CloudWatchLogGroupArn", omit_empty: true)
     pub cloud_watch_log_group_arn: Option<str> = .None
     /// The format of the source data. Valid values are CSV, DYNAMODB_JSON or ION.
-    @std.Json(rename: "InputFormat", omit_empty: true)
     pub input_format: Option<InputFormat> = .None
     /// The time at which this import task began.
-    @std.Json(rename: "StartTime", omit_empty: true)
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The time at which this import task ended.
-    @std.Json(rename: "EndTime", omit_empty: true)
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ImportSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ImportArn", x.import_arn)
+        aws.internal.json_member_opt<ImportStatus>(mut out, mut at, mut more, "ImportStatus", x.import_status)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableArn", x.table_arn)
+        aws.internal.json_member_opt<S3BucketSource>(mut out, mut at, mut more, "S3BucketSource", x.s3_bucket_source)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "CloudWatchLogGroupArn", x.cloud_watch_log_group_arn)
+        aws.internal.json_member_opt<InputFormat>(mut out, mut at, mut more, "InputFormat", x.input_format)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "StartTime", aws.internal.Wire.of(x.start_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EndTime", aws.internal.Wire.of(x.end_time))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ImportSummary fails { std.json.Bad } {
+        ImportSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ImportSummary fails { std.json.Bad } {
+        let out: ImportSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "ImportArn" => out.import_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ImportStatus" => out.import_status = aws.internal.json_value<Option<ImportStatus>>(bytes, mut at, depth, key)?,
+                "TableArn" => out.table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3BucketSource" => out.s3_bucket_source = aws.internal.json_value<Option<S3BucketSource>>(bytes, mut at, depth, key)?,
+                "CloudWatchLogGroupArn" => out.cloud_watch_log_group_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "InputFormat" => out.input_format = aws.internal.json_value<Option<InputFormat>>(bytes, mut at, depth, key)?,
+                "StartTime" => out.start_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "EndTime" => out.end_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ImportSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ImportSummary", found: .Missing }
+    }
 }
 
 /// Represents the properties of the table being imported into.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ImportTableDescription {
     /// The Amazon Resource Number (ARN) corresponding to the import request.
-    @std.Json(rename: "ImportArn", omit_empty: true)
     pub import_arn: Option<str> = .None
     /// The status of the import.
-    @std.Json(rename: "ImportStatus", omit_empty: true)
     pub import_status: Option<ImportStatus> = .None
     /// The Amazon Resource Number (ARN) of the table being imported into.
-    @std.Json(rename: "TableArn", omit_empty: true)
     pub table_arn: Option<str> = .None
     /// The table id corresponding to the table created by import table process.
-    @std.Json(rename: "TableId", omit_empty: true)
     pub table_id: Option<str> = .None
     /// The client token that was provided for the import task. Reusing the client token on retry
     /// makes a call to ImportTable idempotent.
-    @std.Json(rename: "ClientToken", omit_empty: true)
     pub client_token: Option<str> = .None
     /// Values for the S3 bucket the source file is imported from. Includes bucket name (required),
     /// key prefix (optional) and bucket account owner ID (optional).
-    @std.Json(rename: "S3BucketSource", omit_empty: true)
     pub s3_bucket_source: Option<S3BucketSource> = .None
     /// The number of errors occurred on importing the source file into the target table.
-    @std.Json(rename: "ErrorCount", omit_empty: true)
     pub error_count: Option<i64> = .None
     /// The Amazon Resource Number (ARN) of the Cloudwatch Log Group associated with the target
     /// table.
-    @std.Json(rename: "CloudWatchLogGroupArn", omit_empty: true)
     pub cloud_watch_log_group_arn: Option<str> = .None
     /// The format of the source data going into the target table.
-    @std.Json(rename: "InputFormat", omit_empty: true)
     pub input_format: Option<InputFormat> = .None
     /// The format options for the data that was imported into the target table. There is one value,
     /// CsvOption.
-    @std.Json(rename: "InputFormatOptions", omit_empty: true)
     pub input_format_options: Option<InputFormatOptions> = .None
     /// The compression options for the data that has been imported into the target table. The
     /// values are NONE, GZIP, or ZSTD.
-    @std.Json(rename: "InputCompressionType", omit_empty: true)
     pub input_compression_type: Option<InputCompressionType> = .None
     /// The parameters for the new table that is being imported into.
-    @std.Json(rename: "TableCreationParameters", omit_empty: true)
     pub table_creation_parameters: Option<TableCreationParameters> = .None
     /// The time when this import task started.
-    @std.Json(rename: "StartTime", omit_empty: true)
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The time at which the creation of the table associated with this import task completed.
-    @std.Json(rename: "EndTime", omit_empty: true)
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The total size of data processed from the source file, in Bytes.
-    @std.Json(rename: "ProcessedSizeBytes", omit_empty: true)
     pub processed_size_bytes: Option<i64> = .None
     /// The total number of items processed from the source file.
-    @std.Json(rename: "ProcessedItemCount", omit_empty: true)
     pub processed_item_count: Option<i64> = .None
     /// The number of items successfully imported into the new table.
-    @std.Json(rename: "ImportedItemCount", omit_empty: true)
     pub imported_item_count: Option<i64> = .None
     /// The error code corresponding to the failure that the import job ran into during execution.
-    @std.Json(rename: "FailureCode", omit_empty: true)
     pub failure_code: Option<str> = .None
     /// The error message corresponding to the failure that the import job ran into during
     /// execution.
-    @std.Json(rename: "FailureMessage", omit_empty: true)
     pub failure_message: Option<str> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ImportTableDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ImportArn", x.import_arn)
+        aws.internal.json_member_opt<ImportStatus>(mut out, mut at, mut more, "ImportStatus", x.import_status)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableArn", x.table_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableId", x.table_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ClientToken", x.client_token)
+        aws.internal.json_member_opt<S3BucketSource>(mut out, mut at, mut more, "S3BucketSource", x.s3_bucket_source)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ErrorCount", x.error_count)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "CloudWatchLogGroupArn", x.cloud_watch_log_group_arn)
+        aws.internal.json_member_opt<InputFormat>(mut out, mut at, mut more, "InputFormat", x.input_format)
+        aws.internal.json_member_opt<InputFormatOptions>(mut out, mut at, mut more, "InputFormatOptions", x.input_format_options)
+        aws.internal.json_member_opt<InputCompressionType>(mut out, mut at, mut more, "InputCompressionType", x.input_compression_type)
+        aws.internal.json_member_opt<TableCreationParameters>(mut out, mut at, mut more, "TableCreationParameters", x.table_creation_parameters)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "StartTime", aws.internal.Wire.of(x.start_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EndTime", aws.internal.Wire.of(x.end_time))
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ProcessedSizeBytes", x.processed_size_bytes)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ProcessedItemCount", x.processed_item_count)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ImportedItemCount", x.imported_item_count)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "FailureCode", x.failure_code)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "FailureMessage", x.failure_message)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ImportTableDescription fails { std.json.Bad } {
+        ImportTableDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ImportTableDescription fails { std.json.Bad } {
+        let out: ImportTableDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "ImportArn" => out.import_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ImportStatus" => out.import_status = aws.internal.json_value<Option<ImportStatus>>(bytes, mut at, depth, key)?,
+                "TableArn" => out.table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "TableId" => out.table_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ClientToken" => out.client_token = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "S3BucketSource" => out.s3_bucket_source = aws.internal.json_value<Option<S3BucketSource>>(bytes, mut at, depth, key)?,
+                "ErrorCount" => out.error_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "CloudWatchLogGroupArn" => out.cloud_watch_log_group_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "InputFormat" => out.input_format = aws.internal.json_value<Option<InputFormat>>(bytes, mut at, depth, key)?,
+                "InputFormatOptions" => out.input_format_options = aws.internal.json_value<Option<InputFormatOptions>>(bytes, mut at, depth, key)?,
+                "InputCompressionType" => out.input_compression_type = aws.internal.json_value<Option<InputCompressionType>>(bytes, mut at, depth, key)?,
+                "TableCreationParameters" => out.table_creation_parameters = aws.internal.json_value<Option<TableCreationParameters>>(bytes, mut at, depth, key)?,
+                "StartTime" => out.start_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "EndTime" => out.end_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ProcessedSizeBytes" => out.processed_size_bytes = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "ProcessedItemCount" => out.processed_item_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "ImportedItemCount" => out.imported_item_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "FailureCode" => out.failure_code = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "FailureMessage" => out.failure_message = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ImportTableDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ImportTableDescription", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -2452,23 +2948,56 @@ pub struct ImportTableOutput {
 }
 
 /// Optional object containing the parameters specific to an incremental export.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct IncrementalExportSpecification {
     /// Time in the past which provides the inclusive start range for the export table's data,
     /// counted in seconds from the start of the Unix epoch. The incremental export will reflect the
     /// table's state including and after this point in time.
-    @std.Json(rename: "ExportFromTime", omit_empty: true)
-    pub export_from_time: Option<aws.Timestamp> = .None
+    pub export_from_time: Option<std.time.Timestamp> = .None
     /// Time in the past which provides the exclusive end range for the export table's data, counted
     /// in seconds from the start of the Unix epoch. The incremental export will reflect the table's
     /// state just prior to this point in time. If this is not provided, the latest time with data
     /// available will be used.
-    @std.Json(rename: "ExportToTime", omit_empty: true)
-    pub export_to_time: Option<aws.Timestamp> = .None
+    pub export_to_time: Option<std.time.Timestamp> = .None
     /// The view type that was chosen for the export. Valid values are NEW_AND_OLD_IMAGES and
     /// NEW_IMAGES. The default value is NEW_AND_OLD_IMAGES.
-    @std.Json(rename: "ExportViewType", omit_empty: true)
     pub export_view_type: Option<ExportViewType> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for IncrementalExportSpecification {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "ExportFromTime", aws.internal.Wire.of(x.export_from_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "ExportToTime", aws.internal.Wire.of(x.export_to_time))
+        aws.internal.json_member_opt<ExportViewType>(mut out, mut at, mut more, "ExportViewType", x.export_view_type)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> IncrementalExportSpecification fails { std.json.Bad } {
+        IncrementalExportSpecification.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> IncrementalExportSpecification fails { std.json.Bad } {
+        let out: IncrementalExportSpecification = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "ExportFromTime" => out.export_from_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ExportToTime" => out.export_to_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ExportViewType" => out.export_view_type = aws.internal.json_value<Option<ExportViewType>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> IncrementalExportSpecification fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "IncrementalExportSpecification", found: .Missing }
+    }
 }
 
 /// The operation tried to access a nonexistent index.
@@ -2701,30 +3230,66 @@ pub struct LimitExceededException {
     pub message: Option<str> = .None
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ListBackupsInput {
     /// Lists the backups from the table specified in TableName. You can also provide the Amazon
     /// Resource Name (ARN) of the table in this parameter.
-    @std.Json(rename: "TableName", omit_empty: true)
     pub table_name: Option<str> = .None
     /// Maximum number of backups to return at once.
-    @std.Json(rename: "Limit", omit_empty: true)
     pub limit: Option<i32> = .None
     /// Only backups created after this time are listed. TimeRangeLowerBound is inclusive.
-    @std.Json(rename: "TimeRangeLowerBound", omit_empty: true)
-    pub time_range_lower_bound: Option<aws.Timestamp> = .None
+    pub time_range_lower_bound: Option<std.time.Timestamp> = .None
     /// Only backups created before this time are listed. TimeRangeUpperBound is exclusive.
-    @std.Json(rename: "TimeRangeUpperBound", omit_empty: true)
-    pub time_range_upper_bound: Option<aws.Timestamp> = .None
+    pub time_range_upper_bound: Option<std.time.Timestamp> = .None
     /// LastEvaluatedBackupArn is the Amazon Resource Name (ARN) of the backup last evaluated when
     /// the current page of results was returned, inclusive of the current page of results. This
     /// value may be specified as the ExclusiveStartBackupArn of a new ListBackups operation in
     /// order to fetch the next page of results.
-    @std.Json(rename: "ExclusiveStartBackupArn", omit_empty: true)
     pub exclusive_start_backup_arn: Option<str> = .None
     /// The backups from the table specified by BackupType are listed.
-    @std.Json(rename: "BackupType", omit_empty: true)
     pub backup_type: Option<BackupTypeFilter> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ListBackupsInput {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableName", x.table_name)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "Limit", x.limit)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "TimeRangeLowerBound", aws.internal.Wire.of(x.time_range_lower_bound))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "TimeRangeUpperBound", aws.internal.Wire.of(x.time_range_upper_bound))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ExclusiveStartBackupArn", x.exclusive_start_backup_arn)
+        aws.internal.json_member_opt<BackupTypeFilter>(mut out, mut at, mut more, "BackupType", x.backup_type)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ListBackupsInput fails { std.json.Bad } {
+        ListBackupsInput.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ListBackupsInput fails { std.json.Bad } {
+        let out: ListBackupsInput = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "TableName" => out.table_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Limit" => out.limit = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "TimeRangeLowerBound" => out.time_range_lower_bound = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "TimeRangeUpperBound" => out.time_range_upper_bound = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ExclusiveStartBackupArn" => out.exclusive_start_backup_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "BackupType" => out.backup_type = aws.internal.json_value<Option<BackupTypeFilter>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ListBackupsInput fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ListBackupsInput", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -3042,23 +3607,57 @@ pub struct ParameterizedStatement {
 }
 
 /// The description of the point in time settings applied to the table.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct PointInTimeRecoveryDescription {
     /// The current state of point in time recovery:
-    @std.Json(rename: "PointInTimeRecoveryStatus", omit_empty: true)
     pub point_in_time_recovery_status: Option<PointInTimeRecoveryStatus> = .None
     /// The number of preceding days for which continuous backups are taken and maintained. Your
     /// table data is only recoverable to any point-in-time from within the configured recovery
     /// period. This parameter is optional.
-    @std.Json(rename: "RecoveryPeriodInDays", omit_empty: true)
     pub recovery_period_in_days: Option<i32> = .None
     /// Specifies the earliest point in time you can restore your table to. You can restore your
     /// table to any point in time during the last 35 days.
-    @std.Json(rename: "EarliestRestorableDateTime", omit_empty: true)
-    pub earliest_restorable_date_time: Option<aws.Timestamp> = .None
+    pub earliest_restorable_date_time: Option<std.time.Timestamp> = .None
     /// LatestRestorableDateTime is typically 5 minutes before the current time.
-    @std.Json(rename: "LatestRestorableDateTime", omit_empty: true)
-    pub latest_restorable_date_time: Option<aws.Timestamp> = .None
+    pub latest_restorable_date_time: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for PointInTimeRecoveryDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<PointInTimeRecoveryStatus>(mut out, mut at, mut more, "PointInTimeRecoveryStatus", x.point_in_time_recovery_status)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "RecoveryPeriodInDays", x.recovery_period_in_days)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EarliestRestorableDateTime", aws.internal.Wire.of(x.earliest_restorable_date_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LatestRestorableDateTime", aws.internal.Wire.of(x.latest_restorable_date_time))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> PointInTimeRecoveryDescription fails { std.json.Bad } {
+        PointInTimeRecoveryDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> PointInTimeRecoveryDescription fails { std.json.Bad } {
+        let out: PointInTimeRecoveryDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "PointInTimeRecoveryStatus" => out.point_in_time_recovery_status = aws.internal.json_value<Option<PointInTimeRecoveryStatus>>(bytes, mut at, depth, key)?,
+                "RecoveryPeriodInDays" => out.recovery_period_in_days = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "EarliestRestorableDateTime" => out.earliest_restorable_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "LatestRestorableDateTime" => out.latest_restorable_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> PointInTimeRecoveryDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "PointInTimeRecoveryDescription", found: .Missing }
+    }
 }
 
 /// Represents the settings used to enable point in time recovery.
@@ -3119,29 +3718,64 @@ pub struct ProvisionedThroughput {
 
 /// Represents the provisioned throughput settings for the table, consisting of read and write
 /// capacity units, along with data about increases and decreases.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ProvisionedThroughputDescription {
     /// The date and time of the last provisioned throughput increase for this table.
-    @std.Json(rename: "LastIncreaseDateTime", omit_empty: true)
-    pub last_increase_date_time: Option<aws.Timestamp> = .None
+    pub last_increase_date_time: Option<std.time.Timestamp> = .None
     /// The date and time of the last provisioned throughput decrease for this table.
-    @std.Json(rename: "LastDecreaseDateTime", omit_empty: true)
-    pub last_decrease_date_time: Option<aws.Timestamp> = .None
+    pub last_decrease_date_time: Option<std.time.Timestamp> = .None
     /// The number of provisioned throughput decreases for this table during this UTC calendar day.
     /// For current maximums on provisioned throughput decreases, see Service, Account, and Table
     /// Quotas in the Amazon DynamoDB Developer Guide.
-    @std.Json(rename: "NumberOfDecreasesToday", omit_empty: true)
     pub number_of_decreases_today: Option<i64> = .None
     /// The maximum number of strongly consistent reads consumed per second before DynamoDB returns
     /// a ThrottlingException. Eventually consistent reads require less effort than strongly
     /// consistent reads, so a setting of 50 ReadCapacityUnits per second provides 100 eventually
     /// consistent ReadCapacityUnits per second.
-    @std.Json(rename: "ReadCapacityUnits", omit_empty: true)
     pub read_capacity_units: Option<i64> = .None
     /// The maximum number of writes consumed per second before DynamoDB returns a
     /// ThrottlingException.
-    @std.Json(rename: "WriteCapacityUnits", omit_empty: true)
     pub write_capacity_units: Option<i64> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ProvisionedThroughputDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastIncreaseDateTime", aws.internal.Wire.of(x.last_increase_date_time))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastDecreaseDateTime", aws.internal.Wire.of(x.last_decrease_date_time))
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "NumberOfDecreasesToday", x.number_of_decreases_today)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ReadCapacityUnits", x.read_capacity_units)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "WriteCapacityUnits", x.write_capacity_units)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ProvisionedThroughputDescription fails { std.json.Bad } {
+        ProvisionedThroughputDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ProvisionedThroughputDescription fails { std.json.Bad } {
+        let out: ProvisionedThroughputDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "LastIncreaseDateTime" => out.last_increase_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "LastDecreaseDateTime" => out.last_decrease_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "NumberOfDecreasesToday" => out.number_of_decreases_today = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "ReadCapacityUnits" => out.read_capacity_units = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "WriteCapacityUnits" => out.write_capacity_units = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ProvisionedThroughputDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ProvisionedThroughputDescription", found: .Missing }
+    }
 }
 
 /// The request was denied due to request throttling. For detailed information about why the request
@@ -3460,48 +4094,91 @@ pub struct ReplicaAutoScalingUpdate {
 }
 
 /// Contains the details of the replica.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ReplicaDescription {
     /// The name of the Region.
-    @std.Json(rename: "RegionName", omit_empty: true)
     pub region_name: Option<str> = .None
     /// The current state of the replica:
-    @std.Json(rename: "ReplicaStatus", omit_empty: true)
     pub replica_status: Option<ReplicaStatus> = .None
     /// The Amazon Resource Name (ARN) of the global table replica.
-    @std.Json(rename: "ReplicaArn", omit_empty: true)
     pub replica_arn: Option<str> = .None
     /// Detailed information about the replica status.
-    @std.Json(rename: "ReplicaStatusDescription", omit_empty: true)
     pub replica_status_description: Option<str> = .None
     /// Specifies the progress of a Create, Update, or Delete action on the replica as a percentage.
-    @std.Json(rename: "ReplicaStatusPercentProgress", omit_empty: true)
     pub replica_status_percent_progress: Option<str> = .None
     /// The KMS key of the replica that will be used for KMS encryption.
-    @std.Json(rename: "KMSMasterKeyId", omit_empty: true)
     pub kms_master_key_id: Option<str> = .None
     /// Replica-specific provisioned throughput. If not described, uses the source table's
     /// provisioned throughput settings.
-    @std.Json(rename: "ProvisionedThroughputOverride", omit_empty: true)
     pub provisioned_throughput_override: Option<ProvisionedThroughputOverride> = .None
     /// Overrides the maximum on-demand throughput settings for the specified replica table.
-    @std.Json(rename: "OnDemandThroughputOverride", omit_empty: true)
     pub on_demand_throughput_override: Option<OnDemandThroughputOverride> = .None
     /// Represents the warm throughput value for this replica.
-    @std.Json(rename: "WarmThroughput", omit_empty: true)
     pub warm_throughput: Option<TableWarmThroughputDescription> = .None
     /// Replica-specific global secondary index settings.
-    @std.Json(rename: "GlobalSecondaryIndexes", omit_empty: true)
     pub global_secondary_indexes: Option<Vec<ReplicaGlobalSecondaryIndexDescription>> = .None
     /// The time at which the replica was first detected as inaccessible. To determine cause of
     /// inaccessibility check the ReplicaStatus property.
-    @std.Json(rename: "ReplicaInaccessibleDateTime", omit_empty: true)
-    pub replica_inaccessible_date_time: Option<aws.Timestamp> = .None
-    @std.Json(rename: "ReplicaTableClassSummary", omit_empty: true)
+    pub replica_inaccessible_date_time: Option<std.time.Timestamp> = .None
     pub replica_table_class_summary: Option<TableClassSummary> = .None
     /// Indicates one of the settings synchronization modes for the global table replica:
-    @std.Json(rename: "GlobalTableSettingsReplicationMode", omit_empty: true)
     pub global_table_settings_replication_mode: Option<GlobalTableSettingsReplicationMode> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ReplicaDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "RegionName", x.region_name)
+        aws.internal.json_member_opt<ReplicaStatus>(mut out, mut at, mut more, "ReplicaStatus", x.replica_status)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ReplicaArn", x.replica_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ReplicaStatusDescription", x.replica_status_description)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ReplicaStatusPercentProgress", x.replica_status_percent_progress)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "KMSMasterKeyId", x.kms_master_key_id)
+        aws.internal.json_member_opt<ProvisionedThroughputOverride>(mut out, mut at, mut more, "ProvisionedThroughputOverride", x.provisioned_throughput_override)
+        aws.internal.json_member_opt<OnDemandThroughputOverride>(mut out, mut at, mut more, "OnDemandThroughputOverride", x.on_demand_throughput_override)
+        aws.internal.json_member_opt<TableWarmThroughputDescription>(mut out, mut at, mut more, "WarmThroughput", x.warm_throughput)
+        aws.internal.json_member_opt<Vec<ReplicaGlobalSecondaryIndexDescription>>(mut out, mut at, mut more, "GlobalSecondaryIndexes", x.global_secondary_indexes)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "ReplicaInaccessibleDateTime", aws.internal.Wire.of(x.replica_inaccessible_date_time))
+        aws.internal.json_member_opt<TableClassSummary>(mut out, mut at, mut more, "ReplicaTableClassSummary", x.replica_table_class_summary)
+        aws.internal.json_member_opt<GlobalTableSettingsReplicationMode>(mut out, mut at, mut more, "GlobalTableSettingsReplicationMode", x.global_table_settings_replication_mode)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ReplicaDescription fails { std.json.Bad } {
+        ReplicaDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ReplicaDescription fails { std.json.Bad } {
+        let out: ReplicaDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "RegionName" => out.region_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ReplicaStatus" => out.replica_status = aws.internal.json_value<Option<ReplicaStatus>>(bytes, mut at, depth, key)?,
+                "ReplicaArn" => out.replica_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ReplicaStatusDescription" => out.replica_status_description = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ReplicaStatusPercentProgress" => out.replica_status_percent_progress = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "KMSMasterKeyId" => out.kms_master_key_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ProvisionedThroughputOverride" => out.provisioned_throughput_override = aws.internal.json_value<Option<ProvisionedThroughputOverride>>(bytes, mut at, depth, key)?,
+                "OnDemandThroughputOverride" => out.on_demand_throughput_override = aws.internal.json_value<Option<OnDemandThroughputOverride>>(bytes, mut at, depth, key)?,
+                "WarmThroughput" => out.warm_throughput = aws.internal.json_value<Option<TableWarmThroughputDescription>>(bytes, mut at, depth, key)?,
+                "GlobalSecondaryIndexes" => out.global_secondary_indexes = aws.internal.json_value<Option<Vec<ReplicaGlobalSecondaryIndexDescription>>>(bytes, mut at, depth, key)?,
+                "ReplicaInaccessibleDateTime" => out.replica_inaccessible_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ReplicaTableClassSummary" => out.replica_table_class_summary = aws.internal.json_value<Option<TableClassSummary>>(bytes, mut at, depth, key)?,
+                "GlobalTableSettingsReplicationMode" => out.global_table_settings_replication_mode = aws.internal.json_value<Option<GlobalTableSettingsReplicationMode>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ReplicaDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ReplicaDescription", found: .Missing }
+    }
 }
 
 /// Represents the properties of a replica global secondary index.
@@ -3740,20 +4417,62 @@ pub struct ResourceNotFoundException {
 }
 
 /// Contains details for the restore.
-@derive(std.Json, Default)
 pub struct RestoreSummary {
     /// The Amazon Resource Name (ARN) of the backup from which the table was restored.
-    @std.Json(rename: "SourceBackupArn", omit_empty: true)
     pub source_backup_arn: Option<str> = .None
     /// The ARN of the source table of the backup that is being restored.
-    @std.Json(rename: "SourceTableArn", omit_empty: true)
     pub source_table_arn: Option<str> = .None
     /// Point in time or source backup time.
-    @std.Json(rename: "RestoreDateTime", default: true)
-    pub restore_date_time: aws.Timestamp
+    pub restore_date_time: std.time.Timestamp
     /// Indicates if a restore is in progress or not.
-    @std.Json(rename: "RestoreInProgress", default: true)
     pub restore_in_progress: bool
+}
+
+impl std.Default for RestoreSummary {
+    fn default() -> RestoreSummary {
+        RestoreSummary {
+            restore_date_time: std.time.Timestamp { ns: 0 },
+            restore_in_progress: std.Default.default(),
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for RestoreSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "SourceBackupArn", x.source_backup_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "SourceTableArn", x.source_table_arn)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "RestoreDateTime", aws.internal.Wire.of(x.restore_date_time))
+        aws.internal.json_member<bool>(mut out, mut at, mut more, "RestoreInProgress", x.restore_in_progress)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> RestoreSummary fails { std.json.Bad } {
+        RestoreSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> RestoreSummary fails { std.json.Bad } {
+        let out: RestoreSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "SourceBackupArn" => out.source_backup_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "SourceTableArn" => out.source_table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "RestoreDateTime" => out.restore_date_time = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "RestoreInProgress" => out.restore_in_progress = aws.internal.json_value<bool>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> RestoreSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "RestoreSummary", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -3799,51 +4518,93 @@ pub struct RestoreTableFromBackupOutput {
     pub table_description: Option<TableDescription> = .None
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 pub struct RestoreTableToPointInTimeInput {
     /// The DynamoDB table that will be restored. This value is an Amazon Resource Name (ARN).
-    @std.Json(rename: "SourceTableArn", omit_empty: true)
     pub source_table_arn: Option<str> = .None
     /// Name of the source table that is being restored.
-    @std.Json(rename: "SourceTableName", omit_empty: true)
     pub source_table_name: Option<str> = .None
     /// The name of the new table to which it must be restored to.
-    @std.Json(rename: "TargetTableName", default: true)
     pub target_table_name: str
     /// Restore the table to the latest possible time. LatestRestorableDateTime is typically 5
     /// minutes before the current time.
-    @std.Json(rename: "UseLatestRestorableTime", omit_empty: true)
     pub use_latest_restorable_time: Option<bool> = .None
     /// Time in the past to restore the table to.
-    @std.Json(rename: "RestoreDateTime", omit_empty: true)
-    pub restore_date_time: Option<aws.Timestamp> = .None
+    pub restore_date_time: Option<std.time.Timestamp> = .None
     /// The billing mode of the restored table.
-    @std.Json(rename: "BillingModeOverride", omit_empty: true)
     pub billing_mode_override: Option<BillingMode> = .None
     /// List of global secondary indexes for the restored table. The indexes provided should match
     /// existing secondary indexes. You can choose to exclude some or all of the indexes at the time
     /// of restore.
-    @std.Json(rename: "GlobalSecondaryIndexOverride", omit_empty: true)
     pub global_secondary_index_override: Option<Vec<GlobalSecondaryIndex>> = .None
     /// List of local secondary indexes for the restored table. The indexes provided should match
     /// existing secondary indexes. You can choose to exclude some or all of the indexes at the time
     /// of restore.
-    @std.Json(rename: "LocalSecondaryIndexOverride", omit_empty: true)
     pub local_secondary_index_override: Option<Vec<LocalSecondaryIndex>> = .None
     /// Provisioned throughput settings for the restored table.
-    @std.Json(rename: "ProvisionedThroughputOverride", omit_empty: true)
     pub provisioned_throughput_override: Option<ProvisionedThroughput> = .None
-    @std.Json(rename: "OnDemandThroughputOverride", omit_empty: true)
     pub on_demand_throughput_override: Option<OnDemandThroughput> = .None
     /// The new server-side encryption settings for the restored table.
-    @std.Json(rename: "SSESpecificationOverride", omit_empty: true)
     pub sse_specification_override: Option<SSESpecification> = .None
     /// The vector indexes for the restored table. If not specified, all vector indexes from the
     /// source table are restored. The indexes provided must match existing vector indexes from the
     /// source table. You can choose to exclude some or all of the vector indexes at the time of
     /// restore.
-    @std.Json(rename: "VectorIndexOverride", omit_empty: true)
     pub vector_index_override: Option<Vec<VectorIndex>> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for RestoreTableToPointInTimeInput {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "SourceTableArn", x.source_table_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "SourceTableName", x.source_table_name)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "TargetTableName", x.target_table_name)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "UseLatestRestorableTime", x.use_latest_restorable_time)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "RestoreDateTime", aws.internal.Wire.of(x.restore_date_time))
+        aws.internal.json_member_opt<BillingMode>(mut out, mut at, mut more, "BillingModeOverride", x.billing_mode_override)
+        aws.internal.json_member_opt<Vec<GlobalSecondaryIndex>>(mut out, mut at, mut more, "GlobalSecondaryIndexOverride", x.global_secondary_index_override)
+        aws.internal.json_member_opt<Vec<LocalSecondaryIndex>>(mut out, mut at, mut more, "LocalSecondaryIndexOverride", x.local_secondary_index_override)
+        aws.internal.json_member_opt<ProvisionedThroughput>(mut out, mut at, mut more, "ProvisionedThroughputOverride", x.provisioned_throughput_override)
+        aws.internal.json_member_opt<OnDemandThroughput>(mut out, mut at, mut more, "OnDemandThroughputOverride", x.on_demand_throughput_override)
+        aws.internal.json_member_opt<SSESpecification>(mut out, mut at, mut more, "SSESpecificationOverride", x.sse_specification_override)
+        aws.internal.json_member_opt<Vec<VectorIndex>>(mut out, mut at, mut more, "VectorIndexOverride", x.vector_index_override)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> RestoreTableToPointInTimeInput fails { std.json.Bad } {
+        RestoreTableToPointInTimeInput.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> RestoreTableToPointInTimeInput fails { std.json.Bad } {
+        let out: RestoreTableToPointInTimeInput = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "SourceTableArn" => out.source_table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "SourceTableName" => out.source_table_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "TargetTableName" => out.target_table_name = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "UseLatestRestorableTime" => out.use_latest_restorable_time = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                "RestoreDateTime" => out.restore_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "BillingModeOverride" => out.billing_mode_override = aws.internal.json_value<Option<BillingMode>>(bytes, mut at, depth, key)?,
+                "GlobalSecondaryIndexOverride" => out.global_secondary_index_override = aws.internal.json_value<Option<Vec<GlobalSecondaryIndex>>>(bytes, mut at, depth, key)?,
+                "LocalSecondaryIndexOverride" => out.local_secondary_index_override = aws.internal.json_value<Option<Vec<LocalSecondaryIndex>>>(bytes, mut at, depth, key)?,
+                "ProvisionedThroughputOverride" => out.provisioned_throughput_override = aws.internal.json_value<Option<ProvisionedThroughput>>(bytes, mut at, depth, key)?,
+                "OnDemandThroughputOverride" => out.on_demand_throughput_override = aws.internal.json_value<Option<OnDemandThroughput>>(bytes, mut at, depth, key)?,
+                "SSESpecificationOverride" => out.sse_specification_override = aws.internal.json_value<Option<SSESpecification>>(bytes, mut at, depth, key)?,
+                "VectorIndexOverride" => out.vector_index_override = aws.internal.json_value<Option<Vec<VectorIndex>>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> RestoreTableToPointInTimeInput fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "RestoreTableToPointInTimeInput", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -3869,23 +4630,57 @@ pub struct S3BucketSource {
 }
 
 /// The description of the server-side encryption status on the specified table.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct SSEDescription {
     /// Represents the current state of server-side encryption.
-    @std.Json(rename: "Status", omit_empty: true)
     pub status: Option<SSEStatus> = .None
     /// Server-side encryption type.
-    @std.Json(rename: "SSEType", omit_empty: true)
     pub sse_type: Option<SSEType> = .None
     /// The KMS key ARN used for the KMS encryption.
-    @std.Json(rename: "KMSMasterKeyArn", omit_empty: true)
     pub kms_master_key_arn: Option<str> = .None
     /// Indicates the time, in UNIX epoch date format, when DynamoDB detected that the table's KMS
     /// key was inaccessible. This attribute will automatically be cleared when DynamoDB detects
     /// that the table's KMS key is accessible again. DynamoDB will initiate the table archival
     /// process when table's KMS key remains inaccessible for more than seven days from this date.
-    @std.Json(rename: "InaccessibleEncryptionDateTime", omit_empty: true)
-    pub inaccessible_encryption_date_time: Option<aws.Timestamp> = .None
+    pub inaccessible_encryption_date_time: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for SSEDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<SSEStatus>(mut out, mut at, mut more, "Status", x.status)
+        aws.internal.json_member_opt<SSEType>(mut out, mut at, mut more, "SSEType", x.sse_type)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "KMSMasterKeyArn", x.kms_master_key_arn)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "InaccessibleEncryptionDateTime", aws.internal.Wire.of(x.inaccessible_encryption_date_time))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> SSEDescription fails { std.json.Bad } {
+        SSEDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SSEDescription fails { std.json.Bad } {
+        let out: SSEDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Status" => out.status = aws.internal.json_value<Option<SSEStatus>>(bytes, mut at, depth, key)?,
+                "SSEType" => out.sse_type = aws.internal.json_value<Option<SSEType>>(bytes, mut at, depth, key)?,
+                "KMSMasterKeyArn" => out.kms_master_key_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "InaccessibleEncryptionDateTime" => out.inaccessible_encryption_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> SSEDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "SSEDescription", found: .Missing }
+    }
 }
 
 /// Represents the settings used to enable server-side encryption.
@@ -4118,38 +4913,89 @@ pub struct SearchVectorsOutput {
 }
 
 /// Contains the details of the table when the backup was created.
-@derive(std.Json, Default)
 pub struct SourceTableDetails {
     /// The name of the table for which the backup was created.
-    @std.Json(rename: "TableName", default: true)
     pub table_name: str
     /// Unique identifier for the table for which the backup was created.
-    @std.Json(rename: "TableId", default: true)
     pub table_id: str
     /// ARN of the table for which backup was created.
-    @std.Json(rename: "TableArn", omit_empty: true)
     pub table_arn: Option<str> = .None
     /// Size of the table in bytes. Note that this is an approximate value.
-    @std.Json(rename: "TableSizeBytes", omit_empty: true)
     pub table_size_bytes: Option<i64> = .None
     /// Schema of the table.
-    @std.Json(rename: "KeySchema", default: true)
     pub key_schema: Vec<KeySchemaElement>
     /// Time when the source table was created.
-    @std.Json(rename: "TableCreationDateTime", default: true)
-    pub table_creation_date_time: aws.Timestamp
+    pub table_creation_date_time: std.time.Timestamp
     /// Read IOPs and Write IOPS on the table when the backup was created.
-    @std.Json(rename: "ProvisionedThroughput", default: true)
     pub provisioned_throughput: ProvisionedThroughput
-    @std.Json(rename: "OnDemandThroughput", omit_empty: true)
     pub on_demand_throughput: Option<OnDemandThroughput> = .None
     /// Number of items in the table. Note that this is an approximate value.
-    @std.Json(rename: "ItemCount", omit_empty: true)
     pub item_count: Option<i64> = .None
     /// Controls how you are charged for read and write throughput and how you manage capacity. This
     /// setting can be changed later.
-    @std.Json(rename: "BillingMode", omit_empty: true)
     pub billing_mode: Option<BillingMode> = .None
+}
+
+impl std.Default for SourceTableDetails {
+    fn default() -> SourceTableDetails {
+        SourceTableDetails {
+            table_name: std.Default.default(),
+            table_id: std.Default.default(),
+            key_schema: std.Default.default(),
+            table_creation_date_time: std.time.Timestamp { ns: 0 },
+            provisioned_throughput: std.Default.default(),
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for SourceTableDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "TableName", x.table_name)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "TableId", x.table_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableArn", x.table_arn)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "TableSizeBytes", x.table_size_bytes)
+        aws.internal.json_member<Vec<KeySchemaElement>>(mut out, mut at, mut more, "KeySchema", x.key_schema)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "TableCreationDateTime", aws.internal.Wire.of(x.table_creation_date_time))
+        aws.internal.json_member<ProvisionedThroughput>(mut out, mut at, mut more, "ProvisionedThroughput", x.provisioned_throughput)
+        aws.internal.json_member_opt<OnDemandThroughput>(mut out, mut at, mut more, "OnDemandThroughput", x.on_demand_throughput)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ItemCount", x.item_count)
+        aws.internal.json_member_opt<BillingMode>(mut out, mut at, mut more, "BillingMode", x.billing_mode)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> SourceTableDetails fails { std.json.Bad } {
+        SourceTableDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SourceTableDetails fails { std.json.Bad } {
+        let out: SourceTableDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "TableName" => out.table_name = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "TableId" => out.table_id = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "TableArn" => out.table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "TableSizeBytes" => out.table_size_bytes = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "KeySchema" => out.key_schema = aws.internal.json_value<Vec<KeySchemaElement>>(bytes, mut at, depth, key)?,
+                "TableCreationDateTime" => out.table_creation_date_time = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "ProvisionedThroughput" => out.provisioned_throughput = aws.internal.json_value<ProvisionedThroughput>(bytes, mut at, depth, key)?,
+                "OnDemandThroughput" => out.on_demand_throughput = aws.internal.json_value<Option<OnDemandThroughput>>(bytes, mut at, depth, key)?,
+                "ItemCount" => out.item_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "BillingMode" => out.billing_mode = aws.internal.json_value<Option<BillingMode>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> SourceTableDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "SourceTableDetails", found: .Missing }
+    }
 }
 
 /// Contains the details of the features enabled on the table when the backup was created. For
@@ -4252,15 +5098,47 @@ pub struct TableAutoScalingDescription {
 }
 
 /// Contains details of the table class.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct TableClassSummary {
     /// The table class of the specified table. Valid values are STANDARD and
     /// STANDARD_INFREQUENT_ACCESS.
-    @std.Json(rename: "TableClass", omit_empty: true)
     pub table_class: Option<TableClass> = .None
     /// The date and time at which the table class was last updated.
-    @std.Json(rename: "LastUpdateDateTime", omit_empty: true)
-    pub last_update_date_time: Option<aws.Timestamp> = .None
+    pub last_update_date_time: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for TableClassSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<TableClass>(mut out, mut at, mut more, "TableClass", x.table_class)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastUpdateDateTime", aws.internal.Wire.of(x.last_update_date_time))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> TableClassSummary fails { std.json.Bad } {
+        TableClassSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TableClassSummary fails { std.json.Bad } {
+        let out: TableClassSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "TableClass" => out.table_class = aws.internal.json_value<Option<TableClass>>(bytes, mut at, depth, key)?,
+                "LastUpdateDateTime" => out.last_update_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> TableClassSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "TableClassSummary", found: .Missing }
+    }
 }
 
 /// The parameters for the table created as part of the import operation.
@@ -4294,111 +5172,171 @@ pub struct TableCreationParameters {
 }
 
 /// Represents the properties of a table.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct TableDescription {
     /// An array of AttributeDefinition objects. Each of these objects describes one attribute in
     /// the table and index key schema.
-    @std.Json(rename: "AttributeDefinitions", omit_empty: true)
     pub attribute_definitions: Option<Vec<AttributeDefinition>> = .None
     /// The name of the table.
-    @std.Json(rename: "TableName", omit_empty: true)
     pub table_name: Option<str> = .None
     /// The primary key structure for the table.
-    @std.Json(rename: "KeySchema", omit_empty: true)
     pub key_schema: Option<Vec<KeySchemaElement>> = .None
     /// The current state of the table:
-    @std.Json(rename: "TableStatus", omit_empty: true)
     pub table_status: Option<TableStatus> = .None
     /// The date and time when the table was created, in UNIX epoch time format.
-    @std.Json(rename: "CreationDateTime", omit_empty: true)
-    pub creation_date_time: Option<aws.Timestamp> = .None
+    pub creation_date_time: Option<std.time.Timestamp> = .None
     /// The provisioned throughput settings for the table, consisting of read and write capacity
     /// units, along with data about increases and decreases.
-    @std.Json(rename: "ProvisionedThroughput", omit_empty: true)
     pub provisioned_throughput: Option<ProvisionedThroughputDescription> = .None
     /// The total size of the specified table, in bytes. DynamoDB updates this value approximately
     /// every six hours. Recent changes might not be reflected in this value.
-    @std.Json(rename: "TableSizeBytes", omit_empty: true)
     pub table_size_bytes: Option<i64> = .None
     /// The number of items in the specified table. DynamoDB updates this value approximately every
     /// six hours. Recent changes might not be reflected in this value.
-    @std.Json(rename: "ItemCount", omit_empty: true)
     pub item_count: Option<i64> = .None
     /// The Amazon Resource Name (ARN) that uniquely identifies the table.
-    @std.Json(rename: "TableArn", omit_empty: true)
     pub table_arn: Option<str> = .None
     /// A unique identifier for the table, in UUID format, generated by DynamoDB when the table is
     /// created.
-    @std.Json(rename: "TableId", omit_empty: true)
     pub table_id: Option<str> = .None
     /// Contains the details for the read/write capacity mode.
-    @std.Json(rename: "BillingModeSummary", omit_empty: true)
     pub billing_mode_summary: Option<BillingModeSummary> = .None
     /// Represents one or more local secondary indexes on the table. Each index is scoped to a given
     /// partition key value. Tables with one or more local secondary indexes are subject to an item
     /// collection size limit, where the amount of data within a given item collection cannot exceed
     /// 10 GB.
-    @std.Json(rename: "LocalSecondaryIndexes", omit_empty: true)
     pub local_secondary_indexes: Option<Vec<LocalSecondaryIndexDescription>> = .None
     /// The global secondary indexes, if any, on the table. Each index is scoped to a given
     /// partition key value.
-    @std.Json(rename: "GlobalSecondaryIndexes", omit_empty: true)
     pub global_secondary_indexes: Option<Vec<GlobalSecondaryIndexDescription>> = .None
     /// The current DynamoDB Streams configuration for the table.
-    @std.Json(rename: "StreamSpecification", omit_empty: true)
     pub stream_specification: Option<StreamSpecification> = .None
     /// A timestamp, in ISO 8601 format, for this stream.
-    @std.Json(rename: "LatestStreamLabel", omit_empty: true)
     pub latest_stream_label: Option<str> = .None
     /// The Amazon Resource Name (ARN) that uniquely identifies the latest stream for this table.
-    @std.Json(rename: "LatestStreamArn", omit_empty: true)
     pub latest_stream_arn: Option<str> = .None
     /// Represents the version of global tables in use, if the table is replicated across Amazon Web
     /// Services Regions.
-    @std.Json(rename: "GlobalTableVersion", omit_empty: true)
     pub global_table_version: Option<str> = .None
     /// Represents replicas of the table.
-    @std.Json(rename: "Replicas", omit_empty: true)
     pub replicas: Option<Vec<ReplicaDescription>> = .None
     /// The witness Region and its current status in the MRSC global table. Only one witness Region
     /// can be configured per MRSC global table.
-    @std.Json(rename: "GlobalTableWitnesses", omit_empty: true)
     pub global_table_witnesses: Option<Vec<GlobalTableWitnessDescription>> = .None
     /// Indicates one of the settings synchronization modes for the global table:
-    @std.Json(rename: "GlobalTableSettingsReplicationMode", omit_empty: true)
     pub global_table_settings_replication_mode: Option<GlobalTableSettingsReplicationMode> = .None
     /// Contains details for the restore.
-    @std.Json(rename: "RestoreSummary", omit_empty: true)
     pub restore_summary: Option<RestoreSummary> = .None
     /// The description of the server-side encryption status on the specified table.
-    @std.Json(rename: "SSEDescription", omit_empty: true)
     pub sse_description: Option<SSEDescription> = .None
     /// Contains information about the table archive.
-    @std.Json(rename: "ArchivalSummary", omit_empty: true)
     pub archival_summary: Option<ArchivalSummary> = .None
     /// Contains details of the table class.
-    @std.Json(rename: "TableClassSummary", omit_empty: true)
     pub table_class_summary: Option<TableClassSummary> = .None
     /// Indicates whether deletion protection is enabled (true) or disabled (false) on the table.
-    @std.Json(rename: "DeletionProtectionEnabled", omit_empty: true)
     pub deletion_protection_enabled: Option<bool> = .None
     /// Specifies whether disassociation protection is enabled (true) or disabled (false) for the
     /// local global table replica. Protection is enabled by default.
-    @std.Json(rename: "DisassociationProtectionEnabled", omit_empty: true)
     pub disassociation_protection_enabled: Option<bool> = .None
     /// The maximum number of read and write units for the specified on-demand table. If you use
     /// this parameter, you must specify MaxReadRequestUnits, MaxWriteRequestUnits, or both.
-    @std.Json(rename: "OnDemandThroughput", omit_empty: true)
     pub on_demand_throughput: Option<OnDemandThroughput> = .None
     /// Describes the warm throughput value of the base table.
-    @std.Json(rename: "WarmThroughput", omit_empty: true)
     pub warm_throughput: Option<TableWarmThroughputDescription> = .None
     /// Indicates one of the following consistency modes for a global table:
-    @std.Json(rename: "MultiRegionConsistency", omit_empty: true)
     pub multi_region_consistency: Option<MultiRegionConsistency> = .None
     /// The vector indexes, if any, on the table.
-    @std.Json(rename: "VectorIndexes", omit_empty: true)
     pub vector_indexes: Option<Vec<VectorIndexDescription>> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for TableDescription {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<Vec<AttributeDefinition>>(mut out, mut at, mut more, "AttributeDefinitions", x.attribute_definitions)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableName", x.table_name)
+        aws.internal.json_member_opt<Vec<KeySchemaElement>>(mut out, mut at, mut more, "KeySchema", x.key_schema)
+        aws.internal.json_member_opt<TableStatus>(mut out, mut at, mut more, "TableStatus", x.table_status)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "CreationDateTime", aws.internal.Wire.of(x.creation_date_time))
+        aws.internal.json_member_opt<ProvisionedThroughputDescription>(mut out, mut at, mut more, "ProvisionedThroughput", x.provisioned_throughput)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "TableSizeBytes", x.table_size_bytes)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ItemCount", x.item_count)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableArn", x.table_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "TableId", x.table_id)
+        aws.internal.json_member_opt<BillingModeSummary>(mut out, mut at, mut more, "BillingModeSummary", x.billing_mode_summary)
+        aws.internal.json_member_opt<Vec<LocalSecondaryIndexDescription>>(mut out, mut at, mut more, "LocalSecondaryIndexes", x.local_secondary_indexes)
+        aws.internal.json_member_opt<Vec<GlobalSecondaryIndexDescription>>(mut out, mut at, mut more, "GlobalSecondaryIndexes", x.global_secondary_indexes)
+        aws.internal.json_member_opt<StreamSpecification>(mut out, mut at, mut more, "StreamSpecification", x.stream_specification)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "LatestStreamLabel", x.latest_stream_label)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "LatestStreamArn", x.latest_stream_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "GlobalTableVersion", x.global_table_version)
+        aws.internal.json_member_opt<Vec<ReplicaDescription>>(mut out, mut at, mut more, "Replicas", x.replicas)
+        aws.internal.json_member_opt<Vec<GlobalTableWitnessDescription>>(mut out, mut at, mut more, "GlobalTableWitnesses", x.global_table_witnesses)
+        aws.internal.json_member_opt<GlobalTableSettingsReplicationMode>(mut out, mut at, mut more, "GlobalTableSettingsReplicationMode", x.global_table_settings_replication_mode)
+        aws.internal.json_member_opt<RestoreSummary>(mut out, mut at, mut more, "RestoreSummary", x.restore_summary)
+        aws.internal.json_member_opt<SSEDescription>(mut out, mut at, mut more, "SSEDescription", x.sse_description)
+        aws.internal.json_member_opt<ArchivalSummary>(mut out, mut at, mut more, "ArchivalSummary", x.archival_summary)
+        aws.internal.json_member_opt<TableClassSummary>(mut out, mut at, mut more, "TableClassSummary", x.table_class_summary)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "DeletionProtectionEnabled", x.deletion_protection_enabled)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "DisassociationProtectionEnabled", x.disassociation_protection_enabled)
+        aws.internal.json_member_opt<OnDemandThroughput>(mut out, mut at, mut more, "OnDemandThroughput", x.on_demand_throughput)
+        aws.internal.json_member_opt<TableWarmThroughputDescription>(mut out, mut at, mut more, "WarmThroughput", x.warm_throughput)
+        aws.internal.json_member_opt<MultiRegionConsistency>(mut out, mut at, mut more, "MultiRegionConsistency", x.multi_region_consistency)
+        aws.internal.json_member_opt<Vec<VectorIndexDescription>>(mut out, mut at, mut more, "VectorIndexes", x.vector_indexes)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> TableDescription fails { std.json.Bad } {
+        TableDescription.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TableDescription fails { std.json.Bad } {
+        let out: TableDescription = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "AttributeDefinitions" => out.attribute_definitions = aws.internal.json_value<Option<Vec<AttributeDefinition>>>(bytes, mut at, depth, key)?,
+                "TableName" => out.table_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "KeySchema" => out.key_schema = aws.internal.json_value<Option<Vec<KeySchemaElement>>>(bytes, mut at, depth, key)?,
+                "TableStatus" => out.table_status = aws.internal.json_value<Option<TableStatus>>(bytes, mut at, depth, key)?,
+                "CreationDateTime" => out.creation_date_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ProvisionedThroughput" => out.provisioned_throughput = aws.internal.json_value<Option<ProvisionedThroughputDescription>>(bytes, mut at, depth, key)?,
+                "TableSizeBytes" => out.table_size_bytes = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "ItemCount" => out.item_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "TableArn" => out.table_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "TableId" => out.table_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "BillingModeSummary" => out.billing_mode_summary = aws.internal.json_value<Option<BillingModeSummary>>(bytes, mut at, depth, key)?,
+                "LocalSecondaryIndexes" => out.local_secondary_indexes = aws.internal.json_value<Option<Vec<LocalSecondaryIndexDescription>>>(bytes, mut at, depth, key)?,
+                "GlobalSecondaryIndexes" => out.global_secondary_indexes = aws.internal.json_value<Option<Vec<GlobalSecondaryIndexDescription>>>(bytes, mut at, depth, key)?,
+                "StreamSpecification" => out.stream_specification = aws.internal.json_value<Option<StreamSpecification>>(bytes, mut at, depth, key)?,
+                "LatestStreamLabel" => out.latest_stream_label = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "LatestStreamArn" => out.latest_stream_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "GlobalTableVersion" => out.global_table_version = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Replicas" => out.replicas = aws.internal.json_value<Option<Vec<ReplicaDescription>>>(bytes, mut at, depth, key)?,
+                "GlobalTableWitnesses" => out.global_table_witnesses = aws.internal.json_value<Option<Vec<GlobalTableWitnessDescription>>>(bytes, mut at, depth, key)?,
+                "GlobalTableSettingsReplicationMode" => out.global_table_settings_replication_mode = aws.internal.json_value<Option<GlobalTableSettingsReplicationMode>>(bytes, mut at, depth, key)?,
+                "RestoreSummary" => out.restore_summary = aws.internal.json_value<Option<RestoreSummary>>(bytes, mut at, depth, key)?,
+                "SSEDescription" => out.sse_description = aws.internal.json_value<Option<SSEDescription>>(bytes, mut at, depth, key)?,
+                "ArchivalSummary" => out.archival_summary = aws.internal.json_value<Option<ArchivalSummary>>(bytes, mut at, depth, key)?,
+                "TableClassSummary" => out.table_class_summary = aws.internal.json_value<Option<TableClassSummary>>(bytes, mut at, depth, key)?,
+                "DeletionProtectionEnabled" => out.deletion_protection_enabled = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                "DisassociationProtectionEnabled" => out.disassociation_protection_enabled = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                "OnDemandThroughput" => out.on_demand_throughput = aws.internal.json_value<Option<OnDemandThroughput>>(bytes, mut at, depth, key)?,
+                "WarmThroughput" => out.warm_throughput = aws.internal.json_value<Option<TableWarmThroughputDescription>>(bytes, mut at, depth, key)?,
+                "MultiRegionConsistency" => out.multi_region_consistency = aws.internal.json_value<Option<MultiRegionConsistency>>(bytes, mut at, depth, key)?,
+                "VectorIndexes" => out.vector_indexes = aws.internal.json_value<Option<Vec<VectorIndexDescription>>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> TableDescription fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "TableDescription", found: .Missing }
+    }
 }
 
 /// A target table with the specified name is either being created or deleted.

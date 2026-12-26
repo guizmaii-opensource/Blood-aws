@@ -136,7 +136,7 @@ priv fn xml_body_member(s: std.meta.Schema, f: std.meta.Field, name: str) -> Xml
     let list = std.meta.attr_str(f.attrs, "list", "")?
     let flattened = std.meta.attr_bool(f.attrs, "flattened")?
     if flattened && !list.is_empty() { fail refused(f.name, "a flattened list has no element for its items: give `flattened` or `list`, not both") }
-    let m = xml_member(s, f.ty, name, list, flattened)
+    let m = xml_member(s, f.ty, name, list, flattened, time_attr(s, f)?)
     if (flattened || !list.is_empty()) && (m.kind == "plain" || m.kind == "opt") {
         fail refused(f.name, "`list` and `flattened` are for a `Vec` or a `Map<str, V>`, and `${f.name}` is neither")
     }
@@ -213,6 +213,15 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
             value = std.meta.local(mut b, "token")
         }
         let name = std.meta.str_lit(mut b, bound.name)
+        // A timestamp travels as a wire type, which the member is turned into. In an XML
+        // body `xml_put` does it.
+        let time = time_attr(s, f)?
+        let in_xml_body = bound.place == "body" && xml
+        if holds_time(s, ty) && !in_xml_body {
+            let (wire, wired) = timed_put(s, mut b, ty, time, f.name, value)?
+            ty = wire
+            value = wired
+        }
         let put: std.meta.Expr = if bound.place == "label" {
             quote { $put_label::<$(ty)>(mut $parts, $name, $value) }
         } else if bound.place == "query" {
@@ -265,6 +274,7 @@ priv fn build_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.
             stmts.push(put)
         }
         if !bound.host_label.is_empty() {
+            if holds_time(s, f.ty) { fail refused(f.name, "a timestamp fills no label of a host") }
             let again = std.meta.field_expr(mut b, x, f.name)
             let host_label = std.meta.str_lit(mut b, bound.host_label)
             stmts.push(quote { $put_host_label::<$(ty)>(mut $parts, $host_label, $again) })
@@ -314,7 +324,12 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
     for i in 0..fields.len() {
         let f = fields[i]
         let bound = bindings[i]
-        let ty = f.ty
+        let plain = f.ty
+        let time = time_attr(s, f)?
+        // A timestamp is read as the wire type it travels as, and turned back. In an XML
+        // body `xml_get` does it.
+        let timed = holds_time(s, plain) && !(bound.place == "body" && xml)
+        let ty = if timed { wire_ty(s, mut b, plain, wire_time(s, time, f.name)?) } else { plain }
         let name = std.meta.str_lit(mut b, bound.name)
         let value: std.meta.Expr = if bound.place == "header" && bound.base64 {
             if base64_optional(s, f)? {
@@ -352,6 +367,7 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
             // A label or a query parameter: a response has neither.
             quote { $absent::<$(ty)>() }
         }
+        if timed { value = timed_get(s, mut b, plain, time, f.name, value)? }
         inits.push(std.meta.FieldInit { name: f.name.clone(), value })
     }
     let target = s.target

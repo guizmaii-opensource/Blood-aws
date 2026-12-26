@@ -363,8 +363,8 @@ test "a restXml service is planned with the names its XML has" {
     assert the_struct(p, "GetPlaceOutput").unwrapped && !the_struct(p, "GetRulesOutput").unwrapped
 
     // Timestamps: RFC 3339 unless the member says otherwise.
-    assert the_field(p, "Rule", "Starts").ty == "aws.Timestamp"
-    assert the_field(p, "Rule", "Ends").ty == "aws.HttpDate"
+    assert the_field(p, "Rule", "Starts").wire_ty == "aws.internal.WireTime"
+    assert the_field(p, "Rule", "Ends").wire_ty == "aws.internal.WireHttpDate"
     // A structure that holds itself is boxed, in XML as in JSON.
     assert the_field(p, "Rule", "Next").ty == "aws.Boxed<Rule>"
 }
@@ -611,9 +611,9 @@ pub struct Rule {
     @aws.Xml(name: "Filter")
     pub filter: Option<RuleFilter> = .None
     @aws.Xml(name: "Starts")
-    pub starts: Option<aws.Timestamp> = .None
-    @aws.Xml(name: "Ends")
-    pub ends: Option<aws.HttpDate> = .None
+    pub starts: Option<std.time.Timestamp> = .None
+    @aws.Xml(name: "Ends", time: "http-date")
+    pub ends: Option<std.time.Timestamp> = .None
     @aws.Xml(name: "Next")
     pub next: Option<aws.Boxed<Rule>> = .None
 }
@@ -676,7 +676,7 @@ pub struct StatsEvent {
 @derive(aws.Xml, Default)
 pub struct Tick {
     @aws.Xml(name: "At")
-    pub at: Option<aws.Timestamp> = .None
+    pub at: Option<std.time.Timestamp> = .None
 }
 
 /// The value of a union member that carries no data. On the wire it is an empty element.

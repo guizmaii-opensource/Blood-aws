@@ -239,7 +239,7 @@ test "DynamoDB describe_table decodes timestamps, numbers and enums" {
         let table = out.table ?? aws.dynamodb.TableDescription {}
         assert table.table_name == .Some("users")
         assert table.table_status == .Some(aws.dynamodb.TableStatus.ACTIVE)
-        assert (table.creation_date_time ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
+        assert (table.creation_date_time ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
         assert table.item_count == .Some(12_345_678_901)
         let schema: Vec<aws.dynamodb.KeySchemaElement> = table.key_schema ?? []
         assert schema.len() == 1

@@ -942,7 +942,7 @@ pub struct CreateEventSourceMappingRequest {
     /// With StartingPosition set to AT_TIMESTAMP, the time from which to start reading.
     /// StartingPositionTimestamp cannot be in the future.
     @aws.Http(body: "StartingPositionTimestamp")
-    pub starting_position_timestamp: Option<aws.Timestamp> = .None
+    pub starting_position_timestamp: Option<std.time.Timestamp> = .None
     /// (Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka) A configuration
     /// object that specifies the destination of an event after Lambda processes it.
     @aws.Http(body: "DestinationConfig")
@@ -1270,11 +1270,19 @@ pub struct DeleteDurableExecutionRequest {
     pub durable_execution_arn: str
 }
 
-@derive(aws.RestOutput, Default)
+@derive(aws.RestOutput)
 pub struct DeleteDurableExecutionResponse {
     /// The timestamp when Lambda accepted the deletion request (ISO 8601 format).
     @aws.Http(body: "DeletionRequestTimestamp")
-    pub deletion_request_timestamp: aws.Timestamp
+    pub deletion_request_timestamp: std.time.Timestamp
+}
+
+impl std.Default for DeleteDurableExecutionResponse {
+    fn default() -> DeleteDurableExecutionResponse {
+        DeleteDurableExecutionResponse {
+            deletion_request_timestamp: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -1463,32 +1471,79 @@ pub struct DurableExecutionAlreadyStartedException {
 
 /// A summary of a job, including its ID, status, type, start and end times, function version, and
 /// whether it's a dry run. To get the job's details, call GetDurableExecutionJob.
-@derive(std.Json, Default)
 pub struct DurableExecutionJob {
     /// The ID of the job.
-    @std.Json(rename: "JobId", default: true)
     pub job_id: str
     /// The job has one of the following statuses:
-    @std.Json(rename: "JobStatus", default: true)
     pub job_status: DurableExecutionJobStatus
     /// The type of job.
-    @std.Json(rename: "JobType", default: true)
     pub job_type: DurableExecutionJobType
     /// The date and time when the job started, in Unix timestamp format.
-    @std.Json(rename: "StartTimestamp", default: true)
-    pub start_timestamp: aws.Timestamp
+    pub start_timestamp: std.time.Timestamp
     /// The date and time when the job finished, in Unix timestamp format. This field isn't present
     /// until the job reaches a final status.
-    @std.Json(rename: "EndTimestamp", omit_empty: true)
-    pub end_timestamp: Option<aws.Timestamp> = .None
+    pub end_timestamp: Option<std.time.Timestamp> = .None
     /// The function version that you started the job for. This field isn't present for a job that
     /// covers all versions.
-    @std.Json(rename: "Qualifier", omit_empty: true)
     pub qualifier: Option<str> = .None
     /// Specifies whether the job is a dry run, which counts the matching executions without
     /// stopping them.
-    @std.Json(rename: "DryRun", omit_empty: true)
     pub dry_run: Option<bool> = .None
+}
+
+impl std.Default for DurableExecutionJob {
+    fn default() -> DurableExecutionJob {
+        DurableExecutionJob {
+            job_id: std.Default.default(),
+            job_status: std.Default.default(),
+            job_type: std.Default.default(),
+            start_timestamp: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for DurableExecutionJob {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "JobId", x.job_id)
+        aws.internal.json_member<DurableExecutionJobStatus>(mut out, mut at, mut more, "JobStatus", x.job_status)
+        aws.internal.json_member<DurableExecutionJobType>(mut out, mut at, mut more, "JobType", x.job_type)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "StartTimestamp", aws.internal.Wire.of(x.start_timestamp))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EndTimestamp", aws.internal.Wire.of(x.end_timestamp))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Qualifier", x.qualifier)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "DryRun", x.dry_run)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> DurableExecutionJob fails { std.json.Bad } {
+        DurableExecutionJob.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DurableExecutionJob fails { std.json.Bad } {
+        let out: DurableExecutionJob = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "JobId" => out.job_id = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "JobStatus" => out.job_status = aws.internal.json_value<DurableExecutionJobStatus>(bytes, mut at, depth, key)?,
+                "JobType" => out.job_type = aws.internal.json_value<DurableExecutionJobType>(bytes, mut at, depth, key)?,
+                "StartTimestamp" => out.start_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "EndTimestamp" => out.end_timestamp = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "Qualifier" => out.qualifier = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "DryRun" => out.dry_run = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> DurableExecutionJob fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "DurableExecutionJob", found: .Missing }
+    }
 }
 
 /// Need additional permissions to configure VPC settings.
@@ -1648,102 +1703,165 @@ pub struct ErrorObject {
 }
 
 /// An event that occurred during the execution of a durable function.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct Event {
     /// The type of event that occurred.
-    @std.Json(rename: "EventType", omit_empty: true)
     pub event_type: Option<EventType> = .None
     /// The subtype of the event, providing additional categorization.
-    @std.Json(rename: "SubType", omit_empty: true)
     pub sub_type: Option<str> = .None
     /// The unique identifier for this event. Event IDs increment sequentially.
-    @std.Json(rename: "EventId", omit_empty: true)
     pub event_id: Option<i32> = .None
     /// The unique identifier for this operation.
-    @std.Json(rename: "Id", omit_empty: true)
     pub id: Option<str> = .None
     /// The customer-provided name for this operation.
-    @std.Json(rename: "Name", omit_empty: true)
     pub name: Option<str> = .None
     /// The date and time when this event occurred, in ISO-8601 format (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "EventTimestamp", omit_empty: true)
-    pub event_timestamp: Option<aws.Timestamp> = .None
+    pub event_timestamp: Option<std.time.Timestamp> = .None
     /// The unique identifier of the parent operation, if this operation is running within a child
     /// context.
-    @std.Json(rename: "ParentId", omit_empty: true)
     pub parent_id: Option<str> = .None
     /// Details about an execution that started.
-    @std.Json(rename: "ExecutionStartedDetails", omit_empty: true)
     pub execution_started_details: Option<ExecutionStartedDetails> = .None
     /// Details about an execution that succeeded.
-    @std.Json(rename: "ExecutionSucceededDetails", omit_empty: true)
     pub execution_succeeded_details: Option<ExecutionSucceededDetails> = .None
     /// Details about an execution that failed.
-    @std.Json(rename: "ExecutionFailedDetails", omit_empty: true)
     pub execution_failed_details: Option<ExecutionFailedDetails> = .None
     /// Details about an execution that timed out.
-    @std.Json(rename: "ExecutionTimedOutDetails", omit_empty: true)
     pub execution_timed_out_details: Option<ExecutionTimedOutDetails> = .None
     /// Details about an execution that was stopped.
-    @std.Json(rename: "ExecutionStoppedDetails", omit_empty: true)
     pub execution_stopped_details: Option<ExecutionStoppedDetails> = .None
     /// Details about a context that started.
-    @std.Json(rename: "ContextStartedDetails", omit_empty: true)
     pub context_started_details: Option<ContextStartedDetails> = .None
     /// Details about a context that succeeded.
-    @std.Json(rename: "ContextSucceededDetails", omit_empty: true)
     pub context_succeeded_details: Option<ContextSucceededDetails> = .None
     /// Details about a context that failed.
-    @std.Json(rename: "ContextFailedDetails", omit_empty: true)
     pub context_failed_details: Option<ContextFailedDetails> = .None
     /// Details about a wait operation that started.
-    @std.Json(rename: "WaitStartedDetails", omit_empty: true)
     pub wait_started_details: Option<WaitStartedDetails> = .None
     /// Details about a wait operation that succeeded.
-    @std.Json(rename: "WaitSucceededDetails", omit_empty: true)
     pub wait_succeeded_details: Option<WaitSucceededDetails> = .None
     /// Details about a wait operation that was cancelled.
-    @std.Json(rename: "WaitCancelledDetails", omit_empty: true)
     pub wait_cancelled_details: Option<WaitCancelledDetails> = .None
     /// Details about a step that started.
-    @std.Json(rename: "StepStartedDetails", omit_empty: true)
     pub step_started_details: Option<StepStartedDetails> = .None
     /// Details about a step that succeeded.
-    @std.Json(rename: "StepSucceededDetails", omit_empty: true)
     pub step_succeeded_details: Option<StepSucceededDetails> = .None
     /// Details about a step that failed.
-    @std.Json(rename: "StepFailedDetails", omit_empty: true)
     pub step_failed_details: Option<StepFailedDetails> = .None
-    @std.Json(rename: "ChainedInvokeStartedDetails", omit_empty: true)
     pub chained_invoke_started_details: Option<ChainedInvokeStartedDetails> = .None
     /// Details about a chained invocation that succeeded.
-    @std.Json(rename: "ChainedInvokeSucceededDetails", omit_empty: true)
     pub chained_invoke_succeeded_details: Option<ChainedInvokeSucceededDetails> = .None
-    @std.Json(rename: "ChainedInvokeFailedDetails", omit_empty: true)
     pub chained_invoke_failed_details: Option<ChainedInvokeFailedDetails> = .None
     /// Details about a chained invocation that timed out.
-    @std.Json(rename: "ChainedInvokeTimedOutDetails", omit_empty: true)
     pub chained_invoke_timed_out_details: Option<ChainedInvokeTimedOutDetails> = .None
     /// Details about a chained invocation that was stopped.
-    @std.Json(rename: "ChainedInvokeStoppedDetails", omit_empty: true)
     pub chained_invoke_stopped_details: Option<ChainedInvokeStoppedDetails> = .None
-    @std.Json(rename: "CallbackStartedDetails", omit_empty: true)
     pub callback_started_details: Option<CallbackStartedDetails> = .None
-    @std.Json(rename: "CallbackSucceededDetails", omit_empty: true)
     pub callback_succeeded_details: Option<CallbackSucceededDetails> = .None
-    @std.Json(rename: "CallbackFailedDetails", omit_empty: true)
     pub callback_failed_details: Option<CallbackFailedDetails> = .None
-    @std.Json(rename: "CallbackTimedOutDetails", omit_empty: true)
     pub callback_timed_out_details: Option<CallbackTimedOutDetails> = .None
     /// Details about a function invocation that completed.
-    @std.Json(rename: "InvocationCompletedDetails", omit_empty: true)
     pub invocation_completed_details: Option<InvocationCompletedDetails> = .None
     /// The details of an ExecutionPaused event.
-    @std.Json(rename: "ExecutionPausedDetails", omit_empty: true)
     pub execution_paused_details: Option<ExecutionPausedDetails> = .None
     /// The details of an ExecutionResumed event.
-    @std.Json(rename: "ExecutionResumedDetails", omit_empty: true)
     pub execution_resumed_details: Option<ExecutionResumedDetails> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for Event {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<EventType>(mut out, mut at, mut more, "EventType", x.event_type)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "SubType", x.sub_type)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "EventId", x.event_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Id", x.id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Name", x.name)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EventTimestamp", aws.internal.Wire.of(x.event_timestamp))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ParentId", x.parent_id)
+        aws.internal.json_member_opt<ExecutionStartedDetails>(mut out, mut at, mut more, "ExecutionStartedDetails", x.execution_started_details)
+        aws.internal.json_member_opt<ExecutionSucceededDetails>(mut out, mut at, mut more, "ExecutionSucceededDetails", x.execution_succeeded_details)
+        aws.internal.json_member_opt<ExecutionFailedDetails>(mut out, mut at, mut more, "ExecutionFailedDetails", x.execution_failed_details)
+        aws.internal.json_member_opt<ExecutionTimedOutDetails>(mut out, mut at, mut more, "ExecutionTimedOutDetails", x.execution_timed_out_details)
+        aws.internal.json_member_opt<ExecutionStoppedDetails>(mut out, mut at, mut more, "ExecutionStoppedDetails", x.execution_stopped_details)
+        aws.internal.json_member_opt<ContextStartedDetails>(mut out, mut at, mut more, "ContextStartedDetails", x.context_started_details)
+        aws.internal.json_member_opt<ContextSucceededDetails>(mut out, mut at, mut more, "ContextSucceededDetails", x.context_succeeded_details)
+        aws.internal.json_member_opt<ContextFailedDetails>(mut out, mut at, mut more, "ContextFailedDetails", x.context_failed_details)
+        aws.internal.json_member_opt<WaitStartedDetails>(mut out, mut at, mut more, "WaitStartedDetails", x.wait_started_details)
+        aws.internal.json_member_opt<WaitSucceededDetails>(mut out, mut at, mut more, "WaitSucceededDetails", x.wait_succeeded_details)
+        aws.internal.json_member_opt<WaitCancelledDetails>(mut out, mut at, mut more, "WaitCancelledDetails", x.wait_cancelled_details)
+        aws.internal.json_member_opt<StepStartedDetails>(mut out, mut at, mut more, "StepStartedDetails", x.step_started_details)
+        aws.internal.json_member_opt<StepSucceededDetails>(mut out, mut at, mut more, "StepSucceededDetails", x.step_succeeded_details)
+        aws.internal.json_member_opt<StepFailedDetails>(mut out, mut at, mut more, "StepFailedDetails", x.step_failed_details)
+        aws.internal.json_member_opt<ChainedInvokeStartedDetails>(mut out, mut at, mut more, "ChainedInvokeStartedDetails", x.chained_invoke_started_details)
+        aws.internal.json_member_opt<ChainedInvokeSucceededDetails>(mut out, mut at, mut more, "ChainedInvokeSucceededDetails", x.chained_invoke_succeeded_details)
+        aws.internal.json_member_opt<ChainedInvokeFailedDetails>(mut out, mut at, mut more, "ChainedInvokeFailedDetails", x.chained_invoke_failed_details)
+        aws.internal.json_member_opt<ChainedInvokeTimedOutDetails>(mut out, mut at, mut more, "ChainedInvokeTimedOutDetails", x.chained_invoke_timed_out_details)
+        aws.internal.json_member_opt<ChainedInvokeStoppedDetails>(mut out, mut at, mut more, "ChainedInvokeStoppedDetails", x.chained_invoke_stopped_details)
+        aws.internal.json_member_opt<CallbackStartedDetails>(mut out, mut at, mut more, "CallbackStartedDetails", x.callback_started_details)
+        aws.internal.json_member_opt<CallbackSucceededDetails>(mut out, mut at, mut more, "CallbackSucceededDetails", x.callback_succeeded_details)
+        aws.internal.json_member_opt<CallbackFailedDetails>(mut out, mut at, mut more, "CallbackFailedDetails", x.callback_failed_details)
+        aws.internal.json_member_opt<CallbackTimedOutDetails>(mut out, mut at, mut more, "CallbackTimedOutDetails", x.callback_timed_out_details)
+        aws.internal.json_member_opt<InvocationCompletedDetails>(mut out, mut at, mut more, "InvocationCompletedDetails", x.invocation_completed_details)
+        aws.internal.json_member_opt<ExecutionPausedDetails>(mut out, mut at, mut more, "ExecutionPausedDetails", x.execution_paused_details)
+        aws.internal.json_member_opt<ExecutionResumedDetails>(mut out, mut at, mut more, "ExecutionResumedDetails", x.execution_resumed_details)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Event fails { std.json.Bad } {
+        Event.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Event fails { std.json.Bad } {
+        let out: Event = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "EventType" => out.event_type = aws.internal.json_value<Option<EventType>>(bytes, mut at, depth, key)?,
+                "SubType" => out.sub_type = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "EventId" => out.event_id = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "Id" => out.id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Name" => out.name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "EventTimestamp" => out.event_timestamp = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "ParentId" => out.parent_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ExecutionStartedDetails" => out.execution_started_details = aws.internal.json_value<Option<ExecutionStartedDetails>>(bytes, mut at, depth, key)?,
+                "ExecutionSucceededDetails" => out.execution_succeeded_details = aws.internal.json_value<Option<ExecutionSucceededDetails>>(bytes, mut at, depth, key)?,
+                "ExecutionFailedDetails" => out.execution_failed_details = aws.internal.json_value<Option<ExecutionFailedDetails>>(bytes, mut at, depth, key)?,
+                "ExecutionTimedOutDetails" => out.execution_timed_out_details = aws.internal.json_value<Option<ExecutionTimedOutDetails>>(bytes, mut at, depth, key)?,
+                "ExecutionStoppedDetails" => out.execution_stopped_details = aws.internal.json_value<Option<ExecutionStoppedDetails>>(bytes, mut at, depth, key)?,
+                "ContextStartedDetails" => out.context_started_details = aws.internal.json_value<Option<ContextStartedDetails>>(bytes, mut at, depth, key)?,
+                "ContextSucceededDetails" => out.context_succeeded_details = aws.internal.json_value<Option<ContextSucceededDetails>>(bytes, mut at, depth, key)?,
+                "ContextFailedDetails" => out.context_failed_details = aws.internal.json_value<Option<ContextFailedDetails>>(bytes, mut at, depth, key)?,
+                "WaitStartedDetails" => out.wait_started_details = aws.internal.json_value<Option<WaitStartedDetails>>(bytes, mut at, depth, key)?,
+                "WaitSucceededDetails" => out.wait_succeeded_details = aws.internal.json_value<Option<WaitSucceededDetails>>(bytes, mut at, depth, key)?,
+                "WaitCancelledDetails" => out.wait_cancelled_details = aws.internal.json_value<Option<WaitCancelledDetails>>(bytes, mut at, depth, key)?,
+                "StepStartedDetails" => out.step_started_details = aws.internal.json_value<Option<StepStartedDetails>>(bytes, mut at, depth, key)?,
+                "StepSucceededDetails" => out.step_succeeded_details = aws.internal.json_value<Option<StepSucceededDetails>>(bytes, mut at, depth, key)?,
+                "StepFailedDetails" => out.step_failed_details = aws.internal.json_value<Option<StepFailedDetails>>(bytes, mut at, depth, key)?,
+                "ChainedInvokeStartedDetails" => out.chained_invoke_started_details = aws.internal.json_value<Option<ChainedInvokeStartedDetails>>(bytes, mut at, depth, key)?,
+                "ChainedInvokeSucceededDetails" => out.chained_invoke_succeeded_details = aws.internal.json_value<Option<ChainedInvokeSucceededDetails>>(bytes, mut at, depth, key)?,
+                "ChainedInvokeFailedDetails" => out.chained_invoke_failed_details = aws.internal.json_value<Option<ChainedInvokeFailedDetails>>(bytes, mut at, depth, key)?,
+                "ChainedInvokeTimedOutDetails" => out.chained_invoke_timed_out_details = aws.internal.json_value<Option<ChainedInvokeTimedOutDetails>>(bytes, mut at, depth, key)?,
+                "ChainedInvokeStoppedDetails" => out.chained_invoke_stopped_details = aws.internal.json_value<Option<ChainedInvokeStoppedDetails>>(bytes, mut at, depth, key)?,
+                "CallbackStartedDetails" => out.callback_started_details = aws.internal.json_value<Option<CallbackStartedDetails>>(bytes, mut at, depth, key)?,
+                "CallbackSucceededDetails" => out.callback_succeeded_details = aws.internal.json_value<Option<CallbackSucceededDetails>>(bytes, mut at, depth, key)?,
+                "CallbackFailedDetails" => out.callback_failed_details = aws.internal.json_value<Option<CallbackFailedDetails>>(bytes, mut at, depth, key)?,
+                "CallbackTimedOutDetails" => out.callback_timed_out_details = aws.internal.json_value<Option<CallbackTimedOutDetails>>(bytes, mut at, depth, key)?,
+                "InvocationCompletedDetails" => out.invocation_completed_details = aws.internal.json_value<Option<InvocationCompletedDetails>>(bytes, mut at, depth, key)?,
+                "ExecutionPausedDetails" => out.execution_paused_details = aws.internal.json_value<Option<ExecutionPausedDetails>>(bytes, mut at, depth, key)?,
+                "ExecutionResumedDetails" => out.execution_resumed_details = aws.internal.json_value<Option<ExecutionResumedDetails>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Event fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Event", found: .Missing }
+    }
 }
 
 /// Error information for an event.
@@ -1807,167 +1925,230 @@ pub struct EventResumeReason {
 
 /// A mapping between an Amazon Web Services resource and a Lambda function. For details, see
 /// CreateEventSourceMapping.
-@derive(std.Json, aws.RestOutput, Default)
+@derive(aws.RestOutput, Default)
 pub struct EventSourceMappingConfiguration {
     /// The identifier of the event source mapping.
     @aws.Http(body: "UUID")
-    @std.Json(rename: "UUID", omit_empty: true)
     pub uuid: Option<str> = .None
     /// The position in a stream from which to start reading. Required for Amazon Kinesis and Amazon
     /// DynamoDB Stream event sources. AT_TIMESTAMP is supported only for Amazon Kinesis streams,
     /// Amazon DocumentDB, Amazon MSK, and self-managed Apache Kafka.
     @aws.Http(body: "StartingPosition")
-    @std.Json(rename: "StartingPosition", omit_empty: true)
     pub starting_position: Option<EventSourcePosition> = .None
     /// With StartingPosition set to AT_TIMESTAMP, the time from which to start reading.
     /// StartingPositionTimestamp cannot be in the future.
     @aws.Http(body: "StartingPositionTimestamp")
-    @std.Json(rename: "StartingPositionTimestamp", omit_empty: true)
-    pub starting_position_timestamp: Option<aws.Timestamp> = .None
+    pub starting_position_timestamp: Option<std.time.Timestamp> = .None
     /// The maximum number of records in each batch that Lambda pulls from your stream or queue and
     /// sends to your function. Lambda passes all of the records in the batch to the function in a
     /// single call, up to the payload limit for synchronous invocation (6 MB).
     @aws.Http(body: "BatchSize")
-    @std.Json(rename: "BatchSize", omit_empty: true)
     pub batch_size: Option<i32> = .None
     /// The maximum amount of time, in seconds, that Lambda spends gathering records before invoking
     /// the function. You can configure MaximumBatchingWindowInSeconds to any value from 0 seconds
     /// to 300 seconds in increments of seconds.
     @aws.Http(body: "MaximumBatchingWindowInSeconds")
-    @std.Json(rename: "MaximumBatchingWindowInSeconds", omit_empty: true)
     pub maximum_batching_window_in_seconds: Option<i32> = .None
     /// (Kinesis and DynamoDB Streams only) The number of batches to process concurrently from each
     /// shard. The default value is 1.
     @aws.Http(body: "ParallelizationFactor")
-    @std.Json(rename: "ParallelizationFactor", omit_empty: true)
     pub parallelization_factor: Option<i32> = .None
     /// The Amazon Resource Name (ARN) of the event source.
     @aws.Http(body: "EventSourceArn")
-    @std.Json(rename: "EventSourceArn", omit_empty: true)
     pub event_source_arn: Option<str> = .None
     /// An object that defines the filter criteria that determine whether Lambda should process an
     /// event. For more information, see Lambda event filtering.
     @aws.Http(body: "FilterCriteria")
-    @std.Json(rename: "FilterCriteria", omit_empty: true)
     pub filter_criteria: Option<FilterCriteria> = .None
     /// An object that contains details about an error related to filter criteria encryption.
     @aws.Http(body: "FilterCriteriaError")
-    @std.Json(rename: "FilterCriteriaError", omit_empty: true)
     pub filter_criteria_error: Option<FilterCriteriaError> = .None
     /// The ARN of the Key Management Service (KMS) customer managed key that Lambda uses to encrypt
     /// your function's filter criteria.
     @aws.Http(body: "KMSKeyArn")
-    @std.Json(rename: "KMSKeyArn", omit_empty: true)
     pub kms_key_arn: Option<str> = .None
     /// The metrics configuration for your event source. For more information, see Event source
     /// mapping metrics.
     @aws.Http(body: "MetricsConfig")
-    @std.Json(rename: "MetricsConfig", omit_empty: true)
     pub metrics_config: Option<EventSourceMappingMetricsConfig> = .None
     /// (Amazon MSK, and self-managed Apache Kafka only) The logging configuration for your event
     /// source. For more information, see Event source mapping logging.
     @aws.Http(body: "LoggingConfig")
-    @std.Json(rename: "LoggingConfig", omit_empty: true)
     pub logging_config: Option<EventSourceMappingLoggingConfig> = .None
     /// (Amazon SQS only) The scaling configuration for the event source. For more information, see
     /// Configuring maximum concurrency for Amazon SQS event sources.
     @aws.Http(body: "ScalingConfig")
-    @std.Json(rename: "ScalingConfig", omit_empty: true)
     pub scaling_config: Option<ScalingConfig> = .None
     /// The ARN of the Lambda function.
     @aws.Http(body: "FunctionArn")
-    @std.Json(rename: "FunctionArn", omit_empty: true)
     pub function_arn: Option<str> = .None
     /// The date that the event source mapping was last updated or that its state changed.
     @aws.Http(body: "LastModified")
-    @std.Json(rename: "LastModified", omit_empty: true)
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// The result of the event source mapping's last processing attempt.
     @aws.Http(body: "LastProcessingResult")
-    @std.Json(rename: "LastProcessingResult", omit_empty: true)
     pub last_processing_result: Option<str> = .None
     /// The state of the event source mapping. It can be one of the following: Creating, Enabling,
     /// Enabled, Disabling, Disabled, Updating, or Deleting.
     @aws.Http(body: "State")
-    @std.Json(rename: "State", omit_empty: true)
     pub state: Option<str> = .None
     /// Indicates whether a user or Lambda made the last change to the event source mapping.
     @aws.Http(body: "StateTransitionReason")
-    @std.Json(rename: "StateTransitionReason", omit_empty: true)
     pub state_transition_reason: Option<str> = .None
     /// (Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka) A configuration
     /// object that specifies the destination of an event after Lambda processes it.
     @aws.Http(body: "DestinationConfig")
-    @std.Json(rename: "DestinationConfig", omit_empty: true)
     pub destination_config: Option<DestinationConfig> = .None
     /// The name of the Kafka topic.
     @aws.Http(body: "Topics")
-    @std.Json(rename: "Topics", omit_empty: true)
     pub topics: Option<Vec<str>> = .None
     /// (Amazon MQ) The name of the Amazon MQ broker destination queue to consume.
     @aws.Http(body: "Queues")
-    @std.Json(rename: "Queues", omit_empty: true)
     pub queues: Option<Vec<str>> = .None
     /// An array of the authentication protocol, VPC components, or virtual host to secure and
     /// define your event source.
     @aws.Http(body: "SourceAccessConfigurations")
-    @std.Json(rename: "SourceAccessConfigurations", omit_empty: true)
     pub source_access_configurations: Option<Vec<SourceAccessConfiguration>> = .None
     /// The self-managed Apache Kafka cluster for your event source.
     @aws.Http(body: "SelfManagedEventSource")
-    @std.Json(rename: "SelfManagedEventSource", omit_empty: true)
     pub self_managed_event_source: Option<SelfManagedEventSource> = .None
     /// (Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka) Discard records older
     /// than the specified age. The default value is -1, which sets the maximum age to infinite.
     /// When the value is set to infinite, Lambda never discards old records.
     @aws.Http(body: "MaximumRecordAgeInSeconds")
-    @std.Json(rename: "MaximumRecordAgeInSeconds", omit_empty: true)
     pub maximum_record_age_in_seconds: Option<i32> = .None
     /// (Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka) If the function
     /// returns an error, split the batch in two and retry. The default value is false.
     @aws.Http(body: "BisectBatchOnFunctionError")
-    @std.Json(rename: "BisectBatchOnFunctionError", omit_empty: true)
     pub bisect_batch_on_function_error: Option<bool> = .None
     /// (Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka) Discard records after
     /// the specified number of retries. The default value is -1, which sets the maximum number of
     /// retries to infinite. When MaximumRetryAttempts is infinite, Lambda retries failed records
     /// until the record expires in the event source.
     @aws.Http(body: "MaximumRetryAttempts")
-    @std.Json(rename: "MaximumRetryAttempts", omit_empty: true)
     pub maximum_retry_attempts: Option<i32> = .None
     /// (Kinesis and DynamoDB Streams only) The duration in seconds of a processing window for
     /// DynamoDB and Kinesis Streams event sources. A value of 0 seconds indicates no tumbling
     /// window.
     @aws.Http(body: "TumblingWindowInSeconds")
-    @std.Json(rename: "TumblingWindowInSeconds", omit_empty: true)
     pub tumbling_window_in_seconds: Option<i32> = .None
     /// (Kinesis, DynamoDB Streams, Amazon MSK, self-managed Apache Kafka, and Amazon SQS) A list of
     /// current response type enums applied to the event source mapping.
     @aws.Http(body: "FunctionResponseTypes")
-    @std.Json(rename: "FunctionResponseTypes", omit_empty: true)
     pub function_response_types: Option<Vec<FunctionResponseType>> = .None
     /// Specific configuration settings for an Amazon Managed Streaming for Apache Kafka (Amazon
     /// MSK) event source.
     @aws.Http(body: "AmazonManagedKafkaEventSourceConfig")
-    @std.Json(rename: "AmazonManagedKafkaEventSourceConfig", omit_empty: true)
     pub amazon_managed_kafka_event_source_config: Option<AmazonManagedKafkaEventSourceConfig> = .None
     /// Specific configuration settings for a self-managed Apache Kafka event source.
     @aws.Http(body: "SelfManagedKafkaEventSourceConfig")
-    @std.Json(rename: "SelfManagedKafkaEventSourceConfig", omit_empty: true)
     pub self_managed_kafka_event_source_config: Option<SelfManagedKafkaEventSourceConfig> = .None
     /// Specific configuration settings for a DocumentDB event source.
     @aws.Http(body: "DocumentDBEventSourceConfig")
-    @std.Json(rename: "DocumentDBEventSourceConfig", omit_empty: true)
     pub document_db_event_source_config: Option<DocumentDBEventSourceConfig> = .None
     /// The Amazon Resource Name (ARN) of the event source mapping.
     @aws.Http(body: "EventSourceMappingArn")
-    @std.Json(rename: "EventSourceMappingArn", omit_empty: true)
     pub event_source_mapping_arn: Option<str> = .None
     /// (Amazon SQS, Amazon MSK, and self-managed Apache Kafka only) The provisioned mode
     /// configuration for the event source. For more information, see provisioned mode.
     @aws.Http(body: "ProvisionedPollerConfig")
-    @std.Json(rename: "ProvisionedPollerConfig", omit_empty: true)
     pub provisioned_poller_config: Option<ProvisionedPollerConfig> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for EventSourceMappingConfiguration {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "UUID", x.uuid)
+        aws.internal.json_member_opt<EventSourcePosition>(mut out, mut at, mut more, "StartingPosition", x.starting_position)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "StartingPositionTimestamp", aws.internal.Wire.of(x.starting_position_timestamp))
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "BatchSize", x.batch_size)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "MaximumBatchingWindowInSeconds", x.maximum_batching_window_in_seconds)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "ParallelizationFactor", x.parallelization_factor)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "EventSourceArn", x.event_source_arn)
+        aws.internal.json_member_opt<FilterCriteria>(mut out, mut at, mut more, "FilterCriteria", x.filter_criteria)
+        aws.internal.json_member_opt<FilterCriteriaError>(mut out, mut at, mut more, "FilterCriteriaError", x.filter_criteria_error)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "KMSKeyArn", x.kms_key_arn)
+        aws.internal.json_member_opt<EventSourceMappingMetricsConfig>(mut out, mut at, mut more, "MetricsConfig", x.metrics_config)
+        aws.internal.json_member_opt<EventSourceMappingLoggingConfig>(mut out, mut at, mut more, "LoggingConfig", x.logging_config)
+        aws.internal.json_member_opt<ScalingConfig>(mut out, mut at, mut more, "ScalingConfig", x.scaling_config)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "FunctionArn", x.function_arn)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastModified", aws.internal.Wire.of(x.last_modified))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "LastProcessingResult", x.last_processing_result)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "State", x.state)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "StateTransitionReason", x.state_transition_reason)
+        aws.internal.json_member_opt<DestinationConfig>(mut out, mut at, mut more, "DestinationConfig", x.destination_config)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "Topics", x.topics)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "Queues", x.queues)
+        aws.internal.json_member_opt<Vec<SourceAccessConfiguration>>(mut out, mut at, mut more, "SourceAccessConfigurations", x.source_access_configurations)
+        aws.internal.json_member_opt<SelfManagedEventSource>(mut out, mut at, mut more, "SelfManagedEventSource", x.self_managed_event_source)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "MaximumRecordAgeInSeconds", x.maximum_record_age_in_seconds)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "BisectBatchOnFunctionError", x.bisect_batch_on_function_error)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "MaximumRetryAttempts", x.maximum_retry_attempts)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "TumblingWindowInSeconds", x.tumbling_window_in_seconds)
+        aws.internal.json_member_opt<Vec<FunctionResponseType>>(mut out, mut at, mut more, "FunctionResponseTypes", x.function_response_types)
+        aws.internal.json_member_opt<AmazonManagedKafkaEventSourceConfig>(mut out, mut at, mut more, "AmazonManagedKafkaEventSourceConfig", x.amazon_managed_kafka_event_source_config)
+        aws.internal.json_member_opt<SelfManagedKafkaEventSourceConfig>(mut out, mut at, mut more, "SelfManagedKafkaEventSourceConfig", x.self_managed_kafka_event_source_config)
+        aws.internal.json_member_opt<DocumentDBEventSourceConfig>(mut out, mut at, mut more, "DocumentDBEventSourceConfig", x.document_db_event_source_config)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "EventSourceMappingArn", x.event_source_mapping_arn)
+        aws.internal.json_member_opt<ProvisionedPollerConfig>(mut out, mut at, mut more, "ProvisionedPollerConfig", x.provisioned_poller_config)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> EventSourceMappingConfiguration fails { std.json.Bad } {
+        EventSourceMappingConfiguration.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> EventSourceMappingConfiguration fails { std.json.Bad } {
+        let out: EventSourceMappingConfiguration = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "UUID" => out.uuid = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "StartingPosition" => out.starting_position = aws.internal.json_value<Option<EventSourcePosition>>(bytes, mut at, depth, key)?,
+                "StartingPositionTimestamp" => out.starting_position_timestamp = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "BatchSize" => out.batch_size = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "MaximumBatchingWindowInSeconds" => out.maximum_batching_window_in_seconds = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "ParallelizationFactor" => out.parallelization_factor = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "EventSourceArn" => out.event_source_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "FilterCriteria" => out.filter_criteria = aws.internal.json_value<Option<FilterCriteria>>(bytes, mut at, depth, key)?,
+                "FilterCriteriaError" => out.filter_criteria_error = aws.internal.json_value<Option<FilterCriteriaError>>(bytes, mut at, depth, key)?,
+                "KMSKeyArn" => out.kms_key_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "MetricsConfig" => out.metrics_config = aws.internal.json_value<Option<EventSourceMappingMetricsConfig>>(bytes, mut at, depth, key)?,
+                "LoggingConfig" => out.logging_config = aws.internal.json_value<Option<EventSourceMappingLoggingConfig>>(bytes, mut at, depth, key)?,
+                "ScalingConfig" => out.scaling_config = aws.internal.json_value<Option<ScalingConfig>>(bytes, mut at, depth, key)?,
+                "FunctionArn" => out.function_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "LastModified" => out.last_modified = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "LastProcessingResult" => out.last_processing_result = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "State" => out.state = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "StateTransitionReason" => out.state_transition_reason = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "DestinationConfig" => out.destination_config = aws.internal.json_value<Option<DestinationConfig>>(bytes, mut at, depth, key)?,
+                "Topics" => out.topics = aws.internal.json_value<Option<Vec<str>>>(bytes, mut at, depth, key)?,
+                "Queues" => out.queues = aws.internal.json_value<Option<Vec<str>>>(bytes, mut at, depth, key)?,
+                "SourceAccessConfigurations" => out.source_access_configurations = aws.internal.json_value<Option<Vec<SourceAccessConfiguration>>>(bytes, mut at, depth, key)?,
+                "SelfManagedEventSource" => out.self_managed_event_source = aws.internal.json_value<Option<SelfManagedEventSource>>(bytes, mut at, depth, key)?,
+                "MaximumRecordAgeInSeconds" => out.maximum_record_age_in_seconds = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "BisectBatchOnFunctionError" => out.bisect_batch_on_function_error = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                "MaximumRetryAttempts" => out.maximum_retry_attempts = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "TumblingWindowInSeconds" => out.tumbling_window_in_seconds = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "FunctionResponseTypes" => out.function_response_types = aws.internal.json_value<Option<Vec<FunctionResponseType>>>(bytes, mut at, depth, key)?,
+                "AmazonManagedKafkaEventSourceConfig" => out.amazon_managed_kafka_event_source_config = aws.internal.json_value<Option<AmazonManagedKafkaEventSourceConfig>>(bytes, mut at, depth, key)?,
+                "SelfManagedKafkaEventSourceConfig" => out.self_managed_kafka_event_source_config = aws.internal.json_value<Option<SelfManagedKafkaEventSourceConfig>>(bytes, mut at, depth, key)?,
+                "DocumentDBEventSourceConfig" => out.document_db_event_source_config = aws.internal.json_value<Option<DocumentDBEventSourceConfig>>(bytes, mut at, depth, key)?,
+                "EventSourceMappingArn" => out.event_source_mapping_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ProvisionedPollerConfig" => out.provisioned_poller_config = aws.internal.json_value<Option<ProvisionedPollerConfig>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> EventSourceMappingConfiguration fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "EventSourceMappingConfiguration", found: .Missing }
+    }
 }
 
 /// (Amazon MSK, and self-managed Apache Kafka only) The logging configuration for your event
@@ -1993,34 +2174,82 @@ pub struct EventSourceMappingMetricsConfig {
 }
 
 /// Information about a durable execution.
-@derive(std.Json, Default)
 pub struct Execution {
     /// The Amazon Resource Name (ARN) of the durable execution, if this execution is a durable
     /// execution.
-    @std.Json(rename: "DurableExecutionArn", default: true)
     pub durable_execution_arn: str
     /// The unique name of the durable execution, if one was provided when the execution was
     /// started.
-    @std.Json(rename: "DurableExecutionName", default: true)
     pub durable_execution_name: str
     /// The Amazon Resource Name (ARN) of the Lambda function.
-    @std.Json(rename: "FunctionArn", default: true)
     pub function_arn: str
     /// The current status of the durable execution.
-    @std.Json(rename: "Status", default: true)
     pub status: ExecutionStatus
     /// The date and time when the durable execution started, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "StartTimestamp", default: true)
-    pub start_timestamp: aws.Timestamp
+    pub start_timestamp: std.time.Timestamp
     /// The date and time when the durable execution ended, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "EndTimestamp", omit_empty: true)
-    pub end_timestamp: Option<aws.Timestamp> = .None
+    pub end_timestamp: Option<std.time.Timestamp> = .None
     /// The ARN of the Key Management Service (KMS) customer managed key that is used to encrypt
     /// your durable execution's payload data, including input, output, and error payloads.
-    @std.Json(rename: "KMSKeyArn", omit_empty: true)
     pub kms_key_arn: Option<str> = .None
+}
+
+impl std.Default for Execution {
+    fn default() -> Execution {
+        Execution {
+            durable_execution_arn: std.Default.default(),
+            durable_execution_name: std.Default.default(),
+            function_arn: std.Default.default(),
+            status: std.Default.default(),
+            start_timestamp: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for Execution {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "DurableExecutionArn", x.durable_execution_arn)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "DurableExecutionName", x.durable_execution_name)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "FunctionArn", x.function_arn)
+        aws.internal.json_member<ExecutionStatus>(mut out, mut at, mut more, "Status", x.status)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "StartTimestamp", aws.internal.Wire.of(x.start_timestamp))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EndTimestamp", aws.internal.Wire.of(x.end_timestamp))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "KMSKeyArn", x.kms_key_arn)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Execution fails { std.json.Bad } {
+        Execution.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Execution fails { std.json.Bad } {
+        let out: Execution = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "DurableExecutionArn" => out.durable_execution_arn = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "DurableExecutionName" => out.durable_execution_name = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "FunctionArn" => out.function_arn = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "Status" => out.status = aws.internal.json_value<ExecutionStatus>(bytes, mut at, depth, key)?,
+                "StartTimestamp" => out.start_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "EndTimestamp" => out.end_timestamp = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "KMSKeyArn" => out.kms_key_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Execution fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Execution", found: .Missing }
+    }
 }
 
 /// Details about a durable execution.
@@ -2040,31 +2269,111 @@ pub struct ExecutionFailedDetails {
 }
 
 /// Details about a durable execution that paused. The event timestamp is when the execution paused.
-@derive(std.Json, Default)
 pub struct ExecutionPausedDetails {
     /// The date and time when you requested the pause, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "PauseRequestTimestamp", default: true)
-    pub pause_request_timestamp: aws.Timestamp
+    pub pause_request_timestamp: std.time.Timestamp
     /// The reason that you provided when you paused the execution.
-    @std.Json(rename: "Reason", omit_empty: true)
     pub reason: Option<EventPauseReason> = .None
     /// Specifies whether the pause also paused the execution timeout.
-    @std.Json(rename: "ExecutionTimeoutPaused", default: true)
     pub execution_timeout_paused: bool
+}
+
+impl std.Default for ExecutionPausedDetails {
+    fn default() -> ExecutionPausedDetails {
+        ExecutionPausedDetails {
+            pause_request_timestamp: std.time.Timestamp { ns: 0 },
+            execution_timeout_paused: std.Default.default(),
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ExecutionPausedDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "PauseRequestTimestamp", aws.internal.Wire.of(x.pause_request_timestamp))
+        aws.internal.json_member_opt<EventPauseReason>(mut out, mut at, mut more, "Reason", x.reason)
+        aws.internal.json_member<bool>(mut out, mut at, mut more, "ExecutionTimeoutPaused", x.execution_timeout_paused)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ExecutionPausedDetails fails { std.json.Bad } {
+        ExecutionPausedDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ExecutionPausedDetails fails { std.json.Bad } {
+        let out: ExecutionPausedDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "PauseRequestTimestamp" => out.pause_request_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "Reason" => out.reason = aws.internal.json_value<Option<EventPauseReason>>(bytes, mut at, depth, key)?,
+                "ExecutionTimeoutPaused" => out.execution_timeout_paused = aws.internal.json_value<bool>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ExecutionPausedDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ExecutionPausedDetails", found: .Missing }
+    }
 }
 
 /// Details about a durable execution that resumed. The event timestamp is when the execution
 /// resumed.
-@derive(std.Json, Default)
 pub struct ExecutionResumedDetails {
     /// The date and time when you requested the resume, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "ResumeRequestTimestamp", default: true)
-    pub resume_request_timestamp: aws.Timestamp
+    pub resume_request_timestamp: std.time.Timestamp
     /// The reason that you provided when you resumed the execution.
-    @std.Json(rename: "Reason", omit_empty: true)
     pub reason: Option<EventResumeReason> = .None
+}
+
+impl std.Default for ExecutionResumedDetails {
+    fn default() -> ExecutionResumedDetails {
+        ExecutionResumedDetails {
+            resume_request_timestamp: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ExecutionResumedDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "ResumeRequestTimestamp", aws.internal.Wire.of(x.resume_request_timestamp))
+        aws.internal.json_member_opt<EventResumeReason>(mut out, mut at, mut more, "Reason", x.reason)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ExecutionResumedDetails fails { std.json.Bad } {
+        ExecutionResumedDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ExecutionResumedDetails fails { std.json.Bad } {
+        let out: ExecutionResumedDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "ResumeRequestTimestamp" => out.resume_request_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "Reason" => out.reason = aws.internal.json_value<Option<EventResumeReason>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ExecutionResumedDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ExecutionResumedDetails", found: .Missing }
+    }
 }
 
 /// Details about a durable execution that started.
@@ -2413,28 +2722,63 @@ pub struct FunctionConfiguration {
     pub accelerator_config: Option<AcceleratorConfig> = .None
 }
 
-@derive(std.Json, aws.RestOutput, Default)
+@derive(aws.RestOutput, Default)
 pub struct FunctionEventInvokeConfig {
     /// The date and time that the configuration was last updated.
     @aws.Http(body: "LastModified")
-    @std.Json(rename: "LastModified", omit_empty: true)
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// The Amazon Resource Name (ARN) of the function.
     @aws.Http(body: "FunctionArn")
-    @std.Json(rename: "FunctionArn", omit_empty: true)
     pub function_arn: Option<str> = .None
     /// The maximum number of times to retry when the function returns an error.
     @aws.Http(body: "MaximumRetryAttempts")
-    @std.Json(rename: "MaximumRetryAttempts", omit_empty: true)
     pub maximum_retry_attempts: Option<i32> = .None
     /// The maximum age of a request that Lambda sends to a function for processing.
     @aws.Http(body: "MaximumEventAgeInSeconds")
-    @std.Json(rename: "MaximumEventAgeInSeconds", omit_empty: true)
     pub maximum_event_age_in_seconds: Option<i32> = .None
     /// A destination for events after they have been sent to a function for processing.
     @aws.Http(body: "DestinationConfig")
-    @std.Json(rename: "DestinationConfig", omit_empty: true)
     pub destination_config: Option<DestinationConfig> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for FunctionEventInvokeConfig {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastModified", aws.internal.Wire.of(x.last_modified))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "FunctionArn", x.function_arn)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "MaximumRetryAttempts", x.maximum_retry_attempts)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "MaximumEventAgeInSeconds", x.maximum_event_age_in_seconds)
+        aws.internal.json_member_opt<DestinationConfig>(mut out, mut at, mut more, "DestinationConfig", x.destination_config)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> FunctionEventInvokeConfig fails { std.json.Bad } {
+        FunctionEventInvokeConfig.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FunctionEventInvokeConfig fails { std.json.Bad } {
+        let out: FunctionEventInvokeConfig = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "LastModified" => out.last_modified = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "FunctionArn" => out.function_arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "MaximumRetryAttempts" => out.maximum_retry_attempts = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "MaximumEventAgeInSeconds" => out.maximum_event_age_in_seconds = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "DestinationConfig" => out.destination_config = aws.internal.json_value<Option<DestinationConfig>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> FunctionEventInvokeConfig fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "FunctionEventInvokeConfig", found: .Missing }
+    }
 }
 
 /// The customer-managed runtime configuration for your function. Specifies the customer-managed
@@ -2616,7 +2960,7 @@ pub struct GetDurableExecutionJobRequest {
     pub job_id: str
 }
 
-@derive(aws.RestOutput, Default)
+@derive(aws.RestOutput)
 pub struct GetDurableExecutionJobResponse {
     /// The ID of the job.
     @aws.Http(body: "JobId")
@@ -2629,11 +2973,11 @@ pub struct GetDurableExecutionJobResponse {
     pub job_type: DurableExecutionJobType
     /// The date and time when the job started, in Unix timestamp format.
     @aws.Http(body: "StartTimestamp")
-    pub start_timestamp: aws.Timestamp
+    pub start_timestamp: std.time.Timestamp
     /// The date and time when the job finished, in Unix timestamp format. This field isn't present
     /// until the job reaches a final status.
     @aws.Http(body: "EndTimestamp")
-    pub end_timestamp: Option<aws.Timestamp> = .None
+    pub end_timestamp: Option<std.time.Timestamp> = .None
     /// The reason that the job failed or timed out. This field is only present when the job status
     /// is FAILED or TIMED_OUT. For more information, see Find out why a job failed.
     @aws.Http(body: "FailureReason")
@@ -2641,6 +2985,17 @@ pub struct GetDurableExecutionJobResponse {
     /// The filters and progress of a StopDurableExecutionsByFunction job.
     @aws.Http(body: "StopDurableExecutionsByFunctionDetails")
     pub stop_durable_executions_by_function_details: Option<StopDurableExecutionsByFunctionDetails> = .None
+}
+
+impl std.Default for GetDurableExecutionJobResponse {
+    fn default() -> GetDurableExecutionJobResponse {
+        GetDurableExecutionJobResponse {
+            job_id: std.Default.default(),
+            job_status: std.Default.default(),
+            job_type: std.Default.default(),
+            start_timestamp: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -2657,7 +3012,7 @@ pub struct GetDurableExecutionRequest {
 
 /// The response from the GetDurableExecution operation, containing detailed information about the
 /// durable execution.
-@derive(aws.RestOutput, Default)
+@derive(aws.RestOutput)
 pub struct GetDurableExecutionResponse {
     /// The Amazon Resource Name (ARN) of the durable execution.
     @aws.Http(body: "DurableExecutionArn")
@@ -2686,7 +3041,7 @@ pub struct GetDurableExecutionResponse {
     pub error: Option<ErrorObject> = .None
     /// The date and time when the durable execution started, in Unix timestamp format.
     @aws.Http(body: "StartTimestamp")
-    pub start_timestamp: aws.Timestamp
+    pub start_timestamp: std.time.Timestamp
     /// The durable execution has one of the following statuses:
     @aws.Http(body: "Status")
     pub status: ExecutionStatus
@@ -2694,7 +3049,7 @@ pub struct GetDurableExecutionResponse {
     /// only present if the execution has completed (status is SUCCEEDED, FAILED, TIMED_OUT, or
     /// STOPPED).
     @aws.Http(body: "EndTimestamp")
-    pub end_timestamp: Option<aws.Timestamp> = .None
+    pub end_timestamp: Option<std.time.Timestamp> = .None
     /// The version of the Lambda function that was invoked for this durable execution. This ensures
     /// that all replays during the execution use the same function version.
     @aws.Http(body: "Version")
@@ -2722,7 +3077,19 @@ pub struct GetDurableExecutionResponse {
     /// paused with its execution timeout paused, this value is 366 days after the start time. This
     /// field isn't present for completed executions.
     @aws.Http(body: "ExpectedExecutionTimeoutTimestamp")
-    pub expected_execution_timeout_timestamp: Option<aws.Timestamp> = .None
+    pub expected_execution_timeout_timestamp: Option<std.time.Timestamp> = .None
+}
+
+impl std.Default for GetDurableExecutionResponse {
+    fn default() -> GetDurableExecutionResponse {
+        GetDurableExecutionResponse {
+            durable_execution_arn: std.Default.default(),
+            durable_execution_name: std.Default.default(),
+            function_arn: std.Default.default(),
+            start_timestamp: std.time.Timestamp { ns: 0 },
+            status: std.Default.default(),
+        }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -3269,21 +3636,64 @@ pub struct InvalidZipFileException {
 }
 
 /// Details about a function invocation that completed.
-@derive(std.Json, Default)
 pub struct InvocationCompletedDetails {
     /// The date and time when the invocation started, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "StartTimestamp", default: true)
-    pub start_timestamp: aws.Timestamp
+    pub start_timestamp: std.time.Timestamp
     /// The date and time when the invocation ended, in ISO-8601 format (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "EndTimestamp", default: true)
-    pub end_timestamp: aws.Timestamp
+    pub end_timestamp: std.time.Timestamp
     /// The request ID for the invocation.
-    @std.Json(rename: "RequestId", default: true)
     pub request_id: str
     /// Details about the invocation failure.
-    @std.Json(rename: "Error", omit_empty: true)
     pub error: Option<EventError> = .None
+}
+
+impl std.Default for InvocationCompletedDetails {
+    fn default() -> InvocationCompletedDetails {
+        InvocationCompletedDetails {
+            start_timestamp: std.time.Timestamp { ns: 0 },
+            end_timestamp: std.time.Timestamp { ns: 0 },
+            request_id: std.Default.default(),
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for InvocationCompletedDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "StartTimestamp", aws.internal.Wire.of(x.start_timestamp))
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "EndTimestamp", aws.internal.Wire.of(x.end_timestamp))
+        aws.internal.json_member<str>(mut out, mut at, mut more, "RequestId", x.request_id)
+        aws.internal.json_member_opt<EventError>(mut out, mut at, mut more, "Error", x.error)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> InvocationCompletedDetails fails { std.json.Bad } {
+        InvocationCompletedDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> InvocationCompletedDetails fails { std.json.Bad } {
+        let out: InvocationCompletedDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "StartTimestamp" => out.start_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "EndTimestamp" => out.end_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "RequestId" => out.request_id = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "Error" => out.error = aws.internal.json_value<Option<EventError>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> InvocationCompletedDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "InvocationCompletedDetails", found: .Missing }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -3840,10 +4250,10 @@ pub struct ListDurableExecutionsByFunctionRequest {
     pub statuses: Option<Vec<ExecutionStatus>> = .None
     /// Filter executions that started after this timestamp (ISO 8601 format).
     @aws.Http(query: "StartedAfter")
-    pub started_after: Option<aws.Timestamp> = .None
+    pub started_after: Option<std.time.Timestamp> = .None
     /// Filter executions that started before this timestamp (ISO 8601 format).
     @aws.Http(query: "StartedBefore")
-    pub started_before: Option<aws.Timestamp> = .None
+    pub started_before: Option<std.time.Timestamp> = .None
     /// Set to true to return results in chronological order (oldest first). Default is false.
     @aws.Http(query: "ReverseOrder")
     pub reverse_order: Option<bool> = .None
@@ -4218,49 +4628,103 @@ pub struct OnSuccess {
 }
 
 /// Information about an operation within a durable execution.
-@derive(std.Json, Default)
 pub struct Operation {
     /// The unique identifier for this operation.
-    @std.Json(rename: "Id", default: true)
     pub id: str
     /// The unique identifier of the parent operation, if this operation is running within a child
     /// context.
-    @std.Json(rename: "ParentId", omit_empty: true)
     pub parent_id: Option<str> = .None
     /// The customer-provided name for this operation.
-    @std.Json(rename: "Name", omit_empty: true)
     pub name: Option<str> = .None
     /// The type of operation.
-    @std.Json(rename: "Type", default: true)
     pub r#type: OperationType
     /// The subtype of the operation, providing additional categorization.
-    @std.Json(rename: "SubType", omit_empty: true)
     pub sub_type: Option<str> = .None
     /// The date and time when the operation started, in ISO-8601 format (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "StartTimestamp", default: true)
-    pub start_timestamp: aws.Timestamp
+    pub start_timestamp: std.time.Timestamp
     /// The date and time when the operation ended, in ISO-8601 format (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "EndTimestamp", omit_empty: true)
-    pub end_timestamp: Option<aws.Timestamp> = .None
+    pub end_timestamp: Option<std.time.Timestamp> = .None
     /// The current status of the operation.
-    @std.Json(rename: "Status", default: true)
     pub status: OperationStatus
     /// Details about the execution, if this operation represents an execution.
-    @std.Json(rename: "ExecutionDetails", omit_empty: true)
     pub execution_details: Option<ExecutionDetails> = .None
     /// Details about the context, if this operation represents a context.
-    @std.Json(rename: "ContextDetails", omit_empty: true)
     pub context_details: Option<ContextDetails> = .None
     /// Details about the step, if this operation represents a step.
-    @std.Json(rename: "StepDetails", omit_empty: true)
     pub step_details: Option<StepDetails> = .None
     /// Details about the wait operation, if this operation represents a wait.
-    @std.Json(rename: "WaitDetails", omit_empty: true)
     pub wait_details: Option<WaitDetails> = .None
-    @std.Json(rename: "CallbackDetails", omit_empty: true)
     pub callback_details: Option<CallbackDetails> = .None
-    @std.Json(rename: "ChainedInvokeDetails", omit_empty: true)
     pub chained_invoke_details: Option<ChainedInvokeDetails> = .None
+}
+
+impl std.Default for Operation {
+    fn default() -> Operation {
+        Operation {
+            id: std.Default.default(),
+            r#type: std.Default.default(),
+            start_timestamp: std.time.Timestamp { ns: 0 },
+            status: std.Default.default(),
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for Operation {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "Id", x.id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ParentId", x.parent_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Name", x.name)
+        aws.internal.json_member<OperationType>(mut out, mut at, mut more, "Type", x.r#type)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "SubType", x.sub_type)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "StartTimestamp", aws.internal.Wire.of(x.start_timestamp))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "EndTimestamp", aws.internal.Wire.of(x.end_timestamp))
+        aws.internal.json_member<OperationStatus>(mut out, mut at, mut more, "Status", x.status)
+        aws.internal.json_member_opt<ExecutionDetails>(mut out, mut at, mut more, "ExecutionDetails", x.execution_details)
+        aws.internal.json_member_opt<ContextDetails>(mut out, mut at, mut more, "ContextDetails", x.context_details)
+        aws.internal.json_member_opt<StepDetails>(mut out, mut at, mut more, "StepDetails", x.step_details)
+        aws.internal.json_member_opt<WaitDetails>(mut out, mut at, mut more, "WaitDetails", x.wait_details)
+        aws.internal.json_member_opt<CallbackDetails>(mut out, mut at, mut more, "CallbackDetails", x.callback_details)
+        aws.internal.json_member_opt<ChainedInvokeDetails>(mut out, mut at, mut more, "ChainedInvokeDetails", x.chained_invoke_details)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Operation fails { std.json.Bad } {
+        Operation.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Operation fails { std.json.Bad } {
+        let out: Operation = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Id" => out.id = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "ParentId" => out.parent_id = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Name" => out.name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Type" => out.r#type = aws.internal.json_value<OperationType>(bytes, mut at, depth, key)?,
+                "SubType" => out.sub_type = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "StartTimestamp" => out.start_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "EndTimestamp" => out.end_timestamp = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "Status" => out.status = aws.internal.json_value<OperationStatus>(bytes, mut at, depth, key)?,
+                "ExecutionDetails" => out.execution_details = aws.internal.json_value<Option<ExecutionDetails>>(bytes, mut at, depth, key)?,
+                "ContextDetails" => out.context_details = aws.internal.json_value<Option<ContextDetails>>(bytes, mut at, depth, key)?,
+                "StepDetails" => out.step_details = aws.internal.json_value<Option<StepDetails>>(bytes, mut at, depth, key)?,
+                "WaitDetails" => out.wait_details = aws.internal.json_value<Option<WaitDetails>>(bytes, mut at, depth, key)?,
+                "CallbackDetails" => out.callback_details = aws.internal.json_value<Option<CallbackDetails>>(bytes, mut at, depth, key)?,
+                "ChainedInvokeDetails" => out.chained_invoke_details = aws.internal.json_value<Option<ChainedInvokeDetails>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Operation fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Operation", found: .Missing }
+    }
 }
 
 /// An update to be applied to an operation during checkpointing.
@@ -4310,19 +4774,60 @@ pub struct OperationUpdate {
 }
 
 /// Details about a durable execution that is pausing or paused.
-@derive(std.Json, Default)
 pub struct PauseDetails {
     /// The date and time when you requested the pause, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "PauseRequestTimestamp", default: true)
-    pub pause_request_timestamp: aws.Timestamp
+    pub pause_request_timestamp: std.time.Timestamp
     /// The reason that you provided when you paused the execution. This field is only present if
     /// you set IncludeExecutionData to true in the request.
-    @std.Json(rename: "Reason", omit_empty: true)
     pub reason: Option<str> = .None
     /// Specifies whether the pause also pauses the execution timeout.
-    @std.Json(rename: "ExecutionTimeoutPaused", default: true)
     pub execution_timeout_paused: bool
+}
+
+impl std.Default for PauseDetails {
+    fn default() -> PauseDetails {
+        PauseDetails {
+            pause_request_timestamp: std.time.Timestamp { ns: 0 },
+            execution_timeout_paused: std.Default.default(),
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for PauseDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "PauseRequestTimestamp", aws.internal.Wire.of(x.pause_request_timestamp))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Reason", x.reason)
+        aws.internal.json_member<bool>(mut out, mut at, mut more, "ExecutionTimeoutPaused", x.execution_timeout_paused)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> PauseDetails fails { std.json.Bad } {
+        PauseDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> PauseDetails fails { std.json.Bad } {
+        let out: PauseDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "PauseRequestTimestamp" => out.pause_request_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "Reason" => out.reason = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ExecutionTimeoutPaused" => out.execution_timeout_paused = aws.internal.json_value<bool>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> PauseDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "PauseDetails", found: .Missing }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -5140,21 +5645,55 @@ pub struct SourceAccessConfiguration {
 }
 
 /// Details about a step operation.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct StepDetails {
     /// The current attempt number for this step.
-    @std.Json(rename: "Attempt", omit_empty: true)
     pub attempt: Option<i32> = .None
     /// The date and time when the next attempt is scheduled, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD). Only populated when the step is in a pending state.
-    @std.Json(rename: "NextAttemptTimestamp", omit_empty: true)
-    pub next_attempt_timestamp: Option<aws.Timestamp> = .None
+    pub next_attempt_timestamp: Option<std.time.Timestamp> = .None
     /// The JSON response payload from the step operation.
-    @std.Json(rename: "Result", omit_empty: true)
     pub result: Option<str> = .None
     /// Details about the step failure.
-    @std.Json(rename: "Error", omit_empty: true)
     pub error: Option<ErrorObject> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for StepDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "Attempt", x.attempt)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "NextAttemptTimestamp", aws.internal.Wire.of(x.next_attempt_timestamp))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Result", x.result)
+        aws.internal.json_member_opt<ErrorObject>(mut out, mut at, mut more, "Error", x.error)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> StepDetails fails { std.json.Bad } {
+        StepDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> StepDetails fails { std.json.Bad } {
+        let out: StepDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Attempt" => out.attempt = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "NextAttemptTimestamp" => out.next_attempt_timestamp = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "Result" => out.result = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Error" => out.error = aws.internal.json_value<Option<ErrorObject>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> StepDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "StepDetails", found: .Missing }
+    }
 }
 
 /// Details about a step that failed.
@@ -5202,46 +5741,91 @@ pub struct StopDurableExecutionRequest {
     pub error: Option<ErrorObject> = .None
 }
 
-@derive(aws.RestOutput, Default)
+@derive(aws.RestOutput)
 pub struct StopDurableExecutionResponse {
     /// The timestamp when the execution was stopped (ISO 8601 format).
     @aws.Http(body: "StopTimestamp")
-    pub stop_timestamp: aws.Timestamp
+    pub stop_timestamp: std.time.Timestamp
+}
+
+impl std.Default for StopDurableExecutionResponse {
+    fn default() -> StopDurableExecutionResponse {
+        StopDurableExecutionResponse {
+            stop_timestamp: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// The filters and progress of a job that StopDurableExecutionsByFunction started. For more
 /// information, see Stop job progress.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct StopDurableExecutionsByFunctionDetails {
     /// The function version whose executions the job stops. This field isn't present for a job that
     /// covers all versions.
-    @std.Json(rename: "Qualifier", omit_empty: true)
     pub qualifier: Option<str> = .None
     /// The statuses of the executions that the job stops.
-    @std.Json(rename: "ExecutionStatuses", omit_empty: true)
     pub execution_statuses: Option<Vec<StopDurableExecutionsByFunctionStatusFilter>> = .None
     /// The job stops only executions that started before this time. If you didn't specify
     /// StartedBefore in the request, this is the time when Lambda received the request.
-    @std.Json(rename: "StartedBefore", omit_empty: true)
-    pub started_before: Option<aws.Timestamp> = .None
+    pub started_before: Option<std.time.Timestamp> = .None
     /// Specifies whether the job is a dry run, which counts the matching executions without
     /// stopping them.
-    @std.Json(rename: "DryRun", omit_empty: true)
     pub dry_run: Option<bool> = .None
     /// The approximate number of executions that matched the filters when the job counted them,
     /// before it started stopping executions. While the job is counting, this value increases.
     /// Because executions can start, finish, or change status while the job runs, the number of
     /// executions that the job stops can differ from this count.
-    @std.Json(rename: "ApproximateExecutionsToStopCount", omit_empty: true)
     pub approximate_executions_to_stop_count: Option<i64> = .None
     /// The number of executions that the job has stopped. This count also includes executions that
     /// had already finished when the job reached them, so it can be higher than the number of
     /// executions that the job changed to STOPPED. For a dry run, this value is 0.
-    @std.Json(rename: "StoppedExecutionCount", omit_empty: true)
     pub stopped_execution_count: Option<i64> = .None
     /// The reason that you specified when you started the job.
-    @std.Json(rename: "StopReason", omit_empty: true)
     pub stop_reason: Option<str> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for StopDurableExecutionsByFunctionDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Qualifier", x.qualifier)
+        aws.internal.json_member_opt<Vec<StopDurableExecutionsByFunctionStatusFilter>>(mut out, mut at, mut more, "ExecutionStatuses", x.execution_statuses)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "StartedBefore", aws.internal.Wire.of(x.started_before))
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "DryRun", x.dry_run)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "ApproximateExecutionsToStopCount", x.approximate_executions_to_stop_count)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "StoppedExecutionCount", x.stopped_execution_count)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "StopReason", x.stop_reason)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> StopDurableExecutionsByFunctionDetails fails { std.json.Bad } {
+        StopDurableExecutionsByFunctionDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> StopDurableExecutionsByFunctionDetails fails { std.json.Bad } {
+        let out: StopDurableExecutionsByFunctionDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Qualifier" => out.qualifier = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "ExecutionStatuses" => out.execution_statuses = aws.internal.json_value<Option<Vec<StopDurableExecutionsByFunctionStatusFilter>>>(bytes, mut at, depth, key)?,
+                "StartedBefore" => out.started_before = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "DryRun" => out.dry_run = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                "ApproximateExecutionsToStopCount" => out.approximate_executions_to_stop_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "StoppedExecutionCount" => out.stopped_execution_count = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "StopReason" => out.stop_reason = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> StopDurableExecutionsByFunctionDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "StopDurableExecutionsByFunctionDetails", found: .Missing }
+    }
 }
 
 @derive(aws.RestInput, Default)
@@ -5264,7 +5848,7 @@ pub struct StopDurableExecutionsByFunctionRequest {
     /// operation. Specify the time in Unix timestamp format. To allow for clock differences, the
     /// value can be up to 15 minutes later than the current time.
     @aws.Http(body: "StartedBefore")
-    pub started_before: Option<aws.Timestamp> = .None
+    pub started_before: Option<std.time.Timestamp> = .None
     /// A description of why you're stopping the executions. GetDurableExecutionJob returns this
     /// value. Lambda doesn't add it to the stopped executions. Don't include sensitive information.
     @aws.Http(body: "StopReason")
@@ -5277,7 +5861,7 @@ pub struct StopDurableExecutionsByFunctionRequest {
     pub dry_run: Option<bool> = .None
 }
 
-@derive(aws.RestOutput, Default)
+@derive(aws.RestOutput)
 pub struct StopDurableExecutionsByFunctionResponse {
     /// The ID of the job. Use this ID to get or cancel the job.
     @aws.Http(body: "JobId")
@@ -5290,7 +5874,18 @@ pub struct StopDurableExecutionsByFunctionResponse {
     pub job_type: DurableExecutionJobType
     /// The date and time when the job started, in Unix timestamp format.
     @aws.Http(body: "StartTimestamp")
-    pub start_timestamp: aws.Timestamp
+    pub start_timestamp: std.time.Timestamp
+}
+
+impl std.Default for StopDurableExecutionsByFunctionResponse {
+    fn default() -> StopDurableExecutionsByFunctionResponse {
+        StopDurableExecutionsByFunctionResponse {
+            job_id: std.Default.default(),
+            job_status: std.Default.default(),
+            job_type: std.Default.default(),
+            start_timestamp: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// Lambda couldn't set up VPC access for the Lambda function because one or more configured subnets
@@ -5912,12 +6507,43 @@ pub struct WaitCancelledDetails {
 }
 
 /// Details about a wait operation.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct WaitDetails {
     /// The date and time when the wait operation is scheduled to complete, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "ScheduledEndTimestamp", omit_empty: true)
-    pub scheduled_end_timestamp: Option<aws.Timestamp> = .None
+    pub scheduled_end_timestamp: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for WaitDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "ScheduledEndTimestamp", aws.internal.Wire.of(x.scheduled_end_timestamp))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> WaitDetails fails { std.json.Bad } {
+        WaitDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WaitDetails fails { std.json.Bad } {
+        let out: WaitDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "ScheduledEndTimestamp" => out.scheduled_end_timestamp = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> WaitDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "WaitDetails", found: .Missing }
+    }
 }
 
 /// Specifies how long the durable execution waits.
@@ -5929,15 +6555,55 @@ pub struct WaitOptions {
 }
 
 /// Details about a wait operation that has started.
-@derive(std.Json, Default)
 pub struct WaitStartedDetails {
     /// The duration to wait, in seconds.
-    @std.Json(rename: "Duration", default: true)
     pub duration: i32
     /// The date and time when the wait operation is scheduled to complete, in ISO-8601 format
     /// (YYYY-MM-DDThh:mm:ss.sTZD).
-    @std.Json(rename: "ScheduledEndTimestamp", default: true)
-    pub scheduled_end_timestamp: aws.Timestamp
+    pub scheduled_end_timestamp: std.time.Timestamp
+}
+
+impl std.Default for WaitStartedDetails {
+    fn default() -> WaitStartedDetails {
+        WaitStartedDetails {
+            duration: std.Default.default(),
+            scheduled_end_timestamp: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for WaitStartedDetails {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<i32>(mut out, mut at, mut more, "Duration", x.duration)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "ScheduledEndTimestamp", aws.internal.Wire.of(x.scheduled_end_timestamp))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> WaitStartedDetails fails { std.json.Bad } {
+        WaitStartedDetails.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WaitStartedDetails fails { std.json.Bad } {
+        let out: WaitStartedDetails = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Duration" => out.duration = aws.internal.json_value<i32>(bytes, mut at, depth, key)?,
+                "ScheduledEndTimestamp" => out.scheduled_end_timestamp = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> WaitStartedDetails fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "WaitStartedDetails", found: .Missing }
+    }
 }
 
 /// Details about a wait operation that succeeded.

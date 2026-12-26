@@ -151,7 +151,7 @@ pub struct Numbers {
     pub a_big_decimal: Option<f64> = .None
     pub a_boolean: bool
     pub a_blob: aws.Blob
-    pub a_timestamp: Option<aws.Timestamp> = .None
+    pub a_timestamp: Option<std.time.Timestamp> = .None
 }
 
 // Written out, not derived: `std.Json` cannot write a float that is no number.
@@ -169,7 +169,7 @@ impl std.Json for Numbers {
         aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "ABigDecimal", x.a_big_decimal)
         aws.internal.json_member<bool>(mut out, mut at, mut more, "ABoolean", x.a_boolean)
         aws.internal.json_member<aws.Blob>(mut out, mut at, mut more, "ABlob", x.a_blob)
-        aws.internal.json_member_opt<aws.Timestamp>(mut out, mut at, mut more, "ATimestamp", x.a_timestamp)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "ATimestamp", aws.internal.Wire.of(x.a_timestamp))
         std.json.put(mut out, mut at, "}")
     }
 
@@ -194,7 +194,7 @@ impl std.Json for Numbers {
                 "ABigDecimal" => out.a_big_decimal = aws.internal.json_float_value<Option<f64>>(bytes, mut at, depth, key)?,
                 "ABoolean" => out.a_boolean = aws.internal.json_value<bool>(bytes, mut at, depth, key)?,
                 "ABlob" => out.a_blob = aws.internal.json_value<aws.Blob>(bytes, mut at, depth, key)?,
-                "ATimestamp" => out.a_timestamp = aws.internal.json_value<Option<aws.Timestamp>>(bytes, mut at, depth, key)?,
+                "ATimestamp" => out.a_timestamp = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
@@ -263,14 +263,54 @@ pub struct SendThingRequest {
     pub extra: Option<std.json.Value> = .None
 }
 
-@derive(std.Json, Default)
 pub struct SendThingResult {
-    @std.Json(rename: "MD5OfBody", omit_empty: true)
     pub md5_of_body: Option<str> = .None
-    @std.Json(rename: "SentAt", default: true)
-    pub sent_at: aws.Timestamp
-    @std.Json(rename: "Node", omit_empty: true)
+    pub sent_at: std.time.Timestamp
     pub node: Option<Node> = .None
+}
+
+impl std.Default for SendThingResult {
+    fn default() -> SendThingResult {
+        SendThingResult {
+            sent_at: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for SendThingResult {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "MD5OfBody", x.md5_of_body)
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "SentAt", aws.internal.Wire.of(x.sent_at))
+        aws.internal.json_member_opt<Node>(mut out, mut at, mut more, "Node", x.node)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> SendThingResult fails { std.json.Bad } {
+        SendThingResult.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SendThingResult fails { std.json.Bad } {
+        let out: SendThingResult = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "MD5OfBody" => out.md5_of_body = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "SentAt" => out.sent_at = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "Node" => out.node = aws.internal.json_value<Option<Node>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> SendThingResult fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "SendThingResult", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)

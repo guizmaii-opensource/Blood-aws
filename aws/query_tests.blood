@@ -35,11 +35,11 @@ priv struct SimpleInputParams {
 @derive(aws.Query, Default)
 priv struct QueryTimestampsInput {
     @aws.Query(name: "normalFormat")
-    priv normal_format: Option<Timestamp> = .None
-    @aws.Query(name: "epochMember")
-    priv epoch_member: Option<EpochSeconds> = .None
-    @aws.Query(name: "epochTarget")
-    priv epoch_target: Option<EpochSeconds> = .None
+    priv normal_format: Option<std.time.Timestamp> = .None
+    @aws.Query(name: "epochMember", time: "epoch-seconds")
+    priv epoch_member: Option<std.time.Timestamp> = .None
+    @aws.Query(name: "epochTarget", time: "epoch-seconds")
+    priv epoch_target: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -166,13 +166,13 @@ priv struct XmlBlobsOutput {
 @derive(aws.Xml, Default)
 priv struct XmlTimestampsOutput {
     @aws.Xml(name: "normal")
-    priv normal: Option<Timestamp> = .None
-    @aws.Xml(name: "dateTime")
-    priv date_time: Option<DateTime> = .None
-    @aws.Xml(name: "epochSeconds")
-    priv epoch_seconds: Option<EpochSeconds> = .None
-    @aws.Xml(name: "httpDate")
-    priv http_date: Option<HttpDate> = .None
+    priv normal: Option<std.time.Timestamp> = .None
+    @aws.Xml(name: "dateTime", time: "date-time")
+    priv date_time: Option<std.time.Timestamp> = .None
+    @aws.Xml(name: "epochSeconds", time: "epoch-seconds")
+    priv epoch_seconds: Option<std.time.Timestamp> = .None
+    @aws.Xml(name: "httpDate", time: "http-date")
+    priv http_date: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Xml, Default)
@@ -246,7 +246,7 @@ priv struct XmlListsOutput {
     @aws.Xml(name: "booleanList")
     priv boolean_list: Option<Vec<bool>> = .None
     @aws.Xml(name: "timestampList")
-    priv timestamp_list: Option<Vec<Timestamp>> = .None
+    priv timestamp_list: Option<Vec<std.time.Timestamp>> = .None
     @aws.Xml(name: "enumList")
     priv enum_list: Option<Vec<FooEnum>> = .None
     @aws.Xml(name: "renamed", list: "item")
@@ -299,8 +299,8 @@ priv struct GreetingWithErrorsOutput {
 
 @derive(aws.Xml, Default)
 priv struct DatetimeOutput {
-    @aws.Xml(name: "datetime")
-    priv datetime: Option<DateTime> = .None
+    @aws.Xml(name: "datetime", time: "date-time")
+    priv datetime: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Xml, Default)
@@ -498,12 +498,12 @@ test "awsQuery writes the numbers that are not numbers by name" {
     }
 }
 
-test "awsQuery writes a timestamp as RFC 3339 unless its type says otherwise" {
+test "awsQuery writes a timestamp as RFC 3339 unless its member says otherwise" {
     provide { Answering(ok()), QueryProtocol.Live } {
         QueryProtocol.query_timestamps(QueryTimestampsInput {
-            normal_format: .Some(Timestamp.from_epoch_seconds(1_422_172_800)),
-            epoch_member: .Some(EpochSeconds.from_epoch_seconds(1_422_172_800)),
-            epoch_target: .Some(EpochSeconds.from_epoch_seconds(1_422_172_800)),
+            normal_format: .Some(from_epoch_seconds(1_422_172_800)),
+            epoch_member: .Some(from_epoch_seconds(1_422_172_800)),
+            epoch_target: .Some(from_epoch_seconds(1_422_172_800)),
         })?
         assert sent_body() == "Action=QueryTimestamps&Version=2020-01-08&normalFormat=2015-01-25T08%3A00%3A00Z&epochMember=1422172800&epochTarget=1422172800"
     }
@@ -713,22 +713,22 @@ test "awsQuery reads timestamps in the form of their type" {
     let answer = xml_answer("<XmlTimestampsResponse><XmlTimestampsResult><normal>2014-04-29T18:30:38Z</normal><dateTime>2014-04-29T18:30:38Z</dateTime><epochSeconds>1398796238</epochSeconds><httpDate>Tue, 29 Apr 2014 18:30:38 GMT</httpDate></XmlTimestampsResult></XmlTimestampsResponse>")
     provide { Answering(answer), QueryProtocol.Live } {
         let out = QueryProtocol.xml_timestamps()?
-        assert (out.normal ?? Timestamp { ns: 0 }).epoch_seconds() == 1_398_796_238
-        assert (out.date_time ?? DateTime { ns: 0 }).epoch_seconds() == 1_398_796_238
-        assert (out.epoch_seconds ?? EpochSeconds { ns: 0 }).epoch_seconds() == 1_398_796_238
-        assert (out.http_date ?? HttpDate { ns: 0 }).epoch_seconds() == 1_398_796_238
+        assert epoch_seconds(out.normal ?? std.time.Timestamp { ns: 0 }) == 1_398_796_238
+        assert epoch_seconds(out.date_time ?? std.time.Timestamp { ns: 0 }) == 1_398_796_238
+        assert epoch_seconds(out.epoch_seconds ?? std.time.Timestamp { ns: 0 }) == 1_398_796_238
+        assert epoch_seconds(out.http_date ?? std.time.Timestamp { ns: 0 }) == 1_398_796_238
     }
     let fraction = xml_answer("<DatetimeOffsetsResponse><DatetimeOffsetsResult><datetime>2000-01-02T20:34:56.123Z</datetime></DatetimeOffsetsResult></DatetimeOffsetsResponse>")
     provide { Answering(fraction), QueryProtocol.Live } {
-        assert (QueryProtocol.datetime_offsets()?.datetime ?? DateTime { ns: 0 }).ns == 946_845_296_123_000_000
+        assert (QueryProtocol.datetime_offsets()?.datetime ?? std.time.Timestamp { ns: 0 }).ns == 946_845_296_123_000_000
     }
     let west = xml_answer("<DatetimeOffsetsResponse><DatetimeOffsetsResult><datetime>2019-12-16T22:48:18-01:00</datetime></DatetimeOffsetsResult></DatetimeOffsetsResponse>")
     provide { Answering(west), QueryProtocol.Live } {
-        assert (QueryProtocol.datetime_offsets()?.datetime ?? DateTime { ns: 0 }).epoch_seconds() == 1_576_540_098
+        assert epoch_seconds(QueryProtocol.datetime_offsets()?.datetime ?? std.time.Timestamp { ns: 0 }) == 1_576_540_098
     }
     let east = xml_answer("<DatetimeOffsetsResponse><DatetimeOffsetsResult><datetime>2019-12-17T00:48:18+01:00</datetime></DatetimeOffsetsResult></DatetimeOffsetsResponse>")
     provide { Answering(east), QueryProtocol.Live } {
-        assert (QueryProtocol.datetime_offsets()?.datetime ?? DateTime { ns: 0 }).epoch_seconds() == 1_576_540_098
+        assert epoch_seconds(QueryProtocol.datetime_offsets()?.datetime ?? std.time.Timestamp { ns: 0 }) == 1_576_540_098
     }
 }
 
@@ -778,7 +778,7 @@ priv fn check_lists(out: XmlListsOutput) {
     assert out.boolean_list == .Some([true, false])
     let stamps = out.timestamp_list ?? []
     assert stamps.len() == 2
-    assert stamps[0].epoch_seconds() == 1_398_796_238 && stamps[1].epoch_seconds() == 1_398_796_238
+    assert epoch_seconds(stamps[0]) == 1_398_796_238 && epoch_seconds(stamps[1]) == 1_398_796_238
     assert out.enum_list == .Some([FooEnum { value: "Foo" }, FooEnum { value: "0" }])
     assert out.renamed_list_members == strs(["foo", "bar"])
     assert out.flattened_list == strs(["hi", "bye"])

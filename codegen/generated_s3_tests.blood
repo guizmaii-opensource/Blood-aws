@@ -63,14 +63,14 @@ test "S3 get_object reads the object from the body and the rest from the headers
             key: "notes.txt",
             range: .Some("bytes=0-9"),
             version_id: .Some("3/L4kqtJlcpXroDTDmJ+rYqe"),
-            if_modified_since: .Some(aws.Timestamp.from_epoch_seconds(1_255_369_800)),
+            if_modified_since: .Some(aws.from_epoch_seconds(1_255_369_800)),
         })?
         assert (out.body ?? aws.Blob { bytes: [] }).to_text()? == "0123456789"
         assert out.content_length == .Some(10)
         assert out.content_type == .Some("text/plain")
         assert out.content_range == .Some("bytes 0-9/443")
         assert out.e_tag == .Some("\"fba9dede5f27731c9771645a39863328\"")
-        assert (out.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_255_369_800_000_000_000
+        assert (out.last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_255_369_800_000_000_000
         assert out.delete_marker == .Some(false)
         assert out.tag_count == .Some(2)
         let meta = out.metadata ?? []
@@ -138,11 +138,11 @@ test "S3 list_objects_v2 reads a page whose lists have no element around them" {
         assert objects[0].e_tag == .Some("\"fba9dede5f27731c9771645a39863328\"")
         assert objects[0].size == .Some(434234)
         assert objects[0].storage_class == .Some(aws.s3.ObjectStorageClass.STANDARD)
-        assert (objects[0].last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_255_369_830_000_000_000
+        assert (objects[0].last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_255_369_830_000_000_000
         assert objects[0].checksum_algorithm == .None
         assert objects[1].size == .Some(5_368_709_120)
         assert objects[1].checksum_algorithm == .Some([aws.s3.ChecksumAlgorithm.CRC32, aws.s3.ChecksumAlgorithm.SHA256])
-        assert (objects[1].last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_255_369_831_000_000_000
+        assert (objects[1].last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_255_369_831_000_000_000
         let prefixes = page.common_prefixes ?? []
         assert prefixes.len() == 1
         assert prefixes[0].prefix == .Some("photos/2006/")
@@ -286,7 +286,7 @@ test "S3 copy_object reads the document that is its one output member" {
         })?
         let result = out.copy_object_result ?? aws.s3.CopyObjectResult {}
         assert result.e_tag == .Some("\"9b2cf535f27731c974343645a3985328\"")
-        assert (result.last_modified ?? aws.Timestamp { ns: 0 }).ns == 1_255_369_830_000_000_000
+        assert (result.last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_255_369_830_000_000_000
         assert out.version_id == .None
     }
     assert rest_sent(w) == [
@@ -573,7 +573,7 @@ test "S3 write_get_object_response forwards the transformed object and what S3 i
             status_code: .Some(200),
             content_type: .Some("text/plain"),
             e_tag: .Some("\"1b2cf535f27731c974343645a3985328\""),
-            last_modified: .Some(aws.Timestamp.from_epoch_seconds(1_255_369_800)),
+            last_modified: .Some(aws.from_epoch_seconds(1_255_369_800)),
             metadata: .Some(meta),
             storage_class: .Some(aws.s3.StorageClass.STANDARD),
         })?

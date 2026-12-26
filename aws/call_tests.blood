@@ -534,12 +534,44 @@ test "Signer.SigV4 signs with the provided credentials at the clock's time" {
     }
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 priv struct Carrier {
-    @std.Json(rename: "Data", omit_empty: true)
     data: Option<Blob> = .None
-    @std.Json(rename: "At", omit_empty: true)
-    at: Option<Timestamp> = .None
+    at: Option<std.time.Timestamp> = .None
+}
+
+// Written out as the generator writes it for a structure that holds a timestamp.
+impl std.Json for Carrier {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<Blob>(mut out, mut at, mut more, "Data", x.data)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "At", aws.internal.Wire.of(x.at))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Carrier fails { std.json.Bad } {
+        Carrier.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Carrier fails { std.json.Bad } {
+        let out: Carrier = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Data" => out.data = aws.internal.json_value<Option<Blob>>(bytes, mut at, depth, key)?,
+                "At" => out.at = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Carrier fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Carrier", found: .Missing }
+    }
 }
 
 test "a blob crosses JSON as base64" {
@@ -553,64 +585,94 @@ test "a blob crosses JSON as base64" {
     assert bad is .Err(_)
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 priv struct Dated {
-    @std.Json(rename: "At", omit_empty: true)
-    priv at: Option<DateTime> = .None
+    priv at: Option<std.time.Timestamp> = .None
+}
+
+// Written out as the generator writes it for a structure that holds a timestamp.
+impl std.Json for Dated {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<aws.internal.WireDateTime>(mut out, mut at, mut more, "At", aws.internal.Wire.of(x.at))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Dated fails { std.json.Bad } {
+        Dated.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Dated fails { std.json.Bad } {
+        let out: Dated = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "At" => out.at = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireDateTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Dated fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Dated", found: .Missing }
+    }
 }
 
 test "a date-time crosses JSON as an RFC 3339 string" {
-    assert std.json.encode(Dated { at: .Some(DateTime.from_epoch_seconds(1_700_000_000)) }) == "{\"At\":\"2023-11-14T22:13:20Z\"}"
-    assert std.json.encode(Dated { at: .Some(DateTime { ns: 1_700_000_000_250_000_000 }) }) == "{\"At\":\"2023-11-14T22:13:20.25Z\"}"
+    assert std.json.encode(Dated { at: .Some(from_epoch_seconds(1_700_000_000)) }) == "{\"At\":\"2023-11-14T22:13:20Z\"}"
+    assert std.json.encode(Dated { at: .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 }) }) == "{\"At\":\"2023-11-14T22:13:20.25Z\"}"
     // Sent with millisecond precision, like epoch seconds.
-    assert std.json.encode(Dated { at: .Some(DateTime { ns: 1_700_000_000_123_456_789 }) }) == "{\"At\":\"2023-11-14T22:13:20.123Z\"}"
+    assert std.json.encode(Dated { at: .Some(std.time.Timestamp { ns: 1_700_000_000_123_456_789 }) }) == "{\"At\":\"2023-11-14T22:13:20.123Z\"}"
 
     let text = std.json.decode<Dated>("{\"At\":\"2023-11-14T22:13:20.25Z\"}")?
-    assert (text.at ?? DateTime { ns: 0 }).ns == 1_700_000_000_250_000_000
+    assert (text.at ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
     let offset = std.json.decode<Dated>("{\"At\":\"2023-11-15T00:13:20+02:00\"}")?
-    assert (offset.at ?? DateTime { ns: 0 }).epoch_seconds() == 1_700_000_000
+    assert epoch_seconds(offset.at ?? std.time.Timestamp { ns: 0 }) == 1_700_000_000
     let number = std.json.decode<Dated>("{\"At\":1700000000}")?
-    assert (number.at ?? DateTime { ns: 0 }).to_timestamp().epoch_seconds() == 1_700_000_000
-    assert DateTime.from_timestamp(Timestamp.from_epoch_seconds(5)).to_time().ns == 5_000_000_000
+    assert epoch_seconds(number.at ?? std.time.Timestamp { ns: 0 }) == 1_700_000_000
 
     let bad = try std.json.decode<Dated>("{\"At\":\"yesterday\"}")
     assert bad.is_err()
 }
 
 test "a timestamp crosses JSON as epoch seconds" {
-    assert std.json.encode(Carrier { at: .Some(Timestamp.from_epoch_seconds(1_700_000_000)) }) == "{\"At\":1700000000}"
-    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: 1_700_000_000_250_000_000 }) }) == "{\"At\":1700000000.25}"
+    assert std.json.encode(Carrier { at: .Some(from_epoch_seconds(1_700_000_000)) }) == "{\"At\":1700000000}"
+    assert std.json.encode(Carrier { at: .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 }) }) == "{\"At\":1700000000.25}"
 
     let whole = std.json.decode<Carrier>("{\"At\":1700000000}")?
-    assert (whole.at ?? Timestamp { ns: 0 }).epoch_seconds() == 1_700_000_000
+    assert epoch_seconds(whole.at ?? std.time.Timestamp { ns: 0 }) == 1_700_000_000
     let fraction = std.json.decode<Carrier>("{\"At\":1.70000000025E9}")?
-    assert (fraction.at ?? Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
+    assert (fraction.at ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
     let text = std.json.decode<Carrier>("{\"At\":\"2023-11-14T22:13:20Z\"}")?
-    assert (text.at ?? Timestamp { ns: 0 }).epoch_seconds() == 1_700_000_000
-    assert (text.at ?? Timestamp { ns: 0 }).to_time().ns == 1_700_000_000_000_000_000
+    assert epoch_seconds(text.at ?? std.time.Timestamp { ns: 0 }) == 1_700_000_000
+    assert (text.at ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
 }
 
 test "a date beyond what the nanoseconds hold is read as the nearest end of their range" {
     // 9999-12-31T23:59:59Z, which a service sends for "never", as a number and as a string.
     let never = std.json.decode<Carrier>("{\"At\":253402300799}")?
-    assert (never.at ?? Timestamp { ns: 0 }).ns == std.i64.MAX
+    assert (never.at ?? std.time.Timestamp { ns: 0 }).ns == std.i64.MAX
     let written = std.json.decode<Carrier>("{\"At\":\"9999-12-31T23:59:59Z\"}")?
-    assert (written.at ?? Timestamp { ns: 0 }).ns == std.i64.MAX
+    assert (written.at ?? std.time.Timestamp { ns: 0 }).ns == std.i64.MAX
     let leap = std.json.decode<Dated>("{\"At\":\"2400-02-29T12:00:00+02:00\"}")?
-    assert (leap.at ?? DateTime { ns: 0 }).ns == std.i64.MAX
+    assert (leap.at ?? std.time.Timestamp { ns: 0 }).ns == std.i64.MAX
     // 0001-01-01T00:00:00Z, which another sends for "never happened".
     let first = std.json.decode<Carrier>("{\"At\":-62135596800}")?
-    assert (first.at ?? Timestamp { ns: 0 }).ns == std.i64.MIN
+    assert (first.at ?? std.time.Timestamp { ns: 0 }).ns == std.i64.MIN
     let first_written = std.json.decode<Dated>("{\"At\":\"0001-01-01T00:00:00Z\"}")?
-    assert (first_written.at ?? DateTime { ns: 0 }).ns == std.i64.MIN
+    assert (first_written.at ?? std.time.Timestamp { ns: 0 }).ns == std.i64.MIN
     let huge = std.json.decode<Carrier>("{\"At\":1e300}")?
-    assert (huge.at ?? Timestamp { ns: 0 }).ns == std.i64.MAX
+    assert (huge.at ?? std.time.Timestamp { ns: 0 }).ns == std.i64.MAX
 
     // The last second that fits is read as it is, and the next one is the end of the range.
     let last = std.json.decode<Carrier>("{\"At\":\"2262-04-11T23:47:16Z\"}")?
-    assert (last.at ?? Timestamp { ns: 0 }).ns == 9_223_372_036_000_000_000
+    assert (last.at ?? std.time.Timestamp { ns: 0 }).ns == 9_223_372_036_000_000_000
     let after = std.json.decode<Carrier>("{\"At\":\"2262-04-11T23:47:17Z\"}")?
-    assert (after.at ?? Timestamp { ns: 0 }).ns == std.i64.MAX
+    assert (after.at ?? std.time.Timestamp { ns: 0 }).ns == std.i64.MAX
 
     // What is no date stays an error, in a far year too.
     assert (try std.json.decode<Carrier>("{\"At\":\"9999-02-29T00:00:00Z\"}")).is_err()
@@ -618,21 +680,26 @@ test "a date beyond what the nanoseconds hold is read as the nearest end of thei
     assert (try std.json.decode<Carrier>("{\"At\":\"99999-12-31T23:59:59Z\"}")).is_err()
 
     // The same when a program makes the instant, and what was read is written again.
-    assert Timestamp.from_epoch_seconds(253_402_300_799).ns == std.i64.MAX
-    assert DateTime.from_epoch_seconds(-62_135_596_800).ns == std.i64.MIN
-    assert HttpDate.from_epoch_seconds(std.i64.MAX).ns == std.i64.MAX
-    assert EpochSeconds.from_epoch_seconds(std.i64.MIN).ns == std.i64.MIN
-    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: std.i64.MAX }) }) == "{\"At\":9223372036.854}"
-    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: std.i64.MIN }) }) == "{\"At\":-9223372036.855}"
-    assert std.json.encode(Dated { at: .Some(DateTime { ns: std.i64.MAX }) }) == "{\"At\":\"2262-04-11T23:47:16.854Z\"}"
-    assert std.json.encode(Dated { at: .Some(DateTime { ns: std.i64.MIN }) }) == "{\"At\":\"1677-09-21T00:12:43.146Z\"}"
+    assert from_epoch_seconds(253_402_300_799).ns == std.i64.MAX
+    assert from_epoch_seconds(-62_135_596_800).ns == std.i64.MIN
+    assert from_epoch_seconds(std.i64.MAX).ns == std.i64.MAX
+    assert from_epoch_seconds(std.i64.MIN).ns == std.i64.MIN
+    assert is_far_future(from_epoch_seconds(253_402_300_799)) && !is_far_past(from_epoch_seconds(253_402_300_799))
+    assert is_far_past(from_epoch_seconds(-62_135_596_800)) && !is_far_future(from_epoch_seconds(-62_135_596_800))
+    assert is_far_future(never.at ?? std.time.Timestamp { ns: 0 }) && is_far_past(first_written.at ?? std.time.Timestamp { ns: 0 })
+    assert !is_far_future(last.at ?? std.time.Timestamp { ns: 0 }) && !is_far_past(from_epoch_seconds(0))
+    assert epoch_seconds(from_epoch_seconds(-5)) == -5 && epoch_seconds(std.time.Timestamp { ns: 1_999_999_999 }) == 1
+    assert std.json.encode(Carrier { at: .Some(std.time.Timestamp { ns: std.i64.MAX }) }) == "{\"At\":9223372036.854}"
+    assert std.json.encode(Carrier { at: .Some(std.time.Timestamp { ns: std.i64.MIN }) }) == "{\"At\":-9223372036.855}"
+    assert std.json.encode(Dated { at: .Some(std.time.Timestamp { ns: std.i64.MAX }) }) == "{\"At\":\"2262-04-11T23:47:16.854Z\"}"
+    assert std.json.encode(Dated { at: .Some(std.time.Timestamp { ns: std.i64.MIN }) }) == "{\"At\":\"1677-09-21T00:12:43.146Z\"}"
 }
 
 test "an instant before the epoch is rounded down to the millisecond in every form" {
     // One nanosecond before the epoch is in the last millisecond of 1969, not at the epoch.
-    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: -1 }) }) == "{\"At\":-0.001}"
-    assert std.json.encode(Dated { at: .Some(DateTime { ns: -1 }) }) == "{\"At\":\"1969-12-31T23:59:59.999Z\"}"
-    assert std.json.encode(Carrier { at: .Some(Timestamp { ns: -1_000_000_000 }) }) == "{\"At\":-1}"
+    assert std.json.encode(Carrier { at: .Some(std.time.Timestamp { ns: -1 }) }) == "{\"At\":-0.001}"
+    assert std.json.encode(Dated { at: .Some(std.time.Timestamp { ns: -1 }) }) == "{\"At\":\"1969-12-31T23:59:59.999Z\"}"
+    assert std.json.encode(Carrier { at: .Some(std.time.Timestamp { ns: -1_000_000_000 }) }) == "{\"At\":-1}"
 }
 
 test "Call.Live makes a version 4 UUID, and every try of a call carries the same one" {

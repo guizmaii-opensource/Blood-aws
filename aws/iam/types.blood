@@ -31,7 +31,7 @@ pub struct AccessDetail {
     /// recently attempted to access the service. Amazon Web Services does not report
     /// unauthenticated requests.
     @aws.Xml(name: "LastAuthenticatedTime")
-    pub last_authenticated_time: Option<aws.Timestamp> = .None
+    pub last_authenticated_time: Option<std.time.Timestamp> = .None
     /// The number of accounts with authenticated principals (root user, IAM users, and IAM roles)
     /// that attempted to access the service in the tracking period.
     @aws.Xml(name: "TotalAuthenticatedEntities")
@@ -56,7 +56,7 @@ pub struct AccessKey {
     pub secret_access_key: str
     /// The date when the access key was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
 }
 
 /// Contains information about the last time an Amazon Web Services access key was used since IAM
@@ -65,7 +65,7 @@ pub struct AccessKey {
 pub struct AccessKeyLastUsed {
     /// The date and time, in ISO 8601 date-time format, when the access key was most recently used.
     @aws.Xml(name: "LastUsedDate")
-    pub last_used_date: Option<aws.Timestamp> = .None
+    pub last_used_date: Option<std.time.Timestamp> = .None
     /// The name of the Amazon Web Services service with which this access key was most recently
     /// used.
     @aws.Xml(name: "ServiceName")
@@ -90,7 +90,7 @@ pub struct AccessKeyMetadata {
     pub status: Option<statusType> = .None
     /// The date when the access key was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
 }
 
 /// The request was rejected because the account making the request is not the management account or
@@ -790,7 +790,7 @@ pub struct CreateWorkloadIdentityProviderRequest {
 }
 
 /// Contains the response to a successful CreateWorkloadIdentityProvider request.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct CreateWorkloadIdentityProviderResponse {
     /// The Amazon Resource Name (ARN) specifying the provider, for example
     /// arn:aws:iam::111122223333:workload-identity-provider/PaymentsProd. For more information
@@ -831,7 +831,20 @@ pub struct CreateWorkloadIdentityProviderResponse {
     pub tags: Option<Vec<Tag>> = .None
     /// The date and time, in ISO 8601 date-time format, when the provider was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
+}
+
+impl std.Default for CreateWorkloadIdentityProviderResponse {
+    fn default() -> CreateWorkloadIdentityProviderResponse {
+        CreateWorkloadIdentityProviderResponse {
+            arn: std.Default.default(),
+            resource_scope: std.Default.default(),
+            provider_name: std.Default.default(),
+            provider_id: std.Default.default(),
+            scheme: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 @derive(aws.Query, Default)
@@ -880,7 +893,7 @@ pub struct CreateWorkloadIdentityTemplateRequest {
 }
 
 /// Contains the response to a successful CreateWorkloadIdentityTemplate request.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct CreateWorkloadIdentityTemplateResponse {
     /// The name of the template. In template definition mode, the service renders it from the
     /// definition.
@@ -921,7 +934,21 @@ pub struct CreateWorkloadIdentityTemplateResponse {
     pub tags: Option<Vec<Tag>> = .None
     /// The date and time, in ISO 8601 date-time format, when the template was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
+}
+
+impl std.Default for CreateWorkloadIdentityTemplateResponse {
+    fn default() -> CreateWorkloadIdentityTemplateResponse {
+        CreateWorkloadIdentityTemplateResponse {
+            name: std.Default.default(),
+            template_id: std.Default.default(),
+            resource_scope: std.Default.default(),
+            arn: std.Default.default(),
+            workload_identity_provider_arn: std.Default.default(),
+            path_pattern: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// The request was rejected because the most recent credential report has expired. To generate a
@@ -1011,7 +1038,7 @@ pub struct DelegationRequest {
     pub state: Option<stateType> = .None
     /// The expiry time of this delegation request
     @aws.Xml(name: "ExpirationTime")
-    pub expiration_time: Option<aws.Timestamp> = .None
+    pub expiration_time: Option<std.time.Timestamp> = .None
     /// Identity of the requestor of this delegation request. This will be an Amazon Web Services
     /// account ID.
     @aws.Xml(name: "RequestorId")
@@ -1021,7 +1048,7 @@ pub struct DelegationRequest {
     pub requestor_name: Option<str> = .None
     /// Creation date (timestamp) of this delegation request.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The life-time of the requested session credential.
     @aws.Xml(name: "SessionDuration")
     pub session_duration: Option<i32> = .None
@@ -1043,7 +1070,7 @@ pub struct DelegationRequest {
     pub only_send_by_owner: Option<bool> = .None
     /// Last updated timestamp of the request.
     @aws.Xml(name: "UpdatedTime")
-    pub updated_time: Option<aws.Timestamp> = .None
+    pub updated_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -1549,7 +1576,7 @@ pub struct EntityDetails {
     /// attempted to access Amazon Web Services. Amazon Web Services does not report unauthenticated
     /// requests.
     @aws.Xml(name: "LastAuthenticated")
-    pub last_authenticated: Option<aws.Timestamp> = .None
+    pub last_authenticated: Option<std.time.Timestamp> = .None
 }
 
 /// Contains details about the specified entity (user or role).
@@ -1856,7 +1883,7 @@ pub struct GetCredentialReportResponse {
     pub report_format: Option<ReportFormatType> = .None
     /// The date and time when the credential report was created, in ISO 8601 date-time format.
     @aws.Xml(name: "GeneratedTime")
-    pub generated_time: Option<aws.Timestamp> = .None
+    pub generated_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -2025,7 +2052,7 @@ pub struct GetMFADeviceResponse {
     pub serial_number: str
     /// The date that a specified user's MFA device was first enabled.
     @aws.Xml(name: "EnableDate")
-    pub enable_date: Option<aws.Timestamp> = .None
+    pub enable_date: Option<std.time.Timestamp> = .None
     /// The certifications of a specified user's MFA device. We currently provide FIPS-140-2,
     /// FIPS-140-3, and FIDO certification levels obtained from FIDO Alliance Metadata Service
     /// (MDS).
@@ -2060,7 +2087,7 @@ pub struct GetOpenIDConnectProviderResponse {
     /// The date and time when the IAM OIDC provider resource object was created in the Amazon Web
     /// Services account.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// A list of tags that are attached to the specified IAM OIDC provider. The returned list of
     /// tags is sorted by tag key. For more information about tagging, see Tagging IAM resources in
     /// the IAM User Guide.
@@ -2102,18 +2129,18 @@ pub struct GetOrganizationsAccessReportRequest {
     pub sort_key: Option<sortKeyType> = .None
 }
 
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct GetOrganizationsAccessReportResponse {
     /// The status of the job.
     @aws.Xml(name: "JobStatus")
     pub job_status: jobStatusType
     /// The date and time, in ISO 8601 date-time format, when the report job was created.
     @aws.Xml(name: "JobCreationDate")
-    pub job_creation_date: aws.Timestamp
+    pub job_creation_date: std.time.Timestamp
     /// The date and time, in ISO 8601 date-time format, when the generated report job was completed
     /// or failed.
     @aws.Xml(name: "JobCompletionDate")
-    pub job_completion_date: Option<aws.Timestamp> = .None
+    pub job_completion_date: Option<std.time.Timestamp> = .None
     /// The number of services that the applicable SCPs allow account principals to access.
     @aws.Xml(name: "NumberOfServicesAccessible")
     pub number_of_services_accessible: Option<i32> = .None
@@ -2136,6 +2163,15 @@ pub struct GetOrganizationsAccessReportResponse {
     pub marker: Option<str> = .None
     @aws.Xml(name: "ErrorDetails")
     pub error_details: Option<ErrorDetails> = .None
+}
+
+impl std.Default for GetOrganizationsAccessReportResponse {
+    fn default() -> GetOrganizationsAccessReportResponse {
+        GetOrganizationsAccessReportResponse {
+            job_status: std.Default.default(),
+            job_creation_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 @derive(aws.Xml, Default)
@@ -2270,10 +2306,10 @@ pub struct GetSAMLProviderResponse {
     pub saml_key_hashes: Option<Vec<SAMLKeyHashEntry>> = .None
     /// The date and time when the SAML provider was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The expiration date and time for the SAML provider.
     @aws.Xml(name: "ValidUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// A list of tags that are attached to the specified IAM SAML provider. The returned list of
     /// tags is sorted by tag key. For more information about tagging, see Tagging IAM resources in
     /// the IAM User Guide.
@@ -2351,7 +2387,7 @@ pub struct GetServiceLastAccessedDetailsRequest {
     pub marker: Option<str> = .None
 }
 
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct GetServiceLastAccessedDetailsResponse {
     /// The status of the job.
     @aws.Xml(name: "JobStatus")
@@ -2363,7 +2399,7 @@ pub struct GetServiceLastAccessedDetailsResponse {
     pub job_type: Option<AccessAdvisorUsageGranularityType> = .None
     /// The date and time, in ISO 8601 date-time format, when the report job was created.
     @aws.Xml(name: "JobCreationDate")
-    pub job_creation_date: aws.Timestamp
+    pub job_creation_date: std.time.Timestamp
     /// A ServiceLastAccessed object that contains details about the most recent attempt to access
     /// the service.
     @aws.Xml(name: "ServicesLastAccessed", list: "member")
@@ -2371,7 +2407,7 @@ pub struct GetServiceLastAccessedDetailsResponse {
     /// The date and time, in ISO 8601 date-time format, when the generated report job was completed
     /// or failed.
     @aws.Xml(name: "JobCompletionDate")
-    pub job_completion_date: aws.Timestamp
+    pub job_completion_date: std.time.Timestamp
     /// A flag that indicates whether there are more items to return. If your results were
     /// truncated, you can make a subsequent pagination request using the Marker request parameter
     /// to retrieve more items. Note that IAM might return fewer than the MaxItems number of results
@@ -2386,6 +2422,17 @@ pub struct GetServiceLastAccessedDetailsResponse {
     /// An object that contains details about the reason the operation failed.
     @aws.Xml(name: "Error")
     pub error: Option<ErrorDetails> = .None
+}
+
+impl std.Default for GetServiceLastAccessedDetailsResponse {
+    fn default() -> GetServiceLastAccessedDetailsResponse {
+        GetServiceLastAccessedDetailsResponse {
+            job_status: std.Default.default(),
+            job_creation_date: std.time.Timestamp { ns: 0 },
+            services_last_accessed: std.Default.default(),
+            job_completion_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 @derive(aws.Query, Default)
@@ -2409,18 +2456,18 @@ pub struct GetServiceLastAccessedDetailsWithEntitiesRequest {
     pub marker: Option<str> = .None
 }
 
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct GetServiceLastAccessedDetailsWithEntitiesResponse {
     /// The status of the job.
     @aws.Xml(name: "JobStatus")
     pub job_status: jobStatusType
     /// The date and time, in ISO 8601 date-time format, when the report job was created.
     @aws.Xml(name: "JobCreationDate")
-    pub job_creation_date: aws.Timestamp
+    pub job_creation_date: std.time.Timestamp
     /// The date and time, in ISO 8601 date-time format, when the generated report job was completed
     /// or failed.
     @aws.Xml(name: "JobCompletionDate")
-    pub job_completion_date: aws.Timestamp
+    pub job_completion_date: std.time.Timestamp
     /// An EntityDetailsList object that contains details about when an IAM entity (user or role)
     /// used group or policy permissions in an attempt to access the specified Amazon Web Services
     /// service.
@@ -2440,6 +2487,17 @@ pub struct GetServiceLastAccessedDetailsWithEntitiesResponse {
     /// An object that contains details about the reason the operation failed.
     @aws.Xml(name: "Error")
     pub error: Option<ErrorDetails> = .None
+}
+
+impl std.Default for GetServiceLastAccessedDetailsWithEntitiesResponse {
+    fn default() -> GetServiceLastAccessedDetailsWithEntitiesResponse {
+        GetServiceLastAccessedDetailsWithEntitiesResponse {
+            job_status: std.Default.default(),
+            job_creation_date: std.time.Timestamp { ns: 0 },
+            job_completion_date: std.time.Timestamp { ns: 0 },
+            entity_details_list: std.Default.default(),
+        }
+    }
 }
 
 @derive(aws.Query, Default)
@@ -2546,7 +2604,7 @@ pub struct GetWorkloadIdentityProviderResourcePolicyResponse {
 }
 
 /// Contains the response to a successful GetWorkloadIdentityProvider request.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct GetWorkloadIdentityProviderResponse {
     /// The Amazon Resource Name (ARN) specifying the provider. For more information about ARNs, see
     /// Amazon Resource Names (ARNs) in the Amazon Web Services General Reference.
@@ -2584,7 +2642,20 @@ pub struct GetWorkloadIdentityProviderResponse {
     pub tags: Option<Vec<Tag>> = .None
     /// The date and time, in ISO 8601 date-time format, when the provider was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
+}
+
+impl std.Default for GetWorkloadIdentityProviderResponse {
+    fn default() -> GetWorkloadIdentityProviderResponse {
+        GetWorkloadIdentityProviderResponse {
+            arn: std.Default.default(),
+            resource_scope: std.Default.default(),
+            provider_name: std.Default.default(),
+            provider_id: std.Default.default(),
+            scheme: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 @derive(aws.Query, Default)
@@ -2613,7 +2684,7 @@ pub struct GetWorkloadIdentityTemplateRequest {
 }
 
 /// Contains the response to a successful GetWorkloadIdentityTemplate request.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct GetWorkloadIdentityTemplateResponse {
     /// The name of the template.
     @aws.Xml(name: "Name")
@@ -2648,11 +2719,25 @@ pub struct GetWorkloadIdentityTemplateResponse {
     pub tags: Option<Vec<Tag>> = .None
     /// The date and time, in ISO 8601 date-time format, when the template was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
+}
+
+impl std.Default for GetWorkloadIdentityTemplateResponse {
+    fn default() -> GetWorkloadIdentityTemplateResponse {
+        GetWorkloadIdentityTemplateResponse {
+            name: std.Default.default(),
+            template_id: std.Default.default(),
+            resource_scope: std.Default.default(),
+            arn: std.Default.default(),
+            workload_identity_provider_arn: std.Default.default(),
+            path_pattern: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// Contains information about an IAM group entity.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct Group {
     /// The path to the group. For more information about paths, see IAM identifiers in the IAM User
     /// Guide.
@@ -2671,7 +2756,19 @@ pub struct Group {
     pub arn: str
     /// The date and time, in ISO 8601 date-time format, when the group was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
+}
+
+impl std.Default for Group {
+    fn default() -> Group {
+        Group {
+            path: std.Default.default(),
+            group_name: std.Default.default(),
+            group_id: std.Default.default(),
+            arn: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// Contains information about an IAM group, including all of the group's policies.
@@ -2692,7 +2789,7 @@ pub struct GroupDetail {
     pub arn: Option<str> = .None
     /// The date and time, in ISO 8601 date-time format, when the group was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// A list of the inline policies embedded in the group.
     @aws.Xml(name: "GroupPolicyList", list: "member")
     pub group_policy_list: Option<Vec<PolicyDetail>> = .None
@@ -2733,7 +2830,7 @@ pub struct InlinePolicyIdentifierType {
 }
 
 /// Contains information about an instance profile.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct InstanceProfile {
     /// The path to the instance profile. For more information about paths, see IAM identifiers in
     /// the IAM User Guide.
@@ -2752,7 +2849,7 @@ pub struct InstanceProfile {
     pub arn: str
     /// The date when the instance profile was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
     /// The role associated with the instance profile.
     @aws.Xml(name: "Roles", list: "member")
     pub roles: Vec<Role>
@@ -2760,6 +2857,19 @@ pub struct InstanceProfile {
     /// tagging, see Tagging IAM resources in the IAM User Guide.
     @aws.Xml(name: "Tags", list: "member")
     pub tags: Option<Vec<Tag>> = .None
+}
+
+impl std.Default for InstanceProfile {
+    fn default() -> InstanceProfile {
+        InstanceProfile {
+            path: std.Default.default(),
+            instance_profile_name: std.Default.default(),
+            instance_profile_id: std.Default.default(),
+            arn: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+            roles: std.Default.default(),
+        }
+    }
 }
 
 /// The request was rejected because the authentication code was not recognized. The error message
@@ -4316,7 +4426,7 @@ pub struct ListWorkloadIdentityTemplatesResponse {
 }
 
 /// Contains the user name and password create date for a user.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct LoginProfile {
     /// The name of the user, which can be used for signing in to the Amazon Web Services Management
     /// Console.
@@ -4324,7 +4434,7 @@ pub struct LoginProfile {
     pub user_name: str
     /// The date when the password for the user was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
     /// Specifies whether the user is required to set a new password on next sign-in.
     @aws.Xml(name: "PasswordResetRequired")
     pub password_reset_required: Option<bool> = .None
@@ -4334,8 +4444,17 @@ pub struct LoginProfile {
     pub max_signin_session_duration: Option<i32> = .None
 }
 
+impl std.Default for LoginProfile {
+    fn default() -> LoginProfile {
+        LoginProfile {
+            user_name: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
 /// Contains information about an MFA device.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct MFADevice {
     /// The user with whom the MFA device is associated.
     @aws.Xml(name: "UserName")
@@ -4346,7 +4465,17 @@ pub struct MFADevice {
     pub serial_number: str
     /// The date when the MFA device was enabled for the user.
     @aws.Xml(name: "EnableDate")
-    pub enable_date: aws.Timestamp
+    pub enable_date: std.time.Timestamp
+}
+
+impl std.Default for MFADevice {
+    fn default() -> MFADevice {
+        MFADevice {
+            user_name: std.Default.default(),
+            serial_number: std.Default.default(),
+            enable_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// The request was rejected because the certificate was malformed or expired. The error message
@@ -4398,10 +4527,10 @@ pub struct ManagedPolicyDetail {
     pub description: Option<str> = .None
     /// The date and time, in ISO 8601 date-time format, when the policy was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The date and time, in ISO 8601 date-time format, when the policy was last updated.
     @aws.Xml(name: "UpdateDate")
-    pub update_date: Option<aws.Timestamp> = .None
+    pub update_date: Option<std.time.Timestamp> = .None
     /// A list containing information about the versions of the policy.
     @aws.Xml(name: "PolicyVersionList", list: "member")
     pub policy_version_list: Option<Vec<PolicyVersion>> = .None
@@ -4612,10 +4741,10 @@ pub struct Policy {
     pub description: Option<str> = .None
     /// The date and time, in ISO 8601 date-time format, when the policy was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The date and time, in ISO 8601 date-time format, when the policy was last updated.
     @aws.Xml(name: "UpdateDate")
-    pub update_date: Option<aws.Timestamp> = .None
+    pub update_date: Option<std.time.Timestamp> = .None
     /// A list of tags that are attached to the instance profile. For more information about
     /// tagging, see Tagging IAM resources in the IAM User Guide.
     @aws.Xml(name: "Tags", list: "member")
@@ -4776,7 +4905,7 @@ pub struct PolicyVersion {
     pub is_default_version: Option<bool> = .None
     /// The date and time, in ISO 8601 date-time format, when the policy version was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
 }
 
 /// Contains the row and column of a location of a Statement element in a policy document.
@@ -5021,7 +5150,7 @@ pub struct ResyncMFADeviceRequest {
 
 /// Contains information about an IAM role. This structure is returned as a response element in
 /// several API operations that interact with roles.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct Role {
     /// The path to the role. For more information about paths, see IAM identifiers in the IAM User
     /// Guide.
@@ -5040,7 +5169,7 @@ pub struct Role {
     pub arn: str
     /// The date and time, in ISO 8601 date-time format, when the role was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
     /// The policy that grants an entity permission to assume the role.
     @aws.Xml(name: "AssumeRolePolicyDocument")
     pub assume_role_policy_document: Option<str> = .None
@@ -5080,6 +5209,18 @@ pub struct Role {
     pub source_role_template: Option<SourceRoleTemplate> = .None
 }
 
+impl std.Default for Role {
+    fn default() -> Role {
+        Role {
+            path: std.Default.default(),
+            role_name: std.Default.default(),
+            role_id: std.Default.default(),
+            arn: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
+}
+
 /// Contains information about an IAM role, including all of the role's policies.
 @derive(aws.Xml, Default)
 pub struct RoleDetail {
@@ -5098,7 +5239,7 @@ pub struct RoleDetail {
     pub arn: Option<str> = .None
     /// The date and time, in ISO 8601 date-time format, when the role was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The trust policy that grants permission to assume the role.
     @aws.Xml(name: "AssumeRolePolicyDocument")
     pub assume_role_policy_document: Option<str> = .None
@@ -5138,7 +5279,7 @@ pub struct RoleDetail {
 pub struct RoleLastUsed {
     /// The date and time, in ISO 8601 date-time format that the role was last used.
     @aws.Xml(name: "LastUsedDate")
-    pub last_used_date: Option<aws.Timestamp> = .None
+    pub last_used_date: Option<std.time.Timestamp> = .None
     /// The name of the Amazon Web Services Region in which the role was last used.
     @aws.Xml(name: "Region")
     pub r#region: Option<str> = .None
@@ -5241,11 +5382,11 @@ pub struct RoleTemplateVersion {
     pub version_enabled: Option<bool> = .None
     /// The date and time, in ISO 8601 date-time format, when the role template version was created.
     @aws.Xml(name: "CreateTimestamp")
-    pub create_timestamp: Option<aws.Timestamp> = .None
+    pub create_timestamp: Option<std.time.Timestamp> = .None
     /// The date and time, in ISO 8601 date-time format, when the role template version was last
     /// updated.
     @aws.Xml(name: "UpdateTimestamp")
-    pub update_timestamp: Option<aws.Timestamp> = .None
+    pub update_timestamp: Option<std.time.Timestamp> = .None
 }
 
 /// An object that contains details about how a service-linked role is used, if that information is
@@ -5279,7 +5420,7 @@ pub struct SAMLPrivateKey {
     pub key_id: Option<str> = .None
     /// The date and time, in ISO 8601 date-time format, when the private key was uploaded.
     @aws.Xml(name: "Timestamp")
-    pub timestamp: Option<aws.Timestamp> = .None
+    pub timestamp: Option<std.time.Timestamp> = .None
 }
 
 /// Contains the list of SAML providers for this account.
@@ -5290,10 +5431,10 @@ pub struct SAMLProviderListEntry {
     pub arn: Option<str> = .None
     /// The expiration date and time for the SAML provider.
     @aws.Xml(name: "ValidUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// The date and time when the SAML provider was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// Specifies whether trusted identity propagation is enabled for the SAML provider. This is
     /// true when an IAM Identity Center instance is associated with the provider.
     @aws.Xml(name: "IsTrustedIdentityPropagationEnabled")
@@ -5321,11 +5462,11 @@ pub struct SSHPublicKey {
     pub status: statusType
     /// The date and time, in ISO 8601 date-time format, when the SSH public key was uploaded.
     @aws.Xml(name: "UploadDate")
-    pub upload_date: Option<aws.Timestamp> = .None
+    pub upload_date: Option<std.time.Timestamp> = .None
 }
 
 /// Contains information about an SSH public key, without the key's body or fingerprint.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct SSHPublicKeyMetadata {
     /// The name of the IAM user associated with the SSH public key.
     @aws.Xml(name: "UserName")
@@ -5339,7 +5480,18 @@ pub struct SSHPublicKeyMetadata {
     pub status: statusType
     /// The date and time, in ISO 8601 date-time format, when the SSH public key was uploaded.
     @aws.Xml(name: "UploadDate")
-    pub upload_date: aws.Timestamp
+    pub upload_date: std.time.Timestamp
+}
+
+impl std.Default for SSHPublicKeyMetadata {
+    fn default() -> SSHPublicKeyMetadata {
+        SSHPublicKeyMetadata {
+            user_name: std.Default.default(),
+            ssh_public_key_id: std.Default.default(),
+            status: std.Default.default(),
+            upload_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 @derive(aws.Query, Default)
@@ -5388,10 +5540,10 @@ pub struct ServerCertificateMetadata {
     pub arn: str
     /// The date when the server certificate was uploaded.
     @aws.Xml(name: "UploadDate")
-    pub upload_date: Option<aws.Timestamp> = .None
+    pub upload_date: Option<std.time.Timestamp> = .None
     /// The date on which the certificate is set to expire.
     @aws.Xml(name: "Expiration")
-    pub expiration: Option<aws.Timestamp> = .None
+    pub expiration: Option<std.time.Timestamp> = .None
 }
 
 /// The request was rejected because trusted access is not enabled for IAM in Organizations. For
@@ -5419,7 +5571,7 @@ pub struct ServiceLastAccessed {
     /// attempted to access the service. Amazon Web Services does not report unauthenticated
     /// requests.
     @aws.Xml(name: "LastAuthenticated")
-    pub last_authenticated: Option<aws.Timestamp> = .None
+    pub last_authenticated: Option<std.time.Timestamp> = .None
     /// The namespace of the service in which access was attempted.
     @aws.Xml(name: "ServiceNamespace")
     pub service_namespace: str
@@ -5449,17 +5601,17 @@ pub struct ServiceNotSupportedException {
 }
 
 /// Contains the details of a service-specific credential.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct ServiceSpecificCredential {
     /// The date and time, in ISO 8601 date-time format, when the service-specific credential were
     /// created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
     /// The date and time when the service specific credential expires. This field is only present
     /// for Bedrock API keys and CloudWatch Logs API keys that were created with an expiration
     /// period.
     @aws.Xml(name: "ExpirationDate")
-    pub expiration_date: Option<aws.Timestamp> = .None
+    pub expiration_date: Option<std.time.Timestamp> = .None
     /// The name of the service associated with the service-specific credential.
     @aws.Xml(name: "ServiceName")
     pub service_name: str
@@ -5494,8 +5646,20 @@ pub struct ServiceSpecificCredential {
     pub status: statusType
 }
 
+impl std.Default for ServiceSpecificCredential {
+    fn default() -> ServiceSpecificCredential {
+        ServiceSpecificCredential {
+            create_date: std.time.Timestamp { ns: 0 },
+            service_name: std.Default.default(),
+            service_specific_credential_id: std.Default.default(),
+            user_name: std.Default.default(),
+            status: std.Default.default(),
+        }
+    }
+}
+
 /// Contains additional details about a service-specific credential.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct ServiceSpecificCredentialMetadata {
     /// The name of the IAM user associated with the service-specific credential.
     @aws.Xml(name: "UserName")
@@ -5515,18 +5679,30 @@ pub struct ServiceSpecificCredentialMetadata {
     /// The date and time, in ISO 8601 date-time format, when the service-specific credential were
     /// created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
     /// The date and time when the service specific credential expires. This field is only present
     /// for Bedrock API keys and CloudWatch Logs API keys that were created with an expiration
     /// period.
     @aws.Xml(name: "ExpirationDate")
-    pub expiration_date: Option<aws.Timestamp> = .None
+    pub expiration_date: Option<std.time.Timestamp> = .None
     /// The unique identifier for the service-specific credential.
     @aws.Xml(name: "ServiceSpecificCredentialId")
     pub service_specific_credential_id: str
     /// The name of the service associated with the service-specific credential.
     @aws.Xml(name: "ServiceName")
     pub service_name: str
+}
+
+impl std.Default for ServiceSpecificCredentialMetadata {
+    fn default() -> ServiceSpecificCredentialMetadata {
+        ServiceSpecificCredentialMetadata {
+            user_name: std.Default.default(),
+            status: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+            service_specific_credential_id: std.Default.default(),
+            service_name: std.Default.default(),
+        }
+    }
 }
 
 @derive(aws.Query, Default)
@@ -5568,7 +5744,7 @@ pub struct SigningCertificate {
     pub status: statusType
     /// The date when the signing certificate was uploaded.
     @aws.Xml(name: "UploadDate")
-    pub upload_date: Option<aws.Timestamp> = .None
+    pub upload_date: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -5949,7 +6125,7 @@ pub struct TrackedActionLastAccessed {
     /// attempted to access the tracked service. Amazon Web Services does not report unauthenticated
     /// requests.
     @aws.Xml(name: "LastAccessedTime")
-    pub last_accessed_time: Option<aws.Timestamp> = .None
+    pub last_accessed_time: Option<std.time.Timestamp> = .None
     /// The Region from which the authenticated entity (user or role) last attempted to access the
     /// tracked action. Amazon Web Services does not report unauthenticated requests.
     @aws.Xml(name: "LastAccessedRegion")
@@ -6505,7 +6681,7 @@ pub struct UploadSigningCertificateResponse {
 }
 
 /// Contains information about an IAM user entity.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct User {
     /// The path to the user. For more information about paths, see IAM identifiers in the IAM User
     /// Guide.
@@ -6524,7 +6700,7 @@ pub struct User {
     pub arn: str
     /// The date and time, in ISO 8601 date-time format, when the user was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
     /// The date and time, in ISO 8601 date-time format, when the user's password was last used to
     /// sign in to an Amazon Web Services website. For a list of Amazon Web Services websites that
     /// capture a user's last sign-in time, see the Credential reports topic in the IAM User Guide.
@@ -6532,7 +6708,7 @@ pub struct User {
     /// in this field. If the field is null (no value), then it indicates that they never signed in
     /// with a password.
     @aws.Xml(name: "PasswordLastUsed")
-    pub password_last_used: Option<aws.Timestamp> = .None
+    pub password_last_used: Option<std.time.Timestamp> = .None
     /// For more information about permissions boundaries, see Permissions boundaries for IAM
     /// identities in the IAM User Guide.
     @aws.Xml(name: "PermissionsBoundary")
@@ -6541,6 +6717,18 @@ pub struct User {
     /// Tagging IAM resources in the IAM User Guide.
     @aws.Xml(name: "Tags", list: "member")
     pub tags: Option<Vec<Tag>> = .None
+}
+
+impl std.Default for User {
+    fn default() -> User {
+        User {
+            path: std.Default.default(),
+            user_name: std.Default.default(),
+            user_id: std.Default.default(),
+            arn: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// Contains information about an IAM user, including all the user's policies and all the IAM groups
@@ -6562,7 +6750,7 @@ pub struct UserDetail {
     pub arn: Option<str> = .None
     /// The date and time, in ISO 8601 date-time format, when the user was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// A list of the inline policies embedded in the user.
     @aws.Xml(name: "UserPolicyList", list: "member")
     pub user_policy_list: Option<Vec<PolicyDetail>> = .None
@@ -6602,7 +6790,7 @@ pub struct VirtualMFADevice {
     pub user: Option<User> = .None
     /// The date and time on which the virtual MFA device was enabled.
     @aws.Xml(name: "EnableDate")
-    pub enable_date: Option<aws.Timestamp> = .None
+    pub enable_date: Option<std.time.Timestamp> = .None
     /// A list of tags that are attached to the virtual MFA device. For more information about
     /// tagging, see Tagging IAM resources in the IAM User Guide.
     @aws.Xml(name: "Tags", list: "member")
@@ -6623,7 +6811,7 @@ pub struct WorkloadIdentityJwtOutboundSignerDetail {
     /// The date and time, in ISO 8601 date-time format, when the provider was created. These keys
     /// sign from the moment the provider exists, with no propagation wait.
     @aws.Xml(name: "StartSigningTime")
-    pub start_signing_time: Option<aws.Timestamp> = .None
+    pub start_signing_time: Option<std.time.Timestamp> = .None
 }
 
 /// Contains the configuration of an IAM-managed JWT signing key.
@@ -6711,7 +6899,7 @@ impl aws.Xml for WorkloadIdentityOutboundSignerDetailConfiguration {
 }
 
 /// Contains information about one outbound signer of a workload identity provider.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct WorkloadIdentityOutboundSignerSummary {
     /// The credential format of the signer. It is also the value you pass to
     /// DisableWorkloadIdentityProviderOutboundSigner or
@@ -6734,16 +6922,25 @@ pub struct WorkloadIdentityOutboundSignerSummary {
     /// The date and time, in ISO 8601 date-time format, when the signer starts or started signing.
     /// For JWT signers, this is when the provider was created.
     @aws.Xml(name: "StartSigningTime")
-    pub start_signing_time: aws.Timestamp
+    pub start_signing_time: std.time.Timestamp
     /// The date and time, in ISO 8601 date-time format, when the signer stops or stopped signing.
     /// Absent while there is no end to the signing window. Returned for X.509 signers only.
     @aws.Xml(name: "EndSigningTime")
-    pub end_signing_time: Option<aws.Timestamp> = .None
+    pub end_signing_time: Option<std.time.Timestamp> = .None
     /// The date and time, in ISO 8601 date-time format, when the signer's trust material stops
     /// being published. Absent while the trust material remains published. Returned for X.509
     /// signers only.
     @aws.Xml(name: "DiscoveryExpirationTime")
-    pub discovery_expiration_time: Option<aws.Timestamp> = .None
+    pub discovery_expiration_time: Option<std.time.Timestamp> = .None
+}
+
+impl std.Default for WorkloadIdentityOutboundSignerSummary {
+    fn default() -> WorkloadIdentityOutboundSignerSummary {
+        WorkloadIdentityOutboundSignerSummary {
+            signer_type: std.Default.default(),
+            start_signing_time: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// Contains a workload identity provider's outbound signing material. An outbound signer is the
@@ -6787,7 +6984,7 @@ pub struct WorkloadIdentityPrivateCa {
 
 /// Contains information about one workload identity provider. This data type is used as a response
 /// element in the ListWorkloadIdentityProviders operation.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct WorkloadIdentityProviderListEntry {
     /// The Amazon Resource Name (ARN) specifying the provider. For more information about ARNs, see
     /// Amazon Resource Names (ARNs) in the Amazon Web Services General Reference.
@@ -6816,7 +7013,20 @@ pub struct WorkloadIdentityProviderListEntry {
     pub workload_identity_domain: Option<str> = .None
     /// The date and time, in ISO 8601 date-time format, when the provider was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
+}
+
+impl std.Default for WorkloadIdentityProviderListEntry {
+    fn default() -> WorkloadIdentityProviderListEntry {
+        WorkloadIdentityProviderListEntry {
+            arn: std.Default.default(),
+            provider_name: std.Default.default(),
+            provider_id: std.Default.default(),
+            resource_scope: std.Default.default(),
+            scheme: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// Contains one entry of the ReplacementValues map of a WorkloadIdentityTemplateDefinitionType
@@ -6842,7 +7052,7 @@ pub struct WorkloadIdentityTemplateDefinitionType {
 
 /// Contains information about one workload identity template, as the template appears on a
 /// ListWorkloadIdentityTemplates page.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct WorkloadIdentityTemplateSummary {
     /// The name of the template, and the leaf of its own resource ARN.
     @aws.Xml(name: "Name")
@@ -6868,7 +7078,20 @@ pub struct WorkloadIdentityTemplateSummary {
     pub path_pattern: str
     /// The date and time, in ISO 8601 date-time format, when the template was created.
     @aws.Xml(name: "CreateDate")
-    pub create_date: aws.Timestamp
+    pub create_date: std.time.Timestamp
+}
+
+impl std.Default for WorkloadIdentityTemplateSummary {
+    fn default() -> WorkloadIdentityTemplateSummary {
+        WorkloadIdentityTemplateSummary {
+            name: std.Default.default(),
+            arn: std.Default.default(),
+            workload_identity_provider_arn: std.Default.default(),
+            resource_scope: std.Default.default(),
+            path_pattern: std.Default.default(),
+            create_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// Contains the read-only form of one X.509 outbound signer, as reported in the X509 member of a
@@ -6884,16 +7107,16 @@ pub struct WorkloadIdentityX509OutboundSignerDetail {
     pub status: Option<workloadIdentityOutboundSignerStatusType> = .None
     /// The date and time, in ISO 8601 date-time format, when the signer begins or began signing.
     @aws.Xml(name: "StartSigningTime")
-    pub start_signing_time: Option<aws.Timestamp> = .None
+    pub start_signing_time: Option<std.time.Timestamp> = .None
     /// The date and time, in ISO 8601 date-time format, when the signer stops or stopped signing.
     /// Absent while the signer has no scheduled end, which is the steady state. It is set once a
     /// rotation, a disable or a delete takes the signer out of service.
     @aws.Xml(name: "EndSigningTime")
-    pub end_signing_time: Option<aws.Timestamp> = .None
+    pub end_signing_time: Option<std.time.Timestamp> = .None
     /// The date and time, in ISO 8601 date-time format, when the signer's trust material stops
     /// being published. Absent while the trust material stays published. Once set, it is later than
     /// EndSigningTime, because the trust material outlives the signing window so that credentials
     /// the signer already issued keep verifying until they expire.
     @aws.Xml(name: "DiscoveryExpirationTime")
-    pub discovery_expiration_time: Option<aws.Timestamp> = .None
+    pub discovery_expiration_time: Option<std.time.Timestamp> = .None
 }

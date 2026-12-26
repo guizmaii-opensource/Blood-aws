@@ -9,7 +9,7 @@ priv struct XmlObject {
     @aws.Xml(name: "Size")
     priv size: Option<i64> = .None
     @aws.Xml(name: "LastModified")
-    priv last_modified: Option<aws.Timestamp> = .None
+    priv last_modified: Option<std.time.Timestamp> = .None
     @aws.Xml(name: "StorageClass")
     priv storage_class: Option<XmlKind> = .None
 }
@@ -258,7 +258,7 @@ test "an output is read from the children of the root element and from the heade
         assert contents[0] == XmlObject {
             key: "2024/a b.jpg",
             size: .Some(1_048_576),
-            last_modified: .Some(aws.Timestamp.from_epoch_seconds(1_704_164_645)),
+            last_modified: .Some(from_epoch_seconds(1_704_164_645)),
             storage_class: .Some(XmlKind { value: "STANDARD" }),
         }
         assert contents[1] == XmlObject { key: "\u{1}odd", size: .Some(0) }

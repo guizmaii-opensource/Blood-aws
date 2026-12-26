@@ -126,6 +126,10 @@ pub struct QueryAttrs {
     /// On a structure with one field: it travels as that field does. A generated enum travels
     /// the same way, with the `impl` this key derives written out under its constants.
     pub text: bool = false
+    /// A member that is a `std.time.Timestamp`, or an `Option`, a list or a map of them: the
+    /// form it travels in, `date-time` (RFC 3339), `http-date` or `epoch-seconds`, where that
+    /// is not the form a form gives it, RFC 3339.
+    pub time: str = ""
 }
 
 /// A value that travels in the form of an awsQuery or ec2Query request.
@@ -157,6 +161,8 @@ pub struct QueryAttrs {
         aws.internal.put_form, aws.internal.put_form_opt, aws.internal.put_form_list,
         aws.internal.put_form_opt_list, aws.internal.put_form_map,
         aws.internal.put_form_opt_map, aws.internal.put_form_inner,
+        aws.internal.to_wire, aws.internal.from_wire, aws.internal.WireTime,
+        aws.internal.WireDateTime, aws.internal.WireHttpDate, aws.internal.WireEpoch,
     ],
 )
 pub trait Query {
@@ -214,25 +220,25 @@ impl Query for f64 {
 }
 
 /// RFC 3339, the form a timestamp has in these protocols when its model names no other.
-impl Query for Timestamp {
+impl Query for aws.internal.WireTime {
     fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
         w.pair(key, aws.internal.date_time(x.ns))
     }
 }
 
-impl Query for DateTime {
+impl Query for aws.internal.WireDateTime {
     fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
         w.pair(key, aws.internal.date_time(x.ns))
     }
 }
 
-impl Query for HttpDate {
+impl Query for aws.internal.WireHttpDate {
     fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
         w.pair(key, aws.internal.http_date(x.ns))
     }
 }
 
-impl Query for EpochSeconds {
+impl Query for aws.internal.WireEpoch {
     fn to_query(x: Self, key: str, mut w: aws.query.Writer) {
         w.pair(key, aws.internal.epoch_seconds(x.ns))
     }

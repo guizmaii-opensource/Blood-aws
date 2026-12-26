@@ -177,7 +177,7 @@ pub struct AsyncErrorDetails {
 pub struct AsyncOperation {
     /// The time that the request was sent to the service.
     @aws.Xml(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The specific operation for the asynchronous request.
     @aws.Xml(name: "Operation")
     pub operation: Option<AsyncOperationName> = .None
@@ -337,7 +337,7 @@ pub struct CreateAccessGrantRequest {
 pub struct CreateAccessGrantResult {
     /// The date and time when you created the access grant.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the access grant. S3 Access Grants auto-generates this ID when you create the
     /// access grant.
     @aws.Http(body: "AccessGrantId")
@@ -408,7 +408,7 @@ pub struct CreateAccessGrantsInstanceRequest {
 pub struct CreateAccessGrantsInstanceResult {
     /// The date and time when you created the S3 Access Grants instance.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the S3 Access Grants instance. The ID is default. You can have one S3 Access
     /// Grants instance per Region per account.
     @aws.Http(body: "AccessGrantsInstanceId")
@@ -473,7 +473,7 @@ pub struct CreateAccessGrantsLocationRequest {
 pub struct CreateAccessGrantsLocationResult {
     /// The date and time when you registered the location.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the registered location to which you are granting access. S3 Access Grants assigns
     /// this ID when you register the location. S3 Access Grants assigns the ID default to the
     /// default location s3:// and assigns an auto-generated ID to other locations that you
@@ -749,7 +749,7 @@ pub struct Credentials {
     /// The expiration date and time of the temporary credential that S3 Access Grants vends to
     /// grantees and client applications.
     @aws.Xml(name: "Expiration")
-    pub expiration: Option<aws.Timestamp> = .None
+    pub expiration: Option<std.time.Timestamp> = .None
 }
 
 /// A filter that returns objects that are encrypted by dual-layer server-side encryption with
@@ -1191,7 +1191,7 @@ pub struct GetAccessGrantRequest {
 pub struct GetAccessGrantResult {
     /// The date and time when you created the access grant.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the access grant. S3 Access Grants auto-generates this ID when you create the
     /// access grant.
     @aws.Http(body: "AccessGrantId")
@@ -1282,7 +1282,7 @@ pub struct GetAccessGrantsInstanceResourcePolicyResult {
     pub organization: Option<str> = .None
     /// The date and time when you created the S3 Access Grants instance resource policy.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -1318,7 +1318,7 @@ pub struct GetAccessGrantsInstanceResult {
     pub identity_center_application_arn: Option<str> = .None
     /// The date and time when you created the S3 Access Grants instance.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.RestInput, Default)
@@ -1339,7 +1339,7 @@ pub struct GetAccessGrantsLocationRequest {
 pub struct GetAccessGrantsLocationResult {
     /// The date and time when you registered the location.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the registered location to which you are granting access. S3 Access Grants assigns
     /// this ID when you register the location. S3 Access Grants assigns the ID default to the
     /// default location s3:// and assigns an auto-generated ID to other locations that you
@@ -1403,7 +1403,7 @@ pub struct GetAccessPointForObjectLambdaResult {
     pub public_access_block_configuration: Option<PublicAccessBlockConfiguration> = .None
     /// The date and time when the specified Object Lambda Access Point was created.
     @aws.Http(body: "CreationDate")
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
     /// The alias of the Object Lambda Access Point.
     @aws.Http(body: "Alias")
     pub alias: Option<ObjectLambdaAccessPointAlias> = .None
@@ -1518,7 +1518,7 @@ pub struct GetAccessPointResult {
     pub public_access_block_configuration: Option<PublicAccessBlockConfiguration> = .None
     /// The date and time when the specified access point was created.
     @aws.Http(body: "CreationDate")
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
     /// The name or alias of the access point.
     @aws.Http(body: "Alias")
     pub alias: Option<str> = .None
@@ -1640,7 +1640,7 @@ pub struct GetBucketResult {
     pub public_access_block_enabled: Option<bool> = .None
     /// The creation date of the Outposts bucket.
     @aws.Http(body: "CreationDate")
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.RestInput, Default)
@@ -2041,18 +2041,18 @@ pub struct JobDescriptor {
     pub report: Option<JobReport> = .None
     /// A timestamp indicating when this job was created.
     @aws.Xml(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// A timestamp indicating when this job terminated. A job's termination date is the date and
     /// time when it succeeded, failed, or was canceled.
     @aws.Xml(name: "TerminationDate")
-    pub termination_date: Option<aws.Timestamp> = .None
+    pub termination_date: Option<std.time.Timestamp> = .None
     /// The Amazon Resource Name (ARN) for the Identity and Access Management (IAM) role assigned to
     /// run the tasks for this job.
     @aws.Xml(name: "RoleArn")
     pub role_arn: Option<str> = .None
     /// The timestamp when this job was suspended, if it has been suspended.
     @aws.Xml(name: "SuspendedDate")
-    pub suspended_date: Option<aws.Timestamp> = .None
+    pub suspended_date: Option<std.time.Timestamp> = .None
     /// The reason why the specified job was suspended. A job is only suspended if you create it
     /// through the Amazon S3 console. When you create the job, it enters the Suspended state to
     /// await confirmation before running. After you confirm the job, it automatically exits the
@@ -2100,11 +2100,11 @@ pub struct JobListDescriptor {
     pub status: Option<JobStatus> = .None
     /// A timestamp indicating when the specified job was created.
     @aws.Xml(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// A timestamp indicating when the specified job terminated. A job's termination date is the
     /// date and time when it succeeded, failed, or was canceled.
     @aws.Xml(name: "TerminationDate")
-    pub termination_date: Option<aws.Timestamp> = .None
+    pub termination_date: Option<std.time.Timestamp> = .None
     /// Describes the total number of tasks that the specified job has run, the number of tasks that
     /// succeeded, and the number of tasks that failed.
     @aws.Xml(name: "ProgressSummary")
@@ -2164,11 +2164,11 @@ pub struct JobManifestGeneratorFilter {
     /// If provided, the generated manifest includes only source bucket objects that were created
     /// after this time.
     @aws.Xml(name: "CreatedAfter")
-    pub created_after: Option<aws.Timestamp> = .None
+    pub created_after: Option<std.time.Timestamp> = .None
     /// If provided, the generated manifest includes only source bucket objects that were created
     /// before this time.
     @aws.Xml(name: "CreatedBefore")
-    pub created_before: Option<aws.Timestamp> = .None
+    pub created_before: Option<std.time.Timestamp> = .None
     /// If provided, the generated manifest includes only source bucket objects that have one of the
     /// specified Replication statuses.
     @aws.Xml(name: "ObjectReplicationStatuses", list: "member")
@@ -2382,7 +2382,7 @@ pub struct LifecycleConfiguration {
 pub struct LifecycleExpiration {
     /// Indicates at what date the object is to be deleted. Should be in GMT ISO 8601 format.
     @aws.Xml(name: "Date")
-    pub date: Option<aws.Timestamp> = .None
+    pub date: Option<std.time.Timestamp> = .None
     /// Indicates the lifetime, in days, of the objects that are subject to the rule. The value must
     /// be a non-zero positive integer.
     @aws.Xml(name: "Days")
@@ -2475,7 +2475,7 @@ pub struct LifecycleRuleFilter {
 pub struct ListAccessGrantEntry {
     /// The date and time when you created the S3 Access Grants instance.
     @aws.Xml(name: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the access grant. S3 Access Grants auto-generates this ID when you create the
     /// access grant.
     @aws.Xml(name: "AccessGrantId")
@@ -2528,7 +2528,7 @@ pub struct ListAccessGrantsInstanceEntry {
     pub access_grants_instance_arn: Option<str> = .None
     /// The date and time when you created the S3 Access Grants instance.
     @aws.Xml(name: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// If you associated your S3 Access Grants instance with an Amazon Web Services IAM Identity
     /// Center instance, this field returns the Amazon Resource Name (ARN) of the IAM Identity
     /// Center instance application; a subresource of the original Identity Center instance. S3
@@ -2586,7 +2586,7 @@ pub struct ListAccessGrantsInstancesResult {
 pub struct ListAccessGrantsLocationsEntry {
     /// The date and time when you registered the location.
     @aws.Xml(name: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the registered location to which you are granting access. S3 Access Grants assigns
     /// this ID when you register the location. S3 Access Grants assigns the ID default to the
     /// default location s3:// and assigns an auto-generated ID to other locations that you
@@ -3144,7 +3144,7 @@ pub struct MultiRegionAccessPointReport {
     pub alias: Option<str> = .None
     /// When the Multi-Region Access Point create request was received.
     @aws.Xml(name: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     @aws.Xml(name: "PublicAccessBlock")
     pub public_access_block: Option<PublicAccessBlockConfiguration> = .None
     /// The current status of the Multi-Region Access Point.
@@ -3470,7 +3470,7 @@ pub struct PutAccessGrantsInstanceResourcePolicyResult {
     pub organization: Option<str> = .None
     /// The date and time when you created the S3 Access Grants instance resource policy.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.RestInput, Default)
@@ -3739,7 +3739,7 @@ pub struct RegionReport {
 }
 
 /// The container for the regional bucket.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct RegionalBucket {
     @aws.Xml(name: "Bucket")
     pub bucket: str
@@ -3750,10 +3750,20 @@ pub struct RegionalBucket {
     pub public_access_block_enabled: bool
     /// The creation date of the regional bucket
     @aws.Xml(name: "CreationDate")
-    pub creation_date: aws.Timestamp
+    pub creation_date: std.time.Timestamp
     /// The Outposts ID of the regional bucket.
     @aws.Xml(name: "OutpostId")
     pub outpost_id: Option<str> = .None
+}
+
+impl std.Default for RegionalBucket {
+    fn default() -> RegionalBucket {
+        RegionalBucket {
+            bucket: std.Default.default(),
+            public_access_block_enabled: std.Default.default(),
+            creation_date: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// A filter that you can use to specify whether replica modification sync is enabled. S3 on
@@ -3960,7 +3970,7 @@ pub struct S3CopyObjectOperation {
     @aws.Xml(name: "AnnotationDirective")
     pub annotation_directive: Option<S3AnnotationDirective> = .None
     @aws.Xml(name: "ModifiedSinceConstraint")
-    pub modified_since_constraint: Option<aws.Timestamp> = .None
+    pub modified_since_constraint: Option<std.time.Timestamp> = .None
     /// If you don't provide this parameter, Amazon S3 copies all the metadata from the original
     /// objects. If you specify an empty set, the new objects will have no tags. Otherwise, Amazon
     /// S3 assigns the supplied tags to the new objects.
@@ -3983,7 +3993,7 @@ pub struct S3CopyObjectOperation {
     @aws.Xml(name: "StorageClass")
     pub storage_class: Option<S3StorageClass> = .None
     @aws.Xml(name: "UnModifiedSinceConstraint")
-    pub un_modified_since_constraint: Option<aws.Timestamp> = .None
+    pub un_modified_since_constraint: Option<std.time.Timestamp> = .None
     /// Specifies the KMS key ID (Key ID, Key ARN, or Key Alias) to use for object encryption. If
     /// the KMS key doesn't exist in the same account that's issuing the command, you must use the
     /// full Key ARN not the Key ID.
@@ -4003,7 +4013,7 @@ pub struct S3CopyObjectOperation {
     /// The date when the applied object retention configuration expires on all objects in the Batch
     /// Operations job.
     @aws.Xml(name: "ObjectLockRetainUntilDate")
-    pub object_lock_retain_until_date: Option<aws.Timestamp> = .None
+    pub object_lock_retain_until_date: Option<std.time.Timestamp> = .None
     /// Specifies whether Amazon S3 should use an S3 Bucket Key for object encryption with
     /// server-side encryption using Amazon Web Services KMS (SSE-KMS). Setting this header to true
     /// causes Amazon S3 to use an S3 Bucket Key for object encryption with SSE-KMS.
@@ -4173,7 +4183,7 @@ pub struct S3ObjectMetadata {
     @aws.Xml(name: "ContentType")
     pub content_type: Option<str> = .None
     @aws.Xml(name: "HttpExpiresDate")
-    pub http_expires_date: Option<aws.Timestamp> = .None
+    pub http_expires_date: Option<std.time.Timestamp> = .None
     /// This member has been deprecated.
     @aws.Xml(name: "RequesterCharged")
     pub requester_charged: Option<bool> = .None
@@ -4203,7 +4213,7 @@ pub struct S3Retention {
     /// The date when the applied Object Lock retention will expire on all objects set by the Batch
     /// Operations job.
     @aws.Xml(name: "RetainUntilDate")
-    pub retain_until_date: Option<aws.Timestamp> = .None
+    pub retain_until_date: Option<std.time.Timestamp> = .None
     /// The Object Lock retention mode to be applied to all objects in the Batch Operations job.
     @aws.Xml(name: "Mode")
     pub mode: Option<S3ObjectLockRetentionMode> = .None
@@ -4784,7 +4794,7 @@ pub struct Transition {
     /// Indicates when objects are transitioned to the specified storage class. The date value must
     /// be in ISO 8601 format. The time is always midnight UTC.
     @aws.Xml(name: "Date")
-    pub date: Option<aws.Timestamp> = .None
+    pub date: Option<std.time.Timestamp> = .None
     /// Indicates the number of days after creation when objects are transitioned to the specified
     /// storage class. The value must be a positive integer.
     @aws.Xml(name: "Days")
@@ -4837,7 +4847,7 @@ pub struct UpdateAccessGrantsLocationRequest {
 pub struct UpdateAccessGrantsLocationResult {
     /// The date and time when you registered the location.
     @aws.Http(body: "CreatedAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the registered location to which you are granting access. S3 Access Grants
     /// assigned this ID when you registered the location. S3 Access Grants assigns the ID default
     /// to the default location s3:// and assigns an auto-generated ID to other locations that you

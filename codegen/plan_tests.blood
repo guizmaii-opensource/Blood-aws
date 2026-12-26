@@ -62,7 +62,9 @@ priv fn field_of(p: Plan, name: str, wire: str) -> str {
     for f in the_struct(p, name).fields {
         if f.wire == wire {
             let mark = if f.required { "" } else { "?" }
-            return "${mark}${f.name}: ${f.ty}"
+            // A timestamp shows the type it travels as too.
+            let sent = if f.wire_ty.is_empty() { "" } else { " as ${f.wire_ty}" }
+            return "${mark}${f.name}: ${f.ty}${sent}"
         }
     }
     "missing ${name}.${wire}"
@@ -98,7 +100,7 @@ test "prelude shapes map to Blood types" {
     assert prelude_type("smithy.api#PrimitiveDouble") == "f64"
     assert prelude_type("smithy.api#BigInteger") == "i64"
     assert prelude_type("smithy.api#BigDecimal") == "f64"
-    assert prelude_type("smithy.api#Timestamp") == "aws.Timestamp"
+    assert prelude_type("smithy.api#Timestamp") == "aws.internal.WireTime"
     assert prelude_type("smithy.api#Blob") == "aws.Blob"
     assert prelude_type("smithy.api#Document") == "std.json.Value"
     assert prelude_type("smithy.api#Unit") == "not a prelude shape"
@@ -118,7 +120,7 @@ test "simple shapes map to Blood types" {
     assert scalar_type(.Float) == "f32"
     assert scalar_type(.Double) == "f64"
     assert scalar_type(.BigDecimal) == "f64"
-    assert scalar_type(.Timestamp) == "aws.Timestamp"
+    assert scalar_type(.Timestamp) == "aws.internal.WireTime"
     assert scalar_type(.Blob) == "aws.Blob"
     assert scalar_type(.Document) == "std.json.Value"
     assert scalar_type(.Structure) == ""
@@ -135,11 +137,11 @@ test "members take the type of the shape they target" {
     assert field_of(p, "Numbers", "ABigInteger") == "?a_big_integer: i64"
     assert field_of(p, "Numbers", "ABigDecimal") == "?a_big_decimal: f64"
     assert field_of(p, "Numbers", "ABoolean") == "a_boolean: bool"
-    assert field_of(p, "Numbers", "ATimestamp") == "?a_timestamp: aws.Timestamp"
+    assert field_of(p, "Numbers", "ATimestamp") == "?a_timestamp: std.time.Timestamp as aws.internal.WireTime"
     // A named simple shape is its underlying type.
     assert field_of(p, "Numbers", "ABlob") == "a_blob: aws.Blob"
     assert field_of(p, "SendThingRequest", "QueueUrl") == "queue_url: str"
-    assert field_of(p, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
+    assert field_of(p, "SendThingResult", "SentAt") == "sent_at: std.time.Timestamp as aws.internal.WireTime"
     assert field_of(p, "SendThingRequest", "Extra") == "?extra: std.json.Value"
     // Structures, unions and enums are their own types.
     assert field_of(p, "PurgeRequest", "Numbers") == "numbers: Numbers"
@@ -159,17 +161,17 @@ priv fn timestamp_type_text(format: str, rest: bool) -> str {
 test "a timestamp takes the format its member or its shape asks for" {
     // Without a format, the awsJson protocols send epoch seconds.
     let p = sample_plan()
-    assert field_of(p, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
-    assert timestamp_type_text("", false) == "aws.Timestamp"
-    assert timestamp_type_text("epoch-seconds", false) == "aws.Timestamp"
-    assert timestamp_type_text("date-time", false) == "aws.DateTime"
-    assert timestamp_type_text("http-date", false) == "aws.HttpDate"
+    assert field_of(p, "SendThingResult", "SentAt") == "sent_at: std.time.Timestamp as aws.internal.WireTime"
+    assert timestamp_type_text("", false) == "aws.internal.WireTime"
+    assert timestamp_type_text("epoch-seconds", false) == "aws.internal.WireTime"
+    assert timestamp_type_text("date-time", false) == "aws.internal.WireDateTime"
+    assert timestamp_type_text("http-date", false) == "aws.internal.WireHttpDate"
     // In a REST service a timestamp may be in a header or a query parameter, where epoch
-    // seconds are not what an `aws.Timestamp` travels as.
-    assert timestamp_type_text("", true) == "aws.Timestamp"
-    assert timestamp_type_text("epoch-seconds", true) == "aws.EpochSeconds"
-    assert timestamp_type_text("date-time", true) == "aws.DateTime"
-    assert timestamp_type_text("http-date", true) == "aws.HttpDate"
+    // seconds are not what an `aws.internal.WireTime` travels as.
+    assert timestamp_type_text("", true) == "aws.internal.WireTime"
+    assert timestamp_type_text("epoch-seconds", true) == "aws.internal.WireEpoch"
+    assert timestamp_type_text("date-time", true) == "aws.internal.WireDateTime"
+    assert timestamp_type_text("http-date", true) == "aws.internal.WireHttpDate"
 
     // A format on the shape holds for every member of that shape, and for no other.
     let plain = "\"com.example#Date\": {\"type\": \"timestamp\"}"
@@ -178,8 +180,8 @@ test "a timestamp takes the format its member or its shape asks for" {
         assert false
         return
     }
-    assert field_of(shaped, "SendThingResult", "SentAt") == "sent_at: aws.DateTime"
-    assert field_of(shaped, "Numbers", "ATimestamp") == "?a_timestamp: aws.Timestamp"
+    assert field_of(shaped, "SendThingResult", "SentAt") == "sent_at: std.time.Timestamp as aws.internal.WireDateTime"
+    assert field_of(shaped, "Numbers", "ATimestamp") == "?a_timestamp: std.time.Timestamp as aws.internal.WireTime"
 
     // A format on the member.
     let member = "\"ATimestamp\": {\"target\": \"smithy.api#Timestamp\"}"
@@ -187,7 +189,7 @@ test "a timestamp takes the format its member or its shape asks for" {
         assert false
         return
     }
-    assert field_of(membered, "Numbers", "ATimestamp") == "?a_timestamp: aws.DateTime"
+    assert field_of(membered, "Numbers", "ATimestamp") == "?a_timestamp: std.time.Timestamp as aws.internal.WireDateTime"
 
     // A format on the member wins over the one on its shape.
     let sent_at = "\"SentAt\": {\"target\": \"com.example#Date\", \"traits\": {\"smithy.api#required\": {}}}"
@@ -196,7 +198,7 @@ test "a timestamp takes the format its member or its shape asks for" {
         assert false
         return
     }
-    assert field_of(overridden, "SendThingResult", "SentAt") == "sent_at: aws.Timestamp"
+    assert field_of(overridden, "SendThingResult", "SentAt") == "sent_at: std.time.Timestamp as aws.internal.WireTime"
 
     // A format on the member of a list, and on the value of a map.
     let tags = "\"member\": {\"target\": \"smithy.api#String\"},\n            \"traits\": {\"smithy.api#sparse\": {}}"
@@ -205,14 +207,14 @@ test "a timestamp takes the format its member or its shape asks for" {
         assert false
         return
     }
-    assert field_of(in_list, "SendThingRequest", "Tags") == "?tags: Vec<Option<aws.DateTime>>"
+    assert field_of(in_list, "SendThingRequest", "Tags") == "?tags: Vec<Option<std.time.Timestamp>> as Vec<Option<aws.internal.WireDateTime>>"
     let values = "\"key\": {\"target\": \"smithy.api#String\"},\n            \"value\": {\"target\": \"com.example#Value\"}"
     let mapped = sample_with(values, "\"key\": {\"target\": \"smithy.api#String\"},\n            \"value\": {\"target\": \"com.example#Date\", \"traits\": {\"smithy.api#timestampFormat\": \"http-date\"}}")
     let .Ok(in_map) = plan_text(mapped) else {
         assert false
         return
     }
-    assert field_of(in_map, "SendThingRequest", "Attributes") == "?attributes: Map<str, aws.HttpDate>"
+    assert field_of(in_map, "SendThingRequest", "Attributes") == "?attributes: Map<str, std.time.Timestamp> as Map<str, aws.internal.WireHttpDate>"
     // On anything but a timestamp the trait says nothing.
     let .Ok(not_a_date) = plan_text(sample_with(tags, "\"member\": {\"target\": \"smithy.api#String\", \"traits\": {\"smithy.api#timestampFormat\": \"date-time\"}},\n            \"traits\": {\"smithy.api#sparse\": {}}")) else {
         assert false

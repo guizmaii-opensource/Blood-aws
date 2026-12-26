@@ -115,7 +115,7 @@ priv fn http_date_ns(text: str) -> Option<i64> {
 }
 
 /// Whole `seconds` since the Unix epoch in nanoseconds. Seconds beyond what an `i64` of
-/// nanoseconds holds give the nearest end of its range: see `aws.Timestamp`.
+/// nanoseconds holds give the nearest end of its range: see `aws.is_far_future`.
 pub fn ns_of_seconds(seconds: i64) -> i64 {
     std.i64.saturating_mul(seconds, 1_000_000_000)
 }
@@ -299,44 +299,45 @@ impl HttpValue for f64 {
     }
 }
 
-/// A header carries a `Timestamp` as an HTTP date, a query parameter or a label as RFC 3339.
-impl HttpValue for Timestamp {
+/// A header carries an instant as an HTTP date, a query parameter or a label as RFC 3339,
+/// unless its member asks for another form (`time: "..."`).
+impl HttpValue for aws.internal.WireTime {
     fn to_http(x: Self, at: Place, mut out: Vec<str>) {
         out.push(if at == .Header { aws.internal.http_date(x.ns) } else { aws.internal.date_time(x.ns) })
     }
 
-    fn from_http(texts: Vec<str>, _at: Place) -> Timestamp fails { Error } {
-        Timestamp { ns: aws.internal.instant_of(texts)? }
+    fn from_http(texts: Vec<str>, _at: Place) -> aws.internal.WireTime fails { Error } {
+        aws.internal.WireTime { ns: aws.internal.instant_of(texts)? }
     }
 }
 
-impl HttpValue for DateTime {
+impl HttpValue for aws.internal.WireDateTime {
     fn to_http(x: Self, _at: Place, mut out: Vec<str>) {
         out.push(aws.internal.date_time(x.ns))
     }
 
-    fn from_http(texts: Vec<str>, _at: Place) -> DateTime fails { Error } {
-        DateTime { ns: aws.internal.instant_of(texts)? }
+    fn from_http(texts: Vec<str>, _at: Place) -> aws.internal.WireDateTime fails { Error } {
+        aws.internal.WireDateTime { ns: aws.internal.instant_of(texts)? }
     }
 }
 
-impl HttpValue for HttpDate {
+impl HttpValue for aws.internal.WireHttpDate {
     fn to_http(x: Self, _at: Place, mut out: Vec<str>) {
         out.push(aws.internal.http_date(x.ns))
     }
 
-    fn from_http(texts: Vec<str>, _at: Place) -> HttpDate fails { Error } {
-        HttpDate { ns: aws.internal.instant_of(texts)? }
+    fn from_http(texts: Vec<str>, _at: Place) -> aws.internal.WireHttpDate fails { Error } {
+        aws.internal.WireHttpDate { ns: aws.internal.instant_of(texts)? }
     }
 }
 
-impl HttpValue for EpochSeconds {
+impl HttpValue for aws.internal.WireEpoch {
     fn to_http(x: Self, _at: Place, mut out: Vec<str>) {
         out.push(aws.internal.epoch_seconds(x.ns))
     }
 
-    fn from_http(texts: Vec<str>, _at: Place) -> EpochSeconds fails { Error } {
-        EpochSeconds { ns: aws.internal.instant_of(texts)? }
+    fn from_http(texts: Vec<str>, _at: Place) -> aws.internal.WireEpoch fails { Error } {
+        aws.internal.WireEpoch { ns: aws.internal.instant_of(texts)? }
     }
 }
 

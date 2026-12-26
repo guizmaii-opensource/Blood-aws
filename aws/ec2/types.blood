@@ -362,7 +362,7 @@ pub struct AccountVpcEncryptionControl {
     /// The date and time when the account-level VPC Encryption Control configuration was last
     /// updated.
     @aws.Xml(name: "lastUpdateTimestamp")
-    pub last_update_timestamp: Option<aws.Timestamp> = .None
+    pub last_update_timestamp: Option<std.time.Timestamp> = .None
 }
 
 /// Describes the exclusion configurations for the various resource types in the account-level VPC
@@ -659,10 +659,10 @@ pub struct AddressTransfer {
     /// the transfer, the transfer account has seven hours to allocate the Elastic IP address to
     /// complete the transfer, or the Elastic IP address will return to its original owner.
     @aws.Xml(name: "transferOfferExpirationTimestamp")
-    pub transfer_offer_expiration_timestamp: Option<aws.Timestamp> = .None
+    pub transfer_offer_expiration_timestamp: Option<std.time.Timestamp> = .None
     /// The timestamp when the Elastic IP address transfer was accepted.
     @aws.Xml(name: "transferOfferAcceptedTimestamp")
-    pub transfer_offer_accepted_timestamp: Option<aws.Timestamp> = .None
+    pub transfer_offer_accepted_timestamp: Option<std.time.Timestamp> = .None
     /// The Elastic IP address transfer status.
     @aws.Xml(name: "addressTransferStatus")
     pub address_transfer_status: Option<AddressTransferStatus> = .None
@@ -1115,13 +1115,13 @@ pub struct ApplicationStatus {
     pub status: Option<ApplicationStatusEnum> = .None
     /// The date and time of the last status update.
     @aws.Xml(name: "statusTimeStamp")
-    pub status_time_stamp: Option<aws.Timestamp> = .None
+    pub status_time_stamp: Option<std.time.Timestamp> = .None
     /// The date and time when the current status started.
     @aws.Xml(name: "statusSince")
-    pub status_since: Option<aws.Timestamp> = .None
+    pub status_since: Option<std.time.Timestamp> = .None
     /// The date and time when application status reporting resumes after suppression.
     @aws.Xml(name: "resumeAt")
-    pub resume_at: Option<aws.Timestamp> = .None
+    pub resume_at: Option<std.time.Timestamp> = .None
     /// Details about the application status checks for the instance.
     @aws.Xml(name: "detailSet", list: "item")
     pub details: Option<Vec<ApplicationStatusDetail>> = .None
@@ -1204,7 +1204,7 @@ pub struct ApplicationStatusCheckResponseObject {
     pub initialization_grace_period_seconds: Option<i32> = .None
     /// The date and time when the application status check was last updated.
     @aws.Xml(name: "lastUpdatedAt")
-    pub last_updated_at: Option<aws.Timestamp> = .None
+    pub last_updated_at: Option<std.time.Timestamp> = .None
     /// The tags associated with the application status check. Instances with these tags are
     /// automatically monitored by this check.
     @aws.Xml(name: "targetTagAssociationSet", list: "item")
@@ -1214,13 +1214,13 @@ pub struct ApplicationStatusCheckResponseObject {
     pub tags: Option<Vec<Tag>> = .None
     /// The date and time when the application status check was created.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The date and time when the application status check was last modified.
     @aws.Xml(name: "modifyTime")
-    pub modify_time: Option<aws.Timestamp> = .None
+    pub modify_time: Option<std.time.Timestamp> = .None
     /// The date and time when the application status check was deleted.
     @aws.Xml(name: "deletionTime")
-    pub deletion_time: Option<aws.Timestamp> = .None
+    pub deletion_time: Option<std.time.Timestamp> = .None
 }
 
 /// Describes the details of an application status check for an instance.
@@ -1231,7 +1231,7 @@ pub struct ApplicationStatusDetail {
     pub application_status_check_id: Option<str> = .None
     /// The date and time when the check was last updated.
     @aws.Xml(name: "checkUpdateTime")
-    pub check_update_time: Option<aws.Timestamp> = .None
+    pub check_update_time: Option<std.time.Timestamp> = .None
     /// The aggregation setting for the application status check. When set to included, the result
     /// of this check contributes to the instance-level application status. When set to excluded,
     /// the check runs independently and does not affect the instance-level status.
@@ -1242,10 +1242,10 @@ pub struct ApplicationStatusDetail {
     pub status: Option<ApplicationStatusCheckEnum> = .None
     /// The date and time of the last status update for this check.
     @aws.Xml(name: "statusTimeStamp")
-    pub status_time_stamp: Option<aws.Timestamp> = .None
+    pub status_time_stamp: Option<std.time.Timestamp> = .None
     /// The date and time when the current status started for this check.
     @aws.Xml(name: "statusSince")
-    pub status_since: Option<aws.Timestamp> = .None
+    pub status_since: Option<std.time.Timestamp> = .None
     /// The reason for the current status.
     @aws.Xml(name: "reason")
     pub reason: Option<ApplicationStatusReason> = .None
@@ -1273,7 +1273,7 @@ pub struct ApplicationStatusSummary {
     pub status: Option<SummaryStatus> = .None
     /// The date and time when the application status became impaired.
     @aws.Xml(name: "impairedSince")
-    pub impaired_since: Option<aws.Timestamp> = .None
+    pub impaired_since: Option<std.time.Timestamp> = .None
 }
 
 /// Describes the application statuses for instances.
@@ -2154,10 +2154,10 @@ pub struct AthenaIntegration {
     pub partition_load_frequency: Option<PartitionLoadFrequency> = .None
     /// The start date for the partition.
     @aws.Query(name: "PartitionStartDate")
-    pub partition_start_date: Option<aws.Timestamp> = .None
+    pub partition_start_date: Option<std.time.Timestamp> = .None
     /// The end date for the partition.
     @aws.Query(name: "PartitionEndDate")
-    pub partition_end_date: Option<aws.Timestamp> = .None
+    pub partition_end_date: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -2861,10 +2861,10 @@ pub struct BundleTask {
     pub state: Option<BundleTaskState> = .None
     /// The time this task started.
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The time of the most recent update for the task.
     @aws.Xml(name: "updateTime")
-    pub update_time: Option<aws.Timestamp> = .None
+    pub update_time: Option<std.time.Timestamp> = .None
     /// The Amazon S3 storage locations.
     @aws.Xml(name: "storage")
     pub storage: Option<Storage> = .None
@@ -3231,7 +3231,7 @@ pub struct CancellationTerms {
     pub charge_commitment_duration_hours: Option<i64> = .None
     /// The date and time at which cancellation charges will stop.
     @aws.Xml(name: "chargeEndDate")
-    pub charge_end_date: Option<aws.Timestamp> = .None
+    pub charge_end_date: Option<std.time.Timestamp> = .None
 }
 
 /// Describes a request to cancel a Spot Instance.
@@ -3296,14 +3296,14 @@ pub struct CapacityBlock {
     pub capacity_reservation_ids: Option<Vec<str>> = .None
     /// The date and time at which the Capacity Block was started.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The date and time at which the Capacity Block expires. When a Capacity Block expires, all
     /// instances in the Capacity Block are terminated.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// The date and time at which the Capacity Block was created.
     @aws.Xml(name: "createDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The state of the Capacity Block.
     @aws.Xml(name: "state")
     pub state: Option<CapacityBlockResourceState> = .None
@@ -3342,13 +3342,13 @@ pub struct CapacityBlockExtension {
     pub capacity_block_extension_status: Option<CapacityBlockExtensionStatus> = .None
     /// The date when the Capacity Block extension was purchased.
     @aws.Xml(name: "capacityBlockExtensionPurchaseDate")
-    pub capacity_block_extension_purchase_date: Option<aws.Timestamp> = .None
+    pub capacity_block_extension_purchase_date: Option<std.time.Timestamp> = .None
     /// The start date of the Capacity Block extension.
     @aws.Xml(name: "capacityBlockExtensionStartDate")
-    pub capacity_block_extension_start_date: Option<aws.Timestamp> = .None
+    pub capacity_block_extension_start_date: Option<std.time.Timestamp> = .None
     /// The end date of the Capacity Block extension.
     @aws.Xml(name: "capacityBlockExtensionEndDate")
-    pub capacity_block_extension_end_date: Option<aws.Timestamp> = .None
+    pub capacity_block_extension_end_date: Option<std.time.Timestamp> = .None
     /// The total price to be paid up front.
     @aws.Xml(name: "upfrontFee")
     pub upfront_fee: Option<str> = .None
@@ -3380,16 +3380,16 @@ pub struct CapacityBlockExtensionOffering {
     pub availability_zone_id: Option<str> = .None
     /// The start date of the Capacity Block that will be extended.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The date and time at which the Capacity Block extension will start. This date is also the
     /// same as the end date of the Capacity Block that will be extended.
     @aws.Xml(name: "capacityBlockExtensionStartDate")
-    pub capacity_block_extension_start_date: Option<aws.Timestamp> = .None
+    pub capacity_block_extension_start_date: Option<std.time.Timestamp> = .None
     /// The date and time at which the Capacity Block extension expires. When a Capacity Block
     /// expires, the reserved capacity is released and you can no longer launch instances into it.
     /// The Capacity Block's state changes to expired when it reaches its end date
     @aws.Xml(name: "capacityBlockExtensionEndDate")
-    pub capacity_block_extension_end_date: Option<aws.Timestamp> = .None
+    pub capacity_block_extension_end_date: Option<std.time.Timestamp> = .None
     /// The amount of time of the Capacity Block extension offering in hours.
     @aws.Xml(name: "capacityBlockExtensionDurationHours")
     pub capacity_block_extension_duration_hours: Option<i32> = .None
@@ -3433,10 +3433,10 @@ pub struct CapacityBlockOffering {
     pub instance_count: Option<i32> = .None
     /// The start date of the Capacity Block offering.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The end date of the Capacity Block offering.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// The number of hours (in addition to capacityBlockDurationMinutes) for the duration of the
     /// Capacity Block reservation. For example, if a Capacity Block starts at 04:55 and ends at
     /// 11:30, the hours field would be 6.
@@ -3491,10 +3491,10 @@ pub struct CapacityBlockOfferingSegment {
     pub instance_count: Option<i32> = .None
     /// The start date of the Capacity Block offering segment.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The end date of the Capacity Block offering segment.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// The number of hours for the duration of the Capacity Block offering segment.
     @aws.Xml(name: "capacityBlockDurationHours")
     pub capacity_block_duration_hours: Option<i32> = .None
@@ -3568,7 +3568,7 @@ pub struct CapacityManagerDataExportResponse {
     pub output_format: Option<OutputFormat> = .None
     /// The timestamp when the data export configuration was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The status of the most recent export delivery.
     @aws.Xml(name: "latestDeliveryStatus")
     pub latest_delivery_status: Option<CapacityManagerDataExportStatus> = .None
@@ -3581,7 +3581,7 @@ pub struct CapacityManagerDataExportResponse {
     pub latest_delivery_s3_location_uri: Option<str> = .None
     /// The timestamp when the most recent export was delivered to S3.
     @aws.Xml(name: "latestDeliveryTime")
-    pub latest_delivery_time: Option<aws.Timestamp> = .None
+    pub latest_delivery_time: Option<std.time.Timestamp> = .None
     /// The tags associated with the data export configuration.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -3628,15 +3628,15 @@ pub struct CapacityManagerDimension {
     /// epoch. This differs from the start timestamp as reservations can be created before they
     /// become active.
     @aws.Xml(name: "reservationCreateTimestamp")
-    pub reservation_create_timestamp: Option<aws.Timestamp> = .None
+    pub reservation_create_timestamp: Option<std.time.Timestamp> = .None
     /// The timestamp when the capacity reservation becomes active and available for use, in
     /// milliseconds since epoch. This is when the reservation begins providing capacity.
     @aws.Xml(name: "reservationStartTimestamp")
-    pub reservation_start_timestamp: Option<aws.Timestamp> = .None
+    pub reservation_start_timestamp: Option<std.time.Timestamp> = .None
     /// The timestamp when the capacity reservation expires and is no longer available, in
     /// milliseconds since epoch. After this time, the reservation will not provide any capacity.
     @aws.Xml(name: "reservationEndTimestamp")
-    pub reservation_end_timestamp: Option<aws.Timestamp> = .None
+    pub reservation_end_timestamp: Option<std.time.Timestamp> = .None
     /// The type of end date for the capacity reservation. This indicates whether the reservation
     /// has a fixed end date, is open-ended, or follows a specific termination pattern.
     @aws.Xml(name: "reservationEndDateType")
@@ -3684,7 +3684,7 @@ pub struct CapacityManagerMonitoredTagKey {
     pub capacity_manager_provided: Option<bool> = .None
     /// The earliest timestamp from which tag data is available for queries, in UTC ISO 8601 format.
     @aws.Xml(name: "earliestDatapointTimestamp")
-    pub earliest_datapoint_timestamp: Option<aws.Timestamp> = .None
+    pub earliest_datapoint_timestamp: Option<std.time.Timestamp> = .None
 }
 
 /// The supportability score for a single instance type and Availability Zone combination.
@@ -3762,12 +3762,12 @@ pub struct CapacityReservation {
     pub state: Option<CapacityReservationState> = .None
     /// The date and time the Capacity Reservation was started.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The date and time the Capacity Reservation expires. When a Capacity Reservation expires, the
     /// reserved capacity is released and you can no longer launch instances into it. The Capacity
     /// Reservation's state changes to expired when it reaches its end date and time.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// Indicates the way in which the Capacity Reservation ends.
     @aws.Xml(name: "endDateType")
     pub end_date_type: Option<EndDateType> = .None
@@ -3776,7 +3776,7 @@ pub struct CapacityReservation {
     pub instance_match_criteria: Option<InstanceMatchCriteria> = .None
     /// The date and time the Capacity Reservation was created.
     @aws.Xml(name: "createDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// Any tags assigned to the Capacity Reservation.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -3836,7 +3836,7 @@ pub struct CapacityReservation {
     /// format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ). This value doesn't change when you
     /// push out the start date.
     @aws.Xml(name: "originalStartDate")
-    pub original_start_date: Option<aws.Timestamp> = .None
+    pub original_start_date: Option<std.time.Timestamp> = .None
     /// The zero-size preference configured for the interruptible Capacity Reservation. A value of
     /// retain keeps the interruptible Capacity Reservation active at zero capacity when you reduce
     /// its allocation to zero. A value of default cancels the interruptible Capacity Reservation
@@ -3854,13 +3854,13 @@ pub struct CapacityReservation {
 pub struct CapacityReservationAdjustmentDetails {
     /// The start date that the Capacity Reservation will have after the adjustment.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The end date that the Capacity Reservation will have after the adjustment.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// The date and time at which the commitment duration will expire after the adjustment.
     @aws.Xml(name: "commitmentEndDate")
-    pub commitment_end_date: Option<aws.Timestamp> = .None
+    pub commitment_end_date: Option<std.time.Timestamp> = .None
     /// Indicates the way in which the Capacity Reservation will end after the adjustment.
     @aws.Xml(name: "endDateType")
     pub end_date_type: Option<str> = .None
@@ -3884,7 +3884,7 @@ pub struct CapacityReservationBillingRequest {
     pub unused_reservation_billing_owner_id: Option<str> = .None
     /// The date and time, in UTC time format, at which the request was initiated.
     @aws.Xml(name: "lastUpdateTime")
-    pub last_update_time: Option<aws.Timestamp> = .None
+    pub last_update_time: Option<std.time.Timestamp> = .None
     /// The status of the request. For more information, see View billing assignment requests for a
     /// shared Amazon EC2 Capacity Reservation.
     @aws.Xml(name: "status")
@@ -3909,10 +3909,10 @@ pub struct CapacityReservationCancellationQuote {
     pub capacity_reservation_id: Option<str> = .None
     /// The date and time at which the cancellation quote was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The date and time at which the cancellation quote expires.
     @aws.Xml(name: "expirationTime")
-    pub expiration_time: Option<aws.Timestamp> = .None
+    pub expiration_time: Option<std.time.Timestamp> = .None
     /// The state of the cancellation quote. Possible values include pending, active, and expired.
     @aws.Xml(name: "quoteState")
     pub quote_state: Option<CapacityReservationCancellationQuoteState> = .None
@@ -3938,7 +3938,7 @@ pub struct CapacityReservationCommitmentInfo {
     /// time zone (YYYY-MM-DDThh:mm:ss.sssZ). You can't decrease the instance count or cancel the
     /// Capacity Reservation before this date and time.
     @aws.Xml(name: "commitmentEndDate")
-    pub commitment_end_date: Option<aws.Timestamp> = .None
+    pub commitment_end_date: Option<std.time.Timestamp> = .None
     /// The commitment duration, in seconds, for the future-dated Capacity Reservation. This is the
     /// minimum duration for which you commit to having the Capacity Reservation in the active state
     /// in your account after it has been delivered.
@@ -3981,10 +3981,10 @@ pub struct CapacityReservationFleet {
     pub tenancy: Option<FleetCapacityReservationTenancy> = .None
     /// The date and time at which the Capacity Reservation Fleet expires.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// The date and time at which the Capacity Reservation Fleet was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// Indicates the type of instance launches that the Capacity Reservation Fleet accepts. All
     /// Capacity Reservations in the Fleet inherit this instance matching criteria.
     @aws.Xml(name: "instanceMatchCriteria")
@@ -4065,10 +4065,10 @@ pub struct CapacityReservationModificationQuote {
     pub capacity_reservation_id: Option<str> = .None
     /// The date and time at which the modification quote was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The date and time at which the modification quote expires.
     @aws.Xml(name: "expirationTime")
-    pub expiration_time: Option<aws.Timestamp> = .None
+    pub expiration_time: Option<std.time.Timestamp> = .None
     /// The state of the modification quote itself.
     @aws.Xml(name: "quoteState")
     pub quote_state: Option<CapacityReservationModificationQuoteState> = .None
@@ -4350,13 +4350,13 @@ pub struct ClientData {
     pub comment: Option<str> = .None
     /// The time that the disk upload ends.
     @aws.Query(name: "UploadEnd")
-    pub upload_end: Option<aws.Timestamp> = .None
+    pub upload_end: Option<std.time.Timestamp> = .None
     /// The size of the uploaded disk image, in GiB.
     @aws.Query(name: "UploadSize")
     pub upload_size: Option<f64> = .None
     /// The time that the disk upload starts.
     @aws.Query(name: "UploadStart")
-    pub upload_start: Option<aws.Timestamp> = .None
+    pub upload_start: Option<std.time.Timestamp> = .None
 }
 
 /// Options for enabling a customizable text banner that will be displayed on Amazon Web Services
@@ -5519,7 +5519,7 @@ pub struct CreateCapacityReservationDateChangeQuoteRequest {
     /// time zone (YYYY-MM-DDThh:mm:ss.sssZ). The new start date must be later than the current
     /// start date and within the cumulative 30-day pushout limit.
     @aws.Query(name: "NewStartDate")
-    pub new_start_date: Option<aws.Timestamp> = .None
+    pub new_start_date: Option<std.time.Timestamp> = .None
     /// Unique, case-sensitive identifier that you provide to ensure the idempotency of the request.
     /// For more information, see Ensure Idempotency.
     @aws.Query(name: "ClientToken")
@@ -5579,7 +5579,7 @@ pub struct CreateCapacityReservationFleetRequest {
     /// Reservation Fleet expires, its state changes to expired and all of the Capacity Reservations
     /// in the Fleet expire.
     @aws.Query(name: "EndDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// Indicates the type of instance launches that the Capacity Reservation Fleet accepts. All
     /// Capacity Reservations in the Fleet inherit this instance matching criteria.
     @aws.Query(name: "InstanceMatchCriteria")
@@ -5618,10 +5618,10 @@ pub struct CreateCapacityReservationFleetResult {
     pub allocation_strategy: Option<str> = .None
     /// The date and time at which the Capacity Reservation Fleet was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The date and time at which the Capacity Reservation Fleet expires.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// Indicates the tenancy of Capacity Reservation Fleet.
     @aws.Xml(name: "tenancy")
     pub tenancy: Option<FleetCapacityReservationTenancy> = .None
@@ -5670,7 +5670,7 @@ pub struct CreateCapacityReservationRequest {
     /// expires, the reserved capacity is released and you can no longer launch instances into it.
     /// The Capacity Reservation's state changes to expired when it reaches its end date and time.
     @aws.Query(name: "EndDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// Indicates the way in which the Capacity Reservation ends.
     @aws.Query(name: "EndDateType")
     pub end_date_type: Option<EndDateType> = .None
@@ -5696,7 +5696,7 @@ pub struct CreateCapacityReservationRequest {
     /// The date and time at which the future-dated Capacity Reservation should become available for
     /// use, in the ISO8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Query(name: "StartDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// Specify a commitment duration, in seconds, for the future-dated Capacity Reservation.
     @aws.Query(name: "CommitmentDuration")
     pub commitment_duration: Option<i64> = .None
@@ -6201,12 +6201,12 @@ pub struct CreateFleetRequest {
     /// The start date and time of the request, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     /// The default is to start fulfilling the request immediately.
     @aws.Query(name: "ValidFrom")
-    pub valid_from: Option<aws.Timestamp> = .None
+    pub valid_from: Option<std.time.Timestamp> = .None
     /// The end date and time of the request, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ). At
     /// this point, no new EC2 Fleet requests are placed or able to fulfill the request. If no value
     /// is specified, the request remains until you cancel it.
     @aws.Query(name: "ValidUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// Indicates whether EC2 Fleet should replace unhealthy Spot Instances. Supported only for
     /// fleets of type maintain. For more information, see EC2 Fleet health checks in the Amazon EC2
     /// User Guide.
@@ -7812,10 +7812,10 @@ pub struct CreateNetworkingFlexCostAllocationPolicyResult {
     pub fca_policy_arn: Option<str> = .None
     /// The date and time when the policy was created.
     @aws.Xml(name: "createdAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The date and time when the policy is expected to apply to network traffic.
     @aws.Xml(name: "expectedEffectiveAt")
-    pub expected_effective_at: Option<aws.Timestamp> = .None
+    pub expected_effective_at: Option<std.time.Timestamp> = .None
 }
 
 /// The VPC peering connection options to apply to the requester VPC when you create a VPC peering
@@ -10678,10 +10678,10 @@ pub struct DeclarativePoliciesReport {
     pub target_id: Option<str> = .None
     /// The time when the report generation started.
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The time when the report generation ended.
     @aws.Xml(name: "endTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The current status of the report.
     @aws.Xml(name: "status")
     pub status: Option<ReportState> = .None
@@ -13654,10 +13654,10 @@ pub struct DescribeCapacityBlockOfferingsRequest {
     pub instance_count: Option<i32> = .None
     /// The earliest start date for the Capacity Block offering.
     @aws.Query(name: "StartDateRange")
-    pub start_date_range: Option<aws.Timestamp> = .None
+    pub start_date_range: Option<std.time.Timestamp> = .None
     /// The latest end date for the Capacity Block offering.
     @aws.Query(name: "EndDateRange")
-    pub end_date_range: Option<aws.Timestamp> = .None
+    pub end_date_range: Option<std.time.Timestamp> = .None
     /// The reservation duration for the Capacity Block, in hours. You must specify the duration in
     /// 1-day increments up 14 days, and in 7-day increments up to 182 days.
     @aws.Query(name: "CapacityDurationHours")
@@ -14569,7 +14569,7 @@ pub struct DescribeFastLaunchImagesSuccessItem {
     pub state_transition_reason: Option<str> = .None
     /// The time that Windows fast launch for the AMI changed to the current state.
     @aws.Xml(name: "stateTransitionTime")
-    pub state_transition_time: Option<aws.Timestamp> = .None
+    pub state_transition_time: Option<std.time.Timestamp> = .None
 }
 
 /// Describes fast snapshot restores for a snapshot.
@@ -14600,19 +14600,19 @@ pub struct DescribeFastSnapshotRestoreSuccessItem {
     pub owner_alias: Option<str> = .None
     /// The time at which fast snapshot restores entered the enabling state.
     @aws.Xml(name: "enablingTime")
-    pub enabling_time: Option<aws.Timestamp> = .None
+    pub enabling_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the optimizing state.
     @aws.Xml(name: "optimizingTime")
-    pub optimizing_time: Option<aws.Timestamp> = .None
+    pub optimizing_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the enabled state.
     @aws.Xml(name: "enabledTime")
-    pub enabled_time: Option<aws.Timestamp> = .None
+    pub enabled_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the disabling state.
     @aws.Xml(name: "disablingTime")
-    pub disabling_time: Option<aws.Timestamp> = .None
+    pub disabling_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the disabled state.
     @aws.Xml(name: "disabledTime")
-    pub disabled_time: Option<aws.Timestamp> = .None
+    pub disabled_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -14692,7 +14692,7 @@ pub struct DescribeFleetHistoryRequest {
     pub fleet_id: Option<str> = .None
     /// The start date and time for the events, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Xml, Default)
@@ -14703,7 +14703,7 @@ pub struct DescribeFleetHistoryResult {
     /// The last date and time for the events, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     /// All records up to this time were retrieved.
     @aws.Xml(name: "lastEvaluatedTime")
-    pub last_evaluated_time: Option<aws.Timestamp> = .None
+    pub last_evaluated_time: Option<std.time.Timestamp> = .None
     /// The token to include in another request to get the next page of items. This value is null
     /// when there are no more items to return.
     @aws.Xml(name: "nextToken")
@@ -14713,7 +14713,7 @@ pub struct DescribeFleetHistoryResult {
     pub fleet_id: Option<str> = .None
     /// The start date and time for the events, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -15504,11 +15504,11 @@ pub struct DescribeInstanceSqlHaHistoryStatesRequest {
     /// The start data and time of the period for which to get the historical SQL Server High
     /// Availability states. If omitted, the API returns all available historical states.
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The end data and time of the period for which to get historical SQL Server High Availability
     /// states. If omitted, the API returns historical states up to the current date and time.
     @aws.Query(name: "EndTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The token to use to retrieve the next page of results.
     @aws.Query(name: "NextToken")
     pub next_token: Option<str> = .None
@@ -16830,11 +16830,11 @@ pub struct DescribeNetworkInsightsAccessScopeAnalysesRequest {
     /// Filters the results based on the start time. The analysis must have started on or after this
     /// time.
     @aws.Query(name: "AnalysisStartTimeBegin")
-    pub analysis_start_time_begin: Option<aws.Timestamp> = .None
+    pub analysis_start_time_begin: Option<std.time.Timestamp> = .None
     /// Filters the results based on the start time. The analysis must have started on or before
     /// this time.
     @aws.Query(name: "AnalysisStartTimeEnd")
-    pub analysis_start_time_end: Option<aws.Timestamp> = .None
+    pub analysis_start_time_end: Option<std.time.Timestamp> = .None
     /// There are no supported filters.
     @aws.Query(name: "Filter")
     pub filters: Option<Vec<Filter>> = .None
@@ -16906,10 +16906,10 @@ pub struct DescribeNetworkInsightsAnalysesRequest {
     pub network_insights_path_id: Option<str> = .None
     /// The time when the network insights analyses started.
     @aws.Query(name: "AnalysisStartTime")
-    pub analysis_start_time: Option<aws.Timestamp> = .None
+    pub analysis_start_time: Option<std.time.Timestamp> = .None
     /// The time when the network insights analyses ended.
     @aws.Query(name: "AnalysisEndTime")
-    pub analysis_end_time: Option<aws.Timestamp> = .None
+    pub analysis_end_time: Option<std.time.Timestamp> = .None
     /// The filters.
     @aws.Query(name: "Filter")
     pub filters: Option<Vec<Filter>> = .None
@@ -18265,7 +18265,7 @@ pub struct DescribeSpotFleetRequestHistoryRequest {
     /// The starting date and time for the events, in UTC format (for example,
     /// YYYY-MM-DDTHH:MM:SSZ).
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The token to include in another request to get the next page of items. This value is null
     /// when there are no more items to return.
     @aws.Query(name: "NextToken")
@@ -18285,7 +18285,7 @@ pub struct DescribeSpotFleetRequestHistoryResponse {
     /// The last date and time for the events, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     /// All records up to this time were retrieved.
     @aws.Xml(name: "lastEvaluatedTime")
-    pub last_evaluated_time: Option<aws.Timestamp> = .None
+    pub last_evaluated_time: Option<std.time.Timestamp> = .None
     /// The token to include in another request to get the next page of items. This value is null
     /// when there are no more items to return.
     @aws.Xml(name: "nextToken")
@@ -18296,7 +18296,7 @@ pub struct DescribeSpotFleetRequestHistoryResponse {
     /// The starting date and time for the events, in UTC format (for example,
     /// YYYY-MM-DDTHH:MM:SSZ).
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
 }
 
 /// Contains the parameters for DescribeSpotFleetRequests.
@@ -18382,11 +18382,11 @@ pub struct DescribeSpotPriceHistoryRequest {
     /// The date and time, up to the past 90 days, from which to start retrieving the price history
     /// data, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The date and time, up to the current date, from which to stop retrieving the price history
     /// data, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     @aws.Query(name: "EndTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// Filters the results by the specified instance types.
     @aws.Query(name: "InstanceType")
     pub instance_types: Option<Vec<InstanceType>> = .None
@@ -20736,7 +20736,7 @@ pub struct DisableFastLaunchResult {
     pub state_transition_reason: Option<str> = .None
     /// The time that the state changed for Windows fast launch for the Windows AMI.
     @aws.Xml(name: "stateTransitionTime")
-    pub state_transition_time: Option<aws.Timestamp> = .None
+    pub state_transition_time: Option<std.time.Timestamp> = .None
 }
 
 /// Contains information about the errors that occurred when disabling fast snapshot restores.
@@ -20803,19 +20803,19 @@ pub struct DisableFastSnapshotRestoreSuccessItem {
     pub owner_alias: Option<str> = .None
     /// The time at which fast snapshot restores entered the enabling state.
     @aws.Xml(name: "enablingTime")
-    pub enabling_time: Option<aws.Timestamp> = .None
+    pub enabling_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the optimizing state.
     @aws.Xml(name: "optimizingTime")
-    pub optimizing_time: Option<aws.Timestamp> = .None
+    pub optimizing_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the enabled state.
     @aws.Xml(name: "enabledTime")
-    pub enabled_time: Option<aws.Timestamp> = .None
+    pub enabled_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the disabling state.
     @aws.Xml(name: "disablingTime")
-    pub disabling_time: Option<aws.Timestamp> = .None
+    pub disabling_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the disabled state.
     @aws.Xml(name: "disabledTime")
-    pub disabled_time: Option<aws.Timestamp> = .None
+    pub disabled_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -21905,7 +21905,7 @@ pub struct EbsInfo {
 pub struct EbsInstanceBlockDevice {
     /// The time stamp when the attachment initiated.
     @aws.Xml(name: "attachTime")
-    pub attach_time: Option<aws.Timestamp> = .None
+    pub attach_time: Option<std.time.Timestamp> = .None
     /// Indicates whether the volume is deleted on instance termination.
     @aws.Xml(name: "deleteOnTermination")
     pub delete_on_termination: Option<bool> = .None
@@ -21980,7 +21980,7 @@ pub struct EbsOptimizedInfo {
 pub struct EbsStatusDetails {
     /// The date and time when the attached EBS status check failed.
     @aws.Xml(name: "impairedSince")
-    pub impaired_since: Option<aws.Timestamp> = .None
+    pub impaired_since: Option<std.time.Timestamp> = .None
     /// The name of the attached EBS status check.
     @aws.Xml(name: "name")
     pub name: Option<StatusName> = .None
@@ -22038,7 +22038,7 @@ pub struct Ec2InstanceConnectEndpoint {
     pub availability_zone: Option<str> = .None
     /// The date and time that the EC2 Instance Connect Endpoint was created.
     @aws.Xml(name: "createdAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
     /// The ID of the subnet in which the EC2 Instance Connect Endpoint was created.
     @aws.Xml(name: "subnetId")
     pub subnet_id: Option<str> = .None
@@ -22179,7 +22179,7 @@ pub struct ElasticInferenceAcceleratorAssociation {
     pub elastic_inference_accelerator_association_state: Option<str> = .None
     /// The time at which the elastic inference accelerator is associated with an instance.
     @aws.Xml(name: "elasticInferenceAcceleratorAssociationTime")
-    pub elastic_inference_accelerator_association_time: Option<aws.Timestamp> = .None
+    pub elastic_inference_accelerator_association_time: Option<std.time.Timestamp> = .None
 }
 
 /// ENA Express uses Amazon Web Services Scalable Reliable Datagram (SRD) technology to increase the
@@ -22488,7 +22488,7 @@ pub struct EnableFastLaunchResult {
     pub state_transition_reason: Option<str> = .None
     /// The time that the state changed for Windows fast launch for the AMI.
     @aws.Xml(name: "stateTransitionTime")
-    pub state_transition_time: Option<aws.Timestamp> = .None
+    pub state_transition_time: Option<std.time.Timestamp> = .None
 }
 
 /// Contains information about the errors that occurred when enabling fast snapshot restores.
@@ -22555,19 +22555,19 @@ pub struct EnableFastSnapshotRestoreSuccessItem {
     pub owner_alias: Option<str> = .None
     /// The time at which fast snapshot restores entered the enabling state.
     @aws.Xml(name: "enablingTime")
-    pub enabling_time: Option<aws.Timestamp> = .None
+    pub enabling_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the optimizing state.
     @aws.Xml(name: "optimizingTime")
-    pub optimizing_time: Option<aws.Timestamp> = .None
+    pub optimizing_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the enabled state.
     @aws.Xml(name: "enabledTime")
-    pub enabled_time: Option<aws.Timestamp> = .None
+    pub enabled_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the disabling state.
     @aws.Xml(name: "disablingTime")
-    pub disabling_time: Option<aws.Timestamp> = .None
+    pub disabling_time: Option<std.time.Timestamp> = .None
     /// The time at which fast snapshot restores entered the disabled state.
     @aws.Xml(name: "disabledTime")
-    pub disabled_time: Option<aws.Timestamp> = .None
+    pub disabled_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -22629,7 +22629,7 @@ pub struct EnableImageDeprecationRequest {
     /// YYYY-MM-DDTHH:MM:SSZ. If you specify a value for seconds, Amazon EC2 rounds the seconds to
     /// the nearest minute.
     @aws.Query(name: "DeprecateAt")
-    pub deprecate_at: Option<aws.Timestamp> = .None
+    pub deprecate_at: Option<std.time.Timestamp> = .None
     /// Checks whether you have the required permissions for the action, without actually making the
     /// request, and provides an error response. If you have the required permissions, the error
     /// response is DryRunOperation. Otherwise, it is UnauthorizedOperation.
@@ -23759,7 +23759,7 @@ pub struct FleetCapacityReservation {
     pub ebs_optimized: Option<bool> = .None
     /// The date and time at which the Capacity Reservation was created.
     @aws.Xml(name: "createDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The weight of the instance type in the Capacity Reservation Fleet. For more information, see
     /// Instance type weight in the Amazon EC2 User Guide.
     @aws.Xml(name: "weight")
@@ -23791,7 +23791,7 @@ pub struct FleetData {
     pub activity_status: Option<FleetActivityStatus> = .None
     /// The creation date and time of the EC2 Fleet.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The ID of the EC2 Fleet.
     @aws.Xml(name: "fleetId")
     pub fleet_id: Option<str> = .None
@@ -23836,12 +23836,12 @@ pub struct FleetData {
     /// The start date and time of the request, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     /// The default is to start fulfilling the request immediately.
     @aws.Xml(name: "validFrom")
-    pub valid_from: Option<aws.Timestamp> = .None
+    pub valid_from: Option<std.time.Timestamp> = .None
     /// The end date and time of the request, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ). At
     /// this point, no new instance requests are placed or able to fulfill the request. The default
     /// end date is 7 days from the current date.
     @aws.Xml(name: "validUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// Indicates whether EC2 Fleet should replace unhealthy Spot Instances. Supported only for
     /// fleets of type maintain. For more information, see EC2 Fleet health checks in the Amazon EC2
     /// User Guide.
@@ -24229,10 +24229,10 @@ pub struct FlexCostAllocationPolicyAssociationDescription {
     pub owner_account: Option<str> = .None
     /// The date and time when the association was created.
     @aws.Xml(name: "associatedAt")
-    pub associated_at: Option<aws.Timestamp> = .None
+    pub associated_at: Option<std.time.Timestamp> = .None
     /// The date and time when the association is expected to apply to network traffic.
     @aws.Xml(name: "expectedEffectiveAt")
-    pub expected_effective_at: Option<aws.Timestamp> = .None
+    pub expected_effective_at: Option<std.time.Timestamp> = .None
     /// The mode of the association.
     @aws.Xml(name: "associationMode")
     pub association_mode: Option<FlexCostAllocationAssociationMode> = .None
@@ -24277,13 +24277,13 @@ pub struct FlexCostAllocationPolicyDescription {
     /// The date and time when the latest version of the policy is expected to apply to network
     /// traffic. The policy configuration in this response is from the latest version.
     @aws.Xml(name: "versionExpectedEffectiveAt")
-    pub version_expected_effective_at: Option<aws.Timestamp> = .None
+    pub version_expected_effective_at: Option<std.time.Timestamp> = .None
     /// The date and time when the policy was created.
     @aws.Xml(name: "policyCreatedAt")
-    pub policy_created_at: Option<aws.Timestamp> = .None
+    pub policy_created_at: Option<std.time.Timestamp> = .None
     /// The date and time when the policy was last updated.
     @aws.Xml(name: "updatedAt")
-    pub updated_at: Option<aws.Timestamp> = .None
+    pub updated_at: Option<std.time.Timestamp> = .None
     /// The entity that manages the policy.
     @aws.Xml(name: "managedBy")
     pub managed_by: Option<ManagedBy> = .None
@@ -24321,10 +24321,10 @@ pub struct FlexCostAllocationPolicyVersion {
     pub description: Option<str> = .None
     /// The date and time when this version of the policy is expected to apply to network traffic.
     @aws.Xml(name: "expectedEffectiveAt")
-    pub expected_effective_at: Option<aws.Timestamp> = .None
+    pub expected_effective_at: Option<std.time.Timestamp> = .None
     /// The date and time when this version of the policy was created.
     @aws.Xml(name: "createdAt")
-    pub created_at: Option<aws.Timestamp> = .None
+    pub created_at: Option<std.time.Timestamp> = .None
 }
 
 /// Describes a flow log.
@@ -24332,7 +24332,7 @@ pub struct FlexCostAllocationPolicyVersion {
 pub struct FlowLog {
     /// The date and time the flow log was created.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// Information about the error that occurred. Rate limited indicates that CloudWatch Logs
     /// throttling has been applied for one or more network interfaces, or that you've reached the
     /// limit on the number of log groups that you can create. Access error indicates that the IAM
@@ -24440,10 +24440,10 @@ pub struct FpgaImage {
     pub state: Option<FpgaImageState> = .None
     /// The date and time the AFI was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The time of the most recent update to the AFI.
     @aws.Xml(name: "updateTime")
-    pub update_time: Option<aws.Timestamp> = .None
+    pub update_time: Option<std.time.Timestamp> = .None
     /// The ID of the Amazon Web Services account that owns the AFI.
     @aws.Xml(name: "ownerId")
     pub owner_id: Option<str> = .None
@@ -24612,11 +24612,11 @@ pub struct GetAwsNetworkPerformanceDataRequest {
     /// The starting time for the performance data request. The starting time must be formatted as
     /// yyyy-mm-ddThh:mm:ss. For example, 2022-06-10T12:00:00.000Z.
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The ending time for the performance data request. The end time must be formatted as
     /// yyyy-mm-ddThh:mm:ss. For example, 2022-06-12T12:00:00.000Z.
     @aws.Query(name: "EndTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The maximum number of results to return with a single call. To retrieve the remaining
     /// results, make another call with the returned nextToken value.
     @aws.Query(name: "MaxResults")
@@ -24697,11 +24697,11 @@ pub struct GetCapacityManagerAttributesResult {
     /// The timestamp of the earliest data point available in Capacity Manager, in milliseconds
     /// since epoch. This indicates how far back historical data is available for queries.
     @aws.Xml(name: "earliestDatapointTimestamp")
-    pub earliest_datapoint_timestamp: Option<aws.Timestamp> = .None
+    pub earliest_datapoint_timestamp: Option<std.time.Timestamp> = .None
     /// The timestamp of the most recent data point ingested by Capacity Manager, in milliseconds
     /// since epoch. This indicates how current your capacity data is.
     @aws.Xml(name: "latestDatapointTimestamp")
-    pub latest_datapoint_timestamp: Option<aws.Timestamp> = .None
+    pub latest_datapoint_timestamp: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -24712,11 +24712,11 @@ pub struct GetCapacityManagerMetricDataRequest {
     /// The start time for the metric data query, in ISO 8601 format. The time range (end time -
     /// start time) must be a multiple of the specified period.
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The end time for the metric data query, in ISO 8601 format. If the end time is beyond the
     /// latest ingested data, it will be automatically adjusted to the latest available data point.
     @aws.Query(name: "EndTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The granularity, in seconds, of the returned data points.
     @aws.Query(name: "Period")
     pub period: Option<i32> = .None
@@ -24768,11 +24768,11 @@ pub struct GetCapacityManagerMetricDimensionsRequest {
     /// The start time for the dimension query, in ISO 8601 format. Only dimensions with data in
     /// this time range will be returned.
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The end time for the dimension query, in ISO 8601 format. Only dimensions with data in this
     /// time range will be returned.
     @aws.Query(name: "EndTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The metric names to use as an additional filter when retrieving dimensions. Only dimensions
     /// that have data for these metrics will be returned. Required parameter with maximum size of 1
     /// for v1.
@@ -25027,7 +25027,7 @@ pub struct GetConsoleOutputResult {
     pub instance_id: Option<str> = .None
     /// The time at which the output was last updated.
     @aws.Xml(name: "timestamp")
-    pub timestamp: Option<aws.Timestamp> = .None
+    pub timestamp: Option<std.time.Timestamp> = .None
     /// The console output, base64-encoded. If you are using a command line tool, the tool decodes
     /// the output for you.
     @aws.Xml(name: "output")
@@ -25088,10 +25088,10 @@ pub struct GetDeclarativePoliciesReportSummaryResult {
     pub target_id: Option<str> = .None
     /// The time when the report generation started.
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The time when the report generation ended.
     @aws.Xml(name: "endTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The total number of accounts associated with the specified targetId.
     @aws.Xml(name: "numberOfAccounts")
     pub number_of_accounts: Option<i32> = .None
@@ -25468,11 +25468,11 @@ pub struct GetIpamAddressHistoryRequest {
     /// The start of the time period for which you are looking for history. If you omit this option,
     /// it will default to the value of EndTime.
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The end of the time period for which you are looking for history. If you omit this option,
     /// it will default to the current time.
     @aws.Query(name: "EndTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The maximum number of historical results you would like returned per page. Defaults to 100.
     @aws.Query(name: "MaxResults")
     pub max_results: Option<i32> = .None
@@ -25559,7 +25559,7 @@ pub struct GetIpamDiscoveredPublicAddressesResult {
     pub ipam_discovered_public_addresses: Option<Vec<IpamDiscoveredPublicAddress>> = .None
     /// The oldest successful resource discovery time.
     @aws.Xml(name: "oldestSampleTime")
-    pub oldest_sample_time: Option<aws.Timestamp> = .None
+    pub oldest_sample_time: Option<std.time.Timestamp> = .None
     /// The token to use to retrieve the next page of results. This value is null when there are no
     /// more results to return.
     @aws.Xml(name: "nextToken")
@@ -26076,10 +26076,10 @@ pub struct GetIpamRoutingPolicyRegistrationDeltasRequest {
     pub delta_id: Option<str> = .None
     /// The start of the time range to filter deltas by.
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The end of the time range to filter deltas by.
     @aws.Query(name: "EndTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The chronological order to return results in. Valid values: forward | reverse.
     @aws.Query(name: "ChronologicalOrder")
     pub chronological_order: Option<ChronologicalOrder> = .None
@@ -26331,7 +26331,7 @@ pub struct GetPasswordDataResult {
     pub instance_id: Option<str> = .None
     /// The time the data was last updated.
     @aws.Xml(name: "timestamp")
-    pub timestamp: Option<aws.Timestamp> = .None
+    pub timestamp: Option<std.time.Timestamp> = .None
     /// The password of the instance. Returns an empty string if the password is not available.
     @aws.Xml(name: "passwordData")
     pub password_data: Option<str> = .None
@@ -26365,7 +26365,7 @@ pub struct GetReservedInstancesExchangeQuoteResult {
     pub is_valid_exchange: Option<bool> = .None
     /// The new end date of the reservation term.
     @aws.Xml(name: "outputReservedInstancesWillExpireAt")
-    pub output_reserved_instances_will_expire_at: Option<aws.Timestamp> = .None
+    pub output_reserved_instances_will_expire_at: Option<std.time.Timestamp> = .None
     /// The total true upfront charge for the exchange.
     @aws.Xml(name: "paymentDue")
     pub payment_due: Option<str> = .None
@@ -27293,7 +27293,7 @@ pub struct HistoryRecord {
     pub event_type: Option<EventType> = .None
     /// The date and time of the event, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     @aws.Xml(name: "timestamp")
-    pub timestamp: Option<aws.Timestamp> = .None
+    pub timestamp: Option<std.time.Timestamp> = .None
 }
 
 /// Describes an event in the history of an EC2 Fleet.
@@ -27307,7 +27307,7 @@ pub struct HistoryRecordEntry {
     pub event_type: Option<FleetEventType> = .None
     /// The date and time of the event, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ).
     @aws.Xml(name: "timestamp")
-    pub timestamp: Option<aws.Timestamp> = .None
+    pub timestamp: Option<std.time.Timestamp> = .None
 }
 
 /// Describes the properties of the Dedicated Host.
@@ -27344,10 +27344,10 @@ pub struct Host {
     pub state: Option<AllocationState> = .None
     /// The time that the Dedicated Host was allocated.
     @aws.Xml(name: "allocationTime")
-    pub allocation_time: Option<aws.Timestamp> = .None
+    pub allocation_time: Option<std.time.Timestamp> = .None
     /// The time that the Dedicated Host was released.
     @aws.Xml(name: "releaseTime")
-    pub release_time: Option<aws.Timestamp> = .None
+    pub release_time: Option<std.time.Timestamp> = .None
     /// Any tags assigned to the Dedicated Host.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -27486,7 +27486,7 @@ pub struct HostReservation {
     pub duration: Option<i32> = .None
     /// The date and time that the reservation ends.
     @aws.Xml(name: "end")
-    pub end: Option<aws.Timestamp> = .None
+    pub end: Option<std.time.Timestamp> = .None
     /// The IDs of the Dedicated Hosts associated with the reservation.
     @aws.Xml(name: "hostIdSet", list: "item")
     pub host_id_set: Option<Vec<str>> = .None
@@ -27509,7 +27509,7 @@ pub struct HostReservation {
     pub payment_option: Option<PaymentOption> = .None
     /// The date and time that the reservation started.
     @aws.Xml(name: "start")
-    pub start: Option<aws.Timestamp> = .None
+    pub start: Option<std.time.Timestamp> = .None
     /// The state of the reservation.
     @aws.Xml(name: "state")
     pub state: Option<ReservationState> = .None
@@ -27565,7 +27565,7 @@ pub struct IamInstanceProfileAssociation {
     pub state: Option<IamInstanceProfileAssociationState> = .None
     /// The time the IAM instance profile was associated with the instance.
     @aws.Xml(name: "timestamp")
-    pub timestamp: Option<aws.Timestamp> = .None
+    pub timestamp: Option<std.time.Timestamp> = .None
 }
 
 /// Describes an IAM instance profile.
@@ -27600,7 +27600,7 @@ pub struct IdFormat {
     /// The date in UTC at which you are permanently switched over to using longer IDs. If a
     /// deadline is not yet available for this resource type, this field is not returned.
     @aws.Xml(name: "deadline")
-    pub deadline: Option<aws.Timestamp> = .None
+    pub deadline: Option<std.time.Timestamp> = .None
     /// The type of resource.
     @aws.Xml(name: "resource")
     pub resource: Option<str> = .None
@@ -27792,7 +27792,7 @@ pub struct Image {
 pub struct ImageAncestryEntry {
     /// The date and time when this AMI was created.
     @aws.Xml(name: "creationDate")
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
     /// The ID of this AMI.
     @aws.Xml(name: "imageId")
     pub image_id: Option<str> = .None
@@ -27966,11 +27966,11 @@ pub struct ImageFinding {
     /// The date and time, in the ISO 8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ),
     /// when Amazon Inspector first observed the finding.
     @aws.Xml(name: "firstObservedAt")
-    pub first_observed_at: Option<aws.Timestamp> = .None
+    pub first_observed_at: Option<std.time.Timestamp> = .None
     /// The date and time, in the ISO 8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ),
     /// when Amazon Inspector last updated the finding.
     @aws.Xml(name: "updatedAt")
-    pub updated_at: Option<aws.Timestamp> = .None
+    pub updated_at: Option<std.time.Timestamp> = .None
     /// The title of the finding.
     @aws.Xml(name: "title")
     pub title: Option<str> = .None
@@ -28040,10 +28040,10 @@ pub struct ImageRecycleBinInfo {
     pub description: Option<str> = .None
     /// The date and time when the AMI entered the Recycle Bin.
     @aws.Xml(name: "recycleBinEnterTime")
-    pub recycle_bin_enter_time: Option<aws.Timestamp> = .None
+    pub recycle_bin_enter_time: Option<std.time.Timestamp> = .None
     /// The date and time when the AMI is to be permanently deleted from the Recycle Bin.
     @aws.Xml(name: "recycleBinExitTime")
-    pub recycle_bin_exit_time: Option<aws.Timestamp> = .None
+    pub recycle_bin_exit_time: Option<std.time.Timestamp> = .None
 }
 
 /// A resource that is referencing an image.
@@ -28083,11 +28083,11 @@ pub struct ImageUsageReport {
     pub state_reason: Option<str> = .None
     /// The date and time when the report was created.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The date and time when Amazon EC2 will delete the report (30 days after the report was
     /// created).
     @aws.Xml(name: "expirationTime")
-    pub expiration_time: Option<aws.Timestamp> = .None
+    pub expiration_time: Option<std.time.Timestamp> = .None
     /// Any tags assigned to the report.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -28115,7 +28115,7 @@ pub struct ImageUsageReportEntry {
     pub image_id: Option<str> = .None
     /// The date and time the report creation was initiated.
     @aws.Xml(name: "reportCreationTime")
-    pub report_creation_time: Option<aws.Timestamp> = .None
+    pub report_creation_time: Option<std.time.Timestamp> = .None
 }
 
 /// A resource type to include in the report. Associated options can also be specified if the
@@ -28183,11 +28183,11 @@ pub struct ImageWatermark {
     /// The creation date of the source AMI, in the following format:
     /// YYYY-MM-DDTHH:MM:SS.ssssss+HH:MM.
     @aws.Xml(name: "sourceImageCreationTime")
-    pub source_image_creation_time: Option<aws.Timestamp> = .None
+    pub source_image_creation_time: Option<std.time.Timestamp> = .None
     /// The date and time the watermark was attached to the AMI, in the following format:
     /// YYYY-MM-DDTHH:MM:SS.ssssss+HH:MM.
     @aws.Xml(name: "watermarkCreationTime")
-    pub watermark_creation_time: Option<aws.Timestamp> = .None
+    pub watermark_creation_time: Option<std.time.Timestamp> = .None
 }
 
 /// The watermark filter criteria for an allowed image. Each entry can specify one or more fields.
@@ -28873,7 +28873,7 @@ pub struct Instance {
     pub usage_operation: Option<str> = .None
     /// The time that the usage operation was last updated.
     @aws.Xml(name: "usageOperationUpdateTime")
-    pub usage_operation_update_time: Option<aws.Timestamp> = .None
+    pub usage_operation_update_time: Option<std.time.Timestamp> = .None
     /// The options for the instance hostname.
     @aws.Xml(name: "privateDnsNameOptions")
     pub private_dns_name_options: Option<PrivateDnsNameOptionsResponse> = .None
@@ -28937,7 +28937,7 @@ pub struct Instance {
     /// The time that the instance was last launched. To determine the time that instance was first
     /// launched, see the attachment time for the primary network interface.
     @aws.Xml(name: "launchTime")
-    pub launch_time: Option<aws.Timestamp> = .None
+    pub launch_time: Option<std.time.Timestamp> = .None
     /// The location where the instance launched, if applicable.
     @aws.Xml(name: "placement")
     pub placement: Option<Placement> = .None
@@ -29349,7 +29349,7 @@ pub struct InstanceImageMetadata {
     pub instance_type: Option<InstanceType> = .None
     /// The time the instance was launched.
     @aws.Xml(name: "launchTime")
-    pub launch_time: Option<aws.Timestamp> = .None
+    pub launch_time: Option<std.time.Timestamp> = .None
     /// The Availability Zone or Local Zone of the instance.
     @aws.Xml(name: "availabilityZone")
     pub availability_zone: Option<str> = .None
@@ -29627,7 +29627,7 @@ pub struct InstanceNetworkInterfaceAssociation {
 pub struct InstanceNetworkInterfaceAttachment {
     /// The time stamp when the attachment initiated.
     @aws.Xml(name: "attachTime")
-    pub attach_time: Option<aws.Timestamp> = .None
+    pub attach_time: Option<std.time.Timestamp> = .None
     /// The ID of the network interface attachment.
     @aws.Xml(name: "attachmentId")
     pub attachment_id: Option<str> = .None
@@ -30172,7 +30172,7 @@ pub struct InstanceSecondaryInterface {
 pub struct InstanceSecondaryInterfaceAttachment {
     /// The timestamp when the attachment was created.
     @aws.Xml(name: "attachTime")
-    pub attach_time: Option<aws.Timestamp> = .None
+    pub attach_time: Option<std.time.Timestamp> = .None
     /// The ID of the attachment.
     @aws.Xml(name: "attachmentId")
     pub attachment_id: Option<str> = .None
@@ -30367,7 +30367,7 @@ pub struct InstanceStatusDetails {
     /// The time when a status check failed. For an instance that was launched and impaired, this is
     /// the time when the instance was launched.
     @aws.Xml(name: "impairedSince")
-    pub impaired_since: Option<aws.Timestamp> = .None
+    pub impaired_since: Option<std.time.Timestamp> = .None
     /// The type of instance status.
     @aws.Xml(name: "name")
     pub name: Option<StatusName> = .None
@@ -30390,13 +30390,13 @@ pub struct InstanceStatusEvent {
     pub description: Option<str> = .None
     /// The latest scheduled end time for the event.
     @aws.Xml(name: "notAfter")
-    pub not_after: Option<aws.Timestamp> = .None
+    pub not_after: Option<std.time.Timestamp> = .None
     /// The earliest scheduled start time for the event.
     @aws.Xml(name: "notBefore")
-    pub not_before: Option<aws.Timestamp> = .None
+    pub not_before: Option<std.time.Timestamp> = .None
     /// The deadline for starting the event.
     @aws.Xml(name: "notBeforeDeadline")
-    pub not_before_deadline: Option<aws.Timestamp> = .None
+    pub not_before_deadline: Option<std.time.Timestamp> = .None
 }
 
 /// Describes the status of an instance.
@@ -30881,12 +30881,12 @@ pub struct IpamAddressHistoryRecord {
     /// picked up in periodic snapshots, so the start time may have occurred before this specific
     /// time.
     @aws.Xml(name: "sampledStartTime")
-    pub sampled_start_time: Option<aws.Timestamp> = .None
+    pub sampled_start_time: Option<std.time.Timestamp> = .None
     /// Sampled end time of the resource-to-CIDR association within the IPAM scope. Changes are
     /// picked up in periodic snapshots, so the end time may have occurred before this specific
     /// time.
     @aws.Xml(name: "sampledEndTime")
-    pub sampled_end_time: Option<aws.Timestamp> = .None
+    pub sampled_end_time: Option<std.time.Timestamp> = .None
 }
 
 /// A signed document that proves that you are authorized to bring the specified IP address range to
@@ -30919,10 +30919,10 @@ pub struct IpamDiscoveredAccount {
     pub failure_reason: Option<IpamDiscoveryFailureReason> = .None
     /// The last attempted resource discovery time.
     @aws.Xml(name: "lastAttemptedDiscoveryTime")
-    pub last_attempted_discovery_time: Option<aws.Timestamp> = .None
+    pub last_attempted_discovery_time: Option<std.time.Timestamp> = .None
     /// The last successful resource discovery time.
     @aws.Xml(name: "lastSuccessfulDiscoveryTime")
-    pub last_successful_discovery_time: Option<aws.Timestamp> = .None
+    pub last_successful_discovery_time: Option<std.time.Timestamp> = .None
     /// The ID of an Organizational Unit in Amazon Web Services Organizations.
     @aws.Xml(name: "organizationalUnitId")
     pub organizational_unit_id: Option<str> = .None
@@ -30990,7 +30990,7 @@ pub struct IpamDiscoveredPublicAddress {
     pub security_groups: Option<Vec<IpamPublicAddressSecurityGroup>> = .None
     /// The last successful resource discovery time.
     @aws.Xml(name: "sampleTime")
-    pub sample_time: Option<aws.Timestamp> = .None
+    pub sample_time: Option<std.time.Timestamp> = .None
 }
 
 /// An IPAM discovered resource CIDR. A discovered resource is a resource CIDR monitored under a
@@ -31041,7 +31041,7 @@ pub struct IpamDiscoveredResourceCidr {
     pub network_interface_attachment_status: Option<IpamNetworkInterfaceAttachmentStatus> = .None
     /// The last successful resource discovery time.
     @aws.Xml(name: "sampleTime")
-    pub sample_time: Option<aws.Timestamp> = .None
+    pub sample_time: Option<std.time.Timestamp> = .None
     /// The Availability Zone ID.
     @aws.Xml(name: "availabilityZoneId")
     pub availability_zone_id: Option<str> = .None
@@ -31082,7 +31082,7 @@ pub struct IpamDiscoveredRoute {
     pub ipam_pool_id: Option<str> = .None
     /// The time when the route was last sampled.
     @aws.Xml(name: "sampleTime")
-    pub sample_time: Option<aws.Timestamp> = .None
+    pub sample_time: Option<std.time.Timestamp> = .None
 }
 
 /// The discovery failure reason.
@@ -31125,7 +31125,7 @@ pub struct IpamExternalResourceVerificationToken {
     pub token_name: Option<str> = .None
     /// Token expiration.
     @aws.Xml(name: "notAfter")
-    pub not_after: Option<aws.Timestamp> = .None
+    pub not_after: Option<std.time.Timestamp> = .None
     /// Token status.
     @aws.Xml(name: "status")
     pub status: Option<TokenState> = .None
@@ -31193,7 +31193,7 @@ pub struct IpamInternetRegistryAssociationAsn {
     pub asn: Option<str> = .None
     /// The time when the ASN was last observed at the internet registry.
     @aws.Xml(name: "lastObservedAt")
-    pub last_observed_at: Option<aws.Timestamp> = .None
+    pub last_observed_at: Option<std.time.Timestamp> = .None
 }
 
 /// Contains information about an IP address CIDR registered at an internet registry and associated
@@ -31205,7 +31205,7 @@ pub struct IpamInternetRegistryAssociationCidr {
     pub cidr: Option<str> = .None
     /// The time when the CIDR was last observed at the internet registry.
     @aws.Xml(name: "lastObservedAt")
-    pub last_observed_at: Option<aws.Timestamp> = .None
+    pub last_observed_at: Option<std.time.Timestamp> = .None
 }
 
 /// The operating Regions for an IPAM. Operating Regions are Amazon Web Services Regions where the
@@ -31937,7 +31937,7 @@ pub struct IpamRouteOriginAuthorization {
     pub r#match: Option<bool> = .None
     /// The expiration date of the ROA.
     @aws.Xml(name: "expiration")
-    pub expiration: Option<aws.Timestamp> = .None
+    pub expiration: Option<std.time.Timestamp> = .None
 }
 
 /// Contains information about a Route Origin Authorization (ROA) currently published in the RPKI.
@@ -31965,7 +31965,7 @@ pub struct IpamRouteOverlap {
     pub asn: Option<str> = .None
     /// The time when the overlap was detected.
     @aws.Xml(name: "detectedAt")
-    pub detected_at: Option<aws.Timestamp> = .None
+    pub detected_at: Option<std.time.Timestamp> = .None
 }
 
 /// Contains information about a route protection finding, including the RPKI validation status of a
@@ -32013,10 +32013,10 @@ pub struct IpamRouteProtectionFinding {
     pub route_overlaps: Option<Vec<IpamRouteOverlap>> = .None
     /// The time when the route was last sampled.
     @aws.Xml(name: "sampleTime")
-    pub sample_time: Option<aws.Timestamp> = .None
+    pub sample_time: Option<std.time.Timestamp> = .None
     /// The time when the ROA data was last sampled.
     @aws.Xml(name: "roaSampleTime")
-    pub roa_sample_time: Option<aws.Timestamp> = .None
+    pub roa_sample_time: Option<std.time.Timestamp> = .None
 }
 
 /// Contains information about a routing policy registration that represents a Route Origin
@@ -32272,7 +32272,7 @@ pub struct KeyPairInfo {
     /// If you used Amazon EC2 to create the key pair, this is the date and time when the key was
     /// created, in ISO 8601 date-time format, in the UTC time zone.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The name of the key pair.
     @aws.Xml(name: "keyName")
     pub key_name: Option<str> = .None
@@ -32391,7 +32391,7 @@ pub struct LaunchTemplate {
     pub launch_template_name: Option<str> = .None
     /// The time launch template was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The principal that created the launch template.
     @aws.Xml(name: "createdBy")
     pub created_by: Option<str> = .None
@@ -33339,7 +33339,7 @@ pub struct LaunchTemplateSpotMarketOptions {
     /// instances launch, the request is canceled, or this date is reached. If the request is
     /// persistent, it remains active until it is canceled or this date and time is reached.
     @aws.Xml(name: "validUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// The behavior when a Spot Instance is interrupted.
     @aws.Xml(name: "instanceInterruptionBehavior")
     pub instance_interruption_behavior: Option<InstanceInterruptionBehavior> = .None
@@ -33364,7 +33364,7 @@ pub struct LaunchTemplateSpotMarketOptionsRequest {
     /// The end date of the request, in UTC format (YYYY-MM-DDTHH:MM:SSZ). Supported only for
     /// persistent requests.
     @aws.Query(name: "ValidUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// The behavior when a Spot Instance is interrupted. The default is terminate.
     @aws.Query(name: "InstanceInterruptionBehavior")
     pub instance_interruption_behavior: Option<InstanceInterruptionBehavior> = .None
@@ -33409,7 +33409,7 @@ pub struct LaunchTemplateVersion {
     pub version_description: Option<str> = .None
     /// The time the version was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The principal that created the version.
     @aws.Xml(name: "createdBy")
     pub created_by: Option<str> = .None
@@ -33862,7 +33862,7 @@ pub struct LockSnapshotRequest {
     /// The date and time at which the snapshot lock is to automatically expire, in the UTC time
     /// zone (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Query(name: "ExpirationDate")
-    pub expiration_date: Option<aws.Timestamp> = .None
+    pub expiration_date: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Xml, Default)
@@ -33882,19 +33882,19 @@ pub struct LockSnapshotResult {
     /// The date and time at which the compliance mode cooling-off period expires, in the UTC time
     /// zone (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "coolOffPeriodExpiresOn")
-    pub cool_off_period_expires_on: Option<aws.Timestamp> = .None
+    pub cool_off_period_expires_on: Option<std.time.Timestamp> = .None
     /// The date and time at which the snapshot was locked, in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "lockCreatedOn")
-    pub lock_created_on: Option<aws.Timestamp> = .None
+    pub lock_created_on: Option<std.time.Timestamp> = .None
     /// The date and time at which the lock will expire, in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "lockExpiresOn")
-    pub lock_expires_on: Option<aws.Timestamp> = .None
+    pub lock_expires_on: Option<std.time.Timestamp> = .None
     /// The date and time at which the lock duration started, in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "lockDurationStartTime")
-    pub lock_duration_start_time: Option<aws.Timestamp> = .None
+    pub lock_duration_start_time: Option<std.time.Timestamp> = .None
 }
 
 /// Information about a locked snapshot.
@@ -33918,19 +33918,19 @@ pub struct LockedSnapshotsInfo {
     /// The date and time at which the compliance mode cooling-off period expires, in the UTC time
     /// zone (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "coolOffPeriodExpiresOn")
-    pub cool_off_period_expires_on: Option<aws.Timestamp> = .None
+    pub cool_off_period_expires_on: Option<std.time.Timestamp> = .None
     /// The date and time at which the snapshot was locked, in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "lockCreatedOn")
-    pub lock_created_on: Option<aws.Timestamp> = .None
+    pub lock_created_on: Option<std.time.Timestamp> = .None
     /// The date and time at which the lock duration started, in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "lockDurationStartTime")
-    pub lock_duration_start_time: Option<aws.Timestamp> = .None
+    pub lock_duration_start_time: Option<std.time.Timestamp> = .None
     /// The date and time at which the lock will expire, in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "lockExpiresOn")
-    pub lock_expires_on: Option<aws.Timestamp> = .None
+    pub lock_expires_on: Option<std.time.Timestamp> = .None
 }
 
 /// Information about the EC2 Mac Dedicated Host.
@@ -33959,7 +33959,7 @@ pub struct MacModificationTask {
     pub mac_system_integrity_protection_config: Option<MacSystemIntegrityProtectionConfiguration> = .None
     /// The date and time the task was created, in the UTC timezone (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The tags assigned to the task.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -34034,10 +34034,10 @@ pub struct MaintenanceDetails {
     pub pending_maintenance: Option<str> = .None
     /// The timestamp after which Amazon Web Services will automatically apply maintenance.
     @aws.Xml(name: "maintenanceAutoAppliedAfter")
-    pub maintenance_auto_applied_after: Option<aws.Timestamp> = .None
+    pub maintenance_auto_applied_after: Option<std.time.Timestamp> = .None
     /// Timestamp of last applied maintenance.
     @aws.Xml(name: "lastMaintenanceApplied")
-    pub last_maintenance_applied: Option<aws.Timestamp> = .None
+    pub last_maintenance_applied: Option<std.time.Timestamp> = .None
 }
 
 /// Describes a managed prefix list.
@@ -34238,7 +34238,7 @@ pub struct MetricDataResult {
     pub dimension: Option<CapacityManagerDimension> = .None
     /// The timestamp for this data point, indicating when the capacity usage occurred.
     @aws.Xml(name: "timestamp")
-    pub timestamp: Option<aws.Timestamp> = .None
+    pub timestamp: Option<std.time.Timestamp> = .None
     /// The metric values and statistics for this data point, containing the actual capacity usage
     /// numbers.
     @aws.Xml(name: "metricValueSet", list: "item")
@@ -34252,11 +34252,11 @@ pub struct MetricPoint {
     /// The start date for the metric point. The starting date for the metric point. The starting
     /// time must be formatted as yyyy-mm-ddThh:mm:ss. For example, 2022-06-10T12:00:00.000Z.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The end date for the metric point. The ending time must be formatted as yyyy-mm-ddThh:mm:ss.
     /// For example, 2022-06-12T12:00:00.000Z.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     @aws.Xml(name: "value")
     pub value: Option<f32> = .None
     /// The status of the metric point.
@@ -34288,11 +34288,11 @@ pub struct ModificationQuoteCurrentConfiguration {
     pub reservation_state: Option<str> = .None
     /// The start date that the Capacity Reservation has before the quoted modification is applied.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The start date that the Capacity Reservation was originally requested with. This value does
     /// not change when you push out the start date.
     @aws.Xml(name: "originalStartDate")
-    pub original_start_date: Option<aws.Timestamp> = .None
+    pub original_start_date: Option<std.time.Timestamp> = .None
 }
 
 /// Describes the changes that a Capacity Reservation modification quote will apply to a Capacity
@@ -34302,11 +34302,11 @@ pub struct ModificationReservationUpdate {
     /// The date and time at which the commitment duration will expire after the modification, in
     /// the ISO8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "newCommitmentEndDate")
-    pub new_commitment_end_date: Option<aws.Timestamp> = .None
+    pub new_commitment_end_date: Option<std.time.Timestamp> = .None
     /// The start date that the Capacity Reservation will have after the modification, in the
     /// ISO8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "newStartDate")
-    pub new_start_date: Option<aws.Timestamp> = .None
+    pub new_start_date: Option<std.time.Timestamp> = .None
     /// The commitment duration, in seconds, that the Capacity Reservation will have after the
     /// modification.
     @aws.Xml(name: "newCommitmentDuration")
@@ -34515,7 +34515,7 @@ pub struct ModifyCapacityReservationFleetRequest {
     /// Reservation Fleet expires, its state changes to expired and all of the Capacity Reservations
     /// in the Fleet expire.
     @aws.Query(name: "EndDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// Checks whether you have the required permissions for the action, without actually making the
     /// request, and provides an error response. If you have the required permissions, the error
     /// response is DryRunOperation. Otherwise, it is UnauthorizedOperation.
@@ -34548,7 +34548,7 @@ pub struct ModifyCapacityReservationRequest {
     /// expires, the reserved capacity is released and you can no longer launch instances into it.
     /// The Capacity Reservation's state changes to expired when it reaches its end date and time.
     @aws.Query(name: "EndDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// Indicates the way in which the Capacity Reservation ends.
     @aws.Query(name: "EndDateType")
     pub end_date_type: Option<EndDateType> = .None
@@ -34579,7 +34579,7 @@ pub struct ModifyCapacityReservationRequest {
     /// quote from CreateCapacityReservationDateChangeQuote; pass the quote ID in QuoteId with
     /// AcceptModificationTerms set to true.
     @aws.Query(name: "StartDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The ID of the quote that describes the modification you want to apply. Generate a quote by
     /// using CreateCapacityReservationDateChangeQuote. The quote must be in the active state, and
     /// each quote can be used only once.
@@ -35183,7 +35183,7 @@ pub struct ModifyInstanceEventStartTimeRequest {
     pub instance_event_id: Option<str> = .None
     /// The new date and time when the event will take place.
     @aws.Query(name: "NotBefore")
-    pub not_before: Option<aws.Timestamp> = .None
+    pub not_before: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Xml, Default)
@@ -36012,14 +36012,14 @@ pub struct ModifyNetworkingFlexCostAllocationPolicyResult {
     pub fca_policy_id: Option<str> = .None
     /// The date and time when the policy was updated.
     @aws.Xml(name: "updatedAt")
-    pub updated_at: Option<aws.Timestamp> = .None
+    pub updated_at: Option<std.time.Timestamp> = .None
     /// The version number of the policy that this modification created.
     @aws.Xml(name: "version")
     pub version: Option<i32> = .None
     /// The date and time when the new version of the policy is expected to apply to network
     /// traffic.
     @aws.Xml(name: "versionExpectedEffectiveAt")
-    pub version_expected_effective_at: Option<aws.Timestamp> = .None
+    pub version_expected_effective_at: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Query, Default)
@@ -36229,7 +36229,7 @@ pub struct ModifySnapshotTierResult {
     pub snapshot_id: Option<str> = .None
     /// The date and time when the archive process was started.
     @aws.Xml(name: "tieringStartTime")
-    pub tiering_start_time: Option<aws.Timestamp> = .None
+    pub tiering_start_time: Option<std.time.Timestamp> = .None
 }
 
 /// Contains the parameters for ModifySpotFleetRequest.
@@ -38049,10 +38049,10 @@ pub struct NatFlexCostAllocationPolicyDocument {
 pub struct NatGateway {
     /// The date and time the NAT gateway was created.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The date and time the NAT gateway was deleted, if applicable.
     @aws.Xml(name: "deleteTime")
-    pub delete_time: Option<aws.Timestamp> = .None
+    pub delete_time: Option<std.time.Timestamp> = .None
     /// If the NAT gateway could not be created, specifies the error code for the failure.
     /// (InsufficientFreeAddressesInSubnet | Gateway.NotAttached | InvalidAllocationID.NotFound |
     /// Resource.AlreadyAssociated | InternalError | InvalidSubnetID.NotFound)
@@ -38436,10 +38436,10 @@ pub struct NetworkInsightsAccessScope {
     pub network_insights_access_scope_arn: Option<str> = .None
     /// The creation date.
     @aws.Xml(name: "createdDate")
-    pub created_date: Option<aws.Timestamp> = .None
+    pub created_date: Option<std.time.Timestamp> = .None
     /// The last updated date.
     @aws.Xml(name: "updatedDate")
-    pub updated_date: Option<aws.Timestamp> = .None
+    pub updated_date: Option<std.time.Timestamp> = .None
     /// The tags.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -38468,10 +38468,10 @@ pub struct NetworkInsightsAccessScopeAnalysis {
     pub warning_message: Option<str> = .None
     /// The analysis start date.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The analysis end date.
     @aws.Xml(name: "endDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// Indicates whether there are findings.
     @aws.Xml(name: "findingsFound")
     pub findings_found: Option<FindingsFound> = .None
@@ -38520,7 +38520,7 @@ pub struct NetworkInsightsAnalysis {
     pub filter_out_arns: Option<Vec<str>> = .None
     /// The time the analysis started.
     @aws.Xml(name: "startDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The status of the network insights analysis.
     @aws.Xml(name: "status")
     pub status: Option<AnalysisStatus> = .None
@@ -38564,7 +38564,7 @@ pub struct NetworkInsightsPath {
     pub network_insights_path_arn: Option<str> = .None
     /// The time stamp when the path was created.
     @aws.Xml(name: "createdDate")
-    pub created_date: Option<aws.Timestamp> = .None
+    pub created_date: Option<std.time.Timestamp> = .None
     /// The ID of the source.
     @aws.Xml(name: "source")
     pub source: Option<str> = .None
@@ -38744,7 +38744,7 @@ pub struct NetworkInterfaceAssociation {
 pub struct NetworkInterfaceAttachment {
     /// The timestamp indicating when the attachment initiated.
     @aws.Xml(name: "attachTime")
-    pub attach_time: Option<aws.Timestamp> = .None
+    pub attach_time: Option<std.time.Timestamp> = .None
     /// The ID of the network interface attachment.
     @aws.Xml(name: "attachmentId")
     pub attachment_id: Option<str> = .None
@@ -39428,7 +39428,7 @@ pub struct PerformanceStatusSummary {
     pub status: Option<SummaryStatus> = .None
     /// The date and time when the performance status became impaired.
     @aws.Xml(name: "impairedSince")
-    pub impaired_since: Option<aws.Timestamp> = .None
+    pub impaired_since: Option<std.time.Timestamp> = .None
     /// The recommended action to remediate the impaired instance, if one is available. This value
     /// is returned only when the instance is impaired.
     @aws.Xml(name: "remediation")
@@ -40044,13 +40044,13 @@ pub struct ProvisionPublicIpv4PoolCidrResult {
 pub struct ProvisionedBandwidth {
     /// Reserved.
     @aws.Xml(name: "provisionTime")
-    pub provision_time: Option<aws.Timestamp> = .None
+    pub provision_time: Option<std.time.Timestamp> = .None
     /// Reserved.
     @aws.Xml(name: "provisioned")
     pub provisioned: Option<str> = .None
     /// Reserved.
     @aws.Xml(name: "requestTime")
-    pub request_time: Option<aws.Timestamp> = .None
+    pub request_time: Option<std.time.Timestamp> = .None
     /// Reserved.
     @aws.Xml(name: "requested")
     pub requested: Option<str> = .None
@@ -40301,7 +40301,7 @@ pub struct PurchaseReservedInstancesOfferingRequest {
     /// The time at which to purchase the Reserved Instance, in UTC format (for example,
     /// YYYY-MM-DDTHH:MM:SSZ).
     @aws.Query(name: "PurchaseTime")
-    pub purchase_time: Option<aws.Timestamp> = .None
+    pub purchase_time: Option<std.time.Timestamp> = .None
     /// Checks whether you have the required permissions for the action, without actually making the
     /// request, and provides an error response. If you have the required permissions, the error
     /// response is DryRunOperation. Otherwise, it is UnauthorizedOperation.
@@ -40620,7 +40620,7 @@ pub struct RegisteredInstance {
     /// The date and time when the instance's SQL Server High Availability status was last updated,
     /// in the ISO 8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ).
     @aws.Xml(name: "lastUpdatedTime")
-    pub last_updated_time: Option<aws.Timestamp> = .None
+    pub last_updated_time: Option<std.time.Timestamp> = .None
     /// The ARN of the Secrets Manager secret containing the SQL Server access credentials for the
     /// SQL Server High Availability instance. If not specified, deafult local user credentials will
     /// be used by the Amazon Web Services Systems Manager agent.
@@ -41204,10 +41204,10 @@ pub struct ReportInstanceStatusRequest {
     pub status: Option<ReportStatusType> = .None
     /// The time at which the reported instance health state began.
     @aws.Query(name: "StartTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The time at which the reported instance health state ended.
     @aws.Query(name: "EndTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The reason codes that describe the health state of your instance.
     @aws.Query(name: "ReasonCode")
     pub reason_codes: Option<Vec<ReportInstanceReasonCodes>> = .None
@@ -41433,10 +41433,10 @@ pub struct RequestSpotInstancesRequest {
     /// the request is canceled. If the request is persistent, the request becomes active at this
     /// date and time and remains active until it expires or is canceled.
     @aws.Query(name: "ValidFrom")
-    pub valid_from: Option<aws.Timestamp> = .None
+    pub valid_from: Option<std.time.Timestamp> = .None
     /// The end date of the request, in UTC format (YYYY-MM-DDTHH:MM:SSZ).
     @aws.Query(name: "ValidUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// The instance launch group. Launch groups are Spot Instances that launch together and
     /// terminate together.
     @aws.Query(name: "LaunchGroup")
@@ -41732,10 +41732,10 @@ pub struct ReservedInstances {
     pub availability_zone: Option<str> = .None
     /// The date and time the Reserved Instance started.
     @aws.Xml(name: "start")
-    pub start: Option<aws.Timestamp> = .None
+    pub start: Option<std.time.Timestamp> = .None
     /// The time when the Reserved Instance expires.
     @aws.Xml(name: "end")
-    pub end: Option<aws.Timestamp> = .None
+    pub end: Option<std.time.Timestamp> = .None
     /// The duration of the Reserved Instance, in seconds.
     @aws.Xml(name: "duration")
     pub duration: Option<i64> = .None
@@ -41803,7 +41803,7 @@ pub struct ReservedInstancesListing {
     pub client_token: Option<str> = .None
     /// The time the listing was created.
     @aws.Xml(name: "createDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The number of instances in this state.
     @aws.Xml(name: "instanceCounts", list: "item")
     pub instance_counts: Option<Vec<InstanceCount>> = .None
@@ -41828,7 +41828,7 @@ pub struct ReservedInstancesListing {
     pub tags: Option<Vec<Tag>> = .None
     /// The last modified timestamp of the listing.
     @aws.Xml(name: "updateDate")
-    pub update_date: Option<aws.Timestamp> = .None
+    pub update_date: Option<std.time.Timestamp> = .None
 }
 
 /// Describes a Reserved Instance modification.
@@ -41840,10 +41840,10 @@ pub struct ReservedInstancesModification {
     pub client_token: Option<str> = .None
     /// The time when the modification request was created.
     @aws.Xml(name: "createDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The time for the modification to become effective.
     @aws.Xml(name: "effectiveDate")
-    pub effective_date: Option<aws.Timestamp> = .None
+    pub effective_date: Option<std.time.Timestamp> = .None
     /// Contains target configurations along with their corresponding new Reserved Instance IDs.
     @aws.Xml(name: "modificationResultSet", list: "item")
     pub modification_results: Option<Vec<ReservedInstancesModificationResult>> = .None
@@ -41861,7 +41861,7 @@ pub struct ReservedInstancesModification {
     pub status_message: Option<str> = .None
     /// The time when the modification request was last updated.
     @aws.Xml(name: "updateDate")
-    pub update_date: Option<aws.Timestamp> = .None
+    pub update_date: Option<std.time.Timestamp> = .None
 }
 
 /// Describes the modification request/s.
@@ -42358,7 +42358,7 @@ pub struct RestoreSnapshotFromRecycleBinResult {
     pub progress: Option<str> = .None
     /// The time stamp when the snapshot was initiated.
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The state of the snapshot.
     @aws.Xml(name: "status")
     pub state: Option<SnapshotState> = .None
@@ -42402,7 +42402,7 @@ pub struct RestoreSnapshotTierResult {
     pub snapshot_id: Option<str> = .None
     /// The date and time when the snapshot restore process started.
     @aws.Xml(name: "restoreStartTime")
-    pub restore_start_time: Option<aws.Timestamp> = .None
+    pub restore_start_time: Option<std.time.Timestamp> = .None
     /// For temporary restores only. The number of days for which the archived snapshot is
     /// temporarily restored.
     @aws.Xml(name: "restoreDuration")
@@ -43385,40 +43385,40 @@ pub struct ScanResults {
     /// The date and time, in the ISO 8601 format in the UTC time zone (YYYY-MM-DDThh:mm:ss.sssZ),
     /// of the most recent Amazon Inspector scan of the AMI.
     @aws.Xml(name: "findingScanDate")
-    pub finding_scan_date: Option<aws.Timestamp> = .None
+    pub finding_scan_date: Option<std.time.Timestamp> = .None
     /// The earliest date and time, in the ISO 8601 format in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ), at which Amazon Inspector reported a fix as available for an
     /// informational severity finding on the AMI. This value is present only if the AMI has at
     /// least one informational severity finding with a fix available. Amazon Inspector recomputes
     /// this value on each scan.
     @aws.Xml(name: "informationalFixAvailableSince")
-    pub informational_fix_available_since: Option<aws.Timestamp> = .None
+    pub informational_fix_available_since: Option<std.time.Timestamp> = .None
     /// The earliest date and time, in the ISO 8601 format in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ), at which Amazon Inspector reported a fix as available for a low
     /// severity finding on the AMI. This value is present only if the AMI has at least one low
     /// severity finding with a fix available. Amazon Inspector recomputes this value on each scan.
     @aws.Xml(name: "lowFixAvailableSince")
-    pub low_fix_available_since: Option<aws.Timestamp> = .None
+    pub low_fix_available_since: Option<std.time.Timestamp> = .None
     /// The earliest date and time, in the ISO 8601 format in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ), at which Amazon Inspector reported a fix as available for a
     /// medium severity finding on the AMI. This value is present only if the AMI has at least one
     /// medium severity finding with a fix available. Amazon Inspector recomputes this value on each
     /// scan.
     @aws.Xml(name: "mediumFixAvailableSince")
-    pub medium_fix_available_since: Option<aws.Timestamp> = .None
+    pub medium_fix_available_since: Option<std.time.Timestamp> = .None
     /// The earliest date and time, in the ISO 8601 format in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ), at which Amazon Inspector reported a fix as available for a high
     /// severity finding on the AMI. This value is present only if the AMI has at least one high
     /// severity finding with a fix available. Amazon Inspector recomputes this value on each scan.
     @aws.Xml(name: "highFixAvailableSince")
-    pub high_fix_available_since: Option<aws.Timestamp> = .None
+    pub high_fix_available_since: Option<std.time.Timestamp> = .None
     /// The earliest date and time, in the ISO 8601 format in the UTC time zone
     /// (YYYY-MM-DDThh:mm:ss.sssZ), at which Amazon Inspector reported a fix as available for a
     /// critical severity finding on the AMI. This value is present only if the AMI has at least one
     /// critical severity finding with a fix available. Amazon Inspector recomputes this value on
     /// each scan.
     @aws.Xml(name: "criticalFixAvailableSince")
-    pub critical_fix_available_since: Option<aws.Timestamp> = .None
+    pub critical_fix_available_since: Option<std.time.Timestamp> = .None
 }
 
 /// Describes a Scheduled Instance.
@@ -43429,7 +43429,7 @@ pub struct ScheduledInstance {
     pub availability_zone: Option<str> = .None
     /// The date when the Scheduled Instance was purchased.
     @aws.Xml(name: "createDate")
-    pub create_date: Option<aws.Timestamp> = .None
+    pub create_date: Option<std.time.Timestamp> = .None
     /// The hourly price for a single instance.
     @aws.Xml(name: "hourlyPrice")
     pub hourly_price: Option<str> = .None
@@ -43444,13 +43444,13 @@ pub struct ScheduledInstance {
     pub network_platform: Option<str> = .None
     /// The time for the next schedule to start.
     @aws.Xml(name: "nextSlotStartTime")
-    pub next_slot_start_time: Option<aws.Timestamp> = .None
+    pub next_slot_start_time: Option<std.time.Timestamp> = .None
     /// The platform (Linux/UNIX or Windows).
     @aws.Xml(name: "platform")
     pub platform: Option<str> = .None
     /// The time that the previous schedule ended or will end.
     @aws.Xml(name: "previousSlotEndTime")
-    pub previous_slot_end_time: Option<aws.Timestamp> = .None
+    pub previous_slot_end_time: Option<std.time.Timestamp> = .None
     /// The schedule recurrence.
     @aws.Xml(name: "recurrence")
     pub recurrence: Option<ScheduledInstanceRecurrence> = .None
@@ -43462,10 +43462,10 @@ pub struct ScheduledInstance {
     pub slot_duration_in_hours: Option<i32> = .None
     /// The end date for the Scheduled Instance.
     @aws.Xml(name: "termEndDate")
-    pub term_end_date: Option<aws.Timestamp> = .None
+    pub term_end_date: Option<std.time.Timestamp> = .None
     /// The start date for the Scheduled Instance.
     @aws.Xml(name: "termStartDate")
-    pub term_start_date: Option<aws.Timestamp> = .None
+    pub term_start_date: Option<std.time.Timestamp> = .None
     /// The total number of hours for a single instance for the entire term.
     @aws.Xml(name: "totalScheduledInstanceHours")
     pub total_scheduled_instance_hours: Option<i32> = .None
@@ -43482,7 +43482,7 @@ pub struct ScheduledInstanceAvailability {
     pub available_instance_count: Option<i32> = .None
     /// The time period for the first schedule to start.
     @aws.Xml(name: "firstSlotStartTime")
-    pub first_slot_start_time: Option<aws.Timestamp> = .None
+    pub first_slot_start_time: Option<std.time.Timestamp> = .None
     /// The hourly price for a single instance.
     @aws.Xml(name: "hourlyPrice")
     pub hourly_price: Option<str> = .None
@@ -43921,7 +43921,7 @@ pub struct SecondaryInterfaceAttachment {
     pub attachment_id: Option<str> = .None
     /// The timestamp when the attachment was created.
     @aws.Xml(name: "attachTime")
-    pub attach_time: Option<aws.Timestamp> = .None
+    pub attach_time: Option<std.time.Timestamp> = .None
     /// Indicates whether the secondary interface is deleted when the instance is terminated.
     @aws.Xml(name: "deleteOnTermination")
     pub delete_on_termination: Option<bool> = .None
@@ -44743,11 +44743,11 @@ pub struct ServiceTypeDetail {
 pub struct SlotDateTimeRangeRequest {
     /// The earliest date and time, in UTC, for the Scheduled Instance to start.
     @aws.Query(name: "EarliestTime")
-    pub earliest_time: Option<aws.Timestamp> = .None
+    pub earliest_time: Option<std.time.Timestamp> = .None
     /// The latest date and time, in UTC, for the Scheduled Instance to start. This value must be
     /// later than or equal to the earliest date and at most three months in the future.
     @aws.Query(name: "LatestTime")
-    pub latest_time: Option<aws.Timestamp> = .None
+    pub latest_time: Option<std.time.Timestamp> = .None
 }
 
 /// Describes the time period for a Scheduled Instance to start its first schedule.
@@ -44755,10 +44755,10 @@ pub struct SlotDateTimeRangeRequest {
 pub struct SlotStartTimeRangeRequest {
     /// The earliest date and time, in UTC, for the Scheduled Instance to start.
     @aws.Query(name: "EarliestTime")
-    pub earliest_time: Option<aws.Timestamp> = .None
+    pub earliest_time: Option<std.time.Timestamp> = .None
     /// The latest date and time, in UTC, for the Scheduled Instance to start.
     @aws.Query(name: "LatestTime")
-    pub latest_time: Option<aws.Timestamp> = .None
+    pub latest_time: Option<std.time.Timestamp> = .None
 }
 
 /// Describes a snapshot.
@@ -44783,7 +44783,7 @@ pub struct Snapshot {
     /// Only for archived snapshots that are temporarily restored. Indicates the date and time when
     /// a temporarily restored snapshot will be automatically re-archived.
     @aws.Xml(name: "restoreExpiryTime")
-    pub restore_expiry_time: Option<aws.Timestamp> = .None
+    pub restore_expiry_time: Option<std.time.Timestamp> = .None
     /// Reserved for future use.
     @aws.Xml(name: "sseType")
     pub sse_type: Option<SSEType> = .None
@@ -44802,7 +44802,7 @@ pub struct Snapshot {
     pub completion_duration_minutes: Option<i32> = .None
     /// The time stamp when the snapshot was completed.
     @aws.Xml(name: "completionTime")
-    pub completion_time: Option<aws.Timestamp> = .None
+    pub completion_time: Option<std.time.Timestamp> = .None
     /// The full size of the snapshot, in bytes.
     @aws.Xml(name: "fullSnapshotSizeInBytes")
     pub full_snapshot_size_in_bytes: Option<i64> = .None
@@ -44827,7 +44827,7 @@ pub struct Snapshot {
     pub state_message: Option<str> = .None
     /// The time stamp when the snapshot was initiated.
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The progress of the snapshot, as a percentage.
     @aws.Xml(name: "progress")
     pub progress: Option<str> = .None
@@ -44933,7 +44933,7 @@ pub struct SnapshotInfo {
     /// Time this snapshot was started. This is the same for all snapshots initiated by the same
     /// request.
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// Progress this snapshot has made towards completing.
     @aws.Xml(name: "progress")
     pub progress: Option<str> = .None
@@ -44964,10 +44964,10 @@ pub struct SnapshotRecycleBinInfo {
     pub snapshot_id: Option<str> = .None
     /// The date and time when the snapshot entered the Recycle Bin.
     @aws.Xml(name: "recycleBinEnterTime")
-    pub recycle_bin_enter_time: Option<aws.Timestamp> = .None
+    pub recycle_bin_enter_time: Option<std.time.Timestamp> = .None
     /// The date and time when the snapshot is to be permanently deleted from the Recycle Bin.
     @aws.Xml(name: "recycleBinExitTime")
-    pub recycle_bin_exit_time: Option<aws.Timestamp> = .None
+    pub recycle_bin_exit_time: Option<std.time.Timestamp> = .None
     /// The description for the snapshot.
     @aws.Xml(name: "description")
     pub description: Option<str> = .None
@@ -45039,7 +45039,7 @@ pub struct SnapshotTierStatus {
     pub storage_tier: Option<StorageTier> = .None
     /// The date and time when the last archive or restore process was started.
     @aws.Xml(name: "lastTieringStartTime")
-    pub last_tiering_start_time: Option<aws.Timestamp> = .None
+    pub last_tiering_start_time: Option<std.time.Timestamp> = .None
     /// The progress of the last archive or restore process, as a percentage.
     @aws.Xml(name: "lastTieringProgress")
     pub last_tiering_progress: Option<i32> = .None
@@ -45051,11 +45051,11 @@ pub struct SnapshotTierStatus {
     pub last_tiering_operation_status_detail: Option<str> = .None
     /// The date and time when the last archive process was completed.
     @aws.Xml(name: "archivalCompleteTime")
-    pub archival_complete_time: Option<aws.Timestamp> = .None
+    pub archival_complete_time: Option<std.time.Timestamp> = .None
     /// Only for archived snapshots that are temporarily restored. Indicates the date and time when
     /// a temporarily restored snapshot will be automatically re-archived.
     @aws.Xml(name: "restoreExpiryTime")
-    pub restore_expiry_time: Option<aws.Timestamp> = .None
+    pub restore_expiry_time: Option<std.time.Timestamp> = .None
 }
 
 /// The Spot Instance replacement strategy to use when Amazon EC2 emits a signal that your Spot
@@ -45213,7 +45213,7 @@ pub struct SpotFleetRequestConfig {
     pub activity_status: Option<ActivityStatus> = .None
     /// The creation date and time of the request.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The configuration of the Spot Fleet request.
     @aws.Xml(name: "spotFleetRequestConfig")
     pub spot_fleet_request_config: Option<SpotFleetRequestConfigData> = .None
@@ -45350,13 +45350,13 @@ pub struct SpotFleetRequestConfigData {
     /// Amazon EC2 starts fulfilling the request immediately.
     @aws.Query(name: "ValidFrom")
     @aws.Xml(name: "validFrom")
-    pub valid_from: Option<aws.Timestamp> = .None
+    pub valid_from: Option<std.time.Timestamp> = .None
     /// The end date and time of the request, in UTC format (YYYY-MM-DDTHH:MM:SSZ). After the end
     /// date and time, no new Spot Instance requests are placed or able to fulfill the request. If
     /// no value is specified, the Spot Fleet request remains until you cancel it.
     @aws.Query(name: "ValidUntil")
     @aws.Xml(name: "validUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// Indicates whether Spot Fleet should replace unhealthy instances.
     @aws.Query(name: "ReplaceUnhealthyInstances")
     @aws.Xml(name: "replaceUnhealthyInstances")
@@ -45428,7 +45428,7 @@ pub struct SpotInstanceRequest {
     /// The date and time when the Spot Instance request was created, in UTC format (for example,
     /// YYYY-MM-DDTHH:MM:SSZ).
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The fault codes for the Spot Instance request, if any.
     @aws.Xml(name: "fault")
     pub fault: Option<SpotInstanceStateFault> = .None
@@ -45476,10 +45476,10 @@ pub struct SpotInstanceRequest {
     /// The start date of the request, in UTC format (for example, YYYY-MM-DDTHH:MM:SSZ). The
     /// request becomes active at this date and time.
     @aws.Xml(name: "validFrom")
-    pub valid_from: Option<aws.Timestamp> = .None
+    pub valid_from: Option<std.time.Timestamp> = .None
     /// The end date of the request, in UTC format (YYYY-MM-DDTHH:MM:SSZ).
     @aws.Xml(name: "validUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// The behavior when a Spot Instance is interrupted.
     @aws.Xml(name: "instanceInterruptionBehavior")
     pub instance_interruption_behavior: Option<InstanceInterruptionBehavior> = .None
@@ -45509,7 +45509,7 @@ pub struct SpotInstanceStatus {
     /// The date and time of the most recent status update, in UTC format (for example,
     /// YYYY-MM-DDTHH:MM:SSZ).
     @aws.Xml(name: "updateTime")
-    pub update_time: Option<aws.Timestamp> = .None
+    pub update_time: Option<std.time.Timestamp> = .None
 }
 
 /// The strategies for managing your Spot Instances that are at an elevated risk of being
@@ -45542,7 +45542,7 @@ pub struct SpotMarketOptions {
     /// The end date of the request, in UTC format (YYYY-MM-DDTHH:MM:SSZ). Supported only for
     /// persistent requests.
     @aws.Query(name: "ValidUntil")
-    pub valid_until: Option<aws.Timestamp> = .None
+    pub valid_until: Option<std.time.Timestamp> = .None
     /// The behavior when a Spot Instance is interrupted.
     @aws.Query(name: "InstanceInterruptionBehavior")
     pub instance_interruption_behavior: Option<InstanceInterruptionBehavior> = .None
@@ -45692,7 +45692,7 @@ pub struct SpotPrice {
     /// The date and time the request was created, in UTC format (for example,
     /// YYYY-MM-DDTHH:MM:SSZ).
     @aws.Xml(name: "timestamp")
-    pub timestamp: Option<aws.Timestamp> = .None
+    pub timestamp: Option<std.time.Timestamp> = .None
 }
 
 /// Describes a stale rule in a security group.
@@ -45971,7 +45971,7 @@ pub struct StoreImageTaskResult {
     pub ami_id: Option<str> = .None
     /// The time the task started.
     @aws.Xml(name: "taskStartTime")
-    pub task_start_time: Option<aws.Timestamp> = .None
+    pub task_start_time: Option<std.time.Timestamp> = .None
     /// The name of the Amazon S3 bucket that contains the stored AMI object.
     @aws.Xml(name: "bucket")
     pub bucket: Option<str> = .None
@@ -46237,10 +46237,10 @@ pub struct SuccessfulSuppressionResponseObject {
     pub instance_id: Option<str> = .None
     /// The date and time when suppression started.
     @aws.Xml(name: "suppressAt")
-    pub suppress_at: Option<aws.Timestamp> = .None
+    pub suppress_at: Option<std.time.Timestamp> = .None
     /// The date and time when suppression ends and health checks resume.
     @aws.Xml(name: "resumeAt")
-    pub resume_at: Option<aws.Timestamp> = .None
+    pub resume_at: Option<std.time.Timestamp> = .None
 }
 
 /// Describes a supported Region.
@@ -46759,7 +46759,7 @@ pub struct TransitGateway {
     pub description: Option<str> = .None
     /// The creation time.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The transit gateway options.
     @aws.Xml(name: "options")
     pub options: Option<TransitGatewayOptions> = .None
@@ -46817,7 +46817,7 @@ pub struct TransitGatewayAttachment {
     pub association: Option<TransitGatewayAttachmentAssociation> = .None
     /// The creation time.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The tags for the attachment.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -46947,7 +46947,7 @@ pub struct TransitGatewayConnect {
     pub state: Option<TransitGatewayAttachmentState> = .None
     /// The creation time.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The Connect attachment options.
     @aws.Xml(name: "options")
     pub options: Option<TransitGatewayConnectOptions> = .None
@@ -46978,7 +46978,7 @@ pub struct TransitGatewayConnectPeer {
     pub state: Option<TransitGatewayConnectPeerState> = .None
     /// The creation time.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The Connect peer details.
     @aws.Xml(name: "connectPeerConfiguration")
     pub connect_peer_configuration: Option<TransitGatewayConnectPeerConfiguration> = .None
@@ -47032,7 +47032,7 @@ pub struct TransitGatewayMeteringPolicy {
     pub state: Option<TransitGatewayMeteringPolicyState> = .None
     /// The date and time when the metering policy update becomes effective.
     @aws.Xml(name: "updateEffectiveAt")
-    pub update_effective_at: Option<aws.Timestamp> = .None
+    pub update_effective_at: Option<std.time.Timestamp> = .None
     /// The tags assigned to the transit gateway metering policy.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -47052,10 +47052,10 @@ pub struct TransitGatewayMeteringPolicyEntry {
     pub state: Option<TransitGatewayMeteringPolicyEntryState> = .None
     /// The date and time when the metering policy entry was last updated.
     @aws.Xml(name: "updatedAt")
-    pub updated_at: Option<aws.Timestamp> = .None
+    pub updated_at: Option<std.time.Timestamp> = .None
     /// The date and time when the metering policy entry update becomes effective.
     @aws.Xml(name: "updateEffectiveAt")
-    pub update_effective_at: Option<aws.Timestamp> = .None
+    pub update_effective_at: Option<std.time.Timestamp> = .None
     /// The metering policy rule that defines traffic matching criteria.
     @aws.Xml(name: "meteringPolicyRule")
     pub metering_policy_rule: Option<TransitGatewayMeteringPolicyRule> = .None
@@ -47148,7 +47148,7 @@ pub struct TransitGatewayMulticastDomain {
     pub state: Option<TransitGatewayMulticastDomainState> = .None
     /// The time the transit gateway multicast domain was created.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The tags for the transit gateway multicast domain.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -47353,7 +47353,7 @@ pub struct TransitGatewayNetworkFunctionAttachment {
     pub state: Option<TransitGatewayAttachmentState> = .None
     /// The date and time the attachment was created.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The tags for the attachment.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -47434,7 +47434,7 @@ pub struct TransitGatewayPeeringAttachment {
     pub state: Option<TransitGatewayAttachmentState> = .None
     /// The time the transit gateway peering attachment was created.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The tags for the transit gateway peering attachment.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -47516,7 +47516,7 @@ pub struct TransitGatewayPolicyTable {
     pub state: Option<TransitGatewayPolicyTableState> = .None
     /// The timestamp when the transit gateway policy table was created.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// he key-value pairs associated with the transit gateway policy table.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -47751,7 +47751,7 @@ pub struct TransitGatewayRouteTable {
     pub default_propagation_route_table: Option<bool> = .None
     /// The creation time.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// Any tags assigned to the route table.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -47789,7 +47789,7 @@ pub struct TransitGatewayRouteTableAnnouncement {
     pub state: Option<TransitGatewayRouteTableAnnouncementState> = .None
     /// The timestamp when the transit gateway route table announcement was created.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The key-value pairs associated with the route table announcement.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -47881,7 +47881,7 @@ pub struct TransitGatewayVpcAttachment {
     pub subnet_ids: Option<Vec<str>> = .None
     /// The creation time.
     @aws.Xml(name: "creationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The VPC attachment options.
     @aws.Xml(name: "options")
     pub options: Option<TransitGatewayVpcAttachmentOptions> = .None
@@ -48200,10 +48200,10 @@ pub struct UnsuccessfulSuppressionResponseObject {
     pub instance_id: Option<str> = .None
     /// The date and time when suppression was attempted.
     @aws.Xml(name: "suppressAt")
-    pub suppress_at: Option<aws.Timestamp> = .None
+    pub suppress_at: Option<std.time.Timestamp> = .None
     /// The date and time when health checks would have resumed.
     @aws.Xml(name: "resumeAt")
-    pub resume_at: Option<aws.Timestamp> = .None
+    pub resume_at: Option<std.time.Timestamp> = .None
     /// The reason the suppression failed.
     @aws.Xml(name: "reason")
     pub reason: Option<str> = .None
@@ -49103,7 +49103,7 @@ pub struct VgwTelemetry {
     /// The date and time of the last change in status. This field is updated when changes in IKE
     /// (Phase 1), IPSec (Phase 2), or BGP status are detected.
     @aws.Xml(name: "lastStatusChange")
-    pub last_status_change: Option<aws.Timestamp> = .None
+    pub last_status_change: Option<std.time.Timestamp> = .None
     /// The Internet-routable IP address of the virtual private gateway's outside interface.
     @aws.Xml(name: "outsideIpAddress")
     pub outside_ip_address: Option<str> = .None
@@ -49688,7 +49688,7 @@ pub struct Volume {
     pub state: Option<VolumeState> = .None
     /// The time stamp when volume creation was initiated.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// Information about the volume attachments.
     @aws.Xml(name: "attachmentSet", list: "item")
     pub attachments: Option<Vec<VolumeAttachment>> = .None
@@ -49752,7 +49752,7 @@ pub struct VolumeAttachment {
     pub state: Option<VolumeAttachmentState> = .None
     /// The time stamp when the attachment initiated.
     @aws.Xml(name: "attachTime")
-    pub attach_time: Option<aws.Timestamp> = .None
+    pub attach_time: Option<std.time.Timestamp> = .None
 }
 
 /// Describes an EBS volume.
@@ -49839,10 +49839,10 @@ pub struct VolumeModification {
     pub progress: Option<i64> = .None
     /// The modification start time.
     @aws.Xml(name: "startTime")
-    pub start_time: Option<aws.Timestamp> = .None
+    pub start_time: Option<std.time.Timestamp> = .None
     /// The modification completion or failure time.
     @aws.Xml(name: "endTime")
-    pub end_time: Option<aws.Timestamp> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The service provider that manages the resource.
     @aws.Xml(name: "operator")
     pub operator: Option<OperatorResponse> = .None
@@ -49926,13 +49926,13 @@ pub struct VolumeRecycleBinInfo {
     pub operator: Option<OperatorResponse> = .None
     /// The time stamp when volume creation was initiated.
     @aws.Xml(name: "createTime")
-    pub create_time: Option<aws.Timestamp> = .None
+    pub create_time: Option<std.time.Timestamp> = .None
     /// The date and time when the volume entered the Recycle Bin.
     @aws.Xml(name: "recycleBinEnterTime")
-    pub recycle_bin_enter_time: Option<aws.Timestamp> = .None
+    pub recycle_bin_enter_time: Option<std.time.Timestamp> = .None
     /// The date and time when the volume is to be permanently deleted from the Recycle Bin.
     @aws.Xml(name: "recycleBinExitTime")
-    pub recycle_bin_exit_time: Option<aws.Timestamp> = .None
+    pub recycle_bin_exit_time: Option<std.time.Timestamp> = .None
     /// The Multi-Availability Zone configuration of the volume when it was sent to the Recycle Bin.
     /// Returned only for Multi-Availability Zone volumes.
     @aws.Xml(name: "multiAvailabilityZoneConfiguration")
@@ -49992,10 +49992,10 @@ pub struct VolumeStatusEvent {
     pub event_type: Option<str> = .None
     /// The latest end time of the event.
     @aws.Xml(name: "notAfter")
-    pub not_after: Option<aws.Timestamp> = .None
+    pub not_after: Option<std.time.Timestamp> = .None
     /// The earliest start time of the event.
     @aws.Xml(name: "notBefore")
-    pub not_before: Option<aws.Timestamp> = .None
+    pub not_before: Option<std.time.Timestamp> = .None
     /// The ID of the instance associated with the event.
     @aws.Xml(name: "instanceId")
     pub instance_id: Option<str> = .None
@@ -50133,13 +50133,13 @@ pub struct VpcBlockPublicAccessExclusion {
     pub reason: Option<str> = .None
     /// When the exclusion was created.
     @aws.Xml(name: "creationTimestamp")
-    pub creation_timestamp: Option<aws.Timestamp> = .None
+    pub creation_timestamp: Option<std.time.Timestamp> = .None
     /// When the exclusion was last updated.
     @aws.Xml(name: "lastUpdateTimestamp")
-    pub last_update_timestamp: Option<aws.Timestamp> = .None
+    pub last_update_timestamp: Option<std.time.Timestamp> = .None
     /// When the exclusion was deleted.
     @aws.Xml(name: "deletionTimestamp")
-    pub deletion_timestamp: Option<aws.Timestamp> = .None
+    pub deletion_timestamp: Option<std.time.Timestamp> = .None
     /// tag - The key/value combination of a tag assigned to the resource. Use the tag key in the
     /// filter name and the tag value as the filter value. For example, to find all resources that
     /// have a tag with the key Owner and the value TeamA, specify tag:Owner for the filter name and
@@ -50171,7 +50171,7 @@ pub struct VpcBlockPublicAccessOptions {
     pub reason: Option<str> = .None
     /// The last time the VPC BPA mode was updated.
     @aws.Xml(name: "lastUpdateTimestamp")
-    pub last_update_timestamp: Option<aws.Timestamp> = .None
+    pub last_update_timestamp: Option<std.time.Timestamp> = .None
     /// The entity that manages the state of VPC BPA.
     @aws.Xml(name: "managedBy")
     pub managed_by: Option<ManagedBy> = .None
@@ -50402,7 +50402,7 @@ pub struct VpcEndpoint {
     pub dns_entries: Option<Vec<DnsEntry>> = .None
     /// The date and time that the endpoint was created.
     @aws.Xml(name: "creationTimestamp")
-    pub creation_timestamp: Option<aws.Timestamp> = .None
+    pub creation_timestamp: Option<std.time.Timestamp> = .None
     /// The tags assigned to the endpoint.
     @aws.Xml(name: "tagSet", list: "item")
     pub tags: Option<Vec<Tag>> = .None
@@ -50496,7 +50496,7 @@ pub struct VpcEndpointConnection {
     pub vpc_endpoint_state: Option<State> = .None
     /// The date and time that the VPC endpoint was created.
     @aws.Xml(name: "creationTimestamp")
-    pub creation_timestamp: Option<aws.Timestamp> = .None
+    pub creation_timestamp: Option<std.time.Timestamp> = .None
     /// The DNS entries for the VPC endpoint.
     @aws.Xml(name: "dnsEntrySet", list: "item")
     pub dns_entries: Option<Vec<DnsEntry>> = .None
@@ -50570,7 +50570,7 @@ pub struct VpcPeeringConnection {
     pub accepter_vpc_info: Option<VpcPeeringConnectionVpcInfo> = .None
     /// The time that an unaccepted VPC peering connection will expire.
     @aws.Xml(name: "expirationTime")
-    pub expiration_time: Option<aws.Timestamp> = .None
+    pub expiration_time: Option<std.time.Timestamp> = .None
     /// Information about the requester VPC. CIDR block information is only returned when describing
     /// an active VPC peering connection.
     @aws.Xml(name: "requesterVpcInfo")

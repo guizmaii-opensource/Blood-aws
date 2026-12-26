@@ -129,44 +129,44 @@ impl EventHeader for Blob {
 /// A header carries an instant in milliseconds: what is finer is dropped when one is written,
 /// towards the past, and one too far off for the nanoseconds of a timestamp is read as the
 /// nearest end of their range, as a far-off date is anywhere else.
-impl EventHeader for Timestamp {
-    fn to_header(value: Timestamp) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
-    fn of_header(value: aws.eventstream.Value) -> Option<Timestamp> {
+impl EventHeader for aws.internal.WireTime {
+    fn to_header(value: aws.internal.WireTime) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
+    fn of_header(value: aws.eventstream.Value) -> Option<aws.internal.WireTime> {
         match aws.internal.ns_of_header(value) {
-            .Some(ns) => .Some(Timestamp { ns }),
+            .Some(ns) => .Some(aws.internal.WireTime { ns }),
             .None => .None,
         }
     }
     fn header_type() -> str { "a timestamp" }
 }
 
-impl EventHeader for DateTime {
-    fn to_header(value: DateTime) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
-    fn of_header(value: aws.eventstream.Value) -> Option<DateTime> {
+impl EventHeader for aws.internal.WireDateTime {
+    fn to_header(value: aws.internal.WireDateTime) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
+    fn of_header(value: aws.eventstream.Value) -> Option<aws.internal.WireDateTime> {
         match aws.internal.ns_of_header(value) {
-            .Some(ns) => .Some(DateTime { ns }),
+            .Some(ns) => .Some(aws.internal.WireDateTime { ns }),
             .None => .None,
         }
     }
     fn header_type() -> str { "a timestamp" }
 }
 
-impl EventHeader for HttpDate {
-    fn to_header(value: HttpDate) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
-    fn of_header(value: aws.eventstream.Value) -> Option<HttpDate> {
+impl EventHeader for aws.internal.WireHttpDate {
+    fn to_header(value: aws.internal.WireHttpDate) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
+    fn of_header(value: aws.eventstream.Value) -> Option<aws.internal.WireHttpDate> {
         match aws.internal.ns_of_header(value) {
-            .Some(ns) => .Some(HttpDate { ns }),
+            .Some(ns) => .Some(aws.internal.WireHttpDate { ns }),
             .None => .None,
         }
     }
     fn header_type() -> str { "a timestamp" }
 }
 
-impl EventHeader for EpochSeconds {
-    fn to_header(value: EpochSeconds) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
-    fn of_header(value: aws.eventstream.Value) -> Option<EpochSeconds> {
+impl EventHeader for aws.internal.WireEpoch {
+    fn to_header(value: aws.internal.WireEpoch) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
+    fn of_header(value: aws.eventstream.Value) -> Option<aws.internal.WireEpoch> {
         match aws.internal.ns_of_header(value) {
-            .Some(ns) => .Some(EpochSeconds { ns }),
+            .Some(ns) => .Some(aws.internal.WireEpoch { ns }),
             .None => .None,
         }
     }

@@ -82,7 +82,7 @@ test "EventBridgeV2 create_event_bus posts a CBOR map to the path of its operati
         assert out.state == .Some(aws.eventbridgev2.BusState.CREATING)
         assert out.state != .Some(aws.eventbridgev2.BusState.ACTIVE)
         // A timestamp is tag 1 on epoch seconds.
-        assert (out.creation_time ?? aws.Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
+        assert (out.creation_time ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
         assert (out.encryption_configuration ?? aws.eventbridgev2.EncryptionConfiguration {}).kms_key_identifier == .Some("alias/orders")
         // What the answer leaves out is unset.
         assert out.description is .None && out.state_reason is .None && out.storage_configuration is .None
@@ -137,7 +137,7 @@ test "EventBridgeV2 put_events sends nested structures, a timestamp and an enum,
                     detail_type: "OrderPlaced",
                     detail: .Some("{\"id\":7}"),
                     resources: .Some(["arn:aws:s3:::orders"]),
-                    time: .Some(aws.Timestamp.from_epoch_seconds(1_700_000_000)),
+                    time: .Some(aws.from_epoch_seconds(1_700_000_000)),
                     system_metadata: .Some(aws.eventbridgev2.PutEventsSystemMetadata { event_group_id: .Some("order-7") }),
                 },
                 aws.eventbridgev2.PutEventsRequestEntry { source: "shop.orders", detail_type: "OrderPaid" },
@@ -215,7 +215,7 @@ test "EventBridgeV2 list_event_buses sends an empty map for an empty input and r
         assert buses.len() == 2
         assert buses[0].name == .Some("orders") && buses[0].event_bus_arn == .Some(ORDERS_BUS)
         assert buses[0].state == .Some(aws.eventbridgev2.BusState.ACTIVE)
-        assert (buses[0].creation_time ?? aws.Timestamp { ns: 0 }).epoch_seconds() == 1_700_000_000
+        assert aws.epoch_seconds(buses[0].creation_time ?? std.time.Timestamp { ns: 0 }) == 1_700_000_000
         assert buses[1].name == .Some("returns") && buses[1].event_bus_arn is .None
         assert (buses[1].state ?? aws.eventbridgev2.BusState { value: "" }).value == "ARCHIVING"
         let _ = aws.eventbridgev2.EventBridgeV2.list_event_buses(aws.eventbridgev2.ListEventBusesRequest { name_prefix: .Some("ord"), max_results: .Some(10) })?

@@ -213,15 +213,15 @@ priv fn put_language(table: str) needs { aws.dynamodb.DynamoDb } fails { aws.Err
 // #endregion call-map
 
 // #region call-timestamp
-/// A timestamp is nanoseconds since the epoch behind a type that says how it is written.
-/// `to_time` gives `std`'s timestamp, for arithmetic and formatting.
+/// A timestamp is `std`'s own: nanoseconds since the epoch, with `std.time` for arithmetic
+/// and formatting. How it is written is the library's affair.
 priv fn created_at(schedule: aws.scheduler.GetScheduleOutput) -> str {
     let .Some(at) = schedule.creation_date else { return "unknown" }
-    std.time.format_rfc3339(at.to_time())
+    std.time.format_rfc3339(at)
 }
 
-priv fn an_hour_after(epoch_seconds: i64) -> aws.Timestamp {
-    aws.Timestamp.from_epoch_seconds(epoch_seconds + 3600)
+priv fn an_hour_after(epoch_seconds: i64) -> std.time.Timestamp {
+    aws.from_epoch_seconds(epoch_seconds + 3600)
 }
 // #endregion call-timestamp
 

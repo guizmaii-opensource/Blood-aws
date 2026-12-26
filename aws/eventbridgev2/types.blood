@@ -127,7 +127,7 @@ pub struct CreateEventBusResponse {
     pub state_reason: Option<str> = .None
     /// The time the event bus was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Cbor, Default)
@@ -183,7 +183,7 @@ pub struct CreateEventSourceResponse {
     pub event_source_details: Option<EventSourceDetails> = .None
     /// The time the EventSource was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Cbor, Default)
@@ -282,7 +282,7 @@ pub struct CreateSubscriberResponse {
     pub state: Option<SubscriberState> = .None
     /// The time the subscriber was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     @aws.Cbor(name: "SubscriberDetails")
     pub subscriber_details: Option<SubscriberDetails> = .None
 }
@@ -391,10 +391,10 @@ pub struct DescribeEventBusResponse {
     pub storage_configuration: Option<StorageConfigurationOutput> = .None
     /// The time the event bus was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The time the event bus was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     /// Lifecycle state of an event bus.
     @aws.Cbor(name: "State")
     pub state: Option<BusState> = .None
@@ -456,10 +456,10 @@ pub struct DescribeEventSourceResponse {
     pub event_source_details: Option<EventSourceDetails> = .None
     /// The time the EventSource was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The time the EventSource was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Cbor, Default)
@@ -537,10 +537,10 @@ pub struct DescribeSubscriberResponse {
     pub revoked: Option<bool> = .None
     /// The time the subscriber was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The time the subscriber was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     @aws.Cbor(name: "SubscriberDetails")
     pub subscriber_details: Option<SubscriberDetails> = .None
 }
@@ -572,10 +572,10 @@ pub struct EventBusSummary {
     pub description: Option<str> = .None
     /// The time the event bus was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The time the event bus was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     /// Lifecycle state of an event bus.
     @aws.Cbor(name: "State")
     pub state: Option<BusState> = .None
@@ -699,10 +699,10 @@ pub struct EventSourceSummary {
     pub revoked: Option<bool> = .None
     /// The time the EventSource was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The time the EventSource was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     /// AWS Account Id.
     @aws.Cbor(name: "EventSourceAccountId")
     pub event_source_account_id: Option<str> = .None
@@ -1180,10 +1180,10 @@ pub struct PointInTimeConfiguration {
     pub point_type: PointType
     /// Timestamp to start from. Required when PointType is TIMESTAMP.
     @aws.Cbor(name: "StartingPoint")
-    pub starting_point: Option<aws.Timestamp> = .None
+    pub starting_point: Option<std.time.Timestamp> = .None
     /// Timestamp to stop at. Optional.
     @aws.Cbor(name: "EndPoint")
-    pub end_point: Option<aws.Timestamp> = .None
+    pub end_point: Option<std.time.Timestamp> = .None
 }
 
 /// The policy document exceeds the maximum allowed size.
@@ -1238,7 +1238,7 @@ pub struct PutEventsRequestEntry {
     /// The time the event occurred. Defaults to the time the service receives the event when
     /// omitted.
     @aws.Cbor(name: "Time")
-    pub time: Option<aws.Timestamp> = .None
+    pub time: Option<std.time.Timestamp> = .None
     /// System metadata for PutEvents entries. ContentType is not applicable (always
     /// application/eventbridge+json, set server-side).
     @aws.Cbor(name: "SystemMetadata")
@@ -1629,7 +1629,7 @@ pub struct StorageConfigurationOutput {
     /// The earliest point in time from which stored events are available. Events older than this
     /// have expired from retention.
     @aws.Cbor(name: "RetentionWindowStartTime")
-    pub retention_window_start_time: Option<aws.Timestamp> = .None
+    pub retention_window_start_time: Option<std.time.Timestamp> = .None
 }
 
 /// Values EventBridge manages for a subscriber that depend on its target type. Only the member for
@@ -1675,10 +1675,10 @@ pub struct SubscriberSummary {
     pub state: Option<SubscriberState> = .None
     /// The time the subscriber was created.
     @aws.Cbor(name: "CreationTime")
-    pub creation_time: Option<aws.Timestamp> = .None
+    pub creation_time: Option<std.time.Timestamp> = .None
     /// The time the subscriber was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     /// AWS Account Id.
     @aws.Cbor(name: "SubscriberAccountId")
     pub subscriber_account_id: Option<str> = .None
@@ -1796,7 +1796,7 @@ pub struct UpdateEventBusResponse {
     pub state_reason: Option<str> = .None
     /// The time the event bus was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.Cbor, Default)
@@ -1838,7 +1838,7 @@ pub struct UpdateEventSourceResponse {
     pub state: Option<EventSourceState> = .None
     /// The time the EventSource was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
 }
 
 /// Update-able configuration for how the subscriber invokes its target.
@@ -1967,7 +1967,7 @@ pub struct UpdateSubscriberResponse {
     pub state: Option<SubscriberState> = .None
     /// The time the subscriber was last modified.
     @aws.Cbor(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.Timestamp> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     @aws.Cbor(name: "SubscriberDetails")
     pub subscriber_details: Option<SubscriberDetails> = .None
 }

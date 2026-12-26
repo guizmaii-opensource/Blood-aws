@@ -50,7 +50,7 @@ priv fn put_and_read(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws
     let made_by = (try (head.metadata ?? []).get("made-by")).ok() ?? "?"
     examples.say("it is ${head.content_length ?? -1} bytes of ${head.content_type ?? "?"}, made by ${made_by}")
     if head.last_modified is .Some(at) {
-        examples.say("last modified ${std.time.format_rfc3339(at.to_time())}")
+        examples.say("last modified ${std.time.format_rfc3339(at)}")
     }
 
     let whole = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: HELLO })?

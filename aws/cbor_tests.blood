@@ -394,7 +394,7 @@ priv struct Lists {
     @aws.Cbor(name: "booleanList")
     boolean_list: Option<Vec<bool>> = .None
     @aws.Cbor(name: "timestampList")
-    timestamp_list: Option<Vec<Timestamp>> = .None
+    timestamp_list: Option<Vec<std.time.Timestamp>> = .None
     @aws.Cbor(name: "enumList")
     enum_list: Option<Vec<CborEnum>> = .None
     @aws.Cbor(name: "intEnumList")
@@ -410,7 +410,7 @@ priv struct Lists {
 }
 
 test "a list is an array of its items" {
-    let instant = Timestamp.from_epoch_seconds(1398796238)
+    let instant = from_epoch_seconds(1398796238)
     let all = Lists {
         string_list: .Some(["foo", "bar"]),
         string_set: .Some(["foo", "bar"]),
@@ -655,45 +655,45 @@ test "a union is a map with the one member that is set" {
 
 @derive(aws.Cbor, Default)
 priv struct CborDated {
-    datetime: Option<Timestamp> = .None
-    required: Timestamp
+    datetime: Option<std.time.Timestamp> = .None
+    required: std.time.Timestamp = std.time.Timestamp { ns: 0 }
 }
 
 test "a timestamp is the seconds since the epoch under tag 1" {
     // Sent as a double, to the millisecond.
-    assert cbor_of<Timestamp>(Timestamp.from_epoch_seconds(1398796238)) == "c1fb41d4d7fbf3800000"
-    assert cbor_of<Timestamp>(Timestamp { ns: 946845296123000000 }) == "c1fb41cc37db380fbe77"
-    assert cbor_of<Timestamp>(Timestamp { ns: 946845296123456789 }) == "c1fb41cc37db380fbe77"
-    assert cbor_of<Timestamp>(Timestamp { ns: 0 }) == "c1fb0000000000000000"
-    assert cbor_of<Timestamp>(Timestamp { ns: -1500000000 }) == "c1fbbff8000000000000"
+    assert cbor_of<aws.internal.WireTime>(aws.internal.WireTime { ns: 1398796238_000_000_000 }) == "c1fb41d4d7fbf3800000"
+    assert cbor_of<aws.internal.WireTime>(aws.internal.WireTime { ns: 946845296123000000 }) == "c1fb41cc37db380fbe77"
+    assert cbor_of<aws.internal.WireTime>(aws.internal.WireTime { ns: 946845296123456789 }) == "c1fb41cc37db380fbe77"
+    assert cbor_of<aws.internal.WireTime>(aws.internal.WireTime { ns: 0 }) == "c1fb0000000000000000"
+    assert cbor_of<aws.internal.WireTime>(aws.internal.WireTime { ns: -1500000000 }) == "c1fbbff8000000000000"
     // One nanosecond before the epoch is in the millisecond below it, as in the text forms.
-    assert cbor_of<Timestamp>(Timestamp { ns: -1 }) == "c1fbbf50624dd2f1a9fc"
+    assert cbor_of<aws.internal.WireTime>(aws.internal.WireTime { ns: -1 }) == "c1fbbf50624dd2f1a9fc"
 
     // RpcV2CborDateTimeWithFractionalSeconds.
     let read = read_cbor<CborDated>("bf 68 6461746574696d65 c1 fb 41cc37db380fbe77 ff")?
-    assert (read.datetime ?? Timestamp { ns: 0 }).ns == 946845296123000000
+    assert (read.datetime ?? std.time.Timestamp { ns: 0 }).ns == 946845296123000000
     // A member that is required and missing is the epoch, as every missing member is its default.
     assert read.required.ns == 0
     // An integer, a single and a half are read too, and so is an instant without its tag.
-    assert read_cbor<Timestamp>("c1 1a 514b67b0")?.ns == 1363896240000000000
-    assert read_cbor<Timestamp>("c1 00")?.ns == 0
-    assert read_cbor<Timestamp>("c1 20")?.ns == -1000000000
-    assert read_cbor<Timestamp>("c1 fa 4e989680")?.ns == 1280000000000000000
-    assert read_cbor<Timestamp>("c1 f9 3e00")?.ns == 1500000000
-    assert read_cbor<Timestamp>("c1 fb bff8000000000000")?.ns == -1500000000
-    assert read_cbor<Timestamp>("1a 514b67b0")?.ns == 1363896240000000000
-    assert read_cbor<Timestamp>("fb 41d452d9ec200000")?.ns == 1363896240500000000
+    assert read_cbor<aws.internal.WireTime>("c1 1a 514b67b0")?.ns == 1363896240000000000
+    assert read_cbor<aws.internal.WireTime>("c1 00")?.ns == 0
+    assert read_cbor<aws.internal.WireTime>("c1 20")?.ns == -1000000000
+    assert read_cbor<aws.internal.WireTime>("c1 fa 4e989680")?.ns == 1280000000000000000
+    assert read_cbor<aws.internal.WireTime>("c1 f9 3e00")?.ns == 1500000000
+    assert read_cbor<aws.internal.WireTime>("c1 fb bff8000000000000")?.ns == -1500000000
+    assert read_cbor<aws.internal.WireTime>("1a 514b67b0")?.ns == 1363896240000000000
+    assert read_cbor<aws.internal.WireTime>("fb 41d452d9ec200000")?.ns == 1363896240500000000
     // Seconds beyond what the nanoseconds hold are the nearest end of their range: ten
     // thousand million of them either way, and the two infinities.
-    assert read_cbor<Timestamp>("c1 1b 00000002540be400")?.ns == std.i64.MAX
-    assert read_cbor<Timestamp>("c1 3b 00000002540be3ff")?.ns == std.i64.MIN
-    assert read_cbor<Timestamp>("c1 f9 7c00")?.ns == std.i64.MAX
-    assert read_cbor<Timestamp>("c1 f9 fc00")?.ns == std.i64.MIN
-    assert misread_cbor<Timestamp>("c1 f9 7e00") == "`NaN` is not a timestamp"
+    assert read_cbor<aws.internal.WireTime>("c1 1b 00000002540be400")?.ns == std.i64.MAX
+    assert read_cbor<aws.internal.WireTime>("c1 3b 00000002540be3ff")?.ns == std.i64.MIN
+    assert read_cbor<aws.internal.WireTime>("c1 f9 7c00")?.ns == std.i64.MAX
+    assert read_cbor<aws.internal.WireTime>("c1 f9 fc00")?.ns == std.i64.MIN
+    assert misread_cbor<aws.internal.WireTime>("c1 f9 7e00") == "`NaN` is not a timestamp"
 
-    assert misread_cbor<Timestamp>("c1 63 666f6f") == "expected a timestamp, found a text"
-    assert misread_cbor<Timestamp>("c0 74 323031332d30332d32315432303a30343a30305a") == "expected a timestamp, found a tagged item"
-    assert misread_cbor<Timestamp>("63 666f6f") == "expected a timestamp, found a text"
+    assert misread_cbor<aws.internal.WireTime>("c1 63 666f6f") == "expected a timestamp, found a text"
+    assert misread_cbor<aws.internal.WireTime>("c0 74 323031332d30332d32315432303a30343a30305a") == "expected a timestamp, found a tagged item"
+    assert misread_cbor<aws.internal.WireTime>("63 666f6f") == "expected a timestamp, found a text"
     assert misread_cbor<CborDated>("a1 68 6461746574696d65 f5") == "member `datetime`: expected a timestamp, found a boolean"
 }
 
@@ -705,6 +705,6 @@ test "an enum is its value, and a member that is not optional is always sent" {
     assert misread_cbor<CborEnum>("01") == "expected a text, found an integer"
 
     // The default of its type is what is sent for a member the caller did not set.
-    assert written_shown<CborDated>(CborDated { required: Timestamp { ns: 0 } }) == "{\"required\": 1(0.0)}"
+    assert written_shown<CborDated>(CborDated { required: std.time.Timestamp { ns: 0 } }) == "{\"required\": 1(0.0)}"
     assert written_shown<Pair>(Pair { b: .Some("x") }) == "{\"b\": \"x\"}"
 }

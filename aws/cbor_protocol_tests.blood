@@ -183,8 +183,8 @@ test "rpcv2Cbor reads the output from the map the answer is" {
     // RpcV2CborDateTimeWithFractionalSeconds.
     provide { Answering(cbor_answer(200, "bf686461746574696d65c1fb41cc37db380fbe77ff")), RpcV2Protocol.Live } {
         let out = RpcV2Protocol.fractional_seconds()?
-        assert (out.datetime ?? Timestamp { ns: 0 }).ns == 946845296123000000
-        assert (out.datetime ?? Timestamp { ns: 0 }).epoch_seconds() == 946845296
+        assert (out.datetime ?? std.time.Timestamp { ns: 0 }).ns == 946845296123000000
+        assert epoch_seconds(out.datetime ?? std.time.Timestamp { ns: 0 }) == 946845296
     }
 }
 

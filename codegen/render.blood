@@ -401,7 +401,34 @@ priv fn http_attr(f: Field, xml: bool) -> str {
     if f.token { what.push(", token: true") }
     // In the JSON body the members share, a float goes through `aws.JsonFloat`.
     if !xml && f.place.is_empty() && f.float { what.push(", float: true") }
+    what.push(time_attr(f))
     "    @aws.Http(${what})\n"
+}
+
+/// The type the member `f` travels as: its own, or for a timestamp the wire type that stands
+/// for it.
+priv fn sent_type(f: Field) -> str {
+    if f.wire_ty.is_empty() { f.ty.clone() } else { f.wire_ty.clone() }
+}
+
+/// `value`, which is of the member's type, as the type it travels as.
+priv fn to_wire(wire_ty: str, value: str) -> str {
+    if wire_ty.is_empty() { value.clone() } else { "aws.internal.Wire.of(${value})" }
+}
+
+/// `read`, which reads the type the member travels as, as the member's own type.
+priv fn from_wire(wire_ty: str, read: str) -> str {
+    if wire_ty.is_empty() { read.clone() } else { "aws.internal.Wire.plain(${read})" }
+}
+
+/// `, time: "..."` for a member whose timestamps travel in a form their place does not give
+/// them: what tells a deriver of the runtime which wire type stands for them. Empty for
+/// every other member.
+priv fn time_attr(f: Field) -> str {
+    if f.wire_ty.contains("aws.internal.WireDateTime") { return ", time: \"date-time\"" }
+    if f.wire_ty.contains("aws.internal.WireHttpDate") { return ", time: \"http-date\"" }
+    if f.wire_ty.contains("aws.internal.WireEpoch") { return ", time: \"epoch-seconds\"" }
+    ""
 }
 
 /// `@aws.Xml(...)`: how the member is written inside the element of its structure.
@@ -416,6 +443,7 @@ priv fn xml_attr(f: Field) -> str {
         if !f.xml_ns_prefix.is_empty() { what.push(", ns_prefix: ${string_literal(f.xml_ns_prefix)}") }
         what.push(", ns_uri: ${string_literal(f.xml_ns_uri)}")
     }
+    what.push(time_attr(f))
     "    @aws.Xml(${what})\n"
 }
 
@@ -429,7 +457,14 @@ priv fn query_attr(f: Field, ec2: bool) -> str {
     }
     if !f.xml_key.is_empty() { what.push(", key: ${string_literal(f.xml_key)}") }
     if !f.xml_value.is_empty() { what.push(", value: ${string_literal(f.xml_value)}") }
+    what.push(time_attr(f))
     "    @aws.Query(${what})\n"
+}
+
+/// Whether the JSON of the structure is derived. One that is too wide, or that holds a float
+/// or a timestamp, has it written out (`render_json`).
+priv fn derives_json(d: StructDef) -> bool {
+    d.in_body && !d.xml && !d.wide && !d.floats && !d.times && !d.cbor
 }
 
 priv fn render_field(f: Field, d: StructDef) -> str {
@@ -437,7 +472,7 @@ priv fn render_field(f: Field, d: StructDef) -> str {
     let key = string_literal(f.wire)
     if d.is_input || d.is_output { out.push(http_attr(f, d.xml)) }
     // A structure whose JSON is written out has nothing to tell the deriver.
-    let json = d.in_body && !d.xml && !d.wide && !d.floats && !d.cbor
+    let json = derives_json(d)
     if d.query { out.push(query_attr(f, d.ec2)) }
     if d.in_body && d.xml { out.push(xml_attr(f)) }
     // In a CBOR map a member is called what its model calls it. One that is missing is read
@@ -479,7 +514,9 @@ priv fn unboxed(ty: str) -> str {
 priv fn header_read(h: HeaderDef) -> str {
     let name = string_literal(h.wire)
     if !h.is_enum {
-        return if h.required { "aws.internal.event_header_req<${h.ty}>(message, ${name})?" } else { "aws.internal.event_header<${h.ty}>(message, ${name})?" }
+        let ty = if h.wire_ty.is_empty() { h.ty.clone() } else { h.wire_ty.clone() }
+        let read = if h.required { "aws.internal.event_header_req<${ty}>(message, ${name})?" } else { "aws.internal.event_header<${ty}>(message, ${name})?" }
+        return from_wire(h.wire_ty, read)
     }
     // An enum is the text of its value.
     if h.required { return "${h.ty} { value: aws.internal.event_header_req<str>(message, ${name})? }" }
@@ -649,7 +686,8 @@ priv fn render_sends(d: StructDef) -> str {
             let part = "${owner}.${h.field}"
             if !h.is_enum {
                 let opt = if h.required { "" } else { "_opt" }
-                out.push("                aws.internal.sent_header${opt}<${h.ty}>(mut message, ${name}, ${part})\n")
+                let ty = if h.wire_ty.is_empty() { h.ty.clone() } else { h.wire_ty.clone() }
+                out.push("                aws.internal.sent_header${opt}<${ty}>(mut message, ${name}, ${to_wire(h.wire_ty, part)})\n")
             } else if h.required {
                 out.push("                aws.internal.sent_header<str>(mut message, ${name}, ${part}.value)\n")
             } else {
@@ -670,9 +708,10 @@ priv fn render_sends(d: StructDef) -> str {
 /// in a form: `list` with the type of its items, `map` with the type of its values, or
 /// `plain` with its own type.
 priv fn member_over(f: Field) -> (str, str) {
-    if f.ty.starts_with("Vec<") { return ("list", f.ty[4..f.ty.len() - 1].clone()) }
-    if f.ty.starts_with("Map<str, ") { return ("map", f.ty[9..f.ty.len() - 1].clone()) }
-    ("plain", f.ty.clone())
+    let ty = sent_type(f)
+    if ty.starts_with("Vec<") { return ("list", ty[4..ty.len() - 1].clone()) }
+    if ty.starts_with("Map<str, ") { return ("map", ty[9..ty.len() - 1].clone()) }
+    ("plain", ty)
 }
 
 priv fn or_default(text: str, default: str) -> str {
@@ -686,7 +725,7 @@ priv fn render_union_json(d: StructDef) -> str {
     out.push("        match x {\n")
     for f in d.fields {
         let write = if f.float { "json_float_one" } else { "json_one" }
-        out.push("            .${f.variant}(v) => aws.internal.${write}<${f.ty}>(mut out, mut at, ${string_literal(f.wire)}, v),\n")
+        out.push("            .${f.variant}(v) => aws.internal.${write}<${sent_type(f)}>(mut out, mut at, ${string_literal(f.wire)}, ${to_wire(f.wire_ty, "v")}),\n")
     }
     out.push("            .Unknown(name) => aws.internal.json_unknown(mut out, mut at, ${string_literal(d.name)}, name),\n")
     out.push("        }\n")
@@ -703,7 +742,8 @@ priv fn render_union_json(d: StructDef) -> str {
     out.push("            match key {\n")
     for f in d.fields {
         let read = if f.float { "json_float_value" } else { "json_value" }
-        out.push("                ${string_literal(f.wire)} => out = .${f.variant}(aws.internal.${read}<${f.ty}>(bytes, mut at, depth, key)?),\n")
+        let value = from_wire(f.wire_ty, "aws.internal.${read}<${sent_type(f)}>(bytes, mut at, depth, key)?")
+        out.push("                ${string_literal(f.wire)} => out = .${f.variant}(${value}),\n")
     }
     // A member the client knows wins over one it does not, wherever they stand.
     out.push("                _ => {\n")
@@ -727,14 +767,14 @@ priv fn render_union_cbor(d: StructDef) -> str {
     out.push("    fn to_cbor(x: Self, mut out: Vec<u8>) {\n")
     out.push("        match x {\n")
     for f in d.fields {
-        out.push("            .${f.variant}(v) => aws.internal.put_cbor_one<${f.ty}>(mut out, ${string_literal(f.wire)}, v),\n")
+        out.push("            .${f.variant}(v) => aws.internal.put_cbor_one<${sent_type(f)}>(mut out, ${string_literal(f.wire)}, ${to_wire(f.wire_ty, "v")}),\n")
     }
     out.push("            .Unknown(name) => aws.internal.cbor_unknown(mut out, ${string_literal(d.name)}, name),\n")
     out.push("        }\n")
     out.push("    }\n\n")
     out.push("    fn from_cbor(v: aws.cbor.Value) -> ${d.name} fails { aws.Error } {\n")
     for f in d.fields {
-        out.push("        if aws.internal.get_cbor_opt<${f.ty}>(v, ${string_literal(f.wire)})? is .Some(m) { return .${f.variant}(m) }\n")
+        out.push("        if aws.internal.get_cbor_opt<${sent_type(f)}>(v, ${string_literal(f.wire)})? is .Some(m) { return .${f.variant}(${from_wire(f.wire_ty, "m")}) }\n")
     }
     out.push("        .Unknown(aws.internal.cbor_union_key(v)?)\n")
     out.push("    }\n")
@@ -760,6 +800,8 @@ priv fn render_union_xml(d: StructDef) -> str {
         } else {
             "put_xml<${over}>(mut w, ${name}, ${string_literal(f.xml_ns_prefix)}, ${string_literal(f.xml_ns_uri)}, v)"
         }
+        // A timestamp is written as the wire type that stands for it.
+        if !f.wire_ty.is_empty() { put = "${put[0..put.len() - 2]}${to_wire(f.wire_ty, "v")})" }
         out.push("            .${f.variant}(v) => aws.internal.${put},\n")
     }
     out.push("            .Unknown(name) => aws.internal.xml_unknown(mut w, ${string_literal(d.name)}, name),\n")
@@ -778,7 +820,7 @@ priv fn render_union_xml(d: StructDef) -> str {
         } else {
             "get_xml_opt<${over}>(node, ${name})"
         }
-        out.push("        if aws.internal.${get}? is .Some(m) { return .${f.variant}(m) }\n")
+        out.push("        if aws.internal.${get}? is .Some(m) { return .${f.variant}(${from_wire(f.wire_ty, "m")}) }\n")
     }
     out.push("        .Unknown(aws.internal.xml_union_child(node))\n")
     out.push("    }\n")
@@ -812,6 +854,7 @@ priv fn render_union_query(d: StructDef) -> str {
         } else {
             "put_form<${over}>(mut w, key, ${name}, v)"
         }
+        if !f.wire_ty.is_empty() { put = "${put[0..put.len() - 2]}${to_wire(f.wire_ty, "v")})" }
         out.push("            .${f.variant}(v) => aws.internal.${put},\n")
     }
     out.push("            .Unknown(name) => aws.internal.form_unknown(mut w, ${string_literal(d.name)}, name),\n")
@@ -868,11 +911,13 @@ priv fn render_struct(d: StructDef) -> str {
     if d.query { derives.push("aws.Query") }
     if d.in_body && d.xml { derives.push("aws.Xml") }
     if d.cbor { derives.push("aws.Cbor") }
-    if d.in_body && !d.xml && !d.wide && !d.floats && !d.cbor { derives.push("std.Json") }
+    if derives_json(d) { derives.push("std.Json") }
     if d.is_input { derives.push("aws.RestInput") }
     if d.is_output { derives.push("aws.RestOutput") }
-    derives.push("Default")
-    out.push("@derive(${join_names(derives)})\n")
+    // `std.time.Timestamp` has no `std.Default` for the deriver to call.
+    let zeroed = starts_at_epoch(d)
+    if !zeroed { derives.push("Default") }
+    if !derives.is_empty() { out.push("@derive(${join_names(derives)})\n") }
     if d.xml && (d.is_input || d.is_output) {
         let how = "format: \"xml\""
         // The members an input sends in the body are the children of a root element.
@@ -889,7 +934,37 @@ priv fn render_struct(d: StructDef) -> str {
         out.push(render_field(f, d))
     }
     out.push("}\n")
-    if d.wide || d.floats { out.push(render_json(d)) }
+    if zeroed { out.push(render_default(d)) }
+    if d.wide || d.floats || d.times { out.push(render_json(d)) }
+    out
+}
+
+/// Whether a member of `d` is a timestamp that is required: one with no initializer, so that
+/// a program has to write it like any other required member, and no `std.Default` of its
+/// own for `@derive(Default)` to start it at.
+priv fn starts_at_epoch(d: StructDef) -> bool {
+    for f in d.fields {
+        if f.required && f.ty == "std.time.Timestamp" && f.init.is_empty() { return true }
+    }
+    false
+}
+
+/// `impl std.Default` for such a structure: what `@derive(Default)` would write, with the
+/// epoch for each required timestamp. A member with an initializer starts there.
+priv fn render_default(d: StructDef) -> str {
+    let out = "\nimpl std.Default for ${d.name} {\n"
+    out.push("    fn default() -> ${d.name} {\n")
+    out.push("        ${d.name} {\n")
+    for f in d.fields {
+        // An optional member, a document and a member with a default of its model's have
+        // their initializers.
+        if !f.required || f.document || !f.init.is_empty() { continue }
+        let start = if f.ty == "std.time.Timestamp" { "std.time.Timestamp { ns: 0 }" } else { "std.Default.default()" }
+        out.push("            ${f.name}: ${start},\n")
+    }
+    out.push("        }\n")
+    out.push("    }\n")
+    out.push("}\n")
     out
 }
 
@@ -901,6 +976,8 @@ priv fn render_struct(d: StructDef) -> str {
 priv fn render_json(d: StructDef) -> str {
     let out = if d.wide {
         "\n// ${d.fields.len()} members are more than `@derive(std.Json)` expands.\n"
+    } else if !d.floats {
+        "\n// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.\n"
     } else {
         "\n// Written out, not derived: `std.Json` cannot write a float that is no number.\n"
     }
@@ -911,7 +988,7 @@ priv fn render_json(d: StructDef) -> str {
     for f in d.fields {
         let write = if f.float { "json_float_member" } else { "json_member" }
         if !f.required { write = "${write}_opt" }
-        out.push("        aws.internal.${write}<${f.ty}>(mut out, mut at, mut more, ${string_literal(f.wire)}, x.${f.name})\n")
+        out.push("        aws.internal.${write}<${sent_type(f)}>(mut out, mut at, mut more, ${string_literal(f.wire)}, ${to_wire(f.wire_ty, "x.${f.name}")})\n")
     }
     out.push("        std.json.put(mut out, mut at, \"}\")\n")
     out.push("    }\n\n")
@@ -926,9 +1003,10 @@ priv fn render_json(d: StructDef) -> str {
     out.push("            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }\n")
     out.push("            match key {\n")
     for f in d.fields {
-        let ty = if f.required { f.ty.clone() } else { "Option<${f.ty}>" }
+        let ty = if f.required { sent_type(f) } else { "Option<${sent_type(f)}>" }
         let read = if f.float { "json_float_value" } else { "json_value" }
-        out.push("                ${string_literal(f.wire)} => out.${f.name} = aws.internal.${read}<${ty}>(bytes, mut at, depth, key)?,\n")
+        let value = from_wire(f.wire_ty, "aws.internal.${read}<${ty}>(bytes, mut at, depth, key)?")
+        out.push("                ${string_literal(f.wire)} => out.${f.name} = ${value},\n")
     }
     out.push("                _ => aws.internal.json_skip(bytes, mut at, depth)?,\n")
     out.push("            }\n")

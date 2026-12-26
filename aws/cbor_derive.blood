@@ -66,10 +66,18 @@ priv fn build_cbor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     for i in 0..fields.len() {
         let name = std.meta.str_lit(mut b, keys[i])
         let value = std.meta.field_expr(mut b, x, fields[i].name)
-        if std.meta.instance_item(s, fields[i].ty, "std.Option") is .Some(inside) {
-            stmts.push(quote { $put_opt::<$(inside)>(mut $out, $name, $value) })
+        let ty = fields[i].ty
+        let inside = std.meta.instance_item(s, ty, "std.Option")
+        // CBOR has one form for an instant, whatever its model asks for.
+        if holds_time(s, ty) {
+            let (wire, wired) = timed_put(s, mut b, ty, "", fields[i].name, value)?
+            value = wired
+            ty = wire
+            if inside is .Some(plain) { inside = .Some(wire_ty(s, mut b, plain, wire_time(s, "", fields[i].name)?)) }
+        }
+        if inside is .Some(held) {
+            stmts.push(quote { $put_opt::<$(held)>(mut $out, $name, $value) })
         } else {
-            let ty = fields[i].ty
             stmts.push(quote { $put::<$(ty)>(mut $out, $name, $value) })
         }
     }
@@ -80,12 +88,17 @@ priv fn build_cbor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let inits: Vec<std.meta.FieldInit> = []
     for i in 0..fields.len() {
         let name = std.meta.str_lit(mut b, keys[i])
-        let read: std.meta.Expr = if std.meta.instance_item(s, fields[i].ty, "std.Option") is .Some(inside) {
-            quote { $get_opt::<$(inside)>($v, $name)? }
+        let plain = fields[i].ty
+        let timed = holds_time(s, plain)
+        let ty = if timed { wire_ty(s, mut b, plain, wire_time(s, "", fields[i].name)?) } else { plain }
+        let inside = std.meta.instance_item(s, plain, "std.Option")
+        if timed && inside is .Some(held) { inside = .Some(wire_ty(s, mut b, held, wire_time(s, "", fields[i].name)?)) }
+        let read: std.meta.Expr = if inside is .Some(held) {
+            quote { $get_opt::<$(held)>($v, $name)? }
         } else {
-            let ty = fields[i].ty
             quote { $get::<$(ty)>($v, $name)? }
         }
+        if timed { read = timed_get(s, mut b, plain, "", fields[i].name, read)? }
         inits.push(std.meta.FieldInit { name: fields[i].name.clone(), value: read })
     }
     let target = s.target

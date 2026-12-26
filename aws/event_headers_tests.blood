@@ -16,12 +16,44 @@ impl std.Json for HxMode {
     fn absent() -> HxMode fails { std.json.Bad } { HxMode { value: std.Json.absent()? } }
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 priv struct HxMark {
-    @std.Json(rename: "Id", default: true)
     id: str
-    @std.Json(rename: "When", omit_empty: true)
-    when: Option<aws.DateTime> = .None
+    when: Option<std.time.Timestamp> = .None
+}
+
+// Written out as the generator writes it for a structure that holds a timestamp.
+impl std.Json for HxMark {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "Id", x.id)
+        aws.internal.json_member_opt<aws.internal.WireDateTime>(mut out, mut at, mut more, "When", aws.internal.Wire.of(x.when))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> HxMark fails { std.json.Bad } {
+        HxMark.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> HxMark fails { std.json.Bad } {
+        let out: HxMark = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Id" => out.id = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "When" => out.when = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireDateTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> HxMark fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "HxMark", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -42,32 +74,74 @@ priv struct HxNote {
     text: Option<str> = .None
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 priv struct HxPart {
-    @std.Json(rename: "Bytes", omit_empty: true)
     bytes: Option<aws.Blob> = .None
-    @std.Json(rename: "DataType", omit_empty: true)
     data_type: Option<str> = .None
-    @std.Json(rename: "Final", omit_empty: true)
     final: Option<bool> = .None
-    @std.Json(rename: "Tiny", omit_empty: true)
     tiny: Option<i8> = .None
-    @std.Json(rename: "Small", omit_empty: true)
     small: Option<i16> = .None
-    @std.Json(rename: "Count", omit_empty: true)
     count: Option<i32> = .None
-    @std.Json(rename: "Offset", omit_empty: true)
     offset: Option<i64> = .None
-    @std.Json(rename: "Digest", omit_empty: true)
     digest: Option<aws.Blob> = .None
-    @std.Json(rename: "At", omit_empty: true)
-    at: Option<aws.Timestamp> = .None
-    @std.Json(rename: "Mode", omit_empty: true)
+    at: Option<std.time.Timestamp> = .None
     mode: Option<HxMode> = .None
-    @std.Json(rename: "Seq", default: true)
     seq: i64
-    @std.Json(rename: "Kind", default: true)
     kind: HxMode
+}
+
+// Written out as the generator writes it for a structure that holds a timestamp.
+impl std.Json for HxPart {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<aws.Blob>(mut out, mut at, mut more, "Bytes", x.bytes)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "DataType", x.data_type)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "Final", x.final)
+        aws.internal.json_member_opt<i8>(mut out, mut at, mut more, "Tiny", x.tiny)
+        aws.internal.json_member_opt<i16>(mut out, mut at, mut more, "Small", x.small)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "Count", x.count)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "Offset", x.offset)
+        aws.internal.json_member_opt<aws.Blob>(mut out, mut at, mut more, "Digest", x.digest)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "At", aws.internal.Wire.of(x.at))
+        aws.internal.json_member_opt<HxMode>(mut out, mut at, mut more, "Mode", x.mode)
+        aws.internal.json_member<i64>(mut out, mut at, mut more, "Seq", x.seq)
+        aws.internal.json_member<HxMode>(mut out, mut at, mut more, "Kind", x.kind)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> HxPart fails { std.json.Bad } {
+        HxPart.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> HxPart fails { std.json.Bad } {
+        let out: HxPart = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Bytes" => out.bytes = aws.internal.json_value<Option<aws.Blob>>(bytes, mut at, depth, key)?,
+                "DataType" => out.data_type = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Final" => out.final = aws.internal.json_value<Option<bool>>(bytes, mut at, depth, key)?,
+                "Tiny" => out.tiny = aws.internal.json_value<Option<i8>>(bytes, mut at, depth, key)?,
+                "Small" => out.small = aws.internal.json_value<Option<i16>>(bytes, mut at, depth, key)?,
+                "Count" => out.count = aws.internal.json_value<Option<i32>>(bytes, mut at, depth, key)?,
+                "Offset" => out.offset = aws.internal.json_value<Option<i64>>(bytes, mut at, depth, key)?,
+                "Digest" => out.digest = aws.internal.json_value<Option<aws.Blob>>(bytes, mut at, depth, key)?,
+                "At" => out.at = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "Mode" => out.mode = aws.internal.json_value<Option<HxMode>>(bytes, mut at, depth, key)?,
+                "Seq" => out.seq = aws.internal.json_value<i64>(bytes, mut at, depth, key)?,
+                "Kind" => out.kind = aws.internal.json_value<HxMode>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> HxPart fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "HxPart", found: .Missing }
+    }
 }
 
 /// What the generator writes for the union `Parts` of that model, which is sent and read.
@@ -99,7 +173,7 @@ impl aws.EventUnion for HxParts {
                 count: aws.internal.event_header<i32>(message, "Count")?,
                 offset: aws.internal.event_header<i64>(message, "Offset")?,
                 digest: aws.internal.event_header<aws.Blob>(message, "Digest")?,
-                at: aws.internal.event_header<aws.Timestamp>(message, "At")?,
+                at: aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireTime>(message, "At")?),
                 mode: match aws.internal.event_header<str>(message, "Mode")? { .Some(value) => .Some(HxMode { value }), .None => .None },
                 seq: aws.internal.event_header_req<i64>(message, "Seq")?,
                 kind: HxMode { value: aws.internal.event_header_req<str>(message, "Kind")? },
@@ -112,7 +186,7 @@ impl aws.EventUnion for HxParts {
             })),
             "mark" => .Some(.Mark(HxMark {
                 id: aws.internal.event_header_req<str>(message, "Id")?,
-                when: aws.internal.event_header<aws.DateTime>(message, "When")?,
+                when: aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireDateTime>(message, "When")?),
             })),
             "note" => .Some(.Note(aws.internal.event_json<HxNote>(message.payload)?)),
             _ => .None,
@@ -136,7 +210,7 @@ impl aws.EventInput for HxParts {
                 aws.internal.sent_header_opt<i32>(mut message, "Count", e.count)
                 aws.internal.sent_header_opt<i64>(mut message, "Offset", e.offset)
                 aws.internal.sent_header_opt<aws.Blob>(mut message, "Digest", e.digest)
-                aws.internal.sent_header_opt<aws.Timestamp>(mut message, "At", e.at)
+                aws.internal.sent_header_opt<aws.internal.WireTime>(mut message, "At", aws.internal.Wire.of(e.at))
                 if e.mode is .Some(set) { aws.internal.sent_header<str>(mut message, "Mode", set.value) }
                 aws.internal.sent_header<i64>(mut message, "Seq", e.seq)
                 aws.internal.sent_header<str>(mut message, "Kind", e.kind.value)
@@ -151,7 +225,7 @@ impl aws.EventInput for HxParts {
             .Mark(e) => {
                 let message = aws.eventstream.Message.event("mark", "", [])
                 aws.internal.sent_header<str>(mut message, "Id", e.id)
-                aws.internal.sent_header_opt<aws.DateTime>(mut message, "When", e.when)
+                aws.internal.sent_header_opt<aws.internal.WireDateTime>(mut message, "When", aws.internal.Wire.of(e.when))
                 message
             },
             .Note(e) => aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<HxNote>(e)?),
@@ -171,7 +245,7 @@ priv fn hx_full() -> HxPart {
         count: .Some(70000),
         offset: .Some(-5_000_000_000),
         digest: .Some(Blob { bytes: [0, 255, 7] }),
-        at: .Some(Timestamp { ns: 1_700_000_000_250_000_000 }),
+        at: .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 }),
         mode: .Some(HxMode { value: "slow" }),
         seq: 9,
         kind: HxMode { value: "fast" },
@@ -306,7 +380,7 @@ test "the members of an event that are headers are read from the headers of its 
     assert p.data_type == .Some("UTF8") && p.final == .Some(true)
     assert p.tiny == .Some(-2) && p.small == .Some(-300) && p.count == .Some(70000) && p.offset == .Some(-5_000_000_000)
     assert p.digest == .Some(Blob { bytes: [0, 255, 7] })
-    assert p.at == .Some(Timestamp { ns: 1_700_000_000_250_000_000 })
+    assert p.at == .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 })
     assert p.mode == .Some(HxMode { value: "slow" }) && p.seq == 9 && p.kind == HxMode { value: "fast" }
 
     // A message without a header leaves its member unset, or at the zero of its type where
@@ -335,7 +409,7 @@ test "what a union with headers writes is what it reads" {
     let .Part(p) = hx_back(HxParts.Part(hx_full()))? else { fail hx_test_error("no part") }
     assert p.bytes == .Some(Blob.from_text("abc")) && p.data_type == .Some("UTF8") && p.final == .Some(true)
     assert p.tiny == .Some(-2) && p.small == .Some(-300) && p.count == .Some(70000) && p.offset == .Some(-5_000_000_000)
-    assert p.digest == .Some(Blob { bytes: [0, 255, 7] }) && p.at == .Some(Timestamp { ns: 1_700_000_000_250_000_000 })
+    assert p.digest == .Some(Blob { bytes: [0, 255, 7] }) && p.at == .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 })
     assert p.mode == .Some(HxMode { value: "slow" }) && p.seq == 9 && p.kind.value == "fast"
 
     // The ends of each number.
@@ -356,11 +430,11 @@ test "what a union with headers writes is what it reads" {
     assert quiet.name == "n" && quiet.trace == .None && quiet.hops == 0
 
     // An event that is headers and nothing else: no payload, and nothing said of one.
-    let mark = HxParts.to_message(HxParts.Mark(HxMark { id: "m-1", when: .Some(DateTime { ns: 1_500_000_000 }) }))?
+    let mark = HxParts.to_message(HxParts.Mark(HxMark { id: "m-1", when: .Some(std.time.Timestamp { ns: 1_500_000_000 }) }))?
     assert hx_headers(mark) == [":message-type=text event", ":event-type=text mark", "Id=text m-1", "When=time 1500"]
     assert mark.payload.is_empty()
-    let .Mark(k) = hx_back(HxParts.Mark(HxMark { id: "m-1", when: .Some(DateTime { ns: 1_500_000_000 }) }))? else { fail hx_test_error("no mark") }
-    assert k.id == "m-1" && k.when == .Some(DateTime { ns: 1_500_000_000 })
+    let .Mark(k) = hx_back(HxParts.Mark(HxMark { id: "m-1", when: .Some(std.time.Timestamp { ns: 1_500_000_000 }) }))? else { fail hx_test_error("no mark") }
+    assert k.id == "m-1" && k.when == .Some(std.time.Timestamp { ns: 1_500_000_000 })
 
     // An event without headers in such a union is read and written as in any other.
     let .Note(n) = hx_back(HxParts.Note(HxNote { text: .Some("hi") }))? else { fail hx_test_error("no note") }
@@ -524,10 +598,10 @@ test "every type a header member can have is the header of its type, both ways" 
     assert hx_header(hx_named("h", EventHeader.to_header<i64>(-7))) == "h=long -7"
     assert hx_header(hx_named("h", EventHeader.to_header<str>("né"))) == "h=text né"
     assert hx_header(hx_named("h", EventHeader.to_header<Blob>(Blob { bytes: [1, 2] }))) == "h=bytes 0102"
-    assert hx_header(hx_named("h", EventHeader.to_header<Timestamp>(Timestamp { ns: 2_000_000 }))) == "h=time 2"
-    assert hx_header(hx_named("h", EventHeader.to_header<DateTime>(DateTime { ns: 3_000_000 }))) == "h=time 3"
-    assert hx_header(hx_named("h", EventHeader.to_header<HttpDate>(HttpDate { ns: 4_000_000_000 }))) == "h=time 4000"
-    assert hx_header(hx_named("h", EventHeader.to_header<EpochSeconds>(EpochSeconds { ns: 5_000_000_000 }))) == "h=time 5000"
+    assert hx_header(hx_named("h", EventHeader.to_header<aws.internal.WireTime>(aws.internal.WireTime { ns: 2_000_000 }))) == "h=time 2"
+    assert hx_header(hx_named("h", EventHeader.to_header<aws.internal.WireDateTime>(aws.internal.WireDateTime { ns: 3_000_000 }))) == "h=time 3"
+    assert hx_header(hx_named("h", EventHeader.to_header<aws.internal.WireHttpDate>(aws.internal.WireHttpDate { ns: 4_000_000_000 }))) == "h=time 4000"
+    assert hx_header(hx_named("h", EventHeader.to_header<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: 5_000_000_000 }))) == "h=time 5000"
 
     let time = aws.eventstream.Value.Timestamp { millis: 1500 }
     assert EventHeader.of_header<bool>(aws.eventstream.Value.Bool { value: false }) == .Some(false)
@@ -537,16 +611,16 @@ test "every type a header member can have is the header of its type, both ways" 
     assert EventHeader.of_header<i64>(aws.eventstream.Value.Long { value: -7 }) == .Some(-7)
     assert EventHeader.of_header<str>(aws.eventstream.Value.Text { value: "né" }) == .Some("né")
     assert EventHeader.of_header<Blob>(aws.eventstream.Value.Bytes { value: [1, 2] }) == .Some(Blob { bytes: [1, 2] })
-    assert EventHeader.of_header<Timestamp>(time) == .Some(Timestamp { ns: 1_500_000_000 })
-    assert EventHeader.of_header<DateTime>(time) == .Some(DateTime { ns: 1_500_000_000 })
-    assert EventHeader.of_header<HttpDate>(time) == .Some(HttpDate { ns: 1_500_000_000 })
-    assert EventHeader.of_header<EpochSeconds>(time) == .Some(EpochSeconds { ns: 1_500_000_000 })
+    assert EventHeader.of_header<aws.internal.WireTime>(time) == .Some(aws.internal.WireTime { ns: 1_500_000_000 })
+    assert EventHeader.of_header<aws.internal.WireDateTime>(time) == .Some(aws.internal.WireDateTime { ns: 1_500_000_000 })
+    assert EventHeader.of_header<aws.internal.WireHttpDate>(time) == .Some(aws.internal.WireHttpDate { ns: 1_500_000_000 })
+    assert EventHeader.of_header<aws.internal.WireEpoch>(time) == .Some(aws.internal.WireEpoch { ns: 1_500_000_000 })
     // No type reads the header of another: a number is not widened, and a text is no bytes.
     assert EventHeader.of_header<i64>(aws.eventstream.Value.Int { value: 1 }) is .None
     assert EventHeader.of_header<i32>(aws.eventstream.Value.Short { value: 1 }) is .None
     assert EventHeader.of_header<Blob>(aws.eventstream.Value.Text { value: "x" }) is .None
     assert EventHeader.of_header<str>(aws.eventstream.Value.Bytes { value: [120] }) is .None
-    assert EventHeader.of_header<Timestamp>(aws.eventstream.Value.Long { value: 1 }) is .None
+    assert EventHeader.of_header<aws.internal.WireTime>(aws.eventstream.Value.Long { value: 1 }) is .None
     assert EventHeader.of_header<bool>(aws.eventstream.Value.Byte { value: 1 }) is .None
 }
 

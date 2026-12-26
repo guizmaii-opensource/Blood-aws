@@ -54,7 +54,7 @@ priv fn assume(role_arn: str) -> aws.sts.AssumeRoleResponse needs { aws.sts.Sts,
 priv fn run(role_arn: str, policy: str) needs { aws.iam.Iam, aws.sts.Sts, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     // A structure in an answer: `<GetRoleResult><Role><Arn>…</Arn><CreateDate>…`.
     let found = aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: ROLE })?.role
-    examples.say("it is ${found.role_id}, made at ${std.time.format_rfc3339(found.create_date.to_time())}: ${found.description ?? ""}")
+    examples.say("it is ${found.role_id}, made at ${std.time.format_rfc3339(found.create_date)}: ${found.description ?? ""}")
     examples.say("its sessions last up to ${found.max_session_duration ?? 0} s, and it trusts ${decoded(found.assume_role_policy_document ?? "")}")
 
     // A list of structures in a form: `Tags.member.1.Key=stage&Tags.member.1.Value=example&…`.
@@ -86,7 +86,7 @@ priv fn run(role_arn: str, policy: str) needs { aws.iam.Iam, aws.sts.Sts, std.sy
     }
     if session.credentials is .Some(credentials) {
         // The credentials themselves are nobody's business; when they end is.
-        examples.say("its credentials are good until ${std.time.format_rfc3339(credentials.expiration.to_time())}")
+        examples.say("its credentials are good until ${std.time.format_rfc3339(credentials.expiration)}")
     }
 
     // A failure is a value: match it by the error codes the generator took from the model.

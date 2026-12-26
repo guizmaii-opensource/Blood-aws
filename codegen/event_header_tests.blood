@@ -123,7 +123,8 @@ priv fn headers_of(d: StructDef, wire: str) -> Vec<str> {
         for h in e.headers {
             let must = if h.required { ", required" } else { "" }
             let text = if h.is_enum { ", enum" } else { "" }
-            out.push("${h.wire}=${h.field}: ${h.ty} (${h.key}${must}${text})")
+            let sent = if h.wire_ty.is_empty() { "" } else { " as ${h.wire_ty}" }
+            out.push("${h.wire}=${h.field}: ${h.ty}${sent} (${h.key}${must}${text})")
         }
     }
     out
@@ -244,14 +245,14 @@ test "a header of every type a member can have is written and read as its type" 
         "Count=count: i32 (Count)",
         "Offset=offset: i64 (Offset)",
         "Digest=digest: aws.Blob (Digest)",
-        "At=at: aws.Timestamp (At)",
+        "At=at: std.time.Timestamp as aws.internal.WireTime (At)",
         "Mode=mode: Mode (Mode, enum)",
         "Seq=seq: i64 (Seq, required)",
         "Kind=kind: Mode (Kind, required, enum)",
     ]
     // A header is called what the model calls its member, whatever its key in JSON is.
     assert headers_of(parts, "meta") == ["Trace=trace: str (trace)", "Hops=hops: i32 (Hops, required)"]
-    assert headers_of(parts, "mark") == ["Id=id: str (Id, required)", "When=when: aws.DateTime (When)"]
+    assert headers_of(parts, "mark") == ["Id=id: str (Id, required)", "When=when: std.time.Timestamp as aws.internal.WireDateTime (When)"]
     assert headers_of(parts, "note").is_empty()
     for e in parts.events {
         assert e.bare == (e.wire == "mark")
@@ -293,7 +294,7 @@ impl aws.EventUnion for Parts {
                 count: aws.internal.event_header<i32>(message, "Count")?,
                 offset: aws.internal.event_header<i64>(message, "Offset")?,
                 digest: aws.internal.event_header<aws.Blob>(message, "Digest")?,
-                at: aws.internal.event_header<aws.Timestamp>(message, "At")?,
+                at: aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireTime>(message, "At")?),
                 mode: match aws.internal.event_header<str>(message, "Mode")? { .Some(value) => .Some(Mode { value }), .None => .None },
                 seq: aws.internal.event_header_req<i64>(message, "Seq")?,
                 kind: Mode { value: aws.internal.event_header_req<str>(message, "Kind")? },
@@ -306,7 +307,7 @@ impl aws.EventUnion for Parts {
             })),
             "mark" => .Some(.Mark(Mark {
                 id: aws.internal.event_header_req<str>(message, "Id")?,
-                when: aws.internal.event_header<aws.DateTime>(message, "When")?,
+                when: aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireDateTime>(message, "When")?),
             })),
             "note" => .Some(.Note(aws.internal.event_json<Note>(message.payload)?)),
             _ => .None,
@@ -330,7 +331,7 @@ impl aws.EventInput for Parts {
                 aws.internal.sent_header_opt<i32>(mut message, "Count", e.count)
                 aws.internal.sent_header_opt<i64>(mut message, "Offset", e.offset)
                 aws.internal.sent_header_opt<aws.Blob>(mut message, "Digest", e.digest)
-                aws.internal.sent_header_opt<aws.Timestamp>(mut message, "At", e.at)
+                aws.internal.sent_header_opt<aws.internal.WireTime>(mut message, "At", aws.internal.Wire.of(e.at))
                 if e.mode is .Some(set) { aws.internal.sent_header<str>(mut message, "Mode", set.value) }
                 aws.internal.sent_header<i64>(mut message, "Seq", e.seq)
                 aws.internal.sent_header<str>(mut message, "Kind", e.kind.value)
@@ -345,7 +346,7 @@ impl aws.EventInput for Parts {
             .Mark(e) => {
                 let message = aws.eventstream.Message.event("mark", "", [])
                 aws.internal.sent_header<str>(mut message, "Id", e.id)
-                aws.internal.sent_header_opt<aws.DateTime>(mut message, "When", e.when)
+                aws.internal.sent_header_opt<aws.internal.WireDateTime>(mut message, "When", aws.internal.Wire.of(e.when))
                 message
             },
             .Note(e) => aws.eventstream.Message.event("note", "application/json", aws.internal.sent_json<Note>(e)?),

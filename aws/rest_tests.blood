@@ -30,7 +30,7 @@ pub struct PutThingInput {
     @aws.Http(header: "x-mode")
     pub mode: Option<RestMode> = .None
     @aws.Http(header: "x-if-newer-than")
-    pub newer_than: Option<Timestamp> = .None
+    pub newer_than: Option<std.time.Timestamp> = .None
     @aws.Http(header: "x-flags")
     pub flags: Vec<str> = []
     @aws.Http(prefix_headers: true, prefix: "x-meta-")
@@ -51,9 +51,9 @@ pub struct ThingRef {
     @aws.Http(label: "Name")
     pub name: str
     @aws.Http(query: "at")
-    pub at: Option<Timestamp> = .None
-    @aws.Http(query: "since")
-    pub since: Option<EpochSeconds> = .None
+    pub at: Option<std.time.Timestamp> = .None
+    @aws.Http(query: "since", time: "epoch-seconds")
+    pub since: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -63,7 +63,7 @@ pub struct ThingOutput {
     @aws.Http(header: "ETag")
     pub etag: Option<str> = .None
     @aws.Http(header: "Last-Modified")
-    pub modified: Option<Timestamp> = .None
+    pub modified: Option<std.time.Timestamp> = .None
     @aws.Http(header: "x-count")
     pub count: i64 = 0
     @aws.Http(header: "x-modes")
@@ -306,7 +306,7 @@ test "an input goes to the path, the query, the headers and the body" {
             tags: ["x", "y z"],
             extra: .Some(extra),
             mode: .Some(RestMode { value: "FAST" }),
-            newer_than: .Some(Timestamp.from_epoch_seconds(1_700_000_000)),
+            newer_than: .Some(from_epoch_seconds(1_700_000_000)),
             flags: ["plain", "with, comma"],
             meta: .Some(meta),
             description: .Some("said \"hi\""),
@@ -376,8 +376,8 @@ test "an input without body members sends no body" {
         let _ = Shelves.get_thing(ThingRef {
             shelf: "s",
             name: "deep/er",
-            at: .Some(Timestamp { ns: 1_700_000_000_250_000_000 }),
-            since: .Some(EpochSeconds.from_epoch_seconds(1_700_000_000)),
+            at: .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 }),
+            since: .Some(from_epoch_seconds(1_700_000_000)),
         })?
         let req = RestSeen.last()
         assert req.method == "GET"
@@ -442,7 +442,7 @@ test "an output is read from the status, the headers and the body" {
         let out = Shelves.get_thing(ThingRef { shelf: "s", name: "n" })?
         assert out.status == 201
         assert out.etag == .Some("\"abc\"")
-        assert (out.modified ?? Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
+        assert (out.modified ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
         assert out.count == 42
         assert out.modes.len() == 3
         assert out.modes[0].value == "FAST" && out.modes[1].value == "SLOW, STEADY" && out.modes[2].value == "NEW"
@@ -683,54 +683,54 @@ test "values travel as the text each place wants" {
     assert count<str>("", .Header) == 1
     // Its InputAndOutputWithTimestampHeaders: a list of dates has no quotes, whatever commas
     // the dates hold. A string that holds a comma has them.
-    let stamp = Timestamp { ns: 1_576_540_098_000_000_000 }
-    let stamps: Vec<Timestamp> = [stamp, stamp]
-    assert texts<Vec<Timestamp>>(stamps, .Header) == "Mon, 16 Dec 2019 23:48:18 GMT, Mon, 16 Dec 2019 23:48:18 GMT"
+    let stamp = aws.internal.WireTime { ns: 1_576_540_098_000_000_000 }
+    let stamps: Vec<aws.internal.WireTime> = [stamp, stamp]
+    assert texts<Vec<aws.internal.WireTime>>(stamps, .Header) == "Mon, 16 Dec 2019 23:48:18 GMT, Mon, 16 Dec 2019 23:48:18 GMT"
     let commas: Vec<str> = ["a, b", "Mon, 16 Dec 2019 23:48:18 UTC"]
     assert texts<Vec<str>>(commas, .Header) == "\"a, b\", \"Mon, 16 Dec 2019 23:48:18 UTC\""
     let empty: Vec<i32> = []
     assert texts<Vec<i32>>(empty, .Header) == ""
 
-    let t = Timestamp { ns: 1_700_000_000_250_000_000 }
-    assert texts<Timestamp>(t, .Header) == "Tue, 14 Nov 2023 22:13:20 GMT"
-    assert texts<Timestamp>(t, .Query) == "2023-11-14T22:13:20.25Z"
-    assert texts<Timestamp>(t, .Label) == "2023-11-14T22:13:20.25Z"
-    assert texts<DateTime>(DateTime { ns: t.ns }, .Header) == "2023-11-14T22:13:20.25Z"
-    assert texts<HttpDate>(HttpDate { ns: t.ns }, .Query) == "Tue, 14 Nov 2023 22:13:20 GMT"
-    assert texts<EpochSeconds>(EpochSeconds { ns: t.ns }, .Header) == "1700000000.25"
-    assert texts<EpochSeconds>(EpochSeconds { ns: 1_700_000_000_000_000_000 }, .Header) == "1700000000"
-    assert texts<Timestamp>(Timestamp { ns: 0 }, .Header) == "Thu, 01 Jan 1970 00:00:00 GMT"
-    assert texts<Timestamp>(Timestamp { ns: -1 }, .Header) == "Wed, 31 Dec 1969 23:59:59 GMT"
-    assert texts<Timestamp>(Timestamp { ns: -1 }, .Query) == "1969-12-31T23:59:59.999Z"
-    assert texts<EpochSeconds>(EpochSeconds { ns: -1 }, .Header) == "-0.001"
+    let t = aws.internal.WireTime { ns: 1_700_000_000_250_000_000 }
+    assert texts<aws.internal.WireTime>(t, .Header) == "Tue, 14 Nov 2023 22:13:20 GMT"
+    assert texts<aws.internal.WireTime>(t, .Query) == "2023-11-14T22:13:20.25Z"
+    assert texts<aws.internal.WireTime>(t, .Label) == "2023-11-14T22:13:20.25Z"
+    assert texts<aws.internal.WireDateTime>(aws.internal.WireDateTime { ns: t.ns }, .Header) == "2023-11-14T22:13:20.25Z"
+    assert texts<aws.internal.WireHttpDate>(aws.internal.WireHttpDate { ns: t.ns }, .Query) == "Tue, 14 Nov 2023 22:13:20 GMT"
+    assert texts<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: t.ns }, .Header) == "1700000000.25"
+    assert texts<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: 1_700_000_000_000_000_000 }, .Header) == "1700000000"
+    assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: 0 }, .Header) == "Thu, 01 Jan 1970 00:00:00 GMT"
+    assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: -1 }, .Header) == "Wed, 31 Dec 1969 23:59:59 GMT"
+    assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: -1 }, .Query) == "1969-12-31T23:59:59.999Z"
+    assert texts<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: -1 }, .Header) == "-0.001"
 
     // The two ends of what the nanoseconds hold are written like any instant.
-    assert texts<Timestamp>(Timestamp { ns: std.i64.MAX }, .Header) == "Fri, 11 Apr 2262 23:47:16 GMT"
-    assert texts<Timestamp>(Timestamp { ns: std.i64.MAX }, .Query) == "2262-04-11T23:47:16.854Z"
-    assert texts<EpochSeconds>(EpochSeconds { ns: std.i64.MAX }, .Header) == "9223372036.854"
-    assert texts<Timestamp>(Timestamp { ns: std.i64.MIN }, .Header) == "Tue, 21 Sep 1677 00:12:44 GMT"
-    assert texts<Timestamp>(Timestamp { ns: std.i64.MIN }, .Query) == "1677-09-21T00:12:43.146Z"
-    assert texts<EpochSeconds>(EpochSeconds { ns: std.i64.MIN }, .Header) == "-9223372036.855"
+    assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: std.i64.MAX }, .Header) == "Fri, 11 Apr 2262 23:47:16 GMT"
+    assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: std.i64.MAX }, .Query) == "2262-04-11T23:47:16.854Z"
+    assert texts<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: std.i64.MAX }, .Header) == "9223372036.854"
+    assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: std.i64.MIN }, .Header) == "Tue, 21 Sep 1677 00:12:44 GMT"
+    assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: std.i64.MIN }, .Query) == "1677-09-21T00:12:43.146Z"
+    assert texts<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: std.i64.MIN }, .Header) == "-9223372036.855"
 }
 
 test "values are read back from any form a service sends" {
     assert read<i32>(" 12 ", .Header)? == 12
     assert read<bool>("TRUE", .Header)? == true
     assert read<f64>("2.5", .Header)? == 2.5
-    assert read<Timestamp>("Tue, 14 Nov 2023 22:13:20 GMT", .Header)?.ns == 1_700_000_000_000_000_000
-    assert read<Timestamp>("Sun, 06 Nov 1994 08:49:37 GMT", .Header)?.ns == 784_111_777_000_000_000
-    assert read<Timestamp>("2023-11-14T22:13:20.250Z", .Header)?.ns == 1_700_000_000_250_000_000
-    assert read<Timestamp>("1700000000.25", .Header)?.ns == 1_700_000_000_250_000_000
-    assert read<HttpDate>("1700000000", .Header)?.ns == 1_700_000_000_000_000_000
+    assert read<aws.internal.WireTime>("Tue, 14 Nov 2023 22:13:20 GMT", .Header)?.ns == 1_700_000_000_000_000_000
+    assert read<aws.internal.WireTime>("Sun, 06 Nov 1994 08:49:37 GMT", .Header)?.ns == 784_111_777_000_000_000
+    assert read<aws.internal.WireTime>("2023-11-14T22:13:20.250Z", .Header)?.ns == 1_700_000_000_250_000_000
+    assert read<aws.internal.WireTime>("1700000000.25", .Header)?.ns == 1_700_000_000_250_000_000
+    assert read<aws.internal.WireHttpDate>("1700000000", .Header)?.ns == 1_700_000_000_000_000_000
     // A date beyond what the nanoseconds hold is the nearest end of their range, in each form.
-    assert read<Timestamp>("Fri, 31 Dec 9999 23:59:59 GMT", .Header)?.ns == std.i64.MAX
-    assert read<Timestamp>("9999-12-31T23:59:59Z", .Header)?.ns == std.i64.MAX
-    assert read<Timestamp>("253402300799", .Header)?.ns == std.i64.MAX
-    assert read<Timestamp>("1e300", .Header)?.ns == std.i64.MAX
-    assert read<Timestamp>("Mon, 01 Jan 0001 00:00:00 GMT", .Header)?.ns == std.i64.MIN
-    assert read<DateTime>("0001-01-01T00:00:00Z", .Header)?.ns == std.i64.MIN
-    assert read<EpochSeconds>("-62135596800", .Header)?.ns == std.i64.MIN
-    assert (try read<Timestamp>("Fri, 31 Feb 9999 23:59:59 GMT", .Header)).is_err()
+    assert read<aws.internal.WireTime>("Fri, 31 Dec 9999 23:59:59 GMT", .Header)?.ns == std.i64.MAX
+    assert read<aws.internal.WireTime>("9999-12-31T23:59:59Z", .Header)?.ns == std.i64.MAX
+    assert read<aws.internal.WireTime>("253402300799", .Header)?.ns == std.i64.MAX
+    assert read<aws.internal.WireTime>("1e300", .Header)?.ns == std.i64.MAX
+    assert read<aws.internal.WireTime>("Mon, 01 Jan 0001 00:00:00 GMT", .Header)?.ns == std.i64.MIN
+    assert read<aws.internal.WireDateTime>("0001-01-01T00:00:00Z", .Header)?.ns == std.i64.MIN
+    assert read<aws.internal.WireEpoch>("-62135596800", .Header)?.ns == std.i64.MIN
+    assert (try read<aws.internal.WireTime>("Fri, 31 Feb 9999 23:59:59 GMT", .Header)).is_err()
     assert read<Option<i64>>("5", .Header)? == .Some(5)
     let listed = read<Vec<str>>("a, \"b, \\\"c\\\"\",d", .Header)?
     assert listed.len() == 3
@@ -750,14 +750,14 @@ test "values are read back from any form a service sends" {
     assert (read<Option<Vec<i32>>>("", .Header)? ?? [7]).is_empty()
 
     // A list of dates, as Smithy sends it and with the quotes an older client put.
-    let dates = read<Vec<Timestamp>>("Mon, 16 Dec 2019 23:48:18 GMT, Mon, 16 Dec 2019 23:48:18 GMT", .Header)?
+    let dates = read<Vec<aws.internal.WireTime>>("Mon, 16 Dec 2019 23:48:18 GMT, Mon, 16 Dec 2019 23:48:18 GMT", .Header)?
     assert dates.len() == 2 && dates[0].ns == 1_576_540_098_000_000_000 && dates[1].ns == dates[0].ns
-    let quoted = read<Vec<HttpDate>>("\"Mon, 16 Dec 2019 23:48:18 GMT\", \"Tue, 17 Dec 2019 23:48:18 GMT\"", .Header)?
+    let quoted = read<Vec<aws.internal.WireHttpDate>>("\"Mon, 16 Dec 2019 23:48:18 GMT\", \"Tue, 17 Dec 2019 23:48:18 GMT\"", .Header)?
     assert quoted.len() == 2 && quoted[1].ns == 1_576_626_498_000_000_000
-    let mixed = read<Vec<Timestamp>>("2019-12-16T23:48:18Z, Mon, 16 Dec 2019 23:48:18 GMT, 1576540098", .Header)?
+    let mixed = read<Vec<aws.internal.WireTime>>("2019-12-16T23:48:18Z, Mon, 16 Dec 2019 23:48:18 GMT, 1576540098", .Header)?
     assert mixed.len() == 3 && mixed[0].ns == mixed[1].ns && mixed[1].ns == mixed[2].ns
     // What is no date alone and none with its neighbour fails as itself.
-    let .Err(half) = try read<Vec<Timestamp>>("Mon, 16 Dec 2019", .Header) else {
+    let .Err(half) = try read<Vec<aws.internal.WireTime>>("Mon, 16 Dec 2019", .Header) else {
             assert false
             return
         }
@@ -780,7 +780,7 @@ test "a value that cannot be read says what it was" {
             return
         }
     assert flag.message == "`yes` is not `true` or `false`"
-    let .Err(when) = try read<Timestamp>("yesterday", .Header) else {
+    let .Err(when) = try read<aws.internal.WireTime>("yesterday", .Header) else {
             assert false
             return
         }

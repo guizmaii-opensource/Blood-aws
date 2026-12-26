@@ -41,37 +41,129 @@ impl std.Json for Blob {
     }
 }
 
-/// An instant, in nanoseconds since the Unix epoch like `std.time.Timestamp`.
+/// Whole `seconds` since the Unix epoch as an instant. Every timestamp of a generated client
+/// is a `std.time.Timestamp`, nanoseconds since 1970, which reach from 1677-09-21 to
+/// 2262-04-11: seconds beyond that give the nearest end, as a date a service sends does (see
+/// `is_far_future`).
+pub fn from_epoch_seconds(seconds: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: aws.internal.ns_of_seconds(seconds) }
+}
+
+/// The whole seconds since the Unix epoch of `t`; what is finer is dropped.
+pub fn epoch_seconds(t: std.time.Timestamp) -> i64 {
+    t.ns / 1_000_000_000
+}
+
+/// Whether `t` is the last instant a `std.time.Timestamp` holds, 2262-04-11T23:47:16Z.
 ///
-/// The JSON protocols carry it as epoch seconds with an optional millisecond fraction; an
-/// RFC 3339 string is accepted on input too.
+/// A service may send a date beyond it, `9999-12-31T23:59:59Z` for "never" being one. It is
+/// read as this instant, so that one far-off date does not cost the whole response, and this
+/// tells it from a real date.
+pub fn is_far_future(t: std.time.Timestamp) -> bool {
+    t.ns == std.i64.MAX
+}
+
+/// Whether `t` is the first instant a `std.time.Timestamp` holds, 1677-09-21T00:12:43Z: what
+/// a date before it, `0001-01-01T00:00:00Z` for one, is read as.
+pub fn is_far_past(t: std.time.Timestamp) -> bool {
+    t.ns == std.i64.MIN
+}
+
+/// How an instant travels. A member of a generated structure is a `std.time.Timestamp`
+/// whatever form its service wants it in; the types here are those forms. Code a deriver or
+/// the generator writes turns a member into one of them to send it and back after reading
+/// it, with `Wire`. Nothing here is meant to be named by hand.
+namespace aws.internal
+
+/// A type something travels as, for the type `P` a program holds: an instant as one of the
+/// `Wire*` types below for a `std.time.Timestamp`, and an `Option`, a list or a map of them
+/// for the same of timestamps.
+pub trait Wire<P> {
+    fn of(plain: P) -> Self
+    fn plain(wire: Self) -> P
+}
+
+/// `Wire.of`, for a deriver to call with both types written out.
+pub fn to_wire<W: Wire<P>, P>(plain: P) -> W {
+    Wire.of<W>(plain)
+}
+
+/// `Wire.plain`, likewise.
+pub fn from_wire<W: Wire<P>, P>(wire: W) -> P {
+    Wire.plain<W>(wire)
+}
+
+impl<P, W: Wire<P>> Wire<Option<P>> for Option<W> {
+    fn of(plain: Option<P>) -> Option<W> {
+        match plain {
+            .Some(set) => .Some(Wire.of<W>(set)),
+            .None => .None,
+        }
+    }
+
+    fn plain(wire: Self) -> Option<P> {
+        match wire {
+            .Some(set) => .Some(Wire.plain<W>(set)),
+            .None => .None,
+        }
+    }
+}
+
+impl<P, W: Wire<P>> Wire<Vec<P>> for Vec<W> {
+    fn of(plain: Vec<P>) -> Vec<W> {
+        let out: Vec<W> = []
+        for item in plain {
+            out.push(Wire.of<W>(item))
+        }
+        out
+    }
+
+    fn plain(wire: Self) -> Vec<P> {
+        let out: Vec<P> = []
+        for item in wire {
+            out.push(Wire.plain<W>(item))
+        }
+        out
+    }
+}
+
+impl<P, W: Wire<P>> Wire<Map<str, P>> for Map<str, W> {
+    fn of(plain: Map<str, P>) -> Map<str, W> {
+        let out: Map<str, W> = []
+        let keys = plain.keys_view()
+        let values = plain.values_view()
+        for i in 0..keys.len() {
+            out.insert(keys[i].clone(), Wire.of<W>(values[i]))
+        }
+        out
+    }
+
+    fn plain(wire: Self) -> Map<str, P> {
+        let out: Map<str, P> = []
+        let keys = wire.keys_view()
+        let values = wire.values_view()
+        for i in 0..keys.len() {
+            out.insert(keys[i].clone(), Wire.plain<W>(values[i]))
+        }
+        out
+    }
+}
+
+/// An instant in the form its place has when its model names none: epoch seconds with an
+/// optional millisecond fraction in a JSON body (an RFC 3339 string is accepted on input
+/// too), RFC 3339 in an XML body or a form, an HTTP date in a header, RFC 3339 in a query
+/// parameter or a label. Nanoseconds since the Unix epoch, like `std.time.Timestamp`.
 ///
 /// The nanoseconds reach from 1677-09-21 to 2262-04-11. A service may send a date beyond
 /// them, `9999-12-31T23:59:59Z` for "never" being one: it is read as the nearest end of that
 /// range, `std.i64.MAX` or `std.i64.MIN`, so that one far-off date does not cost the whole
-/// response. The same holds for `DateTime`, `HttpDate` and `EpochSeconds`.
+/// response. The same holds for `WireDateTime`, `WireHttpDate` and `WireEpoch`.
 @derive(Copy, Eq, Default)
-pub struct Timestamp {
+pub struct WireTime {
     pub ns: i64
 }
 
-pub fn Timestamp.from_time(t: std.time.Timestamp) -> Timestamp {
-    Timestamp { ns: t.ns }
-}
-
-pub fn Timestamp.to_time(t: Timestamp) -> std.time.Timestamp {
-    std.time.Timestamp { ns: t.ns }
-}
-
-pub fn Timestamp.from_epoch_seconds(seconds: i64) -> Timestamp {
-    Timestamp { ns: aws.internal.ns_of_seconds(seconds) }
-}
-
-pub fn Timestamp.epoch_seconds(t: Timestamp) -> i64 {
-    t.ns / 1_000_000_000
-}
-
-priv fn timestamp_text(t: Timestamp) -> str {
+priv fn timestamp_text(t: WireTime) -> str {
     let ms = std.i64.div_floor(t.ns, 1_000_000)
     let whole = ms / 1000
     let frac = ms % 1000
@@ -91,78 +183,54 @@ priv fn instant_from_json(bytes: [u8], mut at: u64, depth: u64) -> i64 fails { s
     let start = std.json.skip_ws(bytes, at)
     if start < bytes.len() && bytes[start] == '"' {
         let text = std.json.get_str(bytes, mut at)?
-        return aws.internal.ns_of_rfc3339(text) ?? fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str }
+        return ns_of_rfc3339(text) ?? fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str }
     }
     let seconds: f64 = std.Json.from_json_at(bytes, mut at, depth)?
-    aws.internal.ns_of_number(seconds) ?? fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Number }
+    ns_of_number(seconds) ?? fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Number }
 }
 
-impl std.Json for Timestamp {
+impl std.Json for WireTime {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         std.json.put(mut out, mut at, timestamp_text(x))
     }
 
-    fn from_json(bytes: [u8], mut at: u64) -> Timestamp fails { std.json.Bad } {
-        Timestamp.from_json_at(bytes, mut at, 0)?
+    fn from_json(bytes: [u8], mut at: u64) -> WireTime fails { std.json.Bad } {
+        WireTime.from_json_at(bytes, mut at, 0)?
     }
 
-    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Timestamp fails { std.json.Bad } {
-        Timestamp { ns: instant_from_json(bytes, mut at, depth)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WireTime fails { std.json.Bad } {
+        WireTime { ns: instant_from_json(bytes, mut at, depth)? }
     }
 
-    fn absent() -> Timestamp fails { std.json.Bad } {
-        Timestamp { ns: 0 }
+    fn absent() -> WireTime fails { std.json.Bad } {
+        WireTime { ns: 0 }
     }
 }
 
 /// An instant that the JSON protocols carry as an RFC 3339 string in UTC, such as
 /// `2023-11-14T22:13:20.25Z`: the type of a member whose model asks for the timestamp format
-/// `date-time`. Like `Timestamp` it counts nanoseconds since the Unix epoch, is sent with
+/// `date-time`. Like `WireTime` it counts nanoseconds since the Unix epoch, is sent with
 /// millisecond precision, and accepts either form on input.
 @derive(Copy, Eq, Default)
-pub struct DateTime {
+pub struct WireDateTime {
     pub ns: i64
 }
 
-pub fn DateTime.from_time(t: std.time.Timestamp) -> DateTime {
-    DateTime { ns: t.ns }
-}
-
-pub fn DateTime.to_time(t: DateTime) -> std.time.Timestamp {
-    std.time.Timestamp { ns: t.ns }
-}
-
-pub fn DateTime.from_timestamp(t: Timestamp) -> DateTime {
-    DateTime { ns: t.ns }
-}
-
-pub fn DateTime.to_timestamp(t: DateTime) -> Timestamp {
-    Timestamp { ns: t.ns }
-}
-
-pub fn DateTime.from_epoch_seconds(seconds: i64) -> DateTime {
-    DateTime { ns: aws.internal.ns_of_seconds(seconds) }
-}
-
-pub fn DateTime.epoch_seconds(t: DateTime) -> i64 {
-    t.ns / 1_000_000_000
-}
-
-impl std.Json for DateTime {
+impl std.Json for WireDateTime {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
-        std.json.put_str(mut out, mut at, aws.internal.date_time(x.ns))
+        std.json.put_str(mut out, mut at, date_time(x.ns))
     }
 
-    fn from_json(bytes: [u8], mut at: u64) -> DateTime fails { std.json.Bad } {
-        DateTime.from_json_at(bytes, mut at, 0)?
+    fn from_json(bytes: [u8], mut at: u64) -> WireDateTime fails { std.json.Bad } {
+        WireDateTime.from_json_at(bytes, mut at, 0)?
     }
 
-    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DateTime fails { std.json.Bad } {
-        DateTime { ns: instant_from_json(bytes, mut at, depth)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WireDateTime fails { std.json.Bad } {
+        WireDateTime { ns: instant_from_json(bytes, mut at, depth)? }
     }
 
-    fn absent() -> DateTime fails { std.json.Bad } {
-        DateTime { ns: 0 }
+    fn absent() -> WireDateTime fails { std.json.Bad } {
+        WireDateTime { ns: 0 }
     }
 }
 
@@ -170,24 +238,8 @@ impl std.Json for DateTime {
 /// `Tue, 14 Nov 2023 22:13:20 GMT`: the type of a member whose model asks for the timestamp
 /// format `http-date`. It counts nanoseconds since the Unix epoch and is sent to the second.
 @derive(Copy, Eq, Default)
-pub struct HttpDate {
+pub struct WireHttpDate {
     pub ns: i64
-}
-
-pub fn HttpDate.from_time(t: std.time.Timestamp) -> HttpDate {
-    HttpDate { ns: t.ns }
-}
-
-pub fn HttpDate.to_time(t: HttpDate) -> std.time.Timestamp {
-    std.time.Timestamp { ns: t.ns }
-}
-
-pub fn HttpDate.from_epoch_seconds(seconds: i64) -> HttpDate {
-    HttpDate { ns: aws.internal.ns_of_seconds(seconds) }
-}
-
-pub fn HttpDate.epoch_seconds(t: HttpDate) -> i64 {
-    t.ns / 1_000_000_000
 }
 
 /// A string in JSON; any form a service sends an instant in is accepted on input.
@@ -195,28 +247,28 @@ priv fn text_instant_from_json(bytes: [u8], mut at: u64, depth: u64) -> i64 fail
     let start = std.json.skip_ws(bytes, at)
     if start < bytes.len() && bytes[start] == '"' {
         let text = std.json.get_str(bytes, mut at)?
-        return try { aws.internal.instant(text)? } catch {
-            Error { .. } => fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str },
+        return try { instant(text)? } catch {
+            aws.Error { .. } => fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str },
         }
     }
     instant_from_json(bytes, mut at, depth)?
 }
 
-impl std.Json for HttpDate {
+impl std.Json for WireHttpDate {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
-        std.json.put_str(mut out, mut at, aws.internal.http_date(x.ns))
+        std.json.put_str(mut out, mut at, http_date(x.ns))
     }
 
-    fn from_json(bytes: [u8], mut at: u64) -> HttpDate fails { std.json.Bad } {
-        HttpDate.from_json_at(bytes, mut at, 0)?
+    fn from_json(bytes: [u8], mut at: u64) -> WireHttpDate fails { std.json.Bad } {
+        WireHttpDate.from_json_at(bytes, mut at, 0)?
     }
 
-    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> HttpDate fails { std.json.Bad } {
-        HttpDate { ns: text_instant_from_json(bytes, mut at, depth)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WireHttpDate fails { std.json.Bad } {
+        WireHttpDate { ns: text_instant_from_json(bytes, mut at, depth)? }
     }
 
-    fn absent() -> HttpDate fails { std.json.Bad } {
-        HttpDate { ns: 0 }
+    fn absent() -> WireHttpDate fails { std.json.Bad } {
+        WireHttpDate { ns: 0 }
     }
 }
 
@@ -225,40 +277,44 @@ impl std.Json for HttpDate {
 /// `epoch-seconds` in a place where the protocol would send something else, such as a query
 /// parameter. It counts nanoseconds since the Unix epoch.
 @derive(Copy, Eq, Default)
-pub struct EpochSeconds {
+pub struct WireEpoch {
     pub ns: i64
 }
 
-pub fn EpochSeconds.from_time(t: std.time.Timestamp) -> EpochSeconds {
-    EpochSeconds { ns: t.ns }
-}
-
-pub fn EpochSeconds.to_time(t: EpochSeconds) -> std.time.Timestamp {
-    std.time.Timestamp { ns: t.ns }
-}
-
-pub fn EpochSeconds.from_epoch_seconds(seconds: i64) -> EpochSeconds {
-    EpochSeconds { ns: aws.internal.ns_of_seconds(seconds) }
-}
-
-pub fn EpochSeconds.epoch_seconds(t: EpochSeconds) -> i64 {
-    t.ns / 1_000_000_000
-}
-
-impl std.Json for EpochSeconds {
+impl std.Json for WireEpoch {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
-        std.json.put(mut out, mut at, aws.internal.epoch_seconds(x.ns))
+        std.json.put(mut out, mut at, epoch_seconds(x.ns))
     }
 
-    fn from_json(bytes: [u8], mut at: u64) -> EpochSeconds fails { std.json.Bad } {
-        EpochSeconds.from_json_at(bytes, mut at, 0)?
+    fn from_json(bytes: [u8], mut at: u64) -> WireEpoch fails { std.json.Bad } {
+        WireEpoch.from_json_at(bytes, mut at, 0)?
     }
 
-    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> EpochSeconds fails { std.json.Bad } {
-        EpochSeconds { ns: instant_from_json(bytes, mut at, depth)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> WireEpoch fails { std.json.Bad } {
+        WireEpoch { ns: instant_from_json(bytes, mut at, depth)? }
     }
 
-    fn absent() -> EpochSeconds fails { std.json.Bad } {
-        EpochSeconds { ns: 0 }
+    fn absent() -> WireEpoch fails { std.json.Bad } {
+        WireEpoch { ns: 0 }
     }
+}
+
+impl Wire<std.time.Timestamp> for WireTime {
+    fn of(plain: std.time.Timestamp) -> WireTime { WireTime { ns: plain.ns } }
+    fn plain(wire: Self) -> std.time.Timestamp { std.time.Timestamp { ns: wire.ns } }
+}
+
+impl Wire<std.time.Timestamp> for WireDateTime {
+    fn of(plain: std.time.Timestamp) -> WireDateTime { WireDateTime { ns: plain.ns } }
+    fn plain(wire: Self) -> std.time.Timestamp { std.time.Timestamp { ns: wire.ns } }
+}
+
+impl Wire<std.time.Timestamp> for WireHttpDate {
+    fn of(plain: std.time.Timestamp) -> WireHttpDate { WireHttpDate { ns: plain.ns } }
+    fn plain(wire: Self) -> std.time.Timestamp { std.time.Timestamp { ns: wire.ns } }
+}
+
+impl Wire<std.time.Timestamp> for WireEpoch {
+    fn of(plain: std.time.Timestamp) -> WireEpoch { WireEpoch { ns: plain.ns } }
+    fn plain(wire: Self) -> std.time.Timestamp { std.time.Timestamp { ns: wire.ns } }
 }

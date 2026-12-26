@@ -8,14 +8,47 @@ pub struct EchoInput {
     pub times: Option<i32> = .None
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 pub struct EchoOutput {
-    @std.Json(rename: "Message", default: true)
     pub message: str
-    @std.Json(rename: "Payload", omit_empty: true)
     pub payload: Option<Blob> = .None
-    @std.Json(rename: "At", omit_empty: true)
-    pub at: Option<Timestamp> = .None
+    pub at: Option<std.time.Timestamp> = .None
+}
+
+// Written out as the generator writes it for a structure that holds a timestamp.
+impl std.Json for EchoOutput {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "Message", x.message)
+        aws.internal.json_member_opt<Blob>(mut out, mut at, mut more, "Payload", x.payload)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "At", aws.internal.Wire.of(x.at))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> EchoOutput fails { std.json.Bad } {
+        EchoOutput.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> EchoOutput fails { std.json.Bad } {
+        let out: EchoOutput = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Message" => out.message = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "Payload" => out.payload = aws.internal.json_value<Option<Blob>>(bytes, mut at, depth, key)?,
+                "At" => out.at = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> EchoOutput fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "EchoOutput", found: .Missing }
+    }
 }
 
 @derive(std.Json, Default)
@@ -86,7 +119,7 @@ test "a derived Live layer sends each operation through aws.Call" {
         let seen = Demo.peek()?
         assert seen.message == "Demo_20200101.Peek application/x-amz-json-1.0 POST /"
         assert (seen.payload ?? Blob { bytes: [] }).to_text()? == "hi"
-        assert (seen.at ?? Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
+        assert (seen.at ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_250_000_000
     }
 }
 

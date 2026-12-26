@@ -41,7 +41,7 @@ priv fn run(bus_arn: str) needs { aws.eventbridgev2.EventBridgeV2, std.sys.Clock
     let found = describe(bus_arn)?
     examples.say("it is ${(found.state ?? aws.eventbridgev2.BusState { value: "?" }).value}: ${found.description ?? ""}")
     if found.creation_time is .Some(at) {
-        examples.say("created at ${std.time.format_rfc3339(at.to_time())}")
+        examples.say("created at ${std.time.format_rfc3339(at)}")
     }
     if (found.description ?? "") != DESCRIPTION { fail examples.unexpected("the bus came back with another description") }
 

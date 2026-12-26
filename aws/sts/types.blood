@@ -332,7 +332,7 @@ pub struct AssumedRoleUser {
 }
 
 /// Amazon Web Services credentials for API authentication.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct Credentials {
     /// The access key ID that identifies the temporary security credentials.
     @aws.Xml(name: "AccessKeyId")
@@ -345,7 +345,18 @@ pub struct Credentials {
     pub session_token: str
     /// The date on which the current credentials expire.
     @aws.Xml(name: "Expiration")
-    pub expiration: aws.Timestamp
+    pub expiration: std.time.Timestamp
+}
+
+impl std.Default for Credentials {
+    fn default() -> Credentials {
+        Credentials {
+            access_key_id: std.Default.default(),
+            secret_access_key: std.Default.default(),
+            session_token: std.Default.default(),
+            expiration: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 @derive(aws.Query, Default)
@@ -460,12 +471,12 @@ pub struct GetCertificateResponse {
     /// between clocks, Amazon Web Services STS sets this to five minutes before it issues the
     /// certificate.
     @aws.Xml(name: "NotBefore")
-    pub not_before: Option<aws.Timestamp> = .None
+    pub not_before: Option<std.time.Timestamp> = .None
     /// The date and time, in UTC, when the certificate expires. This is MaxDurationSeconds after
     /// Amazon Web Services STS issued the certificate, or 12 hours if you didn't specify
     /// MaxDurationSeconds.
     @aws.Xml(name: "NotAfter")
-    pub not_after: Option<aws.Timestamp> = .None
+    pub not_after: Option<std.time.Timestamp> = .None
     /// The SPIFFE ID of the workload, for example spiffe://example.org/payments/checkout. This is
     /// the same value as the URI subject alternative name (SAN) of the certificate, and comes from
     /// the calling session.
@@ -715,7 +726,7 @@ pub struct GetWebIdentityTokenResponse {
     /// by adding the DurationSeconds value to the time the token was issued. After this time, the
     /// token should no longer be considered valid.
     @aws.Xml(name: "Expiration")
-    pub expiration: Option<aws.Timestamp> = .None
+    pub expiration: Option<std.time.Timestamp> = .None
 }
 
 /// The request could not be fulfilled because the identity provider (IDP) that was asked to verify
@@ -857,11 +868,11 @@ pub struct IssueWorkloadIdentityContextResponse {
     /// The date and time, in UTC, after which AssumeRole no longer accepts the context. Present
     /// only if the request specified TargetRoleArn.
     @aws.Xml(name: "Expiration")
-    pub expiration: Option<aws.Timestamp> = .None
+    pub expiration: Option<std.time.Timestamp> = .None
     /// The latest date and time, in UTC, at which a role session from this context can end. Present
     /// only if the request specified both TargetRoleArn and SessionDurationSeconds.
     @aws.Xml(name: "SessionExpiration")
-    pub session_expiration: Option<aws.Timestamp> = .None
+    pub session_expiration: Option<std.time.Timestamp> = .None
 }
 
 /// The requested token payload size exceeds the maximum allowed size. Reduce the number of request

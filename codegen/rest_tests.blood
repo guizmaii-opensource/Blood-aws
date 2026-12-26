@@ -409,12 +409,12 @@ test "a member's place and name come from its binding" {
 
 test "a timestamp of a REST service keeps the format its member asks for" {
     let p = rest_plan()
-    // Without a format, `aws.Timestamp` writes what its place wants.
-    assert the_field(p, "PutThingRequest", "NewerThan").ty == "aws.Timestamp"
-    assert the_field(p, "Thing", "Made").ty == "aws.Timestamp"
+    // Without a format, `aws.internal.WireTime` writes what its place wants.
+    assert the_field(p, "PutThingRequest", "NewerThan").wire_ty == "aws.internal.WireTime"
+    assert the_field(p, "Thing", "Made").wire_ty == "aws.internal.WireTime"
     // Epoch seconds in a query parameter are not the default there.
-    assert the_field(p, "PutThingRequest", "Since").ty == "aws.EpochSeconds"
-    assert the_field(p, "PutThingRequest", "Due").ty == "aws.DateTime"
+    assert the_field(p, "PutThingRequest", "Since").wire_ty == "aws.internal.WireEpoch"
+    assert the_field(p, "PutThingRequest", "Due").wire_ty == "aws.internal.WireDateTime"
 }
 
 test "a required document of an input or an output is generated as optional" {
@@ -680,9 +680,9 @@ pub struct PutThingRequest {
     @aws.Http(header: "x-mode")
     pub mode: Option<Mode> = .None
     @aws.Http(header: "x-if-newer-than")
-    pub newer_than: Option<aws.Timestamp> = .None
-    @aws.Http(query: "since")
-    pub since: Option<aws.EpochSeconds> = .None
+    pub newer_than: Option<std.time.Timestamp> = .None
+    @aws.Http(query: "since", time: "epoch-seconds")
+    pub since: Option<std.time.Timestamp> = .None
     @aws.Http(prefix_headers: true, prefix: "x-meta-")
     pub meta: Option<Map<str, str>> = .None
     @aws.Http(body: "description")
@@ -691,8 +691,8 @@ pub struct PutThingRequest {
     pub thing: Thing
     @aws.Http(body: "Spec")
     pub spec: Option<std.json.Value> = .None
-    @aws.Http(body: "Due")
-    pub due: Option<aws.DateTime> = .None
+    @aws.Http(body: "Due", time: "date-time")
+    pub due: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -713,14 +713,47 @@ pub struct ShelfRef {
     pub shelf: str
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 pub struct Thing {
-    @std.Json(rename: "label", default: true)
     pub label: str
-    @std.Json(rename: "Mode", omit_empty: true)
     pub mode: Option<Mode> = .None
-    @std.Json(rename: "Made", omit_empty: true)
-    pub made: Option<aws.Timestamp> = .None
+    pub made: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for Thing {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "label", x.label)
+        aws.internal.json_member_opt<Mode>(mut out, mut at, mut more, "Mode", x.mode)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "Made", aws.internal.Wire.of(x.made))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Thing fails { std.json.Bad } {
+        Thing.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Thing fails { std.json.Bad } {
+        let out: Thing = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "label" => out.label = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "Mode" => out.mode = aws.internal.json_value<Option<Mode>>(bytes, mut at, depth, key)?,
+                "Made" => out.made = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Thing fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Thing", found: .Missing }
+    }
 }
 
 @derive(aws.RestOutput, Default)
@@ -744,10 +777,41 @@ pub struct ThingRef {
     pub range: Option<str> = .None
 }
 
-@derive(std.Json, Default)
+@derive(Default)
 pub struct Tick {
-    @std.Json(rename: "At", omit_empty: true)
-    pub at: Option<aws.Timestamp> = .None
+    pub at: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for Tick {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "At", aws.internal.Wire.of(x.at))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Tick fails { std.json.Bad } {
+        Tick.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Tick fails { std.json.Bad } {
+        let out: Tick = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "At" => out.at = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> Tick fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Tick", found: .Missing }
+    }
 }
 
 /// The value of a union member that carries no data. On the wire it is an empty object.

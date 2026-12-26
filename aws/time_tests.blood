@@ -1,0 +1,755 @@
+/// A timestamp is a `std.time.Timestamp` in every structure, whatever form it travels in.
+///
+/// Each test here has two structures: one as a program now sees it, its timestamps plain and
+/// their forms said with `time: "..."`, and its twin as the same structure was before, its
+/// timestamps of the types that carry a form. The two are written for the same instants and
+/// the bytes compared, so that what goes over the wire is what went before; then what is
+/// read is compared the same way.
+namespace aws
+
+priv fn tt(ns: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns }
+}
+
+/// 2023-11-14T22:13:20.25Z.
+priv const TT_QUARTER: i64 = 1_700_000_000_250_000_000
+
+/// The instants every form is tried with: the epoch, a whole second, a fraction, more
+/// digits than are sent, the nanosecond and the second and a half before the epoch, and
+/// both ends of what the nanoseconds hold.
+priv fn tt_instants() -> Vec<i64> {
+    [0, 1_700_000_000_000_000_000, TT_QUARTER, 946_845_296_123_456_789, -1, -1_500_000_000, std.i64.MAX, std.i64.MIN]
+}
+
+test "a timestamp and the type it travels as are one instant, through options, lists and maps" {
+    let one: aws.internal.WireDateTime = aws.internal.Wire.of(tt(TT_QUARTER))
+    assert one.ns == TT_QUARTER
+    let back: std.time.Timestamp = aws.internal.Wire.plain(one)
+    assert back == tt(TT_QUARTER)
+
+    let set: Option<aws.internal.WireEpoch> = aws.internal.Wire.of(Option.Some(tt(5)))
+    assert set == .Some(aws.internal.WireEpoch { ns: 5 })
+    let unset: Option<std.time.Timestamp> = .None
+    let none: Option<aws.internal.WireEpoch> = aws.internal.Wire.of(unset)
+    assert none is .None
+
+    let sparse: Vec<Option<std.time.Timestamp>> = [.Some(tt(1)), .None, .Some(tt(std.i64.MIN))]
+    let sent: Vec<Option<aws.internal.WireHttpDate>> = aws.internal.Wire.of(sparse)
+    assert sent.len() == 3 && sent[0] == .Some(aws.internal.WireHttpDate { ns: 1 }) && sent[1] is .None
+    let read: Vec<Option<std.time.Timestamp>> = aws.internal.Wire.plain(sent)
+    assert read == sparse
+
+    let by_name: Map<str, Vec<std.time.Timestamp>> = []
+    by_name.insert("a", [tt(1), tt(2)])
+    by_name.insert("b", [])
+    let wired: Map<str, Vec<aws.internal.WireTime>> = aws.internal.Wire.of(by_name)
+    assert wired.len() == 2 && (wired.get("a") ?? []).len() == 2 && (wired.get("b") ?? [aws.internal.WireTime { ns: 0 }]).is_empty()
+    let unwired: Map<str, Vec<std.time.Timestamp>> = aws.internal.Wire.plain(wired)
+    assert (unwired.get("a") ?? []) == [tt(1), tt(2)]
+}
+
+test "the far ends of a timestamp are told from a date, and seconds are counted" {
+    assert is_far_future(tt(std.i64.MAX)) && !is_far_future(tt(std.i64.MAX - 1)) && !is_far_future(tt(0))
+    assert is_far_past(tt(std.i64.MIN)) && !is_far_past(tt(std.i64.MIN + 1)) && !is_far_past(tt(0))
+    assert from_epoch_seconds(1_700_000_000) == tt(1_700_000_000_000_000_000)
+    assert from_epoch_seconds(-1) == tt(-1_000_000_000)
+    // 9999-12-31T23:59:59Z and 0001-01-01T00:00:00Z.
+    assert is_far_future(from_epoch_seconds(253_402_300_799)) && is_far_past(from_epoch_seconds(-62_135_596_800))
+    assert epoch_seconds(tt(TT_QUARTER)) == 1_700_000_000
+    assert epoch_seconds(tt(-1_500_000_000)) == -1
+    // What std writes for the ends is what the library writes for them.
+    assert std.time.format_rfc3339(tt(std.i64.MAX)) == "2262-04-11T23:47:16.854775807Z"
+}
+
+// --- XML ---------------------------------------------------------------------------------
+
+@derive(aws.Xml, Default)
+priv struct TtXml {
+    @aws.Xml(name: "at", attribute: true, time: "epoch-seconds")
+    at: Option<std.time.Timestamp> = .None
+    @aws.Xml(name: "Plain")
+    plain: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    @aws.Xml(name: "Opt")
+    opt: Option<std.time.Timestamp> = .None
+    @aws.Xml(name: "Date", time: "date-time")
+    date: Option<std.time.Timestamp> = .None
+    @aws.Xml(name: "Http", time: "http-date")
+    http: Option<std.time.Timestamp> = .None
+    @aws.Xml(name: "Epoch", time: "epoch-seconds")
+    epoch: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    @aws.Xml(name: "List", list: "item", time: "epoch-seconds")
+    list: Vec<std.time.Timestamp> = []
+    @aws.Xml(name: "Flat", flattened: true, time: "http-date")
+    flat: Option<Vec<std.time.Timestamp>> = .None
+    @aws.Xml(name: "Map")
+    map: Option<Map<str, std.time.Timestamp>> = .None
+    @aws.Xml(name: "Dated", flattened: true, key: "K", value: "V", time: "http-date")
+    dated: Map<str, std.time.Timestamp> = []
+}
+
+/// `TtXml` as it was before: each form is a type.
+@derive(aws.Xml, Default)
+priv struct TtXmlWire {
+    @aws.Xml(name: "at", attribute: true)
+    at: Option<aws.internal.WireEpoch> = .None
+    @aws.Xml(name: "Plain")
+    plain: aws.internal.WireTime = aws.internal.WireTime { ns: 0 }
+    @aws.Xml(name: "Opt")
+    opt: Option<aws.internal.WireTime> = .None
+    @aws.Xml(name: "Date")
+    date: Option<aws.internal.WireDateTime> = .None
+    @aws.Xml(name: "Http")
+    http: Option<aws.internal.WireHttpDate> = .None
+    @aws.Xml(name: "Epoch")
+    epoch: aws.internal.WireEpoch = aws.internal.WireEpoch { ns: 0 }
+    @aws.Xml(name: "List", list: "item")
+    list: Vec<aws.internal.WireEpoch> = []
+    @aws.Xml(name: "Flat", flattened: true)
+    flat: Option<Vec<aws.internal.WireHttpDate>> = .None
+    @aws.Xml(name: "Map")
+    map: Option<Map<str, aws.internal.WireTime>> = .None
+    @aws.Xml(name: "Dated", flattened: true, key: "K", value: "V")
+    dated: Map<str, aws.internal.WireHttpDate> = []
+}
+
+priv fn tt_xml(ns: i64) -> TtXml {
+    let map: Map<str, std.time.Timestamp> = []
+    map.insert("m", tt(ns))
+    let dated: Map<str, std.time.Timestamp> = []
+    dated.insert("d", tt(ns))
+    TtXml {
+        at: .Some(tt(ns)),
+        plain: tt(ns),
+        opt: .Some(tt(ns)),
+        date: .Some(tt(ns)),
+        http: .Some(tt(ns)),
+        epoch: tt(ns),
+        list: [tt(ns), tt(0)],
+        flat: .Some([tt(ns), tt(ns)]),
+        map: .Some(map),
+        dated,
+    }
+}
+
+priv fn tt_xml_wire(ns: i64) -> TtXmlWire {
+    let map: Map<str, aws.internal.WireTime> = []
+    map.insert("m", aws.internal.WireTime { ns })
+    let dated: Map<str, aws.internal.WireHttpDate> = []
+    dated.insert("d", aws.internal.WireHttpDate { ns })
+    TtXmlWire {
+        at: .Some(aws.internal.WireEpoch { ns }),
+        plain: aws.internal.WireTime { ns },
+        opt: .Some(aws.internal.WireTime { ns }),
+        date: .Some(aws.internal.WireDateTime { ns }),
+        http: .Some(aws.internal.WireHttpDate { ns }),
+        epoch: aws.internal.WireEpoch { ns },
+        list: [aws.internal.WireEpoch { ns }, aws.internal.WireEpoch { ns: 0 }],
+        flat: .Some([aws.internal.WireHttpDate { ns }, aws.internal.WireHttpDate { ns }]),
+        map: .Some(map),
+        dated,
+    }
+}
+
+test "a timestamp in an XML element travels in the form its member names" {
+    assert written<TtXml>("R", tt_xml(TT_QUARTER)) == "<R at=\"1700000000.25\"><Plain>2023-11-14T22:13:20.25Z</Plain><Opt>2023-11-14T22:13:20.25Z</Opt><Date>2023-11-14T22:13:20.25Z</Date><Http>Tue, 14 Nov 2023 22:13:20 GMT</Http><Epoch>1700000000.25</Epoch><List><item>1700000000.25</item><item>0</item></List><Flat>Tue, 14 Nov 2023 22:13:20 GMT</Flat><Flat>Tue, 14 Nov 2023 22:13:20 GMT</Flat><Map><entry><key>m</key><value>2023-11-14T22:13:20.25Z</value></entry></Map><Dated><K>d</K><V>Tue, 14 Nov 2023 22:13:20 GMT</V></Dated></R>"
+    // Nothing set: the required members are the epoch, and the rest is left out.
+    assert written<TtXml>("R", TtXml {}) == "<R><Plain>1970-01-01T00:00:00Z</Plain><Epoch>0</Epoch><List></List></R>"
+    assert written<TtXml>("R", TtXml {}) == written<TtXmlWire>("R", TtXmlWire {})
+    for ns in tt_instants() {
+        assert written<TtXml>("R", tt_xml(ns)) == written<TtXmlWire>("R", tt_xml_wire(ns))
+    }
+    // One nanosecond before the epoch, and the ends of the range.
+    let before = written<TtXml>("R", TtXml { plain: tt(-1), epoch: tt(-1), http: .Some(tt(-1)) })
+    assert before == "<R><Plain>1969-12-31T23:59:59.999Z</Plain><Http>Wed, 31 Dec 1969 23:59:59 GMT</Http><Epoch>-0.001</Epoch><List></List></R>"
+    let last = written<TtXml>("R", TtXml { plain: tt(std.i64.MAX), epoch: tt(std.i64.MAX), http: .Some(tt(std.i64.MAX)) })
+    assert last == "<R><Plain>2262-04-11T23:47:16.854Z</Plain><Http>Fri, 11 Apr 2262 23:47:16 GMT</Http><Epoch>9223372036.854</Epoch><List></List></R>"
+    let first = written<TtXml>("R", TtXml { plain: tt(std.i64.MIN), epoch: tt(std.i64.MIN), http: .Some(tt(std.i64.MIN)) })
+    assert first == "<R><Plain>1677-09-21T00:12:43.146Z</Plain><Http>Tue, 21 Sep 1677 00:12:44 GMT</Http><Epoch>-9223372036.855</Epoch><List></List></R>"
+}
+
+test "a timestamp is read from an XML element in whatever form it comes" {
+    for ns in tt_instants() {
+        let doc = written<TtXml>("R", tt_xml(ns))
+        let read = read_back<TtXml>(doc)?
+        let was = read_back<TtXmlWire>(doc)?
+        assert read.plain.ns == was.plain.ns && read.epoch.ns == was.epoch.ns
+        assert (read.at ?? tt(7)).ns == (was.at ?? aws.internal.WireEpoch { ns: 8 }).ns
+        assert (read.date ?? tt(7)).ns == (was.date ?? aws.internal.WireDateTime { ns: 8 }).ns
+        assert (read.http ?? tt(7)).ns == (was.http ?? aws.internal.WireHttpDate { ns: 8 }).ns
+        assert read.list.len() == 2 && read.list[0].ns == was.list[0].ns && read.list[1].ns == 0
+        assert (read.flat ?? []).len() == 2 && (read.flat ?? [])[1].ns == (was.flat ?? [])[1].ns
+        assert ((read.map ?? []).get("m") ?? tt(7)).ns == ((was.map ?? []).get("m") ?? aws.internal.WireTime { ns: 8 }).ns
+        assert (read.dated.get("d") ?? tt(7)).ns == (was.dated.get("d") ?? aws.internal.WireHttpDate { ns: 8 }).ns
+    }
+    // To the millisecond where the form has one, to the second in an HTTP date.
+    let read = read_back<TtXml>(written<TtXml>("R", tt_xml(946_845_296_123_456_789)))?
+    assert read.plain.ns == 946_845_296_123_000_000 && read.epoch.ns == 946_845_296_123_000_000
+    assert read.http == .Some(tt(946_845_296_000_000_000)) && read.at == .Some(tt(946_845_296_123_000_000))
+
+    // Any form is read wherever it stands, and a date beyond what the nanoseconds hold is
+    // the nearest end of their range: the year 9999 and the year 1, in each form.
+    let far = read_back<TtXml>("<R at=\"253402300799\"><Plain>9999-12-31T23:59:59Z</Plain><Opt>Fri, 31 Dec 9999 23:59:59 GMT</Opt><Date>253402300799</Date><Http>9999-12-31T23:59:59Z</Http><Epoch>0001-01-01T00:00:00Z</Epoch><List><item>-62135596800</item><item>Mon, 01 Jan 0001 00:00:00 GMT</item></List></R>")?
+    assert is_far_future(far.plain) && is_far_future(far.opt ?? tt(0)) && is_far_future(far.date ?? tt(0))
+    assert is_far_future(far.http ?? tt(0)) && is_far_future(far.at ?? tt(0))
+    assert is_far_past(far.epoch) && far.list.len() == 2 && is_far_past(far.list[0]) && is_far_past(far.list[1])
+    // A member that is missing is the epoch or unset, and what is no date is an error.
+    let empty = read_back<TtXml>("<R></R>")?
+    assert empty.plain == tt(0) && empty.epoch == tt(0) && empty.opt is .None && empty.list.is_empty() && empty.dated.len() == 0
+    assert (try read_back<TtXml>("<R><Plain>yesterday</Plain></R>")).is_err()
+    assert (try read_back<TtXml>("<R><Date>9999-02-30T00:00:00Z</Date></R>")).is_err()
+}
+
+// --- awsQuery and ec2Query ---------------------------------------------------------------
+
+@derive(aws.Query, Default)
+priv struct TtForm {
+    @aws.Query(name: "Plain")
+    plain: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    @aws.Query(name: "Opt")
+    opt: Option<std.time.Timestamp> = .None
+    @aws.Query(name: "Date", time: "date-time")
+    date: Option<std.time.Timestamp> = .None
+    @aws.Query(name: "Http", time: "http-date")
+    http: Option<std.time.Timestamp> = .None
+    @aws.Query(name: "Epoch", time: "epoch-seconds")
+    epoch: Option<std.time.Timestamp> = .None
+    @aws.Query(name: "List", time: "epoch-seconds")
+    list: Option<Vec<std.time.Timestamp>> = .None
+    @aws.Query(name: "Flat", flattened: true, time: "http-date")
+    flat: Vec<std.time.Timestamp> = []
+    @aws.Query(name: "Map", key: "K", value: "V", time: "epoch-seconds")
+    map: Option<Map<str, std.time.Timestamp>> = .None
+}
+
+@derive(aws.Query, Default)
+priv struct TtFormWire {
+    @aws.Query(name: "Plain")
+    plain: aws.internal.WireTime = aws.internal.WireTime { ns: 0 }
+    @aws.Query(name: "Opt")
+    opt: Option<aws.internal.WireTime> = .None
+    @aws.Query(name: "Date")
+    date: Option<aws.internal.WireDateTime> = .None
+    @aws.Query(name: "Http")
+    http: Option<aws.internal.WireHttpDate> = .None
+    @aws.Query(name: "Epoch")
+    epoch: Option<aws.internal.WireEpoch> = .None
+    @aws.Query(name: "List")
+    list: Option<Vec<aws.internal.WireEpoch>> = .None
+    @aws.Query(name: "Flat", flattened: true)
+    flat: Vec<aws.internal.WireHttpDate> = []
+    @aws.Query(name: "Map", key: "K", value: "V")
+    map: Option<Map<str, aws.internal.WireEpoch>> = .None
+}
+
+priv fn tt_form<T: Query>(value: T, ec2: bool) -> str {
+    let w = aws.query.Writer.new(ec2)
+    T.to_query(value, "", mut w)
+    w.finish()
+}
+
+priv fn tt_form_of(ns: i64) -> TtForm {
+    let map: Map<str, std.time.Timestamp> = []
+    map.insert("m", tt(ns))
+    TtForm { plain: tt(ns), opt: .Some(tt(ns)), date: .Some(tt(ns)), http: .Some(tt(ns)), epoch: .Some(tt(ns)), list: .Some([tt(ns), tt(0)]), flat: [tt(ns)], map: .Some(map) }
+}
+
+priv fn tt_form_wire(ns: i64) -> TtFormWire {
+    let map: Map<str, aws.internal.WireEpoch> = []
+    map.insert("m", aws.internal.WireEpoch { ns })
+    TtFormWire {
+        plain: aws.internal.WireTime { ns },
+        opt: .Some(aws.internal.WireTime { ns }),
+        date: .Some(aws.internal.WireDateTime { ns }),
+        http: .Some(aws.internal.WireHttpDate { ns }),
+        epoch: .Some(aws.internal.WireEpoch { ns }),
+        list: .Some([aws.internal.WireEpoch { ns }, aws.internal.WireEpoch { ns: 0 }]),
+        flat: [aws.internal.WireHttpDate { ns }],
+        map: .Some(map),
+    }
+}
+
+test "a timestamp in a form travels in the form its member names" {
+    assert tt_form<TtForm>(tt_form_of(TT_QUARTER), false) == "Plain=2023-11-14T22%3A13%3A20.25Z&Opt=2023-11-14T22%3A13%3A20.25Z&Date=2023-11-14T22%3A13%3A20.25Z&Http=Tue%2C%2014%20Nov%202023%2022%3A13%3A20%20GMT&Epoch=1700000000.25&List.member.1=1700000000.25&List.member.2=0&Flat.1=Tue%2C%2014%20Nov%202023%2022%3A13%3A20%20GMT&Map.entry.1.K=m&Map.entry.1.V=1700000000.25"
+    assert tt_form<TtForm>(TtForm {}, false) == "Plain=1970-01-01T00%3A00%3A00Z&Flat="
+    for ec2 in [false, true] {
+        assert tt_form<TtForm>(TtForm {}, ec2) == tt_form<TtFormWire>(TtFormWire {}, ec2)
+        for ns in tt_instants() {
+            assert tt_form<TtForm>(tt_form_of(ns), ec2) == tt_form<TtFormWire>(tt_form_wire(ns), ec2)
+        }
+    }
+    assert tt_form<TtForm>(TtForm { plain: tt(-1), epoch: .Some(tt(std.i64.MIN)), date: .Some(tt(std.i64.MAX)) }, true) == "Plain=1969-12-31T23%3A59%3A59.999Z&Date=2262-04-11T23%3A47%3A16.854Z&Epoch=-9223372036.855"
+}
+
+// --- rpcv2Cbor ---------------------------------------------------------------------------
+
+@derive(aws.Cbor, Default)
+priv struct TtCbor {
+    plain: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    opt: Option<std.time.Timestamp> = .None
+    list: Option<Vec<std.time.Timestamp>> = .None
+    sparse: Vec<Option<std.time.Timestamp>> = []
+    map: Option<Map<str, std.time.Timestamp>> = .None
+}
+
+@derive(aws.Cbor, Default)
+priv struct TtCborWire {
+    plain: aws.internal.WireTime = aws.internal.WireTime { ns: 0 }
+    opt: Option<aws.internal.WireTime> = .None
+    list: Option<Vec<aws.internal.WireTime>> = .None
+    sparse: Vec<Option<aws.internal.WireTime>> = []
+    map: Option<Map<str, aws.internal.WireTime>> = .None
+}
+
+priv fn tt_cbor(ns: i64) -> TtCbor {
+    let map: Map<str, std.time.Timestamp> = []
+    map.insert("m", tt(ns))
+    TtCbor { plain: tt(ns), opt: .Some(tt(ns)), list: .Some([tt(ns), tt(0)]), sparse: [.Some(tt(ns)), .None], map: .Some(map) }
+}
+
+priv fn tt_cbor_wire(ns: i64) -> TtCborWire {
+    let map: Map<str, aws.internal.WireTime> = []
+    map.insert("m", aws.internal.WireTime { ns })
+    TtCborWire {
+        plain: aws.internal.WireTime { ns },
+        opt: .Some(aws.internal.WireTime { ns }),
+        list: .Some([aws.internal.WireTime { ns }, aws.internal.WireTime { ns: 0 }]),
+        sparse: [.Some(aws.internal.WireTime { ns }), .None],
+        map: .Some(map),
+    }
+}
+
+test "a timestamp in a CBOR map is the seconds under tag 1, alone and in lists and maps" {
+    // 946845296.123 under tag 1, as RpcV2CborDateTimeWithFractionalSeconds has it.
+    assert written_shown<TtCbor>(TtCbor { plain: tt(946_845_296_123_000_000) }) == "{\"plain\": 1(946845296.123), \"sparse\": []}"
+    assert cbor_of<TtCbor>(TtCbor { plain: tt(946_845_296_123_000_000) }) == "bf65706c61696ec1fb41cc37db380fbe776673706172736580ff"
+    assert written_shown<TtCbor>(tt_cbor(-1_500_000_000)) == "{\"plain\": 1(-1.5), \"opt\": 1(-1.5), \"list\": [1(-1.5), 1(0.0)], \"sparse\": [1(-1.5), null], \"map\": {\"m\": 1(-1.5)}}"
+    assert cbor_of<TtCbor>(TtCbor {}) == cbor_of<TtCborWire>(TtCborWire {})
+    for ns in tt_instants() {
+        let bytes = cbor_of<TtCbor>(tt_cbor(ns))
+        assert bytes == cbor_of<TtCborWire>(tt_cbor_wire(ns))
+        let read = read_cbor<TtCbor>(bytes)?
+        let was = read_cbor<TtCborWire>(bytes)?
+        assert read.plain.ns == was.plain.ns && (read.opt ?? tt(7)).ns == (was.opt ?? aws.internal.WireTime { ns: 8 }).ns
+        assert (read.list ?? []).len() == 2 && (read.list ?? [])[0].ns == (was.list ?? [])[0].ns
+        assert read.sparse.len() == 2 && read.sparse[0] == .Some(read.plain) && read.sparse[1] is .None
+        assert ((read.map ?? []).get("m") ?? tt(7)) == read.plain
+    }
+    // Seconds beyond what the nanoseconds hold are the nearest end of their range, and a
+    // member that is missing is the epoch.
+    let far = read_cbor<TtCbor>("a2 65 706c61696e c1 1b 00000002540be400 63 6f7074 c1 3b 00000002540be3ff")?
+    assert is_far_future(far.plain) && is_far_past(far.opt ?? tt(0))
+    let empty = read_cbor<TtCbor>("a0")?
+    assert empty.plain == tt(0) && empty.opt is .None && empty.sparse.is_empty()
+    assert misread_cbor<TtCbor>("a1 65 706c61696e f5") == "member `plain`: expected a timestamp, found a boolean"
+}
+
+// --- JSON --------------------------------------------------------------------------------
+
+@derive(Default)
+priv struct TtJson {
+    epoch: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    opt: Option<std.time.Timestamp> = .None
+    date: Option<std.time.Timestamp> = .None
+    http: Option<std.time.Timestamp> = .None
+    list: Option<Vec<std.time.Timestamp>> = .None
+    sparse: Vec<Option<std.time.Timestamp>> = []
+    map: Option<Map<str, std.time.Timestamp>> = .None
+    note: Option<str> = .None
+}
+
+// What the generator writes for a structure of a JSON body that holds a timestamp.
+impl std.Json for TtJson {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<aws.internal.WireTime>(mut out, mut at, mut more, "Epoch", aws.internal.Wire.of(x.epoch))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "Opt", aws.internal.Wire.of(x.opt))
+        aws.internal.json_member_opt<aws.internal.WireDateTime>(mut out, mut at, mut more, "Date", aws.internal.Wire.of(x.date))
+        aws.internal.json_member_opt<aws.internal.WireHttpDate>(mut out, mut at, mut more, "Http", aws.internal.Wire.of(x.http))
+        aws.internal.json_member_opt<Vec<aws.internal.WireDateTime>>(mut out, mut at, mut more, "List", aws.internal.Wire.of(x.list))
+        aws.internal.json_member<Vec<Option<aws.internal.WireTime>>>(mut out, mut at, mut more, "Sparse", aws.internal.Wire.of(x.sparse))
+        aws.internal.json_member_opt<Map<str, aws.internal.WireHttpDate>>(mut out, mut at, mut more, "Map", aws.internal.Wire.of(x.map))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Note", x.note)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> TtJson fails { std.json.Bad } {
+        TtJson.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TtJson fails { std.json.Bad } {
+        let out: TtJson = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Epoch" => out.epoch = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireTime>(bytes, mut at, depth, key)?),
+                "Opt" => out.opt = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "Date" => out.date = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireDateTime>>(bytes, mut at, depth, key)?),
+                "Http" => out.http = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireHttpDate>>(bytes, mut at, depth, key)?),
+                "List" => out.list = aws.internal.Wire.plain(aws.internal.json_value<Option<Vec<aws.internal.WireDateTime>>>(bytes, mut at, depth, key)?),
+                "Sparse" => out.sparse = aws.internal.Wire.plain(aws.internal.json_value<Vec<Option<aws.internal.WireTime>>>(bytes, mut at, depth, key)?),
+                "Map" => out.map = aws.internal.Wire.plain(aws.internal.json_value<Option<Map<str, aws.internal.WireHttpDate>>>(bytes, mut at, depth, key)?),
+                "Note" => out.note = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> TtJson fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "TtJson", found: .Missing }
+    }
+}
+
+/// `TtJson` as the generator wrote it before: derived, each form a type.
+@derive(std.Json, Default)
+priv struct TtJsonWire {
+    @std.Json(rename: "Epoch", default: true)
+    epoch: aws.internal.WireTime
+    @std.Json(rename: "Opt", omit_empty: true)
+    opt: Option<aws.internal.WireTime> = .None
+    @std.Json(rename: "Date", omit_empty: true)
+    date: Option<aws.internal.WireDateTime> = .None
+    @std.Json(rename: "Http", omit_empty: true)
+    http: Option<aws.internal.WireHttpDate> = .None
+    @std.Json(rename: "List", omit_empty: true)
+    list: Option<Vec<aws.internal.WireDateTime>> = .None
+    @std.Json(rename: "Sparse", default: true)
+    sparse: Vec<Option<aws.internal.WireTime>>
+    @std.Json(rename: "Map", omit_empty: true)
+    map: Option<Map<str, aws.internal.WireHttpDate>> = .None
+    @std.Json(rename: "Note", omit_empty: true)
+    note: Option<str> = .None
+}
+
+priv fn tt_json_default() -> TtJsonWire {
+    std.Default.default()
+}
+
+priv fn tt_json(ns: i64) -> TtJson {
+    let map: Map<str, std.time.Timestamp> = []
+    map.insert("m", tt(ns))
+    TtJson { epoch: tt(ns), opt: .Some(tt(ns)), date: .Some(tt(ns)), http: .Some(tt(ns)), list: .Some([tt(ns), tt(0)]), sparse: [.Some(tt(ns)), .None], map: .Some(map), note: .Some("n") }
+}
+
+priv fn tt_json_wire(ns: i64) -> TtJsonWire {
+    let map: Map<str, aws.internal.WireHttpDate> = []
+    map.insert("m", aws.internal.WireHttpDate { ns })
+    TtJsonWire {
+        epoch: aws.internal.WireTime { ns },
+        opt: .Some(aws.internal.WireTime { ns }),
+        date: .Some(aws.internal.WireDateTime { ns }),
+        http: .Some(aws.internal.WireHttpDate { ns }),
+        list: .Some([aws.internal.WireDateTime { ns }, aws.internal.WireDateTime { ns: 0 }]),
+        sparse: [.Some(aws.internal.WireTime { ns }), .None],
+        map: .Some(map),
+        note: .Some("n"),
+    }
+}
+
+test "a timestamp in a JSON body travels in the form its member names" {
+    assert std.json.encode(tt_json(TT_QUARTER)) == "{\"Epoch\":1700000000.25,\"Opt\":1700000000.25,\"Date\":\"2023-11-14T22:13:20.25Z\",\"Http\":\"Tue, 14 Nov 2023 22:13:20 GMT\",\"List\":[\"2023-11-14T22:13:20.25Z\",\"1970-01-01T00:00:00Z\"],\"Sparse\":[1700000000.25,null],\"Map\":{\"m\":\"Tue, 14 Nov 2023 22:13:20 GMT\"},\"Note\":\"n\"}"
+    assert std.json.encode(TtJson {}) == "{\"Epoch\":0,\"Sparse\":[]}"
+    // The JSON written out is the JSON the deriver wrote for the types that carry a form.
+    assert std.json.encode(TtJson {}) == std.json.encode(tt_json_default())
+    for ns in tt_instants() {
+        assert std.json.encode(tt_json(ns)) == std.json.encode(tt_json_wire(ns))
+    }
+    assert std.json.encode(TtJson { epoch: tt(-1), date: .Some(tt(-1)), http: .Some(tt(-1)) }) == "{\"Epoch\":-0.001,\"Date\":\"1969-12-31T23:59:59.999Z\",\"Http\":\"Wed, 31 Dec 1969 23:59:59 GMT\",\"Sparse\":[]}"
+    assert std.json.encode(TtJson { epoch: tt(std.i64.MAX), date: .Some(tt(std.i64.MAX)) }) == "{\"Epoch\":9223372036.854,\"Date\":\"2262-04-11T23:47:16.854Z\",\"Sparse\":[]}"
+    assert std.json.encode(TtJson { epoch: tt(std.i64.MIN), date: .Some(tt(std.i64.MIN)) }) == "{\"Epoch\":-9223372036.855,\"Date\":\"1677-09-21T00:12:43.146Z\",\"Sparse\":[]}"
+}
+
+test "a timestamp is read from a JSON body as a number or a string, and the far ends are kept" {
+    for ns in tt_instants() {
+        let text = std.json.encode(tt_json(ns))
+        let read = std.json.decode<TtJson>(text)?
+        let was = std.json.decode<TtJsonWire>(text)?
+        assert read.epoch.ns == was.epoch.ns && (read.opt ?? tt(7)).ns == (was.opt ?? aws.internal.WireTime { ns: 8 }).ns
+        assert (read.date ?? tt(7)).ns == (was.date ?? aws.internal.WireDateTime { ns: 8 }).ns
+        assert (read.http ?? tt(7)).ns == (was.http ?? aws.internal.WireHttpDate { ns: 8 }).ns
+        assert (read.list ?? []).len() == 2 && (read.list ?? [])[0].ns == (was.list ?? [])[0].ns
+        assert read.sparse.len() == 2 && read.sparse[0] == .Some(read.epoch) && read.sparse[1] is .None
+        assert ((read.map ?? []).get("m") ?? tt(7)).ns == ((was.map ?? []).get("m") ?? aws.internal.WireHttpDate { ns: 8 }).ns
+        assert read.note == .Some("n")
+    }
+    // The year 9999 and the year 1, as a number and as a string.
+    let far = std.json.decode<TtJson>("{\"Epoch\":253402300799,\"Opt\":\"9999-12-31T23:59:59Z\",\"Date\":\"0001-01-01T00:00:00Z\",\"Http\":\"Fri, 31 Dec 9999 23:59:59 GMT\",\"List\":[-62135596800,\"9999-12-31T23:59:59Z\"],\"Sparse\":[null,1e300],\"Unknown\":{\"a\":[1]}}")?
+    assert is_far_future(far.epoch) && is_far_future(far.opt ?? tt(0)) && is_far_past(far.date ?? tt(0)) && is_far_future(far.http ?? tt(0))
+    assert (far.list ?? []).len() == 2 && is_far_past((far.list ?? [])[0]) && is_far_future((far.list ?? [])[1])
+    assert far.sparse.len() == 2 && far.sparse[0] is .None && far.sparse[1] == .Some(tt(std.i64.MAX))
+    // Written again, the far ends are the last instants that fit.
+    assert std.json.encode(far) == "{\"Epoch\":9223372036.854,\"Opt\":9223372036.854,\"Date\":\"1677-09-21T00:12:43.146Z\",\"Http\":\"Fri, 11 Apr 2262 23:47:16 GMT\",\"List\":[\"1677-09-21T00:12:43.146Z\",\"2262-04-11T23:47:16.854Z\"],\"Sparse\":[null,9223372036.854]}"
+    // A fraction, an exponent, a date with an offset; a member that is missing or `null`.
+    let odd = std.json.decode<TtJson>("{\"Epoch\":1.70000000025E9,\"Opt\":null,\"Date\":\"2023-11-15T00:13:20+02:00\"}")?
+    assert odd.epoch == tt(TT_QUARTER) && odd.opt is .None && odd.date == .Some(tt(1_700_000_000_000_000_000)) && odd.sparse.is_empty()
+    let .Err(bad) = try std.json.decode<TtJson>("{\"Date\":\"yesterday\"}") else {
+        assert false
+        return
+    }
+    assert bad.field == .Some("Date") && bad.expected == "timestamp"
+    assert (try std.json.decode<TtJson>("{\"Epoch\":true}")).is_err()
+}
+
+// --- REST: labels, query parameters, headers, and both bodies --------------------------------
+
+@derive(aws.RestInput, aws.RestOutput, Default)
+priv struct TtRest {
+    @aws.Http(label: "When")
+    when: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    @aws.Http(query: "at")
+    at: Option<std.time.Timestamp> = .None
+    @aws.Http(query: "since", time: "epoch-seconds")
+    since: Option<std.time.Timestamp> = .None
+    @aws.Http(query: "seen", time: "http-date")
+    seen: Vec<std.time.Timestamp> = []
+    @aws.Http(header: "x-plain")
+    plain: Option<std.time.Timestamp> = .None
+    @aws.Http(header: "x-date", time: "date-time")
+    date: Option<std.time.Timestamp> = .None
+    @aws.Http(header: "x-epoch", time: "epoch-seconds")
+    epoch: Option<std.time.Timestamp> = .None
+    @aws.Http(header: "x-list")
+    list: Option<Vec<std.time.Timestamp>> = .None
+    @aws.Http(prefix_headers: true, prefix: "x-at-")
+    marks: Option<Map<str, std.time.Timestamp>> = .None
+    @aws.Http(body: "Made")
+    made: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    @aws.Http(body: "Due", time: "date-time")
+    due: Option<std.time.Timestamp> = .None
+    @aws.Http(body: "Days", time: "http-date")
+    days: Option<Vec<std.time.Timestamp>> = .None
+}
+
+@derive(aws.RestInput, aws.RestOutput, Default)
+priv struct TtRestWire {
+    @aws.Http(label: "When")
+    when: aws.internal.WireTime = aws.internal.WireTime { ns: 0 }
+    @aws.Http(query: "at")
+    at: Option<aws.internal.WireTime> = .None
+    @aws.Http(query: "since")
+    since: Option<aws.internal.WireEpoch> = .None
+    @aws.Http(query: "seen")
+    seen: Vec<aws.internal.WireHttpDate> = []
+    @aws.Http(header: "x-plain")
+    plain: Option<aws.internal.WireTime> = .None
+    @aws.Http(header: "x-date")
+    date: Option<aws.internal.WireDateTime> = .None
+    @aws.Http(header: "x-epoch")
+    epoch: Option<aws.internal.WireEpoch> = .None
+    @aws.Http(header: "x-list")
+    list: Option<Vec<aws.internal.WireTime>> = .None
+    @aws.Http(prefix_headers: true, prefix: "x-at-")
+    marks: Option<Map<str, aws.internal.WireTime>> = .None
+    @aws.Http(body: "Made")
+    made: aws.internal.WireTime = aws.internal.WireTime { ns: 0 }
+    @aws.Http(body: "Due")
+    due: Option<aws.internal.WireDateTime> = .None
+    @aws.Http(body: "Days")
+    days: Option<Vec<aws.internal.WireHttpDate>> = .None
+}
+
+/// The same members where the body is XML.
+@derive(aws.RestInput, aws.RestOutput, Default)
+@aws.Http(format: "xml", root: "Stamp")
+priv struct TtRestXml {
+    @aws.Http(label: "When", time: "epoch-seconds")
+    when: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    @aws.Http(header: "x-plain")
+    plain: Option<std.time.Timestamp> = .None
+    @aws.Http(body: "Made")
+    made: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    @aws.Http(body: "Due", time: "epoch-seconds")
+    due: Option<std.time.Timestamp> = .None
+    @aws.Http(body: "Days", list: "Day", time: "http-date")
+    days: Option<Vec<std.time.Timestamp>> = .None
+}
+
+@derive(aws.RestInput, aws.RestOutput, Default)
+@aws.Http(format: "xml", root: "Stamp")
+priv struct TtRestXmlWire {
+    @aws.Http(label: "When")
+    when: aws.internal.WireEpoch = aws.internal.WireEpoch { ns: 0 }
+    @aws.Http(header: "x-plain")
+    plain: Option<aws.internal.WireTime> = .None
+    @aws.Http(body: "Made")
+    made: aws.internal.WireTime = aws.internal.WireTime { ns: 0 }
+    @aws.Http(body: "Due")
+    due: Option<aws.internal.WireEpoch> = .None
+    @aws.Http(body: "Days", list: "Day")
+    days: Option<Vec<aws.internal.WireHttpDate>> = .None
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Stamps", endpoint_prefix: "stamps", signing_name: "stamps", protocol: "restJson1", version: "2020-01-01")
+priv service TtStamps {
+    @aws.op(name: "Stamp", method: "PUT", uri: "/stamps/{When}")
+    fn stamp(input: TtRest) -> TtRest fails { Error }
+    @aws.op(name: "Stamp", method: "PUT", uri: "/stamps/{When}")
+    fn stamp_wire(input: TtRestWire) -> TtRestWire fails { Error }
+}
+
+@derive(aws.Client)
+@aws.api(sdk_id: "Stamps", endpoint_prefix: "stamps", signing_name: "stamps", protocol: "restXml", version: "2020-01-01")
+priv service TtXmlStamps {
+    @aws.op(name: "Stamp", method: "PUT", uri: "/stamps/{When}")
+    fn stamp(input: TtRestXml) -> TtRestXml fails { Error }
+    @aws.op(name: "Stamp", method: "PUT", uri: "/stamps/{When}")
+    fn stamp_wire(input: TtRestXmlWire) -> TtRestXmlWire fails { Error }
+}
+
+priv fn tt_rest(ns: i64) -> TtRest {
+    let marks: Map<str, std.time.Timestamp> = []
+    marks.insert("start", tt(ns))
+    TtRest {
+        when: tt(ns),
+        at: .Some(tt(ns)),
+        since: .Some(tt(ns)),
+        seen: [tt(ns), tt(0)],
+        plain: .Some(tt(ns)),
+        date: .Some(tt(ns)),
+        epoch: .Some(tt(ns)),
+        list: .Some([tt(ns), tt(0)]),
+        marks: .Some(marks),
+        made: tt(ns),
+        due: .Some(tt(ns)),
+        days: .Some([tt(ns)]),
+    }
+}
+
+priv fn tt_rest_wire(ns: i64) -> TtRestWire {
+    let marks: Map<str, aws.internal.WireTime> = []
+    marks.insert("start", aws.internal.WireTime { ns })
+    TtRestWire {
+        when: aws.internal.WireTime { ns },
+        at: .Some(aws.internal.WireTime { ns }),
+        since: .Some(aws.internal.WireEpoch { ns }),
+        seen: [aws.internal.WireHttpDate { ns }, aws.internal.WireHttpDate { ns: 0 }],
+        plain: .Some(aws.internal.WireTime { ns }),
+        date: .Some(aws.internal.WireDateTime { ns }),
+        epoch: .Some(aws.internal.WireEpoch { ns }),
+        list: .Some([aws.internal.WireTime { ns }, aws.internal.WireTime { ns: 0 }]),
+        marks: .Some(marks),
+        made: aws.internal.WireTime { ns },
+        due: .Some(aws.internal.WireDateTime { ns }),
+        days: .Some([aws.internal.WireHttpDate { ns }]),
+    }
+}
+
+/// A request as text: where it goes, its headers and its body.
+priv fn tt_request(req: Request) -> str {
+    "${req.method} ${req.path} [${pairs(req.headers)}] ${std.text.from_utf8_lossy(req.body)}"
+}
+
+test "a timestamp of a REST input travels as its place and its member say" {
+    provide { Answering(ok()), TtStamps.Live } {
+        let _ = TtStamps.stamp(tt_rest(TT_QUARTER))?
+        let sent = tt_request(RestSeen.last())
+        assert sent == "PUT /stamps/2023-11-14T22%3A13%3A20.25Z?at=2023-11-14T22%3A13%3A20.25Z&since=1700000000.25&seen=Tue%2C%2014%20Nov%202023%2022%3A13%3A20%20GMT&seen=Thu%2C%2001%20Jan%201970%2000%3A00%3A00%20GMT [x-plain: Tue, 14 Nov 2023 22:13:20 GMT | x-date: 2023-11-14T22:13:20.25Z | x-epoch: 1700000000.25 | x-list: Tue, 14 Nov 2023 22:13:20 GMT, Thu, 01 Jan 1970 00:00:00 GMT | x-at-start: Tue, 14 Nov 2023 22:13:20 GMT | content-type: application/json] {\"Made\":1700000000.25,\"Due\":\"2023-11-14T22:13:20.25Z\",\"Days\":[\"Tue, 14 Nov 2023 22:13:20 GMT\"]}"
+        let _ = TtStamps.stamp(TtRest {})?
+        assert tt_request(RestSeen.last()) == "PUT /stamps/1970-01-01T00%3A00%3A00Z [content-type: application/json] {\"Made\":0}"
+        let _ = TtStamps.stamp_wire(TtRestWire {})?
+        assert tt_request(RestSeen.last()) == "PUT /stamps/1970-01-01T00%3A00%3A00Z [content-type: application/json] {\"Made\":0}"
+        for ns in tt_instants() {
+            let _ = TtStamps.stamp(tt_rest(ns))?
+            let now = tt_request(RestSeen.last())
+            let _ = TtStamps.stamp_wire(tt_rest_wire(ns))?
+            assert now == tt_request(RestSeen.last())
+        }
+    }
+    provide { Answering(ok()), TtXmlStamps.Live } {
+        let _ = TtXmlStamps.stamp(TtRestXml { when: tt(TT_QUARTER), plain: .Some(tt(TT_QUARTER)), made: tt(TT_QUARTER), due: .Some(tt(TT_QUARTER)), days: .Some([tt(TT_QUARTER), tt(-1)]) })?
+        assert tt_request(RestSeen.last()) == "PUT /stamps/1700000000.25 [x-plain: Tue, 14 Nov 2023 22:13:20 GMT | content-type: application/xml] <Stamp><Made>2023-11-14T22:13:20.25Z</Made><Due>1700000000.25</Due><Days><Day>Tue, 14 Nov 2023 22:13:20 GMT</Day><Day>Wed, 31 Dec 1969 23:59:59 GMT</Day></Days></Stamp>"
+        for ns in tt_instants() {
+            let _ = TtXmlStamps.stamp(TtRestXml { when: tt(ns), plain: .Some(tt(ns)), made: tt(ns), due: .Some(tt(ns)), days: .Some([tt(ns)]) })?
+            let now = tt_request(RestSeen.last())
+            let _ = TtXmlStamps.stamp_wire(TtRestXmlWire {
+                when: aws.internal.WireEpoch { ns },
+                plain: .Some(aws.internal.WireTime { ns }),
+                made: aws.internal.WireTime { ns },
+                due: .Some(aws.internal.WireEpoch { ns }),
+                days: .Some([aws.internal.WireHttpDate { ns }]),
+            })?
+            assert now == tt_request(RestSeen.last())
+        }
+    }
+}
+
+test "a timestamp of a REST output is read from its header or its body in whatever form it comes" {
+    let answer = HttpResponse {
+        status: 200,
+        headers: [
+            Header { name: "x-plain", value: "Tue, 14 Nov 2023 22:13:20 GMT" },
+            Header { name: "x-date", value: "9999-12-31T23:59:59Z" },
+            Header { name: "x-epoch", value: "-62135596800" },
+            Header { name: "x-list", value: "Mon, 16 Dec 2019 23:48:18 GMT, 2019-12-16T23:48:18.5Z, 1576540098" },
+            Header { name: "x-at-start", value: "1700000000.25" },
+            Header { name: "x-at-end", value: "Fri, 31 Dec 9999 23:59:59 GMT" },
+        ],
+        body: std.bytes.of_str("{\"Made\":253402300799,\"Due\":\"0001-01-01T00:00:00Z\",\"Days\":[\"Tue, 14 Nov 2023 22:13:20 GMT\",1700000000.25]}"),
+    }
+    provide { Answering(answer), TtStamps.Live } {
+        let out = TtStamps.stamp(TtRest {})?
+        assert out.plain == .Some(tt(1_700_000_000_000_000_000))
+        assert is_far_future(out.date ?? tt(0)) && is_far_past(out.epoch ?? tt(0))
+        assert (out.list ?? []) == [tt(1_576_540_098_000_000_000), tt(1_576_540_098_500_000_000), tt(1_576_540_098_000_000_000)]
+        let marks = out.marks ?? []
+        assert marks.len() == 2 && (marks.get("start") ?? tt(0)) == tt(TT_QUARTER) && is_far_future(marks.get("end") ?? tt(0))
+        assert is_far_future(out.made) && is_far_past(out.due ?? tt(0))
+        assert (out.days ?? []) == [tt(1_700_000_000_000_000_000), tt(TT_QUARTER)]
+        // What a response has no place for is what a new structure has.
+        assert out.when == tt(0) && out.at is .None && out.seen.is_empty()
+        let was = TtStamps.stamp_wire(TtRestWire {})?
+        assert (was.date ?? aws.internal.WireDateTime { ns: 0 }).ns == std.i64.MAX && was.made.ns == std.i64.MAX
+    }
+    provide { Answering(HttpResponse { status: 200 }), TtStamps.Live } {
+        let out = TtStamps.stamp(TtRest {})?
+        assert out.made == tt(0) && out.plain is .None && out.due is .None && out.list is .None
+    }
+    let xml = HttpResponse {
+        status: 200,
+        headers: [Header { name: "x-plain", value: "1700000000.25" }],
+        body: std.bytes.of_str("<Stamp><Made>9999-12-31T23:59:59Z</Made><Due>Mon, 01 Jan 0001 00:00:00 GMT</Due><Days><Day>1700000000.25</Day><Day>2023-11-14T22:13:20Z</Day></Days></Stamp>"),
+    }
+    provide { Answering(xml), TtXmlStamps.Live } {
+        let out = TtXmlStamps.stamp(TtRestXml {})?
+        assert out.plain == .Some(tt(TT_QUARTER)) && is_far_future(out.made) && is_far_past(out.due ?? tt(0))
+        assert (out.days ?? []) == [tt(TT_QUARTER), tt(1_700_000_000_000_000_000)]
+    }
+}
+
+// --- Events ------------------------------------------------------------------------------
+
+test "a timestamp in the header of an event is its milliseconds, whatever form its member names" {
+    for ns in tt_instants() {
+        let m = aws.eventstream.Message {}
+        aws.internal.sent_header<aws.internal.WireTime>(mut m, "At", aws.internal.Wire.of(tt(ns)))
+        aws.internal.sent_header_opt<aws.internal.WireDateTime>(mut m, "When", aws.internal.Wire.of(Option.Some(tt(ns))))
+        let unset: Option<std.time.Timestamp> = .None
+        aws.internal.sent_header_opt<aws.internal.WireEpoch>(mut m, "Never", aws.internal.Wire.of(unset))
+        assert m.headers.len() == 2
+        let millis = std.i64.div_floor(ns, 1_000_000)
+        assert m.headers[0].value is aws.eventstream.Value.Timestamp { millis: sent } && sent == millis
+        assert m.headers[1].value is aws.eventstream.Value.Timestamp { millis: sent } && sent == millis
+        let at: std.time.Timestamp = aws.internal.Wire.plain(aws.internal.event_header_req<aws.internal.WireTime>(m, "At")?)
+        let when: Option<std.time.Timestamp> = aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireDateTime>(m, "When")?)
+        let never: Option<std.time.Timestamp> = aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireEpoch>(m, "Never")?)
+        // What is finer than a millisecond is dropped, towards the past; the first instant
+        // of all has no whole millisecond before it, and is read as itself.
+        let whole = if ns == std.i64.MIN { ns } else { millis * 1_000_000 }
+        assert at.ns == whole && when == .Some(at) && never is .None
+    }
+    // A header too far off for the nanoseconds is the nearest end of their range, and one
+    // that is required and missing is the epoch.
+    let far = aws.eventstream.Message { headers: [
+        aws.eventstream.Header { name: "At", value: aws.eventstream.Value.Timestamp { millis: 253_402_300_799_000 } },
+        aws.eventstream.Header { name: "When", value: aws.eventstream.Value.Timestamp { millis: -62_135_596_800_000 } },
+    ] }
+    let at: std.time.Timestamp = aws.internal.Wire.plain(aws.internal.event_header_req<aws.internal.WireTime>(far, "At")?)
+    let when: Option<std.time.Timestamp> = aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireHttpDate>(far, "When")?)
+    assert is_far_future(at) && is_far_past(when ?? tt(0))
+    let missing: std.time.Timestamp = aws.internal.Wire.plain(aws.internal.event_header_req<aws.internal.WireTime>(far, "Other")?)
+    assert missing == tt(0)
+}

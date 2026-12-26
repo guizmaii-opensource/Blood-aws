@@ -49,7 +49,7 @@ priv fn run(group_arn: str) needs { aws.scheduler.Scheduler, std.sys.Stdio } fai
     let state = found.state ?? aws.scheduler.ScheduleState { value: "?" }
     examples.say("it runs at ${found.schedule_expression ?? "?"}, is ${state.value} and sends ${(found.target ?? target(group_arn)).input ?? ""}")
     if found.creation_date is .Some(at) {
-        examples.say("created at ${std.time.format_rfc3339(at.to_time())}")
+        examples.say("created at ${std.time.format_rfc3339(at)}")
     }
 
     let _ = aws.scheduler.Scheduler.update_schedule(aws.scheduler.UpdateScheduleInput {

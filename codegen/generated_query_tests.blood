@@ -93,7 +93,7 @@ test "STS assume_role numbers its tags and its policies under `member`" {
         assert user.assumed_role_id == "ARO123EXAMPLE123:TestAR"
         let .Some(creds) = out.credentials else { fail aws.Error { kind: .Serialization, code: "Test", message: "no credentials" } }
         assert creds.access_key_id == "ASIAIOSFODNN7EXAMPLE"
-        assert creds.expiration.epoch_seconds() == 1_573_306_481
+        assert aws.epoch_seconds(creds.expiration) == 1_573_306_481
     }
     assert rest_sent(w) == [
         "${FORM}Action=AssumeRole&Version=2011-06-15&RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fdemo&RoleSessionName=testAR&PolicyArns.member.1.arn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fdemopolicy1&PolicyArns.member.2.arn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fdemopolicy2&DurationSeconds=1800&Tags.member.1.Key=Project&Tags.member.1.Value=Pegasus&Tags.member.2.Key=Cost-Center&Tags.member.2.Value=12345&TransitiveTagKeys.member.1=Project&TransitiveTagKeys.member.2=Cost-Center&ExternalId=123ABC",
@@ -525,7 +525,7 @@ test "EC2 describe_instances numbers its filters without `member` and reads nest
         assert first.instance_type == .Some(aws.ec2.InstanceType.M1_SMALL)
         assert first.ami_launch_index == .Some(0)
         // 2012-10-16T20:00:13.000Z.
-        assert (first.launch_time ?? aws.Timestamp { ns: 0 }).epoch_seconds() == 1_350_417_613
+        assert aws.epoch_seconds(first.launch_time ?? std.time.Timestamp { ns: 0 }) == 1_350_417_613
         let placement = first.placement ?? aws.ec2.Placement {}
         assert placement.availability_zone == .Some("us-west-2a") && placement.group_name == .Some("") && placement.tenancy == .Some(aws.ec2.Tenancy.DEFAULT)
         let reason = first.state_reason ?? aws.ec2.StateReason {}
@@ -537,7 +537,7 @@ test "EC2 describe_instances numbers its filters without `member` and reads nest
         assert ebs.volume_id == .Some("vol-bc71579a")
         assert ebs.status == .Some(aws.ec2.AttachmentStatus.ATTACHED)
         assert ebs.delete_on_termination == .Some(true)
-        assert (ebs.attach_time ?? aws.Timestamp { ns: 0 }).epoch_seconds() == 1_350_417_621
+        assert aws.epoch_seconds(ebs.attach_time ?? std.time.Timestamp { ns: 0 }) == 1_350_417_621
         let tags = first.tags ?? []
         assert tags.len() == 1 && tags[0].key == .Some("notebook") && tags[0].value == .Some("")
         assert first.ebs_optimized == .Some(false)

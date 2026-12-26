@@ -84,12 +84,12 @@ pub struct CreateScheduleInput {
     /// schedule's recurrence expression, invocations might occur on, or after, the StartDate you
     /// specify. EventBridge Scheduler ignores StartDate for one-time schedules.
     @aws.Http(body: "StartDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The date, in UTC, before which the schedule can invoke its target. Depending on the
     /// schedule's recurrence expression, invocations might stop on, or before, the EndDate you
     /// specify. EventBridge Scheduler ignores EndDate for one-time schedules.
     @aws.Http(body: "EndDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// The description you specify for the schedule.
     @aws.Http(body: "Description")
     pub description: Option<str> = .None
@@ -299,10 +299,10 @@ pub struct GetScheduleGroupOutput {
     pub state: Option<ScheduleGroupState> = .None
     /// The time at which the schedule group was created.
     @aws.Http(body: "CreationDate")
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
     /// The time at which the schedule group was last modified.
     @aws.Http(body: "LastModificationDate")
-    pub last_modification_date: Option<aws.Timestamp> = .None
+    pub last_modification_date: Option<std.time.Timestamp> = .None
 }
 
 @derive(aws.RestInput, Default)
@@ -334,12 +334,12 @@ pub struct GetScheduleOutput {
     /// schedule's recurrence expression, invocations might occur on, or after, the StartDate you
     /// specify. EventBridge Scheduler ignores StartDate for one-time schedules.
     @aws.Http(body: "StartDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The date, in UTC, before which the schedule can invoke its target. Depending on the
     /// schedule's recurrence expression, invocations might stop on, or before, the EndDate you
     /// specify. EventBridge Scheduler ignores EndDate for one-time schedules.
     @aws.Http(body: "EndDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// The description of the schedule.
     @aws.Http(body: "Description")
     pub description: Option<str> = .None
@@ -351,10 +351,10 @@ pub struct GetScheduleOutput {
     pub state: Option<ScheduleState> = .None
     /// The time at which the schedule was created.
     @aws.Http(body: "CreationDate")
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
     /// The time at which the schedule was last modified.
     @aws.Http(body: "LastModificationDate")
-    pub last_modification_date: Option<aws.Timestamp> = .None
+    pub last_modification_date: Option<std.time.Timestamp> = .None
     /// The ARN for a customer managed KMS Key that is be used to encrypt and decrypt your data.
     @aws.Http(body: "KmsKeyArn")
     pub kms_key_arn: Option<str> = .None
@@ -550,49 +550,121 @@ pub struct SageMakerPipelineParameters {
 }
 
 /// The details of a schedule group.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ScheduleGroupSummary {
     /// The Amazon Resource Name (ARN) of the schedule group.
-    @std.Json(rename: "Arn", omit_empty: true)
     pub arn: Option<str> = .None
     /// The name of the schedule group.
-    @std.Json(rename: "Name", omit_empty: true)
     pub name: Option<str> = .None
     /// Specifies the state of the schedule group.
-    @std.Json(rename: "State", omit_empty: true)
     pub state: Option<ScheduleGroupState> = .None
     /// The time at which the schedule group was created.
-    @std.Json(rename: "CreationDate", omit_empty: true)
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
     /// The time at which the schedule group was last modified.
-    @std.Json(rename: "LastModificationDate", omit_empty: true)
-    pub last_modification_date: Option<aws.Timestamp> = .None
+    pub last_modification_date: Option<std.time.Timestamp> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ScheduleGroupSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Arn", x.arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Name", x.name)
+        aws.internal.json_member_opt<ScheduleGroupState>(mut out, mut at, mut more, "State", x.state)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "CreationDate", aws.internal.Wire.of(x.creation_date))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastModificationDate", aws.internal.Wire.of(x.last_modification_date))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ScheduleGroupSummary fails { std.json.Bad } {
+        ScheduleGroupSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ScheduleGroupSummary fails { std.json.Bad } {
+        let out: ScheduleGroupSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Arn" => out.arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Name" => out.name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "State" => out.state = aws.internal.json_value<Option<ScheduleGroupState>>(bytes, mut at, depth, key)?,
+                "CreationDate" => out.creation_date = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "LastModificationDate" => out.last_modification_date = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ScheduleGroupSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ScheduleGroupSummary", found: .Missing }
+    }
 }
 
 /// The details of a schedule.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ScheduleSummary {
     /// The Amazon Resource Name (ARN) of the schedule.
-    @std.Json(rename: "Arn", omit_empty: true)
     pub arn: Option<str> = .None
     /// The name of the schedule.
-    @std.Json(rename: "Name", omit_empty: true)
     pub name: Option<str> = .None
     /// The name of the schedule group associated with this schedule.
-    @std.Json(rename: "GroupName", omit_empty: true)
     pub group_name: Option<str> = .None
     /// Specifies whether the schedule is enabled or disabled.
-    @std.Json(rename: "State", omit_empty: true)
     pub state: Option<ScheduleState> = .None
     /// The time at which the schedule was created.
-    @std.Json(rename: "CreationDate", omit_empty: true)
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
     /// The time at which the schedule was last modified.
-    @std.Json(rename: "LastModificationDate", omit_empty: true)
-    pub last_modification_date: Option<aws.Timestamp> = .None
+    pub last_modification_date: Option<std.time.Timestamp> = .None
     /// The schedule's target details.
-    @std.Json(rename: "Target", omit_empty: true)
     pub target: Option<TargetSummary> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for ScheduleSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Arn", x.arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Name", x.name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "GroupName", x.group_name)
+        aws.internal.json_member_opt<ScheduleState>(mut out, mut at, mut more, "State", x.state)
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "CreationDate", aws.internal.Wire.of(x.creation_date))
+        aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "LastModificationDate", aws.internal.Wire.of(x.last_modification_date))
+        aws.internal.json_member_opt<TargetSummary>(mut out, mut at, mut more, "Target", x.target)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ScheduleSummary fails { std.json.Bad } {
+        ScheduleSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ScheduleSummary fails { std.json.Bad } {
+        let out: ScheduleSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "Arn" => out.arn = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "Name" => out.name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "GroupName" => out.group_name = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "State" => out.state = aws.internal.json_value<Option<ScheduleState>>(bytes, mut at, depth, key)?,
+                "CreationDate" => out.creation_date = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "LastModificationDate" => out.last_modification_date = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireTime>>(bytes, mut at, depth, key)?),
+                "Target" => out.target = aws.internal.json_value<Option<TargetSummary>>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> ScheduleSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "ScheduleSummary", found: .Missing }
+    }
 }
 
 /// The request exceeds a service quota.
@@ -738,12 +810,12 @@ pub struct UpdateScheduleInput {
     /// schedule's recurrence expression, invocations might occur on, or after, the StartDate you
     /// specify. EventBridge Scheduler ignores StartDate for one-time schedules.
     @aws.Http(body: "StartDate")
-    pub start_date: Option<aws.Timestamp> = .None
+    pub start_date: Option<std.time.Timestamp> = .None
     /// The date, in UTC, before which the schedule can invoke its target. Depending on the
     /// schedule's recurrence expression, invocations might stop on, or before, the EndDate you
     /// specify. EventBridge Scheduler ignores EndDate for one-time schedules.
     @aws.Http(body: "EndDate")
-    pub end_date: Option<aws.Timestamp> = .None
+    pub end_date: Option<std.time.Timestamp> = .None
     /// The description you specify for the schedule.
     @aws.Http(body: "Description")
     pub description: Option<str> = .None

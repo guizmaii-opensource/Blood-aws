@@ -13,8 +13,14 @@ priv struct Field {
     /// `smithy.api#jsonName`. In an XML body its element or attribute, which
     /// `smithy.api#xmlName` may name; for a payload that is an XML document, the root element.
     priv wire: str
-    /// The member's type as written, without the `Option` of an optional member.
+    /// The member's type as written, without the `Option` of an optional member. A timestamp
+    /// is a `std.time.Timestamp` whatever form it travels in.
     priv ty: str
+    /// For a member that is a timestamp, or a list or a map of them: the type it travels as,
+    /// `ty` with one of the runtime's wire types in the place of each `std.time.Timestamp`
+    /// (`timestamp_type`). The generated code turns the member into it to send it, and back
+    /// after reading it. Empty for every other member.
+    priv wire_ty: str = ""
     priv required: bool
     /// A document: `std.json.Value` has no `std.Default`, so `default: true` cannot be asked.
     priv document: bool
@@ -84,6 +90,8 @@ priv struct HeaderDef {
     priv field: str
     priv ty: str
     priv required: bool
+    /// For a timestamp, the type it travels as: `Field.wire_ty`.
+    priv wire_ty: str = ""
     /// The member is an enum: its header is the text of its value.
     priv is_enum: bool = false
 }
@@ -143,6 +151,10 @@ priv struct StructDef {
     /// It travels in JSON and has a float among its members: its JSON is written out too,
     /// with `aws.JsonFloat` for those members.
     priv floats: bool = false
+    /// It travels in JSON and has a timestamp among its members: its JSON is written out
+    /// too, since `@derive(std.Json)` takes no `std.time.Timestamp` and has no way to say
+    /// which form a member travels in. Those members travel as their `Field.wire_ty`.
+    priv times: bool = false
     /// The service's bodies are CBOR.
     priv cbor: bool = false
     /// It is the union of an event stream: what an operation answers with, one event at a
@@ -490,7 +502,7 @@ priv fn scalar_type(kind: Kind) -> str {
         .Float => "f32",
         .Double => "f64",
         .BigDecimal => "f64",
-        .Timestamp => "aws.Timestamp",
+        .Timestamp => WIRE_TIME,
         .Blob => "aws.Blob",
         .Document => "std.json.Value",
         _ => "",
@@ -565,21 +577,49 @@ priv fn query_name(m: Member, ec2: bool) -> str {
     capitalized(plain)
 }
 
-/// The Blood type of a timestamp that `by` gives the format `format`
-/// (`smithy.api#timestampFormat`).
+/// What a generated package calls an instant, whatever form it travels in.
+priv const TIME: str = "std.time.Timestamp"
+
+/// The types of the runtime an instant travels as: `WIRE_TIME` in the form its place has by
+/// default, the others in their one form wherever they are.
+priv const WIRE_TIME: str = "aws.internal.WireTime"
+priv const WIRE_DATE_TIME: str = "aws.internal.WireDateTime"
+priv const WIRE_HTTP_DATE: str = "aws.internal.WireHttpDate"
+priv const WIRE_EPOCH: str = "aws.internal.WireEpoch"
+
+/// The type a timestamp travels as when `by` gives it the format `format`
+/// (`smithy.api#timestampFormat`). A member's type is worked out with these, so that a list
+/// or a map carries the form of its items along; `plain_type` then gives what the member is
+/// declared as, and the type here is kept as its `Field.wire_ty`.
 ///
-/// Without a format it is `aws.Timestamp`, which travels in the form its place has by
-/// default: epoch seconds in a JSON body, RFC 3339 in an XML body or a form, an HTTP date in
-/// a header, RFC 3339 in a query parameter or a label. The other types travel in their one
-/// form wherever they are. Every timestamp of an awsJson service is in a JSON body, where
-/// `epoch-seconds` is the default. CBOR has one form for a timestamp, and the rpcv2Cbor
-/// protocol does not look at the format a model asks for.
+/// Without a format it is `aws.internal.WireTime`, which travels in the form its place has
+/// by default: epoch seconds in a JSON body, RFC 3339 in an XML body or a form, an HTTP date
+/// in a header, RFC 3339 in a query parameter or a label. The other types travel in their
+/// one form wherever they are. Every timestamp of an awsJson service is in a JSON body,
+/// where `epoch-seconds` is the default. CBOR has one form for a timestamp, and the
+/// rpcv2Cbor protocol does not look at the format a model asks for.
 priv fn timestamp_type(format: str, by: str, times: Times) -> str fails { Error } {
-    if format.is_empty() || times == .Cbor { return "aws.Timestamp" }
-    if format == "date-time" { return "aws.DateTime" }
-    if format == "http-date" { return "aws.HttpDate" }
-    if format == "epoch-seconds" { return if times == .Places { "aws.EpochSeconds" } else { "aws.Timestamp" } }
+    if format.is_empty() || times == .Cbor { return WIRE_TIME }
+    if format == "date-time" { return WIRE_DATE_TIME }
+    if format == "http-date" { return WIRE_HTTP_DATE }
+    if format == "epoch-seconds" { return if times == .Places { WIRE_EPOCH } else { WIRE_TIME } }
     fail refuse("`${by}` asks for the timestamp format `${format}`, which is not supported")
+}
+
+/// The type a member is declared as: `wire`, the type it travels as, with
+/// `std.time.Timestamp` in the place of each wire type of an instant.
+priv fn plain_type(wire: str) -> str {
+    let out = std.text.replace(wire, WIRE_DATE_TIME, TIME)
+    out = std.text.replace(out, WIRE_HTTP_DATE, TIME)
+    out = std.text.replace(out, WIRE_EPOCH, TIME)
+    std.text.replace(out, WIRE_TIME, TIME)
+}
+
+priv fn has_time(fields: Vec<Field>) -> bool {
+    for f in fields {
+        if !f.wire_ty.is_empty() { return true }
+    }
+    false
 }
 
 /// The widest structure `@derive(std.Json)` is asked to expand. What Blood's JSON deriver
@@ -1343,6 +1383,13 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
             ty = timestamp_type(m.timestamp_format, "${shape.id}$$${m.name}", role.times)?
         }
         if breaks.boxed.contains(key) { ty = "aws.Boxed<${ty}>" }
+        // A timestamp is declared as a `std.time.Timestamp`; the type worked out so far is
+        // the one it travels as.
+        let wire_ty = ""
+        if plain_type(ty) != ty {
+            wire_ty = ty
+            ty = plain_type(wire_ty)
+        }
         let document = kind_at(model, m.target) is .Some(.Document)
         let place_name = if m.http_place == "label" {
             m.name.clone()
@@ -1394,6 +1441,7 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
             wire,
             float: is_float_type(ty),
             ty,
+            wire_ty,
             required,
             document,
             init,
@@ -1702,6 +1750,7 @@ priv fn note_events(model: Model, names: Vec<str>, dropped: Set<u64>, union: u64
                         key: part.wire.clone(),
                         field: part.name.clone(),
                         ty: part.ty.clone(),
+                        wire_ty: part.wire_ty.clone(),
                         required: part.required,
                         is_enum: kind_at(model, target.members[pi].target) is .Some(.Enum),
                     })
@@ -2435,6 +2484,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
         let json = d.in_body && !d.is_events && !d.is_sent && !d.xml && !d.cbor
         d.wide = json && d.fields.len() > MAX_JSON_MEMBERS
         d.floats = json && has_float(d.fields)
+        d.times = json && has_time(d.fields)
     }
 
     // Operations and the errors of the generated ones.

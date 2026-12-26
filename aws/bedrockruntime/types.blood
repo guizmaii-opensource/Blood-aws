@@ -146,35 +146,84 @@ pub struct AsyncInvokeS3OutputDataConfig {
 }
 
 /// A summary of an asynchronous invocation.
-@derive(std.Json, Default)
 pub struct AsyncInvokeSummary {
     /// The invocation's ARN.
-    @std.Json(rename: "invocationArn", default: true)
     pub invocation_arn: str
     /// The invoked model's ARN.
-    @std.Json(rename: "modelArn", default: true)
     pub model_arn: str
     /// The invocation's idempotency token.
-    @std.Json(rename: "clientRequestToken", omit_empty: true)
     pub client_request_token: Option<str> = .None
     /// The invocation's status.
-    @std.Json(rename: "status", omit_empty: true)
     pub status: Option<AsyncInvokeStatus> = .None
     /// An error message.
-    @std.Json(rename: "failureMessage", omit_empty: true)
     pub failure_message: Option<str> = .None
     /// When the invocation was submitted.
-    @std.Json(rename: "submitTime", default: true)
-    pub submit_time: aws.DateTime
+    pub submit_time: std.time.Timestamp
     /// When the invocation was last modified.
-    @std.Json(rename: "lastModifiedTime", omit_empty: true)
-    pub last_modified_time: Option<aws.DateTime> = .None
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     /// When the invocation ended.
-    @std.Json(rename: "endTime", omit_empty: true)
-    pub end_time: Option<aws.DateTime> = .None
+    pub end_time: Option<std.time.Timestamp> = .None
     /// The invocation's output data settings.
-    @std.Json(rename: "outputDataConfig", default: true)
     pub output_data_config: AsyncInvokeOutputDataConfig
+}
+
+impl std.Default for AsyncInvokeSummary {
+    fn default() -> AsyncInvokeSummary {
+        AsyncInvokeSummary {
+            invocation_arn: std.Default.default(),
+            model_arn: std.Default.default(),
+            submit_time: std.time.Timestamp { ns: 0 },
+            output_data_config: std.Default.default(),
+        }
+    }
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for AsyncInvokeSummary {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "invocationArn", x.invocation_arn)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "modelArn", x.model_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "clientRequestToken", x.client_request_token)
+        aws.internal.json_member_opt<AsyncInvokeStatus>(mut out, mut at, mut more, "status", x.status)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "failureMessage", x.failure_message)
+        aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "submitTime", aws.internal.Wire.of(x.submit_time))
+        aws.internal.json_member_opt<aws.internal.WireDateTime>(mut out, mut at, mut more, "lastModifiedTime", aws.internal.Wire.of(x.last_modified_time))
+        aws.internal.json_member_opt<aws.internal.WireDateTime>(mut out, mut at, mut more, "endTime", aws.internal.Wire.of(x.end_time))
+        aws.internal.json_member<AsyncInvokeOutputDataConfig>(mut out, mut at, mut more, "outputDataConfig", x.output_data_config)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> AsyncInvokeSummary fails { std.json.Bad } {
+        AsyncInvokeSummary.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> AsyncInvokeSummary fails { std.json.Bad } {
+        let out: AsyncInvokeSummary = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+            match key {
+                "invocationArn" => out.invocation_arn = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "modelArn" => out.model_arn = aws.internal.json_value<str>(bytes, mut at, depth, key)?,
+                "clientRequestToken" => out.client_request_token = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "status" => out.status = aws.internal.json_value<Option<AsyncInvokeStatus>>(bytes, mut at, depth, key)?,
+                "failureMessage" => out.failure_message = aws.internal.json_value<Option<str>>(bytes, mut at, depth, key)?,
+                "submitTime" => out.submit_time = aws.internal.Wire.plain(aws.internal.json_value<aws.internal.WireDateTime>(bytes, mut at, depth, key)?),
+                "lastModifiedTime" => out.last_modified_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireDateTime>>(bytes, mut at, depth, key)?),
+                "endTime" => out.end_time = aws.internal.Wire.plain(aws.internal.json_value<Option<aws.internal.WireDateTime>>(bytes, mut at, depth, key)?),
+                "outputDataConfig" => out.output_data_config = aws.internal.json_value<AsyncInvokeOutputDataConfig>(bytes, mut at, depth, key)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> AsyncInvokeSummary fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "AsyncInvokeSummary", found: .Missing }
+    }
 }
 
 /// An audio content block that contains audio data in various supported formats.
@@ -1442,7 +1491,7 @@ pub struct GetAsyncInvokeRequest {
     pub invocation_arn: str
 }
 
-@derive(aws.RestOutput, Default)
+@derive(aws.RestOutput)
 pub struct GetAsyncInvokeResponse {
     /// The invocation's ARN.
     @aws.Http(body: "invocationArn")
@@ -1460,17 +1509,29 @@ pub struct GetAsyncInvokeResponse {
     @aws.Http(body: "failureMessage")
     pub failure_message: Option<str> = .None
     /// When the invocation request was submitted.
-    @aws.Http(body: "submitTime")
-    pub submit_time: aws.DateTime
+    @aws.Http(body: "submitTime", time: "date-time")
+    pub submit_time: std.time.Timestamp
     /// The invocation's last modified time.
-    @aws.Http(body: "lastModifiedTime")
-    pub last_modified_time: Option<aws.DateTime> = .None
+    @aws.Http(body: "lastModifiedTime", time: "date-time")
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     /// When the invocation ended.
-    @aws.Http(body: "endTime")
-    pub end_time: Option<aws.DateTime> = .None
+    @aws.Http(body: "endTime", time: "date-time")
+    pub end_time: Option<std.time.Timestamp> = .None
     /// Output data settings.
     @aws.Http(body: "outputDataConfig")
     pub output_data_config: AsyncInvokeOutputDataConfig
+}
+
+impl std.Default for GetAsyncInvokeResponse {
+    fn default() -> GetAsyncInvokeResponse {
+        GetAsyncInvokeResponse {
+            invocation_arn: std.Default.default(),
+            model_arn: std.Default.default(),
+            status: std.Default.default(),
+            submit_time: std.time.Timestamp { ns: 0 },
+            output_data_config: std.Default.default(),
+        }
+    }
 }
 
 /// A behavior assessment of the guardrail policies used in a call to the Converse API.
@@ -3185,11 +3246,11 @@ pub struct JsonSchemaDefinition {
 @derive(aws.RestInput, Default)
 pub struct ListAsyncInvokesRequest {
     /// Include invocations submitted after this time.
-    @aws.Http(query: "submitTimeAfter")
-    pub submit_time_after: Option<aws.DateTime> = .None
+    @aws.Http(query: "submitTimeAfter", time: "date-time")
+    pub submit_time_after: Option<std.time.Timestamp> = .None
     /// Include invocations submitted before this time.
-    @aws.Http(query: "submitTimeBefore")
-    pub submit_time_before: Option<aws.DateTime> = .None
+    @aws.Http(query: "submitTimeBefore", time: "date-time")
+    pub submit_time_before: Option<std.time.Timestamp> = .None
     /// Filter invocations by status.
     @aws.Http(query: "statusEquals")
     pub status_equals: Option<AsyncInvokeStatus> = .None

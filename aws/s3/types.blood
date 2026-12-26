@@ -57,8 +57,8 @@ pub struct AbortMultipartUploadRequest {
     /// the provided value, the operation returns a 412 Precondition Failed error. If the initiated
     /// timestamp matches or if the multipart upload doesn’t exist, the operation returns a 204
     /// Success (No Content) response.
-    @aws.Http(header: "x-amz-if-match-initiated-time")
-    pub if_match_initiated_time: Option<aws.HttpDate> = .None
+    @aws.Http(header: "x-amz-if-match-initiated-time", time: "http-date")
+    pub if_match_initiated_time: Option<std.time.Timestamp> = .None
 }
 
 /// Configures the transfer acceleration state for an Amazon S3 bucket. For more information, see
@@ -196,14 +196,14 @@ pub struct AnalyticsS3BucketDestination {
 /// Describes a single annotation attached to an object, including its name, last modified time,
 /// size, ETag, checksum algorithm, and replication status. Returned in the response from
 /// ListObjectAnnotations.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct AnnotationEntry {
     /// The name of the annotation.
     @aws.Xml(name: "AnnotationName")
     pub annotation_name: str
     /// The date and time the annotation was last modified.
     @aws.Xml(name: "LastModified")
-    pub last_modified: aws.Timestamp
+    pub last_modified: std.time.Timestamp
     /// The entity tag of the annotation.
     @aws.Xml(name: "ETag")
     pub e_tag: Option<str> = .None
@@ -216,6 +216,16 @@ pub struct AnnotationEntry {
     /// The replication status of the annotation.
     @aws.Xml(name: "ReplicationStatus")
     pub replication_status: Option<ReplicationStatus> = .None
+}
+
+impl std.Default for AnnotationEntry {
+    fn default() -> AnnotationEntry {
+        AnnotationEntry {
+            annotation_name: std.Default.default(),
+            last_modified: std.time.Timestamp { ns: 0 },
+            size: std.Default.default(),
+        }
+    }
 }
 
 /// The request would exceed the maximum number of annotations allowed per object.
@@ -302,7 +312,7 @@ pub struct Bucket {
     /// Date the bucket was created. This date can change when making changes to your bucket, such
     /// as editing its bucket policy.
     @aws.Xml(name: "CreationDate")
-    pub creation_date: Option<aws.Timestamp> = .None
+    pub creation_date: Option<std.time.Timestamp> = .None
     /// BucketRegion indicates the Amazon Web Services region where the bucket is located. If the
     /// request contains at least one valid parameter, it is included in the response.
     @aws.Xml(name: "BucketRegion")
@@ -944,13 +954,13 @@ pub struct CopyObjectRequest {
     pub copy_source_if_match: Option<str> = .None
     /// Copies the object if it has been modified since the specified time.
     @aws.Http(header: "x-amz-copy-source-if-modified-since")
-    pub copy_source_if_modified_since: Option<aws.Timestamp> = .None
+    pub copy_source_if_modified_since: Option<std.time.Timestamp> = .None
     /// Copies the object if its entity tag (ETag) is different than the specified ETag.
     @aws.Http(header: "x-amz-copy-source-if-none-match")
     pub copy_source_if_none_match: Option<str> = .None
     /// Copies the object if it hasn't been modified since the specified time.
     @aws.Http(header: "x-amz-copy-source-if-unmodified-since")
-    pub copy_source_if_unmodified_since: Option<aws.Timestamp> = .None
+    pub copy_source_if_unmodified_since: Option<std.time.Timestamp> = .None
     /// The date and time at which the object is no longer cacheable.
     @aws.Http(header: "Expires")
     pub expires: Option<str> = .None
@@ -1078,8 +1088,8 @@ pub struct CopyObjectRequest {
     @aws.Http(header: "x-amz-object-lock-mode")
     pub object_lock_mode: Option<ObjectLockMode> = .None
     /// The date and time when you want the Object Lock of the object copy to expire.
-    @aws.Http(header: "x-amz-object-lock-retain-until-date")
-    pub object_lock_retain_until_date: Option<aws.DateTime> = .None
+    @aws.Http(header: "x-amz-object-lock-retain-until-date", time: "date-time")
+    pub object_lock_retain_until_date: Option<std.time.Timestamp> = .None
     /// Specifies whether you want to apply a legal hold to the object copy.
     @aws.Http(header: "x-amz-object-lock-legal-hold")
     pub object_lock_legal_hold_status: Option<ObjectLockLegalHoldStatus> = .None
@@ -1115,7 +1125,7 @@ pub struct CopyObjectResult {
     pub e_tag: Option<str> = .None
     /// Creation date of the object.
     @aws.Xml(name: "LastModified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// The checksum type that is used to calculate the object’s checksum value. For more
     /// information, see Checking object integrity in the Amazon S3 User Guide.
     @aws.Xml(name: "ChecksumType")
@@ -1182,7 +1192,7 @@ pub struct CopyPartResult {
     pub e_tag: Option<str> = .None
     /// Date and time at which the object was uploaded.
     @aws.Xml(name: "LastModified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// The Base64 encoded, 32-bit CRC32 checksum of the part. This checksum is present if the
     /// multipart upload request was created with the CRC32 checksum algorithm. For more
     /// information, see Checking object integrity in the Amazon S3 User Guide.
@@ -1366,7 +1376,7 @@ pub struct CreateMultipartUploadOutput {
     /// becomes eligible for an abort operation. For more information, see Aborting Incomplete
     /// Multipart Uploads Using a Bucket Lifecycle Configuration in the Amazon S3 User Guide.
     @aws.Http(header: "x-amz-abort-date")
-    pub abort_date: Option<aws.Timestamp> = .None
+    pub abort_date: Option<std.time.Timestamp> = .None
     /// This header is returned along with the x-amz-abort-date header. It identifies the applicable
     /// lifecycle configuration rule that defines the action to abort incomplete multipart uploads.
     @aws.Http(header: "x-amz-abort-rule-id")
@@ -1529,8 +1539,8 @@ pub struct CreateMultipartUploadRequest {
     @aws.Http(header: "x-amz-object-lock-mode")
     pub object_lock_mode: Option<ObjectLockMode> = .None
     /// Specifies the date and time when you want the Object Lock to expire.
-    @aws.Http(header: "x-amz-object-lock-retain-until-date")
-    pub object_lock_retain_until_date: Option<aws.DateTime> = .None
+    @aws.Http(header: "x-amz-object-lock-retain-until-date", time: "date-time")
+    pub object_lock_retain_until_date: Option<std.time.Timestamp> = .None
     /// Specifies whether you want to apply a legal hold to the uploaded object.
     @aws.Http(header: "x-amz-object-lock-legal-hold")
     pub object_lock_legal_hold_status: Option<ObjectLockLegalHoldStatus> = .None
@@ -1899,7 +1909,7 @@ pub struct DeleteMarkerEntry {
     pub is_latest: Option<bool> = .None
     /// Date and time when the object was last modified.
     @aws.Xml(name: "LastModified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
 }
 
 /// Specifies whether Amazon S3 replicates delete markers. If you specify a Filter in your
@@ -2003,8 +2013,8 @@ pub struct DeleteObjectRequest {
     /// Timestamp. If the Timestamp values do not match, the operation returns a 412 Precondition
     /// Failed error. If the Timestamp matches or if the object doesn’t exist, the operation returns
     /// a 204 Success (No Content) response.
-    @aws.Http(header: "x-amz-if-match-last-modified-time")
-    pub if_match_last_modified_time: Option<aws.HttpDate> = .None
+    @aws.Http(header: "x-amz-if-match-last-modified-time", time: "http-date")
+    pub if_match_last_modified_time: Option<std.time.Timestamp> = .None
     /// If present, the object is deleted only if its size matches the provided size in bytes. If
     /// the Size value does not match, the operation returns a 412 Precondition Failed error. If the
     /// Size matches or if the object doesn’t exist, the operation returns a 204 Success (No
@@ -2922,7 +2932,7 @@ pub struct GetObjectAnnotationOutput {
     pub object_version_id: Option<str> = .None
     /// The date and time the annotation was last modified.
     @aws.Http(header: "Last-Modified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// The size of the annotation payload, in bytes.
     @aws.Http(header: "Content-Length")
     pub content_length: Option<i64> = .None
@@ -3009,7 +3019,7 @@ pub struct GetObjectAttributesOutput {
     pub delete_marker: Option<bool> = .None
     /// Date and time when the object was last modified.
     @aws.Http(header: "Last-Modified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// The version ID of the object.
     @aws.Http(header: "x-amz-version-id")
     pub version_id: Option<str> = .None
@@ -3183,7 +3193,7 @@ pub struct GetObjectOutput {
     pub restore: Option<str> = .None
     /// Date and time when the object was last modified.
     @aws.Http(header: "Last-Modified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// Size of the body in bytes.
     @aws.Http(header: "Content-Length")
     pub content_length: Option<i64> = .None
@@ -3324,8 +3334,8 @@ pub struct GetObjectOutput {
     @aws.Http(header: "x-amz-object-lock-mode")
     pub object_lock_mode: Option<ObjectLockMode> = .None
     /// The date and time when this object's Object Lock will expire.
-    @aws.Http(header: "x-amz-object-lock-retain-until-date")
-    pub object_lock_retain_until_date: Option<aws.DateTime> = .None
+    @aws.Http(header: "x-amz-object-lock-retain-until-date", time: "date-time")
+    pub object_lock_retain_until_date: Option<std.time.Timestamp> = .None
     /// Indicates whether this object has an active legal hold. This field is only returned if you
     /// have permission to view an object's legal hold status.
     @aws.Http(header: "x-amz-object-lock-legal-hold")
@@ -3357,7 +3367,7 @@ pub struct GetObjectRequest {
     /// Return the object only if it has been modified since the specified time; otherwise, return a
     /// 304 Not Modified error.
     @aws.Http(header: "If-Modified-Since")
-    pub if_modified_since: Option<aws.Timestamp> = .None
+    pub if_modified_since: Option<std.time.Timestamp> = .None
     /// Return the object only if its entity tag (ETag) is different from the one specified in this
     /// header; otherwise, return a 304 Not Modified error.
     @aws.Http(header: "If-None-Match")
@@ -3365,7 +3375,7 @@ pub struct GetObjectRequest {
     /// Return the object only if it has not been modified since the specified time; otherwise,
     /// return a 412 Precondition Failed error.
     @aws.Http(header: "If-Unmodified-Since")
-    pub if_unmodified_since: Option<aws.Timestamp> = .None
+    pub if_unmodified_since: Option<std.time.Timestamp> = .None
     /// Key of the object to get.
     @aws.Http(label: "Key")
     pub key: str
@@ -3389,8 +3399,8 @@ pub struct GetObjectRequest {
     @aws.Http(query: "response-content-type")
     pub response_content_type: Option<str> = .None
     /// Sets the Expires header of the response.
-    @aws.Http(query: "response-expires")
-    pub response_expires: Option<aws.HttpDate> = .None
+    @aws.Http(query: "response-expires", time: "http-date")
+    pub response_expires: Option<std.time.Timestamp> = .None
     /// Version ID used to reference a specific version of the object.
     @aws.Http(query: "versionId")
     pub version_id: Option<str> = .None
@@ -3747,7 +3757,7 @@ pub struct HeadObjectOutput {
     pub archive_status: Option<ArchiveStatus> = .None
     /// Date and time when the object was last modified.
     @aws.Http(header: "Last-Modified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// Size of the body in bytes.
     @aws.Http(header: "Content-Length")
     pub content_length: Option<i64> = .None
@@ -3903,8 +3913,8 @@ pub struct HeadObjectOutput {
     pub object_lock_mode: Option<ObjectLockMode> = .None
     /// The date and time when the Object Lock retention period expires. This header is only
     /// returned if the requester has the s3:GetObjectRetention permission.
-    @aws.Http(header: "x-amz-object-lock-retain-until-date")
-    pub object_lock_retain_until_date: Option<aws.DateTime> = .None
+    @aws.Http(header: "x-amz-object-lock-retain-until-date", time: "date-time")
+    pub object_lock_retain_until_date: Option<std.time.Timestamp> = .None
     /// Specifies whether a legal hold is in effect for this object. This header is only returned if
     /// the requester has the s3:GetObjectLegalHold permission. This header is not returned if the
     /// specified version of this object has never had a legal hold applied. For more information
@@ -3938,7 +3948,7 @@ pub struct HeadObjectRequest {
     /// Return the object only if it has been modified since the specified time; otherwise, return a
     /// 304 (not modified) error.
     @aws.Http(header: "If-Modified-Since")
-    pub if_modified_since: Option<aws.Timestamp> = .None
+    pub if_modified_since: Option<std.time.Timestamp> = .None
     /// Return the object only if its entity tag (ETag) is different from the one specified;
     /// otherwise, return a 304 (not modified) error.
     @aws.Http(header: "If-None-Match")
@@ -3946,7 +3956,7 @@ pub struct HeadObjectRequest {
     /// Return the object only if it has not been modified since the specified time; otherwise,
     /// return a 412 (precondition failed) error.
     @aws.Http(header: "If-Unmodified-Since")
-    pub if_unmodified_since: Option<aws.Timestamp> = .None
+    pub if_unmodified_since: Option<std.time.Timestamp> = .None
     /// The object key.
     @aws.Http(label: "Key")
     pub key: str
@@ -3971,8 +3981,8 @@ pub struct HeadObjectRequest {
     @aws.Http(query: "response-content-type")
     pub response_content_type: Option<str> = .None
     /// Sets the Expires header of the response.
-    @aws.Http(query: "response-expires")
-    pub response_expires: Option<aws.HttpDate> = .None
+    @aws.Http(query: "response-expires", time: "http-date")
+    pub response_expires: Option<std.time.Timestamp> = .None
     /// Version ID used to reference a specific version of the object.
     @aws.Http(query: "versionId")
     pub version_id: Option<str> = .None
@@ -4336,8 +4346,8 @@ pub struct LambdaFunctionConfiguration {
 pub struct LifecycleExpiration {
     /// Indicates at what date the object is to be moved or deleted. The date value must conform to
     /// the ISO 8601 format. The time is always midnight UTC.
-    @aws.Xml(name: "Date")
-    pub date: Option<aws.DateTime> = .None
+    @aws.Xml(name: "Date", time: "date-time")
+    pub date: Option<std.time.Timestamp> = .None
     /// Indicates the lifetime, in days, of the objects that are subject to the rule. The value must
     /// be a non-zero positive integer.
     @aws.Xml(name: "Days")
@@ -5124,7 +5134,7 @@ pub struct ListPartsOutput {
     /// eligible for abort operation. For more information, see Aborting Incomplete Multipart
     /// Uploads Using a Bucket Lifecycle Configuration.
     @aws.Http(header: "x-amz-abort-date")
-    pub abort_date: Option<aws.Timestamp> = .None
+    pub abort_date: Option<std.time.Timestamp> = .None
     /// This header is returned along with the x-amz-abort-date header. It identifies applicable
     /// lifecycle configuration rule that defines the action to abort incomplete multipart uploads.
     @aws.Http(header: "x-amz-abort-rule-id")
@@ -5452,7 +5462,7 @@ pub struct MultipartUpload {
     pub key: Option<str> = .None
     /// Date and time at which the multipart upload was initiated.
     @aws.Xml(name: "Initiated")
-    pub initiated: Option<aws.Timestamp> = .None
+    pub initiated: Option<std.time.Timestamp> = .None
     /// The class of storage used to store the object.
     @aws.Xml(name: "StorageClass")
     pub storage_class: Option<StorageClass> = .None
@@ -5586,7 +5596,7 @@ pub struct Object {
     pub key: Option<str> = .None
     /// Creation date of the object.
     @aws.Xml(name: "LastModified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// The entity tag is a hash of the object. The ETag reflects changes only to the contents of an
     /// object, not its metadata. The ETag may or may not be an MD5 digest of the object data.
     @aws.Xml(name: "ETag")
@@ -5666,8 +5676,8 @@ pub struct ObjectIdentifier {
     pub e_tag: Option<str> = .None
     /// If present, the objects are deleted only if its modification times matches the provided
     /// Timestamp.
-    @aws.Xml(name: "LastModifiedTime")
-    pub last_modified_time: Option<aws.HttpDate> = .None
+    @aws.Xml(name: "LastModifiedTime", time: "http-date")
+    pub last_modified_time: Option<std.time.Timestamp> = .None
     /// If present, the objects are deleted only if its size matches the provided size in bytes.
     @aws.Xml(name: "Size")
     pub size: Option<i64> = .None
@@ -5703,8 +5713,8 @@ pub struct ObjectLockRetention {
     @aws.Xml(name: "Mode")
     pub mode: Option<ObjectLockRetentionMode> = .None
     /// The date on which this Object Lock Retention will expire.
-    @aws.Xml(name: "RetainUntilDate")
-    pub retain_until_date: Option<aws.DateTime> = .None
+    @aws.Xml(name: "RetainUntilDate", time: "date-time")
+    pub retain_until_date: Option<std.time.Timestamp> = .None
     /// The event hold status for the object. Set to ON to enable an event hold or OFF to disable
     /// it.
     @aws.Xml(name: "EventHold")
@@ -5821,7 +5831,7 @@ pub struct ObjectVersion {
     pub is_latest: Option<bool> = .None
     /// Date and time when the object was last modified.
     @aws.Xml(name: "LastModified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// Specifies the owner of the object.
     @aws.Xml(name: "Owner")
     pub owner: Option<Owner> = .None
@@ -5889,7 +5899,7 @@ pub struct Part {
     pub part_number: Option<i32> = .None
     /// Date and time at which the part was uploaded.
     @aws.Xml(name: "LastModified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// Entity tag returned when the part was uploaded.
     @aws.Xml(name: "ETag")
     pub e_tag: Option<str> = .None
@@ -7147,8 +7157,8 @@ pub struct PutObjectRequest {
     pub object_lock_mode: Option<ObjectLockMode> = .None
     /// The date and time when you want this object's Object Lock to expire. Must be formatted as a
     /// timestamp parameter.
-    @aws.Http(header: "x-amz-object-lock-retain-until-date")
-    pub object_lock_retain_until_date: Option<aws.DateTime> = .None
+    @aws.Http(header: "x-amz-object-lock-retain-until-date", time: "date-time")
+    pub object_lock_retain_until_date: Option<std.time.Timestamp> = .None
     /// Specifies whether a legal hold will be applied to this object. For more information about S3
     /// Object Lock, see Object Lock in the Amazon S3 User Guide.
     @aws.Http(header: "x-amz-object-lock-legal-hold")
@@ -7409,10 +7419,10 @@ pub struct RenameObjectRequest {
     /// Renames the object if the destination exists and if it has been modified since the specified
     /// time.
     @aws.Http(header: "If-Modified-Since")
-    pub destination_if_modified_since: Option<aws.Timestamp> = .None
+    pub destination_if_modified_since: Option<std.time.Timestamp> = .None
     /// Renames the object if it hasn't been modified since the specified time.
     @aws.Http(header: "If-Unmodified-Since")
-    pub destination_if_unmodified_since: Option<aws.Timestamp> = .None
+    pub destination_if_unmodified_since: Option<std.time.Timestamp> = .None
     /// Renames the object if the source exists and if its entity tag (ETag) matches the specified
     /// ETag.
     @aws.Http(header: "x-amz-rename-source-if-match")
@@ -7424,11 +7434,11 @@ pub struct RenameObjectRequest {
     pub source_if_none_match: Option<str> = .None
     /// Renames the object if the source exists and if it has been modified since the specified
     /// time.
-    @aws.Http(header: "x-amz-rename-source-if-modified-since")
-    pub source_if_modified_since: Option<aws.HttpDate> = .None
+    @aws.Http(header: "x-amz-rename-source-if-modified-since", time: "http-date")
+    pub source_if_modified_since: Option<std.time.Timestamp> = .None
     /// Renames the object if the source exists and hasn't been modified since the specified time.
-    @aws.Http(header: "x-amz-rename-source-if-unmodified-since")
-    pub source_if_unmodified_since: Option<aws.HttpDate> = .None
+    @aws.Http(header: "x-amz-rename-source-if-unmodified-since", time: "http-date")
+    pub source_if_unmodified_since: Option<std.time.Timestamp> = .None
     /// A unique string with a max of 64 ASCII characters in the ASCII range of 33 - 126.
     @aws.Http(header: "x-amz-client-token", token: true)
     pub client_token: Option<str> = .None
@@ -7682,7 +7692,7 @@ pub struct RestoreStatus {
     /// Indicates when the restored copy will expire. This value is populated only if the object has
     /// already been restored.
     @aws.Xml(name: "RestoreExpiryDate")
-    pub restore_expiry_date: Option<aws.Timestamp> = .None
+    pub restore_expiry_date: Option<std.time.Timestamp> = .None
 }
 
 /// Specifies the redirect behavior and when a redirect is applied. For more information about
@@ -8001,7 +8011,7 @@ pub struct ServerSideEncryptionRule {
 }
 
 /// The established temporary security credentials of the session.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct SessionCredentials {
     /// A unique identifier that's associated with a secret access key. The access key ID and the
     /// secret access key are used together to sign programmatic Amazon Web Services requests
@@ -8022,7 +8032,18 @@ pub struct SessionCredentials {
     /// generate a new set of temporary credentials. Temporary credentials cannot be extended or
     /// refreshed beyond the original specified interval.
     @aws.Xml(name: "Expiration")
-    pub expiration: aws.Timestamp
+    pub expiration: std.time.Timestamp
+}
+
+impl std.Default for SessionCredentials {
+    fn default() -> SessionCredentials {
+        SessionCredentials {
+            access_key_id: std.Default.default(),
+            secret_access_key: std.Default.default(),
+            session_token: std.Default.default(),
+            expiration: std.time.Timestamp { ns: 0 },
+        }
+    }
 }
 
 /// To use simple format for S3 keys for log objects, set SimplePrefix to an empty object.
@@ -8194,8 +8215,8 @@ pub struct TopicConfiguration {
 pub struct Transition {
     /// Indicates when objects are transitioned to the specified storage class. The date value must
     /// be in ISO 8601 format. The time is always midnight UTC.
-    @aws.Xml(name: "Date")
-    pub date: Option<aws.DateTime> = .None
+    @aws.Xml(name: "Date", time: "date-time")
+    pub date: Option<std.time.Timestamp> = .None
     /// Indicates the number of days after creation when objects are transitioned to the specified
     /// storage class. The value can be 0 or any positive integer. Be aware that some storage
     /// classes have a minimum storage duration and that you're charged for transitioning objects
@@ -8371,13 +8392,13 @@ pub struct UploadPartCopyRequest {
     pub copy_source_if_match: Option<str> = .None
     /// Copies the object if it has been modified since the specified time.
     @aws.Http(header: "x-amz-copy-source-if-modified-since")
-    pub copy_source_if_modified_since: Option<aws.Timestamp> = .None
+    pub copy_source_if_modified_since: Option<std.time.Timestamp> = .None
     /// Copies the object if its entity tag (ETag) is different than the specified ETag.
     @aws.Http(header: "x-amz-copy-source-if-none-match")
     pub copy_source_if_none_match: Option<str> = .None
     /// Copies the object if it hasn't been modified since the specified time.
     @aws.Http(header: "x-amz-copy-source-if-unmodified-since")
-    pub copy_source_if_unmodified_since: Option<aws.Timestamp> = .None
+    pub copy_source_if_unmodified_since: Option<std.time.Timestamp> = .None
     /// The range of bytes to copy from the source object. The range value must use the form
     /// bytes=first-last, where the first and last are the zero-based byte offsets to copy. For
     /// example, bytes=0-9 indicates that you want to copy the first 10 bytes of the source. You can
@@ -8817,7 +8838,7 @@ pub struct WriteGetObjectResponseRequest {
     pub expiration: Option<str> = .None
     /// The date and time that the object was last modified.
     @aws.Http(header: "x-amz-fwd-header-Last-Modified")
-    pub last_modified: Option<aws.Timestamp> = .None
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// Set to the number of metadata entries not returned in x-amz-meta headers. This can happen if
     /// you create metadata using an API like SOAP that supports more flexible metadata than the
     /// REST API. For example, using SOAP, you can create metadata whose values are not legal HTTP
@@ -8835,8 +8856,8 @@ pub struct WriteGetObjectResponseRequest {
     @aws.Http(header: "x-amz-fwd-header-x-amz-object-lock-legal-hold")
     pub object_lock_legal_hold_status: Option<ObjectLockLegalHoldStatus> = .None
     /// The date and time when Object Lock is configured to expire.
-    @aws.Http(header: "x-amz-fwd-header-x-amz-object-lock-retain-until-date")
-    pub object_lock_retain_until_date: Option<aws.DateTime> = .None
+    @aws.Http(header: "x-amz-fwd-header-x-amz-object-lock-retain-until-date", time: "date-time")
+    pub object_lock_retain_until_date: Option<std.time.Timestamp> = .None
     /// The count of parts this object has.
     @aws.Http(header: "x-amz-fwd-header-x-amz-mp-parts-count")
     pub parts_count: Option<i32> = .None

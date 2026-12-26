@@ -19,6 +19,75 @@ priv struct XmlMember {
     /// The elements of the key and of the value of each entry of a map.
     priv key: str = "key"
     priv value: str = "value"
+    /// The member's whole type, and whether it holds a `std.time.Timestamp`: such a member
+    /// travels as the wire type `time` names (`timed_put`).
+    priv ty: std.meta.Ty
+    priv timed: bool = false
+    priv time: str = ""
+}
+
+/// Whether `ty` is a `std.time.Timestamp`, or an `Option`, a list or a map of them.
+priv fn holds_time(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    let std.meta.TyNode.Named { def, args } = std.meta.ty_node(s, ty) else { return false }
+    let path = std.meta.def_info(s, def).path
+    if path == "std.time.Timestamp" { return true }
+    if path != "std.Option" && path != "std.Vec" && path != "std.Map" { return false }
+    for arg in args {
+        if holds_time(s, arg) { return true }
+    }
+    false
+}
+
+/// The type an instant travels as when its member asks for the form `format` with
+/// `time: "..."`: one of `date-time`, `http-date` and `epoch-seconds`, or nothing for the form
+/// its place has by default.
+priv fn wire_time(s: std.meta.Schema, format: str, field: str) -> std.meta.Def fails { std.meta.Refused } {
+    let path = match format {
+        "" => "aws.internal.WireTime",
+        "date-time" => "aws.internal.WireDateTime",
+        "http-date" => "aws.internal.WireHttpDate",
+        "epoch-seconds" => "aws.internal.WireEpoch",
+        _ => fail refused(field, "`time` is `date-time`, `http-date` or `epoch-seconds`, not `${format}`"),
+    }
+    std.meta.declared_use(s, path)?
+}
+
+/// What `time: "..."` on the field `f` asks for; a member that holds no timestamp has no use
+/// for it.
+priv fn time_attr(s: std.meta.Schema, f: std.meta.Field) -> str fails { std.meta.Refused } {
+    let format = std.meta.attr_str(f.attrs, "time", "")?
+    if !format.is_empty() && !holds_time(s, f.ty) {
+        fail refused(f.name, "`time` is the form of a `std.time.Timestamp`, and `${f.name}` holds none")
+    }
+    format
+}
+
+/// `ty` with `wire` in the place of every `std.time.Timestamp` it holds; `ty` itself when it
+/// holds none.
+priv fn wire_ty(s: std.meta.Schema, mut b: std.meta.Builder, ty: std.meta.Ty, wire: std.meta.Def) -> std.meta.Ty {
+    if !holds_time(s, ty) { return ty }
+    let std.meta.TyNode.Named { def, args } = std.meta.ty_node(s, ty) else { return ty }
+    if std.meta.def_info(s, def).path == "std.time.Timestamp" { return std.meta.named_ty(mut b, wire) }
+    let inside: Vec<std.meta.Ty> = []
+    for arg in args {
+        inside.push(wire_ty(s, mut b, arg, wire))
+    }
+    std.meta.push_ty(mut b, std.meta.TyNode.Named { def, args: inside })
+}
+
+/// `value`, of the type `ty` that holds a timestamp, as the wire type that travels: the type,
+/// and the value turned into it.
+priv fn timed_put(s: std.meta.Schema, mut b: std.meta.Builder, ty: std.meta.Ty, format: str, field: str, value: std.meta.Expr) -> (std.meta.Ty, std.meta.Expr) fails { std.meta.Refused } {
+    let to_wire = std.meta.declared_use(s, "aws.internal.to_wire")?
+    let wire = wire_ty(s, mut b, ty, wire_time(s, format, field)?)
+    (wire, quote { $to_wire::<$(wire), $(ty)>($value) })
+}
+
+/// `read`, which reads the wire type of `ty`, turned back into `ty`.
+priv fn timed_get(s: std.meta.Schema, mut b: std.meta.Builder, ty: std.meta.Ty, format: str, field: str, read: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+    let from_wire = std.meta.declared_use(s, "aws.internal.from_wire")?
+    let wire = wire_ty(s, mut b, ty, wire_time(s, format, field)?)
+    quote { $from_wire::<$(wire), $(ty)>($read) }
 }
 
 /// `V` when `ty` is `Map<str, V>`.
@@ -32,21 +101,23 @@ priv fn map_value(s: std.meta.Schema, ty: std.meta.Ty) -> Option<std.meta.Ty> {
 }
 
 /// How a member of type `ty` travels as an element: its kind, and what that kind is generic
-/// over. `list` is the element of the items of a wrapped list, empty for the usual `member`.
-priv fn xml_member(s: std.meta.Schema, ty: std.meta.Ty, name: str, list: str, flattened: bool) -> XmlMember {
+/// over. `list` is the element of the items of a wrapped list, empty for the usual `member`;
+/// `time` the form a timestamp in it is asked to travel in.
+priv fn xml_member(s: std.meta.Schema, ty: std.meta.Ty, name: str, list: str, flattened: bool, time: str) -> XmlMember {
+    let timed = holds_time(s, ty)
     let inside = std.meta.instance_item(s, ty, "std.Option")
     let optional = inside is .Some(_)
     let inner = inside ?? ty
     if std.meta.instance_item(s, inner, "std.Vec") is .Some(elem) {
         let shape = if flattened { "flat" } else { "list" }
         let kind = if optional { "opt_${shape}" } else { shape }
-        return XmlMember { kind, over: elem, name: name.clone(), item: if list.is_empty() { "member" } else { list.clone() }, flattened }
+        return XmlMember { kind, over: elem, name: name.clone(), item: if list.is_empty() { "member" } else { list.clone() }, flattened, ty, timed, time: time.clone() }
     }
     if map_value(s, inner) is .Some(value) {
-        return XmlMember { kind: if optional { "opt_map" } else { "map" }, over: value, name: name.clone(), flattened }
+        return XmlMember { kind: if optional { "opt_map" } else { "map" }, over: value, name: name.clone(), flattened, ty, timed, time: time.clone() }
     }
-    if optional { return XmlMember { kind: "opt", over: inner, name: name.clone() } }
-    XmlMember { kind: "plain", over: ty, name: name.clone() }
+    if optional { return XmlMember { kind: "opt", over: inner, name: name.clone(), ty, timed, time: time.clone() } }
+    XmlMember { kind: "plain", over: ty, name: name.clone(), ty, timed, time: time.clone() }
 }
 
 /// What `@aws.Xml(...)` on a field makes of it.
@@ -59,6 +130,7 @@ priv fn xml_field(s: std.meta.Schema, f: std.meta.Field) -> XmlMember fails { st
     let ns_uri = std.meta.attr_str(f.attrs, "ns_uri", "")?
     let key = std.meta.attr_str(f.attrs, "key", "key")?
     let value = std.meta.attr_str(f.attrs, "value", "value")?
+    let time = time_attr(s, f)?
     if std.meta.attr_bool(f.attrs, "text")? {
         fail refused(f.name, "`text` goes on the structure: `@aws.Xml(text: true)` above a structure with one field")
     }
@@ -66,9 +138,9 @@ priv fn xml_field(s: std.meta.Schema, f: std.meta.Field) -> XmlMember fails { st
         if flattened || !list.is_empty() || !ns_uri.is_empty() {
             fail refused(f.name, "an attribute is one text: it cannot be a list or declare a namespace")
         }
-        return XmlMember { kind: "attr", over: f.ty, name }
+        return XmlMember { kind: "attr", over: f.ty, name, ty: f.ty, timed: holds_time(s, f.ty), time }
     }
-    let m = xml_member(s, f.ty, name, list, flattened)
+    let m = xml_member(s, f.ty, name, list, flattened, time)
     let is_list = m.kind == "list" || m.kind == "opt_list" || m.kind == "flat" || m.kind == "opt_flat"
     let is_map = m.kind == "map" || m.kind == "opt_map"
     if !list.is_empty() && !is_list { fail refused(f.name, "`list` names the element of the items of a `Vec`, and `${f.name}` is not one") }
@@ -76,13 +148,21 @@ priv fn xml_field(s: std.meta.Schema, f: std.meta.Field) -> XmlMember fails { st
     if flattened && !list.is_empty() { fail refused(f.name, "a flattened list has no element for its items: give `flattened` or `list`, not both") }
     if !ns_uri.is_empty() && m.kind != "plain" && m.kind != "opt" { fail refused(f.name, "a list or a map cannot declare a namespace") }
     if ns_uri.is_empty() && !ns_prefix.is_empty() { fail refused(f.name, "`ns_prefix` needs the `ns_uri` it stands for") }
-    XmlMember { kind: m.kind, over: m.over, name: m.name, item: m.item, flattened, ns_prefix, ns_uri, key, value }
+    XmlMember { kind: m.kind, over: m.over, name: m.name, item: m.item, flattened, ns_prefix, ns_uri, key, value, ty: m.ty, timed: m.timed, time: m.time }
 }
 
 /// The call that writes the member `value` into the element `w` has open.
-priv fn xml_put(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, w: std.meta.Expr, value: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
+priv fn xml_put(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, w: std.meta.Expr, given: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
     let f = std.meta.declared_use(s, if m.kind == "attr" { "aws.internal.put_xml_attr" } else if m.kind == "plain" { "aws.internal.put_xml" } else { "aws.internal.put_xml_${m.kind}" })?
     let over = m.over
+    let value = given
+    if m.timed {
+        // A timestamp travels as a wire type: the member is turned into it, and what the
+        // function is generic over is the same inside it.
+        let (_, wired) = timed_put(s, mut b, m.ty, m.time, m.name, given)?
+        value = wired
+        over = wire_ty(s, mut b, m.over, wire_time(s, m.time, m.name)?)
+    }
     let name = std.meta.str_lit(mut b, m.name)
     if m.kind == "attr" || m.kind == "flat" || m.kind == "opt_flat" {
         return quote { $f::<$(over)>(mut $w, $name, $value) }
@@ -105,19 +185,21 @@ priv fn xml_put(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, w: st
 /// The expression that reads the member from the element `node`.
 priv fn xml_get(s: std.meta.Schema, mut b: std.meta.Builder, m: XmlMember, node: std.meta.Expr) -> std.meta.Expr fails { std.meta.Refused } {
     let f = std.meta.declared_use(s, if m.kind == "attr" { "aws.internal.get_xml_attr" } else if m.kind == "plain" { "aws.internal.get_xml" } else { "aws.internal.get_xml_${m.kind}" })?
-    let over = m.over
+    let over = if m.timed { wire_ty(s, mut b, m.over, wire_time(s, m.time, m.name)?) } else { m.over }
     let name = std.meta.str_lit(mut b, m.name)
-    if m.kind == "list" || m.kind == "opt_list" {
+    let read: std.meta.Expr = if m.kind == "list" || m.kind == "opt_list" {
         let item = std.meta.str_lit(mut b, m.item)
-        return quote { $f::<$(over)>($node, $name, $item)? }
-    }
-    if m.kind == "map" || m.kind == "opt_map" {
+        quote { $f::<$(over)>($node, $name, $item)? }
+    } else if m.kind == "map" || m.kind == "opt_map" {
         let key = std.meta.str_lit(mut b, m.key)
         let value_name = std.meta.str_lit(mut b, m.value)
         let flattened = std.meta.bool_lit(mut b, m.flattened)
-        return quote { $f::<$(over)>($node, $name, $key, $value_name, $flattened)? }
+        quote { $f::<$(over)>($node, $name, $key, $value_name, $flattened)? }
+    } else {
+        quote { $f::<$(over)>($node, $name)? }
     }
-    quote { $f::<$(over)>($node, $name)? }
+    if m.timed { return timed_get(s, mut b, m.ty, m.time, m.name, read)? }
+    read
 }
 
 /// A structure with one field that travels as that field does.
