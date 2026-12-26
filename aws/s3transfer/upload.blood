@@ -1,5 +1,17 @@
 namespace aws.s3transfer
 
+/// How a body went, and the answer of Amazon S3 that says the object is stored.
+pub enum UploadAnswer {
+    /// In one request: the answer to the `PutObject`.
+    Whole(aws.s3.PutObjectOutput)
+    /// In parts: the answer to the `CompleteMultipartUpload`.
+    Multipart(aws.s3.CompleteMultipartUploadOutput)
+    /// In parts, and the answer to the `CompleteMultipartUpload` never came, or said that the
+    /// upload is no longer there. This is the answer to the `HeadObject` that then found the
+    /// object stored, with the size and the checksum of the whole body that was sent.
+    Found(aws.s3.HeadObjectOutput)
+}
+
 /// What an upload stored.
 pub struct Uploaded {
     /// The ETag of the object. Of a multipart upload it is no MD5 of the body: it ends in `-`
@@ -10,10 +22,7 @@ pub struct Uploaded {
     pub size: u64 = 0
     /// How many parts the body went up in. 0: it went in one `PutObject`.
     pub parts: u64 = 0
-    /// The answer to the `PutObject`, where the body went in one request.
-    pub whole: Option<aws.s3.PutObjectOutput> = .None
-    /// The answer to the `CompleteMultipartUpload`, where the body went in parts.
-    pub multipart: Option<aws.s3.CompleteMultipartUploadOutput> = .None
+    pub answer: UploadAnswer
 }
 
 /// The body of an upload as it is read: what the source gave so far, and what is left of the
@@ -63,7 +72,7 @@ priv fn Feed.take(mut feed: Feed, most: u64, next: u64 -> Result<Vec<u8>, aws.Er
         }
         if piece.is_empty() {
             if feed.length is .Some(n) {
-                fail refuse("InvalidRequest", "the body ends after ${feed.given} bytes, and it was said to have ${n}")
+                fail ends_early(feed.given, n)
             }
             feed.ended = true
             break
@@ -193,6 +202,9 @@ priv fn Reading.record(mut r: Reading, move result: PartResult) {
 /// `parts`. A part is read only when fewer than `concurrency` parts were handed over and not
 /// answered, so that is how many parts are in memory at most. It ends when the body is over,
 /// with parts still under way, or at the first failure, which it leaves in `r.failure`.
+///
+/// The answers that have come are looked at before each part is read, without waiting: once
+/// a part has failed the source is not asked again.
 priv fn read_parts(
     limits: Limits,
     parts: std.sync.Channel<Part>,
@@ -206,6 +218,12 @@ priv fn read_parts(
     // How many parts were handed over and not answered.
     let flying: u64 = 0
     loop {
+        loop {
+            let got = results.try_recv()
+            let .Ok(result) = got else { break }
+            flying -= 1
+            r.record(move result)
+        }
         if r.failure.is_some() { return }
         if std.tasks.scope_cancelled() {
             r.failure = .Some(cancelled("the upload"))
@@ -226,7 +244,7 @@ priv fn read_parts(
         let bytes = feed.take_or(part_size, mut r.failure, next)
         if r.failure.is_some() || bytes.is_empty() { return }
         if r.number == limits.max_parts {
-            r.failure = .Some(refuse("TooManyParts", "the body is longer than ${limits.max_parts} parts of ${part_size} bytes, which is the most a multipart upload holds: say its length, or ask for larger parts"))
+            r.failure = .Some(bad_body("TooManyParts", "the body is longer than ${limits.max_parts} parts of ${part_size} bytes, which is the most a multipart upload holds: say its length, or ask for larger parts"))
             return
         }
         r.number += 1
@@ -292,6 +310,9 @@ priv fn upload_parts(
     }
     let Reading { stored, failure, number, size, whole } = r
     if failure is .Some(e) { fail e }
+    // A scope that was cancelled once the body was read leaves parts unsent: the tasks stop
+    // waiting for them. That is a cancellation, and no part was lost.
+    if std.tasks.scope_cancelled() { fail cancelled("the upload") }
     if stored.len() != number {
         fail aws.Error { kind: .Transport, code: "PartsLost", message: "${number} parts were read and ${stored.len()} were answered" }
     }
@@ -300,14 +321,22 @@ priv fn upload_parts(
     Sent { parts: stored, size, checksum }
 }
 
-/// Aborts a multipart upload. `left` is the failure of the abort, if it failed.
+/// Whether `e` is Amazon S3 saying that the multipart upload is not there: it was completed,
+/// or aborted, or never was.
+priv fn no_such_upload(e: aws.Error) -> bool {
+    e.kind == .Service && e.code == "NoSuchUpload"
+}
+
+/// Aborts a multipart upload. `left` is the failure of the abort, if it failed with parts
+/// left behind: an abort that S3 answers with `NoSuchUpload` found nothing to abort, so
+/// nothing is stored that anyone pays for, and it is no failure.
 ///
 /// The request is made inside a `defer`, where Blood does not let the cancellation of the
 /// scope through: an upload that failed because it was cancelled is still aborted.
 priv fn abort(mut left: Option<aws.Error>, request: aws.s3.AbortMultipartUploadRequest) needs { aws.s3.S3 } {
     defer {
         let aborted = try aws.s3.S3.abort_multipart_upload(request)
-        if aborted is .Err(e) { left = .Some(e) }
+        if aborted is .Err(e) && !no_such_upload(e) { left = .Some(e) }
     }
 }
 
@@ -323,12 +352,12 @@ priv fn not_aborted(e: aws.Error, left: aws.Error, upload_id: str, key: str) -> 
 priv fn in_parts(
     limits: Limits,
     input: aws.s3.PutObjectRequest,
-    options: Options,
+    options: UploadOptions,
     part_size: u64,
     mut feed: Feed,
     next: u64 -> Result<Vec<u8>, aws.Error>,
 ) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
-    let plan = plan_for(input, options.checksums)?
+    let plan = plan_for(input, options.checksum)?
     let requests = multipart_requests(input, plan)?
     let created = aws.s3.S3.create_multipart_upload(requests.create)?
     let upload_id = created.upload_id ?? ""
@@ -337,7 +366,7 @@ priv fn in_parts(
     }
     let part = requests.part.clone()
     part.upload_id = upload_id.clone()
-    let outcome = try complete(limits, requests.complete, upload_id, part, plan, part_size, options.concurrency, mut feed, next)
+    let outcome = try complete(limits, requests.complete, requests.look, upload_id, part, plan, part_size, options.concurrency, mut feed, next)
     match outcome {
         .Ok(uploaded) => uploaded,
         .Err(e) => {
@@ -351,10 +380,63 @@ priv fn in_parts(
     }
 }
 
+/// Whether the failure `e` of a `CompleteMultipartUpload` leaves open what became of the
+/// upload. `NoSuchUpload` does: it is what S3 answers when the request is sent again after an
+/// answer that was lost, to an upload it completed the first time. And so does a request
+/// that got no answer, unless it is the cancellation of the scope, which nothing is sent
+/// after.
+priv fn outcome_unknown(e: aws.Error) -> bool {
+    no_such_upload(e) || (e.kind == .Transport && e.code != "Cancelled")
+}
+
+/// `e`, the failure of a completion that leaves open what became of the upload, with a
+/// message that says so, and `why` nothing more is known.
+priv fn may_have_completed(e: aws.Error, key: str, why: str) -> aws.Error {
+    let said = e.clone()
+    said.message = "${e.message}; the upload may have completed all the same, and `${key}` may hold the body: ${why}"
+    said
+}
+
+/// What became of an upload whose completion failed with `e`, which leaves it open
+/// (`outcome_unknown`): the upload as stored where a `HeadObject` shows that it is, and
+/// otherwise the failure.
+///
+/// The object counts as this upload's only where it has the size of the body and S3 states
+/// the checksum of the whole object that this upload stated. An object that was under the key
+/// before has neither, unless it has the very bytes. So an upload that stated no checksum of
+/// the whole body (`ObjectChecksum.Composite`, `ObjectChecksum.None`) is not looked for: an
+/// object of the same size says too little, and the failure says that nobody knows.
+priv fn found_after(
+    e: aws.Error,
+    look: aws.s3.HeadObjectRequest,
+    plan: Plan,
+    size: u64,
+    checksum: str,
+    parts: u64,
+) -> Uploaded needs { aws.s3.S3 } fails { aws.Error } {
+    if !plan.full_object || checksum.is_empty() {
+        fail may_have_completed(e, look.key, "the upload stated no checksum of the whole body to know the object by")
+    }
+    let looked = try aws.s3.S3.head_object(look)
+    let head = match looked {
+        .Ok(head) => head,
+        .Err(unseen) => {
+            // S3 said that there is no such object: the upload did not complete.
+            if unseen.status == 404 { fail e.clone() }
+            fail may_have_completed(e, look.key, "the HeadObject that looked for it failed (${unseen.describe()})")
+        },
+    }
+    let length = head.content_length ?? -1
+    if length < 0 || length.to_u64() != size { fail e.clone() }
+    if stated_of(head, plan.algorithm) != .Some(checksum.clone()) { fail e.clone() }
+    Uploaded { e_tag: head.e_tag.clone(), version_id: head.version_id.clone(), size, parts, answer: .Found(head) }
+}
+
 /// Uploads the parts and completes the upload.
 priv fn complete(
     limits: Limits,
     request: aws.s3.CompleteMultipartUploadRequest,
+    look: aws.s3.HeadObjectRequest,
     upload_id: str,
     part: aws.s3.UploadPartRequest,
     plan: Plan,
@@ -371,7 +453,8 @@ priv fn complete(
     }
     let completing = request.clone()
     completing.upload_id = upload_id.clone()
-    completing.mpu_object_size = .Some(sent.size.to_i64())
+    // `ObjectChecksum.None` states nothing the model does not require: not the size either.
+    if !plan.algorithm.is_empty() { completing.mpu_object_size = .Some(sent.size.to_i64()) }
     if plan.full_object {
         if !plan.stated.is_empty() && plan.stated != sent.checksum {
             fail aws.Error {
@@ -384,45 +467,48 @@ priv fn complete(
     }
     let count = sent.parts.len()
     completing.multipart_upload = .Some(aws.s3.CompletedMultipartUpload { parts: .Some(sent.parts) })
-    let done = aws.s3.S3.complete_multipart_upload(completing)?
-    Uploaded { e_tag: done.e_tag.clone(), version_id: done.version_id.clone(), size: sent.size, parts: count, multipart: .Some(done) }
+    let completed = try aws.s3.S3.complete_multipart_upload(completing)
+    match completed {
+        .Ok(done) => Uploaded { e_tag: done.e_tag.clone(), version_id: done.version_id.clone(), size: sent.size, parts: count, answer: .Multipart(done) },
+        .Err(e) => {
+            if !outcome_unknown(e) { fail e }
+            found_after(e, look, plan, sent.size, sent.checksum, count)?
+        },
+    }
 }
 
 priv fn in_one(input: aws.s3.PutObjectRequest, move body: Vec<u8>) -> Uploaded needs { aws.s3.S3 } fails { aws.Error } {
     let size = body.len()
     let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest { body: .Some(aws.Blob { bytes: body }), ..input.clone() })?
-    Uploaded { e_tag: put.e_tag.clone(), version_id: put.version_id.clone(), size, whole: .Some(put) }
+    Uploaded { e_tag: put.e_tag.clone(), version_id: put.version_id.clone(), size, answer: .Whole(put) }
 }
 
 priv fn upload_within(
     limits: Limits,
     input: aws.s3.PutObjectRequest,
-    options: Options,
+    options: UploadOptions,
     length: Option<u64>,
     next: u64 -> Result<Vec<u8>, aws.Error>,
 ) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
-    check_options(options)?
+    if options.concurrency == 0 {
+        fail refuse("InvalidOptions", "an upload sends at least one part at a time: `concurrency` is 0")
+    }
     if options.multipart_threshold > limits.max_part {
         fail refuse("InvalidOptions", "one `PutObject` takes ${limits.max_part} bytes at most: `multipart_threshold` is ${options.multipart_threshold}")
     }
     if input.body.is_some() {
         fail refuse("InvalidRequest", "the request holds a body, and the body of an upload is what its source gives: leave that member unset")
     }
-    if options.checksums == .Off && input.checksum_algorithm is .Some(named) {
-        fail refuse("InvalidRequest", "the request names the checksum algorithm ${named.value}, and `Checksums.Off` asks for none")
-    }
-    let asked = part_size_within(limits, 0, options.part_size)?
     let said = stated_length(input, length)?
     let feed = Feed { length: said }
     if said is .Some(n) {
         // An empty body has no part to send, so it is one request whatever the threshold.
         if n == 0 || n < options.multipart_threshold {
             let body = feed.take(n, next)?
-            if body.len() != n {
-                fail refuse("InvalidRequest", "the body ends after ${body.len()} bytes, and it was said to have ${n}")
-            }
+            if body.len() != n { fail ends_early(body.len(), n) }
             return in_one(input, move body)?
         }
+        // The part size is looked at here, where parts are sent, and nowhere before.
         let part_size = part_size_within(limits, n, options.part_size)?
         return in_parts(limits, input, options, part_size, mut feed, next)?
     }
@@ -433,8 +519,9 @@ priv fn upload_within(
     if ahead.is_empty() || ahead.len() < options.multipart_threshold {
         return in_one(input, move ahead)?
     }
+    let part_size = part_size_within(limits, 0, options.part_size)?
     feed.ahead = ahead
-    in_parts(limits, input, options, asked, mut feed, next)?
+    in_parts(limits, input, options, part_size, mut feed, next)?
 }
 
 /// Uploads a body that `next` gives piece by piece, and returns when Amazon S3 has stored it.
@@ -447,12 +534,13 @@ priv fn upload_within(
 /// `length` is how many bytes the body has, where that is known. The `content_length` of
 /// `input` says the same, and the two may not differ. `input.body` stays unset. A source is
 /// asked for as many bytes as were said and no more, and one that ends before that fails the
-/// upload.
+/// upload as `IncompleteBody`, a `Serialization` error.
 ///
 /// A body shorter than `options.multipart_threshold`, and an empty one, goes in one
 /// `PutObject` with everything `input` says. It is held in memory whole, so a retry layer can
 /// send it again, and it is given a checksum as every `put_object` is. A body of unknown
-/// length is read up to the threshold to find out.
+/// length is read up to the threshold to find out. `options.part_size` and
+/// `options.checksum` are not looked at for such a body.
 ///
 /// A longer body goes in parts:
 ///
@@ -460,21 +548,48 @@ priv fn upload_within(
 /// 2. `UploadPart` for each `options.part_size` bytes, `options.concurrency` of them at once
 ///    at most. Each part is in memory whole and goes through `aws.s3.S3.upload_part`, so the
 ///    retry layers under the client send a part again by itself, and each part carries its
-///    checksum. At most `concurrency` parts are in memory, and for a body of unknown length
-///    the bytes that were read ahead besides.
-/// 3. `CompleteMultipartUpload`, with the parts in their order, the size of the object
-///    (`x-amz-mp-object-size`) and, unless `options.checksums` says otherwise, the checksum of
-///    the whole body.
+///    checksum.
+/// 3. `CompleteMultipartUpload`, with the parts in their order and, unless `options.checksum`
+///    says otherwise, the size of the object (`x-amz-mp-object-size`) and the checksum of the
+///    whole body.
 ///
-/// When anything fails after step 1, the source included, the parts under way are left to
-/// end, no other part is sent, and the upload is aborted with `AbortMultipartUpload`, also
-/// when the failure is the cancellation of the scope. The failure of `upload` is the first
-/// one. If the abort fails too, the message of that failure says so and names the upload id:
-/// its parts are then still stored. A trap is not a failure: nothing runs after it.
+/// How much memory that takes. At most `concurrency` parts are read and not yet answered,
+/// and the source is asked for the next one only when there are fewer. The transfer holds
+/// each of them once, and hands it to the client without a copy. The client beneath copies
+/// a part that it sends: into the `aws.Request` (`aws.rest`), into the request that is signed
+/// (`aws.Call.Live`), and once more where `aws.crt` signs it. So while every part is on the
+/// wire, reckon with about four times `concurrency` times the part size: some 320 MiB with
+/// the defaults, of which 80 MiB are the transfer's own. A body of unknown length adds the
+/// `multipart_threshold` bytes that were read ahead, which are kept until the parts that are
+/// cut from them were all handed over.
 ///
-/// A body of known length that would have more than `MAX_PARTS` parts takes larger parts
-/// (`part_size_for`). One of unknown length cannot, and fails as `TooManyParts` when it
-/// turns out to be that long: with the default part size that is past 78 GiB.
+/// The part size is `options.part_size` only for a body of up to `MAX_PARTS` parts of it,
+/// which is 78 GiB with the default. A longer body of known length takes larger parts
+/// (`part_size_for`): parts of 105 MiB for a body of 1 TiB, and parts of 5 GiB for the 48.8 TiB that
+/// are the most S3 takes, which at a `concurrency` of 10 are 50 GiB of parts in the transfer
+/// alone. Lower `concurrency` for such a body. A body of unknown length cannot take larger
+/// parts, and fails as `TooManyParts`, a `Serialization` error, when it turns out to be longer
+/// than `MAX_PARTS` parts.
+///
+/// When anything fails after step 1, the source included, nothing more is read from the
+/// source, the parts under way are left to end, no other part is sent, and the upload is
+/// aborted with `AbortMultipartUpload`, also when the failure is the cancellation of the
+/// scope, which fails the upload as `Cancelled`. The failure of `upload` is the first one. If
+/// the abort fails too, the message of that failure says so and names the upload id: its
+/// parts are then still stored. An abort that S3 answers with `NoSuchUpload` left nothing
+/// behind, and is not told. A trap is not a failure: nothing runs after it.
+///
+/// A `CompleteMultipartUpload` that fails does not always say what became of the upload: S3
+/// may have completed it and the answer got lost, and the request that a retry layer then
+/// sends again is answered `NoSuchUpload`. So after `NoSuchUpload`, and after a completion
+/// that got no answer at all (a `Transport` failure), a `HeadObject` looks at the object.
+/// Where it has the size of the body and S3 states the checksum of the whole object that the
+/// upload stated, the upload is stored, and `upload` succeeds with `UploadAnswer.Found`.
+/// Where it has not, the failure is the one of the completion. An upload that stated no
+/// checksum of the whole body (`ObjectChecksum.Composite`, `ObjectChecksum.None`) cannot be
+/// told from an older object of the same size, and is not looked for: its failure says that
+/// the upload may have completed, as does that of an upload whose `HeadObject` failed. The
+/// abort is sent in each of these cases.
 ///
 /// The members of `input` that a multipart upload has no place for fail the upload before
 /// anything is sent, as `InvalidRequest`: `content_md5`, `write_offset_bytes`, and a
@@ -485,7 +600,7 @@ priv fn upload_within(
 /// ```blood
 /// let stored = aws.s3transfer.upload(
 ///     aws.s3.PutObjectRequest { bucket: "logs", key: "2026.gz" },
-///     aws.s3transfer.Options {},
+///     aws.s3transfer.UploadOptions {},
 ///     .None,
 ///     // `read_more` answers `Result<Vec<u8>, aws.Error>`.
 ///     { most => read_more(socket, most) },
@@ -493,15 +608,16 @@ priv fn upload_within(
 /// ```
 pub fn upload(
     input: aws.s3.PutObjectRequest,
-    options: Options,
+    options: UploadOptions,
     length: Option<u64>,
     next: u64 -> Result<Vec<u8>, aws.Error>,
 ) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
     upload_within(Limits {}, input, options, length, next)?
 }
 
-/// `upload` of bytes that are in memory.
-pub fn upload_bytes(input: aws.s3.PutObjectRequest, options: Options, body: [u8]) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
+/// `upload` of bytes that are in memory. Each part is a copy of its bytes, made when its turn
+/// comes, so the memory `upload` speaks of comes on top of `body`.
+pub fn upload_bytes(input: aws.s3.PutObjectRequest, options: UploadOptions, body: [u8]) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
     let at: u64 = 0
     upload(input, options, .Some(body.len()), { most =>
         let end = if body.len() - at > most { at + most } else { body.len() }
@@ -518,23 +634,34 @@ priv fn read_file(file: std.os.Fd, at: u64, most: u64) -> Vec<u8> needs { std.sy
 }
 
 /// `upload` of the file at `path`, whose length is the one the file has when it is opened.
-/// A file that cannot be opened or read fails the upload as `FileError`, a `Config` error
-/// whose message names the path. A file that grows meanwhile is uploaded as long as it was,
-/// and one that shrinks fails the upload.
-pub fn upload_file(input: aws.s3.PutObjectRequest, options: Options, path: str) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error } {
-    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.Read)
+/// A file that grows meanwhile is uploaded as long as it was, and one that shrinks fails the
+/// upload as `IncompleteBody`.
+///
+/// `path` has to name a regular file, or a link to one. Anything else is refused as
+/// `NotARegularFile`, a `Config` error, before anything is sent: a pipe, a device and a
+/// directory have no length to upload, and the system says 0 of most of them, which would
+/// store an empty object. `upload` takes the bytes of such a source, with no length.
+///
+/// A file that cannot be opened or read fails the upload as `FileError`, a `Transport` error
+/// whose message names the path.
+pub fn upload_file(input: aws.s3.PutObjectRequest, options: UploadOptions, path: str) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error } {
+    // Opened without waiting: a pipe nobody writes to is refused below, and not waited for.
+    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)
     let file = match opened {
         .Ok(file) => file,
         .Err(e) => fail file_error(e, "cannot open"),
     }
     defer std.sys.Fs.close_quiet(move file)
-    let sized = try std.sys.Fs.size(file)
-    let length = match sized {
-        .Ok(n) => n,
+    let looked = try std.sys.Fs.stat_fd(file)
+    let stat = match looked {
+        .Ok(stat) => stat,
         .Err(e) => fail file_error(e, "cannot tell the size of"),
     }
+    if !(stat.kind is .File) {
+        fail refuse("NotARegularFile", "`${path}` is ${kind_name(stat.kind)}, and `upload_file` uploads a regular file, whose length the system knows: hand its bytes to `upload`, with no length")
+    }
     let at: u64 = 0
-    upload(input, options, .Some(length), { most =>
+    upload(input, options, .Some(stat.len), { most =>
         let read = try read_file(file, at, most)
         match read {
             .Ok(piece) => {
@@ -544,4 +671,13 @@ pub fn upload_file(input: aws.s3.PutObjectRequest, options: Options, path: str) 
             .Err(e) => .Err(file_error(e, "cannot read")),
         }
     })?
+}
+
+priv fn kind_name(kind: std.sys.FileKind) -> str {
+    match kind {
+        .File => "a regular file",
+        .Dir => "a directory",
+        .Symlink => "a symbolic link",
+        .Other => "no regular file (a pipe, a socket or a device)",
+    }
 }

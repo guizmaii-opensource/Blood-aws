@@ -1,13 +1,13 @@
 namespace aws.s3transfer
 
 /// `upload_within` under the limits of the tests, of `body`, whose length is said.
-priv fn send(spec_options: Options, input: aws.s3.PutObjectRequest, body: [u8]) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
+priv fn send(spec_options: UploadOptions, input: aws.s3.PutObjectRequest, body: [u8]) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
     let at: u64 = 0
     upload_within(tiny(), input, spec_options, .Some(body.len()), { most => give(body, mut at, most) })?
 }
 
 /// The same for a body whose length nobody says.
-priv fn send_unsized(spec_options: Options, input: aws.s3.PutObjectRequest, body: [u8]) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
+priv fn send_unsized(spec_options: UploadOptions, input: aws.s3.PutObjectRequest, body: [u8]) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error } {
     let at: u64 = 0
     upload_within(tiny(), input, spec_options, .None, { most => give(body, mut at, most) })?
 }
@@ -54,7 +54,7 @@ test "a body under the threshold is one PutObject, with everything the request s
         let stored = send(small(8, 3), input, letters(7))?
         assert stored.e_tag == .Some("\"whole\"") && stored.version_id == .Some("v-1")
         assert stored.size == 7 && stored.parts == 0
-        assert stored.whole.is_some() && stored.multipart.is_none()
+        assert stored.answer is .Whole(_)
 
         let seen = Fake.seen()
         assert seen.events == ["put"]
@@ -78,7 +78,7 @@ test "a body of the threshold or more goes in parts, which are completed in thei
         let stored = send(small(4, 3), to("big.bin"), body)?
         assert stored.e_tag == .Some("\"whole-2\"") && stored.version_id == .Some("v-2")
         assert stored.size == 10 && stored.parts == 3
-        assert stored.whole.is_none() && stored.multipart.is_some()
+        assert stored.answer is .Multipart(_)
 
         let seen = Fake.seen()
         assert !seen.stalled
@@ -150,7 +150,7 @@ test "a part that fails among others stops the upload after the parts under way"
 }
 
 test "an abort that fails is told with the failure of the upload" {
-    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_part: 1, fail_abort: true }), FakeS3() } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_part: 1, fail_abort: "AccessDenied" }), FakeS3() } {
         let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
         // The failure is still the part's.
         assert e.code == "InternalError" && e.status == 500
@@ -162,7 +162,7 @@ test "an abort that fails is told with the failure of the upload" {
 }
 
 test "an upload that S3 does not complete is aborted" {
-    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_complete: true }), FakeS3() } {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_complete: "InvalidPart" }), FakeS3() } {
         let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
         assert e.code == "InvalidPart"
         assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "abort"]
@@ -193,13 +193,13 @@ test "a body that is not as long as it was said to be fails the upload" {
         let body = letters(6)
         let at: u64 = 0
         let short = failure_of(try upload_within(tiny(), to("k"), small(4, 1), .Some(12), { most => give(body, mut at, most) }))
-        assert short.code == "InvalidRequest" && short.message == "the body ends after 6 bytes, and it was said to have 12"
+        assert short.kind == .Serialization && short.code == "IncompleteBody" && short.message == "the body ends after 6 bytes, and it was said to have 12"
         assert Fake.seen().events == ["create", "part 1", "abort"]
 
         // Shorter, in one request: nothing is sent.
         let none: u64 = 0
         let small_one = failure_of(try upload_within(tiny(), to("k"), small(100, 1), .Some(12), { most => give(body, mut none, most) }))
-        assert small_one.message == "the body ends after 6 bytes, and it was said to have 12"
+        assert small_one.code == "IncompleteBody" && small_one.message == "the body ends after 6 bytes, and it was said to have 12"
         assert Fake.seen().events.len() == 3
 
         // A source that gives more than it was asked for is refused: the bytes have no place.
@@ -238,7 +238,7 @@ test "the parts are cut at the part size whatever pieces the source gives" {
 test "a body of unknown length is read up to the threshold to learn how it goes" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
         // Threshold 6, parts of 4.
-        let options = Options { multipart_threshold: 6, part_size: 4, concurrency: 2 }
+        let options = UploadOptions { multipart_threshold: 6, part_size: 4, concurrency: 2 }
 
         // Five bytes: the source ended before the threshold, so it is one PutObject.
         let one = send_unsized(options, to("k"), letters(5))?
@@ -271,7 +271,7 @@ test "a body of unknown length is read up to the threshold to learn how it goes"
 test "an empty body is one PutObject, whatever the threshold" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
         let nothing: Vec<u8> = []
-        let options = Options { multipart_threshold: 0, part_size: 4, concurrency: 2 }
+        let options = UploadOptions { multipart_threshold: 0, part_size: 4, concurrency: 2 }
         let known = send(options, to("empty"), nothing)?
         assert known.size == 0 && known.parts == 0 && known.e_tag == .Some("\"whole\"")
         let unknown = send_unsized(options, to("empty"), nothing)?
@@ -304,7 +304,7 @@ test "a body of unknown length that has too many parts fails, and is aborted" {
         let body = letters(10)
         let at: u64 = 0
         let e = failure_of(try upload_within(limits, to("k"), small(2, 1), .None, { most => give(body, mut at, most) }))
-        assert e.code == "TooManyParts"
+        assert e.kind == .Serialization && e.code == "TooManyParts"
         assert e.message == "the body is longer than 3 parts of 2 bytes, which is the most a multipart upload holds: say its length, or ask for larger parts"
         // Three parts went, the fourth was read and not sent, and the upload was aborted.
         assert Fake.seen().events == ["create", "part 1", "part 2", "part 3", "abort"]
@@ -343,11 +343,14 @@ test "the part size grows with the length, and the numbers that cannot be are re
 test "options and lengths that cannot be are refused before anything is sent" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
         let body = letters(8)
-        assert failure_of(try send(Options { multipart_threshold: 4, part_size: 4, concurrency: 0 }, to("k"), body)).code == "InvalidOptions"
-        assert failure_of(try send(Options { multipart_threshold: 4, part_size: 0, concurrency: 1 }, to("k"), body)).code == "InvalidOptions"
+        assert failure_of(try send(UploadOptions { multipart_threshold: 4, part_size: 4, concurrency: 0 }, to("k"), body)).code == "InvalidOptions"
+        assert failure_of(try send(UploadOptions { multipart_threshold: 4, part_size: 0, concurrency: 1 }, to("k"), body)).code == "InvalidOptions"
         // Under `tiny()` a part is 1000 bytes at most, and so is one PutObject.
-        assert failure_of(try send(Options { multipart_threshold: 4, part_size: 1001, concurrency: 1 }, to("k"), body)).code == "InvalidOptions"
-        assert failure_of(try send(Options { multipart_threshold: 1001, part_size: 4, concurrency: 1 }, to("k"), body)).code == "InvalidOptions"
+        assert failure_of(try send(UploadOptions { multipart_threshold: 4, part_size: 1001, concurrency: 1 }, to("k"), body)).code == "InvalidOptions"
+        assert failure_of(try send(UploadOptions { multipart_threshold: 1001, part_size: 4, concurrency: 1 }, to("k"), body)).code == "InvalidOptions"
+        // The same for a body whose length nobody says, once it is known to go in parts.
+        assert failure_of(try send_unsized(UploadOptions { multipart_threshold: 4, part_size: 0, concurrency: 1 }, to("k"), body)).code == "InvalidOptions"
+        assert failure_of(try send_unsized(UploadOptions { multipart_threshold: 4, part_size: 1001, concurrency: 1 }, to("k"), body)).code == "InvalidOptions"
 
         // The request has no body of its own, and its length is the one of the upload.
         let with_body = aws.s3.PutObjectRequest { bucket: "bucket", key: "k", body: .Some(aws.Blob { bytes: letters(8) }) }
@@ -411,47 +414,113 @@ test "as many parts as the options say are under way at once" {
 }
 
 test "a part is read only when fewer parts than the options say are unanswered" {
-    // `read_parts` by itself, with nobody to send the parts: twenty answers lie ready, and
-    // each one it takes is one part that is no longer in memory. So when the source is asked
-    // for part k, the parts that are in memory are the k - 1 that were read, less the answers
-    // that were taken.
+    // `read_parts` by itself, with nobody to send the parts. The source stands in for S3 as
+    // well: when the part it is asked for makes three that are unanswered, it answers one,
+    // and each answer that was taken is one part that is no longer in memory. So when the
+    // source is asked for a part, the parts in memory are those that were read, less the
+    // answers that were taken.
     let parts: std.sync.Channel<Part> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move parts)
     let results: std.sync.Channel<PartResult> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move results)
-    for number in 1..21 {
-        let _ = results.send(PartResult { number, outcome: .Skipped })
-    }
     let body = letters(40)
     let at: u64 = 0
     let asked: u64 = 0
+    let answered: u64 = 0
     let most_in_memory: u64 = 0
     let feed = Feed { length: .Some(40) }
     let r = Reading {}
     read_parts(tiny(), parts, results, 2, 3, mut feed, mut r) { most =>
-        let taken = 20 - results.len()
+        let taken = answered - results.len()
         let in_memory = asked - taken
         if in_memory > most_in_memory { most_in_memory = in_memory }
         asked += 1
+        if in_memory + 1 == 3 {
+            let _ = results.send(PartResult { number: asked, outcome: .Skipped })
+            answered += 1
+        }
         give(body, mut at, most)
     }
     assert r.failure.is_none()
     assert r.number == 20 && r.size == 40 && parts.len() == 20
     // Two parts in memory when a third is read: three at most, as the concurrency says.
     assert most_in_memory == 2
-    // And it did not wait for the last two answers: those parts were still under way.
-    assert results.len() == 2
+    // And it did not wait for the last answers: those parts were still under way.
+    assert answered == 18 && results.len() == 0
     std.sync.Channel.close(parts)
+}
+
+test "once a part has failed the source is not asked again" {
+    // `read_parts` by itself, six parts at a time. The answer that part 1 failed comes while
+    // the second part is read: nothing is read after that, though four more parts could be
+    // under way.
+    let parts: std.sync.Channel<Part> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move parts)
+    let results: std.sync.Channel<PartResult> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move results)
+    let body = letters(400)
+    let at: u64 = 0
+    let asked: u64 = 0
+    let asked_after_the_failure: u64 = 0
+    let failed = false
+    let feed = Feed { length: .Some(400) }
+    let r = Reading {}
+    read_parts(tiny(), parts, results, 4, 6, mut feed, mut r) { most =>
+        asked += 1
+        if failed { asked_after_the_failure += 1 }
+        if asked == 2 {
+            let _ = results.send(PartResult { number: 1, outcome: .Failed(failing("InternalError")) })
+            failed = true
+        }
+        give(body, mut at, most)
+    }
+    assert (r.failure ?? failing("None")).code == "InternalError"
+    assert asked == 2 && asked_after_the_failure == 0
+    // The second part was read when the answer came, and was handed on: a task that takes it
+    // finds the upload stopped, and does not send it.
+    assert r.number == 2 && parts.len() == 2
+    std.sync.Channel.close(parts)
+}
+
+test "a part whose turn comes after another failed is not sent" {
+    // `send_parts` by itself, one task with three parts waiting: part 1 fails, and the task
+    // says so to every other, itself included.
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_part: 1 }), FakeS3() } {
+        let parts: std.sync.Channel<Part> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move parts)
+        let results: std.sync.Channel<PartResult> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move results)
+        for number in 1..4 {
+            let _ = parts.send(Part { number, bytes: letters(4) })
+        }
+        std.sync.Channel.close(parts)
+        let stop: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        let request = aws.s3.UploadPartRequest { bucket: "bucket", key: "k", part_number: 0, upload_id: "u-1" }
+        send_parts(parts, results, stop, request, "CRC32")
+        assert stop.load(.Acquire)
+        assert Fake.seen().events == ["part 1"]
+        let outcomes: Vec<str> = []
+        loop {
+            let got = results.try_recv()
+            let .Ok(result) = got else { break }
+            outcomes.push(match result.outcome {
+                .Stored(_) => "${result.number} stored",
+                .Failed(e) => "${result.number} failed as ${e.code}",
+                .Skipped => "${result.number} skipped",
+            })
+        }
+        assert outcomes == ["1 failed as InternalError", "2 skipped", "3 skipped"]
+    }
 }
 
 test "bytes and a file are uploaded as a source of their length" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
         // The limits are those of S3 here: a body under 8 MiB is one PutObject.
-        let stored = upload_bytes(to("bytes"), Options {}, letters(1000))?
+        let stored = upload_bytes(to("bytes"), UploadOptions {}, letters(1000))?
         assert stored.size == 1000 && stored.parts == 0
         std.sys.Fs.make_dir_all("/tmp")?
         std.sys.Fs.write("/tmp/report.txt", letters(3000))?
-        let filed = upload_file(to("file"), Options {}, "/tmp/report.txt")?
+        let filed = upload_file(to("file"), UploadOptions {}, "/tmp/report.txt")?
         assert filed.size == 3000 && filed.parts == 0
         let seen = Fake.seen()
         assert seen.events == ["put", "put"]
@@ -461,15 +530,235 @@ test "bytes and a file are uploaded as a source of their length" {
         // 5 MiB and one byte, from 5 MiB on in parts of 5 MiB: two parts, the second of one byte.
         let size: u64 = MIN_PART_SIZE + 1
         std.sys.Fs.write("/tmp/large.bin", letters(size))?
-        let options = Options { multipart_threshold: MIN_PART_SIZE, part_size: MIN_PART_SIZE, concurrency: 2 }
+        let options = UploadOptions { multipart_threshold: MIN_PART_SIZE, part_size: MIN_PART_SIZE, concurrency: 2 }
         let large = upload_file(to("large"), options, "/tmp/large.bin")?
         assert large.size == size && large.parts == 2
         let seen = Fake.seen()
         assert part_sizes(seen) == [MIN_PART_SIZE, 1]
         assert seen.completes[0].checksum_crc32 == aws.checksum.of(aws.checksum.CRC32, letters(size))
 
-        let missing = failure_of(try upload_file(to("none"), Options {}, "/tmp/none.txt"))
-        assert missing.kind == .Config && missing.code == "FileError"
+        let missing = failure_of(try upload_file(to("none"), UploadOptions {}, "/tmp/none.txt"))
+        assert missing.kind == .Transport && missing.code == "FileError"
         assert missing.message.contains("/tmp/none.txt")
+    }
+}
+
+test "the part size is looked at only for a body that goes in parts" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
+        // Eight bytes under a threshold of a hundred are one PutObject, which has no parts: a
+        // part size that no multipart upload takes says nothing of it.
+        for part_size in [0u64, 1001u64, std.u64.MAX] {
+            let options = UploadOptions { multipart_threshold: 100, part_size, concurrency: 1 }
+            assert send(options, to("k"), letters(8))?.parts == 0
+            assert send_unsized(options, to("k"), letters(8))?.parts == 0
+        }
+        assert Fake.seen().events == ["put", "put", "put", "put", "put", "put"]
+    }
+    // Under the limits of S3: a megabyte in one request, with parts of one byte asked for.
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
+        let stored = upload_bytes(to("k"), UploadOptions { part_size: 1 }, letters(1_048_576))?
+        assert stored.size == 1_048_576 && stored.answer is .Whole(_)
+    }
+}
+
+test "after the source fails no part that waits for a task is sent" {
+    // Three parts at a time, on tasks that run only when this one waits: the first part is
+    // handed over and waits for a task when the source fails at the second. The upload is
+    // stopped before a task takes it, so nothing of the body is sent.
+    provide { std.tasks.Tasks.Deterministic, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
+        let body = letters(40)
+        let at: u64 = 0
+        let calls: u64 = 0
+        let e = failure_of(try upload_within(tiny(), to("k"), small(4, 3), .Some(40), { most =>
+            calls += 1
+            if calls == 2 {
+                .Err(aws.Error { kind: .Transport, code: "SourceBroke", message: "the disk is gone" })
+            } else {
+                give(body, mut at, most)
+            }
+        }))
+        assert e.code == "SourceBroke"
+        assert Fake.seen().events == ["create", "abort"]
+    }
+}
+
+test "a scope that is cancelled once the body is read fails the upload as cancelled" {
+    // A body of two parts whose length nobody says, three parts at a time: both parts were
+    // handed over when the source says that the body is over, and the scope is cancelled
+    // right then, so the reading ends with no failure of its own. A task that finds the scope
+    // cancelled sends nothing, and one that was quicker sends its part. Whichever it is, the
+    // upload was cancelled: it is not completed, and it lost no part.
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
+        let body = letters(8)
+        let at: u64 = 0
+        let failure: Option<aws.Error> = .None
+        scope {
+            let token = std.tasks.scope_token()
+            let outcome = try upload_within(tiny(), to("k"), small(4, 3), .None, { most =>
+                if at == 8 { token.cancel() }
+                give(body, mut at, most)
+            })
+            if outcome is .Err(e) { failure = .Some(e.clone()) }
+        }
+        let e = failure ?? aws.Error { kind: .Config, code: "NoFailure", message: "the upload did not fail" }
+        assert e.kind == .Transport && e.code == "Cancelled" && e.message == "the upload was cancelled"
+        let seen = Fake.seen()
+        assert seen.completes.is_empty()
+        assert seen.events[0] == "create" && seen.events[seen.events.len() - 1] == "abort"
+        assert seen.aborts.len() == 1 && !seen.abort_saw_cancellation
+    }
+}
+
+test "an abort that finds no upload left nothing behind, and is not told" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_part: 1, fail_abort: "NoSuchUpload" }), FakeS3() } {
+        let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
+        // The failure is the part's, as it was answered, and nothing is said of parts that
+        // are still stored: there are none.
+        assert e.code == "InternalError" && e.status == 500 && e.message == "refused by the test"
+        assert Fake.seen().events == ["create", "part 1", "abort"]
+    }
+}
+
+/// What the fake has under the key once an upload of `body` was completed: the object, and
+/// the CRC32 of the whole of it.
+priv fn stored_as_sent(body: [u8]) -> Spec {
+    Spec { object: body.to_vec(), checksum_crc32: aws.checksum.of(aws.checksum.CRC32, body) ?? "", checksum_type: "FULL_OBJECT" }
+}
+
+test "a completion that S3 no longer knows the upload of succeeded where the object is there" {
+    // The answer to the completion was lost, and the request that was sent again is answered
+    // `NoSuchUpload`: the object is there, with the size and the CRC32 that were sent.
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_complete: "NoSuchUpload", ..stored_as_sent(letters(8)) }), FakeS3() } {
+        let input = aws.s3.PutObjectRequest {
+            bucket: "bucket",
+            key: "big.bin",
+            sse_customer_algorithm: .Some("AES256"),
+            sse_customer_key: .Some("the key"),
+            sse_customer_key_md5: .Some("its md5"),
+            request_payer: .Some(aws.s3.RequestPayer.REQUESTER),
+            expected_bucket_owner: .Some("123456789012"),
+        }
+        let stored = send(small(4, 1), input, letters(8))?
+        assert stored.size == 8 && stored.parts == 2
+        // What is known of the object is what the head said.
+        assert stored.e_tag == .Some("\"v1\"") && stored.version_id == .Some("v-seen")
+        assert stored.answer is .Found(_)
+        let seen = Fake.seen()
+        // Nothing is aborted: there is nothing to abort.
+        assert seen.events == ["create", "part 1", "part 2", "complete", "head"]
+        let head = seen.heads[0]
+        assert head.bucket == "bucket" && head.key == "big.bin"
+        assert head.checksum_mode == .Some(aws.s3.ChecksumMode.ENABLED)
+        assert head.sse_customer_algorithm == .Some("AES256") && head.sse_customer_key == .Some("the key") && head.sse_customer_key_md5 == .Some("its md5")
+        assert head.request_payer == .Some(aws.s3.RequestPayer.REQUESTER) && head.expected_bucket_owner == .Some("123456789012")
+        assert head.version_id.is_none() && head.if_match.is_none()
+    }
+    // The same for a completion that got no answer at all.
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_complete: "Timeout", ..stored_as_sent(letters(8)) }), FakeS3() } {
+        let stored = send(small(4, 1), to("big.bin"), letters(8))?
+        assert stored.size == 8 && stored.parts == 2 && stored.answer is .Found(_)
+        assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "head"]
+    }
+}
+
+test "an object that is not what was uploaded is not taken for the upload" {
+    // An older object under the key, of the same size and other bytes: its checksum is not
+    // the one that was sent.
+    let older = Spec { fail_complete: "NoSuchUpload", ..stored_as_sent(std.bytes.of_str("ABCDEFGH")) }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(older), FakeS3() } {
+        let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
+        // The failure is the one of the completion, as it was, and the upload is aborted.
+        assert e.code == "NoSuchUpload" && e.status == 404 && e.message == "refused by the test"
+        assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "head", "abort"]
+    }
+    // The bytes that were sent, and more: the size is not the one that was sent. (The fake
+    // states the checksum it is told to, so this one is right and the size alone is wrong.)
+    let longer = Spec { fail_complete: "Timeout", object: letters(9), checksum_crc32: aws.checksum.of(aws.checksum.CRC32, letters(8)) ?? "", checksum_type: "FULL_OBJECT" }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(longer), FakeS3() } {
+        let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
+        assert e.kind == .Transport && e.code == "Timeout" && e.message == "no answer came"
+        assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "head", "abort"]
+    }
+    // The right size, and a checksum S3 says is of the checksums of parts, or none at all:
+    // neither says that the bytes are those that were sent.
+    let composite = Spec { fail_complete: "NoSuchUpload", checksum_type: "COMPOSITE", ..stored_as_sent(letters(8)) }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(composite), FakeS3() } {
+        assert failure_of(try send(small(4, 1), to("big.bin"), letters(8))).message == "refused by the test"
+        assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "head", "abort"]
+    }
+    let unstated = Spec { fail_complete: "NoSuchUpload", object: letters(8) }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(unstated), FakeS3() } {
+        assert failure_of(try send(small(4, 1), to("big.bin"), letters(8))).message == "refused by the test"
+        assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "head", "abort"]
+    }
+    // No object at all.
+    let absent = Spec { fail_complete: "NoSuchUpload", fail_head: "NotFound" }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(absent), FakeS3() } {
+        let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
+        assert e.code == "NoSuchUpload" && e.message == "refused by the test"
+        assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "head", "abort"]
+    }
+}
+
+test "where nothing says what became of a completion, the failure says that it may have completed" {
+    // The head that looks for the object gets no answer either.
+    let unseen = Spec { fail_complete: "Timeout", fail_head: "Timeout", ..stored_as_sent(letters(8)) }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(unseen), FakeS3() } {
+        let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
+        assert e.kind == .Transport && e.code == "Timeout"
+        assert e.message.starts_with("no answer came; the upload may have completed all the same, and `big.bin` may hold the body: the HeadObject that looked for it failed (")
+        assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "head", "abort"]
+    }
+    // Or is refused: who may write an object may not always read it.
+    let denied = Spec { fail_complete: "NoSuchUpload", fail_head: "AccessDenied", ..stored_as_sent(letters(8)) }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(denied), FakeS3() } {
+        let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
+        assert e.code == "NoSuchUpload" && e.message.contains("the upload may have completed all the same") && e.message.contains("AccessDenied")
+    }
+    // An upload that stated no checksum of the whole body has nothing to know its object
+    // by. The object that is there has the size that was sent, and is not taken for it: it
+    // is not even looked at.
+    for checksum in [ObjectChecksum.Composite, ObjectChecksum.None] {
+        for code in ["Timeout", "NoSuchUpload"] {
+            provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_complete: code.clone(), ..stored_as_sent(letters(8)) }), FakeS3() } {
+                let options = UploadOptions { multipart_threshold: 4, part_size: 4, concurrency: 1, checksum }
+                let e = failure_of(try send(options, to("big.bin"), letters(8)))
+                assert e.code == code
+                assert e.message.ends_with("; the upload may have completed all the same, and `big.bin` may hold the body: the upload stated no checksum of the whole body to know the object by")
+                assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "abort"]
+            }
+        }
+    }
+}
+
+test "a completion that S3 refused, or that was cancelled, is not looked for" {
+    // The object is there as it would be had the upload completed: nobody asks.
+    for code in ["InvalidPart", "InternalError", "Cancelled"] {
+        provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { fail_complete: code.clone(), ..stored_as_sent(letters(8)) }), FakeS3() } {
+            let e = failure_of(try send(small(4, 1), to("big.bin"), letters(8)))
+            assert e.code == code && !e.message.contains("may have completed")
+            assert Fake.seen().events == ["create", "part 1", "part 2", "complete", "abort"]
+        }
+    }
+}
+
+test "what is no regular file is refused, and no empty object is stored" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
+        std.sys.Fs.make_dir_all("/data/logs")?
+        let e = failure_of(try upload_file(to("dir"), UploadOptions {}, "/data/logs"))
+        assert e.kind == .Config && e.code == "NotARegularFile"
+        assert e.message == "`/data/logs` is a directory, and `upload_file` uploads a regular file, whose length the system knows: hand its bytes to `upload`, with no length"
+        assert Fake.seen().events.is_empty()
+    }
+}
+
+test "a device is refused as a file to upload" {
+    // The system says of `/dev/null` that it has 0 bytes, which is no length.
+    if std.os.windows() { return }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.SystemFs, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
+        let e = failure_of(try upload_file(to("null"), UploadOptions {}, "/dev/null"))
+        assert e.kind == .Config && e.code == "NotARegularFile"
+        assert e.message.starts_with("`/dev/null` is no regular file (a pipe, a socket or a device), and `upload_file` uploads a regular file")
+        assert Fake.seen().events.is_empty()
     }
 }

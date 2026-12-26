@@ -230,7 +230,6 @@ priv fn write_as_it_comes(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdi
     examples.say("and read back: ${bytes} bytes with the SHA-256 they were written with, ${is}")
 }
 
-/// Every key of the bucket: follows `NextContinuationToken` until the last page.
 // #region s3-transfer
 /// An object through the transfer manager, `aws.s3transfer`: it decides how the body goes. This
 /// one is over the threshold, so it goes as a multipart upload whose parts are sent at once,
@@ -243,7 +242,7 @@ priv fn transfer(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio 
     let sent = std.enc.hex_32(std.crypto.sha256(body))
 
     // The least S3 takes as a part is 5 MiB. The defaults are 8 MiB, ten requests at a time.
-    let options = aws.s3transfer.Options { multipart_threshold: PART_SIZE, part_size: PART_SIZE, concurrency: 4 }
+    let options = aws.s3transfer.UploadOptions { multipart_threshold: PART_SIZE, part_size: PART_SIZE, concurrency: 4 }
     let stored = aws.s3transfer.upload_bytes(
         aws.s3.PutObjectRequest { bucket: bucket.clone(), key: MANAGED, content_type: .Some("application/octet-stream") },
         options,
@@ -255,7 +254,7 @@ priv fn transfer(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio 
     let read = std.crypto.Sha256.new()
     let done = aws.s3transfer.download(
         aws.s3.GetObjectRequest { bucket: bucket.clone(), key: MANAGED },
-        aws.s3transfer.Options { part_size: MANAGED_RANGE, concurrency: 4 },
+        aws.s3transfer.DownloadOptions { range_size: MANAGED_RANGE, concurrency: 4 },
         { piece =>
             read.update(piece)
             .Ok(())
@@ -266,10 +265,12 @@ priv fn transfer(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio 
     }
     // S3 states a checksum of the whole object for this upload, and the download holds the
     // bytes against it. A store that states none leaves them unchecked.
-    examples.say("read it back in ${done.requests} requests: ${done.size} bytes, as they were sent, checked against ${done.checked ?? "no checksum"}")
+    let checked = if done.checked is .Some(algorithm) { algorithm.value.clone() } else { "no checksum" }
+    examples.say("read it back in ${done.requests} requests: ${done.size} bytes, as they were sent, checked against ${checked}")
 }
 // #endregion s3-transfer
 
+/// Every key of the bucket: follows `NextContinuationToken` until the last page.
 priv fn keys(bucket: str) -> Vec<str> needs { aws.s3.S3 } fails { aws.Error } {
     let all: Vec<str> = []
     loop (token: Option<str> = .None) {

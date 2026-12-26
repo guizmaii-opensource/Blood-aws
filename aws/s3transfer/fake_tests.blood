@@ -6,10 +6,12 @@ namespace aws.s3transfer
 priv struct Spec {
     /// This part of an upload fails, every time it is sent.
     fail_part: i32 = 0
-    /// `CompleteMultipartUpload` fails.
-    fail_complete: bool = false
-    /// `AbortMultipartUpload` fails.
-    fail_abort: bool = false
+    /// Not empty: `CompleteMultipartUpload` fails with this code (`failing`).
+    fail_complete: str = ""
+    /// Not empty: `AbortMultipartUpload` fails with this code.
+    fail_abort: str = ""
+    /// Not empty: `HeadObject` fails with this code.
+    fail_head: str = ""
     /// This part is answered only after the part with the next number was.
     late_part: i32 = 0
     /// Not 0: a part is answered only when this many parts are under way at once, or when
@@ -96,6 +98,23 @@ priv fn refused(status: u16, code: str) -> aws.Error {
     aws.Error { kind: .Service, code: code.clone(), message: "refused by the test", status, request_id: "req-1", retryable: status >= 500 }
 }
 
+/// The failure the fake answers with for `code`: no answer at all for `Timeout`, as
+/// `aws.crt` says it, and for the others what S3 answers, with the status S3 gives the code.
+priv fn failing(code: str) -> aws.Error {
+    if code == "Timeout" { return aws.Error { kind: .Transport, code: "Timeout", message: "no answer came", retryable: true } }
+    if code == "Cancelled" { return aws.Error { kind: .Transport, code: "Cancelled", message: "the call was cancelled" } }
+    let status: u16 = if code == "NoSuchUpload" || code == "NotFound" {
+        404
+    } else if code == "AccessDenied" {
+        403
+    } else if code == "InternalError" {
+        500
+    } else {
+        400
+    }
+    refused(status, code)
+}
+
 /// The first and the last byte a `Range` header asks for: `bytes=4-7`.
 priv fn range_of(header: str) -> (u64, u64) fails { aws.Error } {
     let bad = aws.Error { kind: .Config, code: "BadTest", message: "the fake reads `bytes=a-b` and was asked for `${header}`" }
@@ -178,7 +197,7 @@ priv layer FakeWorld(spec: Spec): Fake {
             s.events.push("complete")
             s.completes.push(input.clone())
         }
-        if spec.fail_complete { fail refused(400, "InvalidPart") }
+        if !spec.fail_complete.is_empty() { fail failing(spec.fail_complete) }
         aws.s3.CompleteMultipartUploadOutput { e_tag: .Some("\"whole-2\""), version_id: .Some("v-2") }
     }
 
@@ -191,7 +210,7 @@ priv layer FakeWorld(spec: Spec): Fake {
             if cancelled { s.abort_saw_cancellation = true }
         }
         if cancelled { fail aws.Error { kind: .Transport, code: "Cancelled", message: "the abort was cancelled" } }
-        if spec.fail_abort { fail refused(403, "AccessDenied") }
+        if !spec.fail_abort.is_empty() { fail failing(spec.fail_abort) }
         aws.s3.AbortMultipartUploadOutput {}
     }
 
@@ -200,9 +219,11 @@ priv layer FakeWorld(spec: Spec): Fake {
             s.events.push("head")
             s.heads.push(input.clone())
         }
+        if !spec.fail_head.is_empty() { fail failing(spec.fail_head) }
         let head = aws.s3.HeadObjectOutput {
             content_length: .Some(spec.stated_length ?? spec.object.len().to_i64()),
             content_type: .Some("text/plain"),
+            version_id: .Some("v-seen"),
         }
         if !spec.no_e_tag { head.e_tag = .Some(spec.e_tag.clone()) }
         // As S3, the fake states a checksum only where it is asked for one.
@@ -304,8 +325,8 @@ priv fn tiny() -> Limits {
 }
 
 /// Options for a body of a few bytes: parts of `part_size`, from `part_size` bytes on.
-priv fn small(part_size: u64, concurrency: u64) -> Options {
-    Options { multipart_threshold: part_size, part_size, concurrency }
+priv fn small(part_size: u64, concurrency: u64) -> UploadOptions {
+    UploadOptions { multipart_threshold: part_size, part_size, concurrency }
 }
 
 /// What `upload_within` is given for a source: the bytes of `body`, `most` at a time.

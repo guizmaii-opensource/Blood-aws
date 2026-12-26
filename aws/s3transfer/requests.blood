@@ -14,7 +14,8 @@ namespace aws.s3transfer
 
 /// The checksum of a multipart upload.
 priv struct Plan {
-    /// The algorithm of the parts' checksums, as the model writes it. Empty: none is named.
+    /// The algorithm of the parts' checksums, as the model writes it. Empty: none is named,
+    /// and the upload states nothing of a checksum (`ObjectChecksum.None`).
     algorithm: str = ""
     /// The upload is created with `ChecksumType: FULL_OBJECT`, and completed with the checksum
     /// of the whole body.
@@ -24,12 +25,14 @@ priv struct Plan {
 }
 
 /// The requests of one multipart upload, before the upload has an id: `part` has no body and
-/// no number yet, and `complete` no parts.
+/// no number yet, and `complete` no parts. `look` is the `HeadObject` that is sent only when
+/// nobody knows what became of the completion (`found_after`).
 priv struct Requests {
     create: aws.s3.CreateMultipartUploadRequest
     part: aws.s3.UploadPartRequest
     complete: aws.s3.CompleteMultipartUploadRequest
     abort: aws.s3.AbortMultipartUploadRequest
+    look: aws.s3.HeadObjectRequest
 }
 
 /// A member of `PutObjectRequest` that a multipart upload has no place for.
@@ -58,35 +61,37 @@ priv fn stated_checksum(input: aws.s3.PutObjectRequest) -> Option<(str, str)> fa
 }
 
 /// The checksum of the multipart upload of `input`, or why there is none to be had.
-priv fn plan_for(input: aws.s3.PutObjectRequest, checksums: Checksums) -> Plan fails { aws.Error } {
+priv fn plan_for(input: aws.s3.PutObjectRequest, checksum: ObjectChecksum) -> Plan fails { aws.Error } {
     let stated = stated_checksum(input)?
     let named = if input.checksum_algorithm is .Some(a) { std.text.ascii_upper_str(a.value) } else { "" }
     if stated is .Some((of, _)) && !named.is_empty() && named != of {
         fail refuse("InvalidRequest", "the request names the checksum algorithm ${named} and states a checksum of ${of}")
     }
     let algorithm = if stated is .Some((of, _)) { of.clone() } else { named }
-    match checksums {
-        .Off => {
-            // A request that names an algorithm under `.Off` was refused before this.
+    match checksum {
+        ObjectChecksum.None => {
+            if !named.is_empty() {
+                fail refuse("InvalidRequest", "the request names the checksum algorithm ${named}, and `ObjectChecksum.None` states none")
+            }
             if stated is .Some((of, _)) {
-                fail no_place("checksum_*", "states a ${of} of the whole body, which `Checksums.Off` asks S3 for no checksum of")
+                fail no_place("checksum_*", "states a ${of} of the whole body, and `ObjectChecksum.None` states no checksum")
             }
             Plan {}
         },
         .FullObject => {
             let algorithm = if algorithm.is_empty() { aws.checksum.CRC32 } else { algorithm }
             if !sums_whole(algorithm) {
-                fail refuse("InvalidRequest", "the body is uploaded in parts, and Amazon S3 has no ${algorithm} of the whole of an object that was: name CRC32, CRC32C or CRC64NVME, or ask for `Checksums.Composite`")
+                fail refuse("InvalidRequest", "the body is uploaded in parts, and Amazon S3 has no ${algorithm} of the whole of an object that was: name CRC32, CRC32C or CRC64NVME, or ask for `ObjectChecksum.Composite`")
             }
             Plan { algorithm, full_object: true, stated: if stated is .Some((_, value)) { value.clone() } else { "" } }
         },
         .Composite => {
             if stated is .Some((of, _)) {
-                fail no_place("checksum_*", "states a ${of} of the whole body, which `Checksums.Composite` does not send: `Checksums.FullObject` does, for a CRC")
+                fail no_place("checksum_*", "states a ${of} of the whole body, which `ObjectChecksum.Composite` does not send: `ObjectChecksum.FullObject` does, for a CRC")
             }
             let algorithm = if algorithm.is_empty() { aws.checksum.CRC32 } else { algorithm }
             if algorithm == aws.checksum.CRC64NVME {
-                fail refuse("InvalidRequest", "the body is uploaded in parts, and CRC64NVME is always a checksum of the whole object: ask for `Checksums.FullObject`, or name another algorithm")
+                fail refuse("InvalidRequest", "the body is uploaded in parts, and CRC64NVME is always a checksum of the whole object: ask for `ObjectChecksum.FullObject`, or name another algorithm")
             }
             if !aws.checksum.known(algorithm) {
                 fail refuse("InvalidRequest", "the body is uploaded in parts, and this client does not compute the ${algorithm} of a part: name CRC32, CRC32C, SHA1, SHA256 or SHA512")
@@ -114,6 +119,9 @@ priv fn algorithm_of(plan: Plan) -> Option<aws.s3.ChecksumAlgorithm> {
 /// - `sse_customer_algorithm`, `sse_customer_key` and `sse_customer_key_md5`: the creation,
 ///   each part and the completion, which S3 all wants the key of.
 /// - `request_payer` and `expected_bucket_owner`: all four requests, the abort included.
+/// - `look`, the `HeadObject` of `found_after`, is given the key of the customer, who pays and
+///   who owns the bucket, as a request that reads the object needs them, and asks for the
+///   checksum of the object.
 /// - `if_match` and `if_none_match`: the completion, which is the request that writes the
 ///   object.
 /// - `checksum_algorithm` and the ten `checksum_*`: the `Plan`.
@@ -235,6 +243,16 @@ priv fn multipart_requests(input: aws.s3.PutObjectRequest, plan: Plan) -> Reques
         request_payer: request_payer.clone(),
         expected_bucket_owner: expected_bucket_owner.clone(),
     }
+    let look = aws.s3.HeadObjectRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        sse_customer_algorithm: sse_customer_algorithm.clone(),
+        sse_customer_key: sse_customer_key.clone(),
+        sse_customer_key_md5: sse_customer_key_md5.clone(),
+        request_payer: request_payer.clone(),
+        expected_bucket_owner: expected_bucket_owner.clone(),
+        checksum_mode: .Some(aws.s3.ChecksumMode.ENABLED),
+    }
     let complete = aws.s3.CompleteMultipartUploadRequest {
         bucket: bucket.clone(),
         key: key.clone(),
@@ -249,7 +267,7 @@ priv fn multipart_requests(input: aws.s3.PutObjectRequest, plan: Plan) -> Reques
         sse_customer_key_md5,
     }
     let abort = aws.s3.AbortMultipartUploadRequest { bucket, key, upload_id: "", request_payer, expected_bucket_owner }
-    Requests { create, part, complete, abort }
+    Requests { create, part, complete, abort, look }
 }
 
 /// `complete` with the checksum `value` of the whole object, in the member of `algorithm`.
@@ -304,11 +322,13 @@ priv struct Reads {
 ///   no other condition: the object that passed is the one that is read.
 /// - The six `response_*`, which name headers for S3 to answer with: both, so that the
 ///   `HeadObject` answers what a `GetObject` would.
-/// - `checksum_mode`: the `HeadObject`, which is asked for the checksum of the object unless
-///   the caller turned checksums off. A `GetObject` of the whole object is left to the client,
-///   which asks by itself, and one of a range asks for none: the client checks no range.
+/// - `checksum_mode`: the `HeadObject`, which is asked for the checksum of the object where
+///   the caller says so here or the download verifies (`DownloadOptions.verify`). A `GetObject`
+///   of the whole object says what the caller said and is otherwise left to the client, which
+///   asks by itself unless `aws.Config.response_checksums` says not to, and one of a range
+///   asks for none: the client checks no range.
 /// - `range` and `part_number`: refused. A download is of the whole object.
-priv fn reads(input: aws.s3.GetObjectRequest, checksums: Checksums) -> Reads fails { aws.Error } {
+priv fn reads(input: aws.s3.GetObjectRequest, verify: bool) -> Reads fails { aws.Error } {
     let aws.s3.GetObjectRequest {
         bucket,
         if_match,
@@ -340,10 +360,10 @@ priv fn reads(input: aws.s3.GetObjectRequest, checksums: Checksums) -> Reads fai
     }
     let asked: Option<aws.s3.ChecksumMode> = if checksum_mode.is_some() {
         checksum_mode.clone()
-    } else if checksums == .Off {
-        .None
-    } else {
+    } else if verify {
         .Some(aws.s3.ChecksumMode.ENABLED)
+    } else {
+        .None
     }
     let head = aws.s3.HeadObjectRequest {
         bucket: bucket.clone(),
@@ -384,4 +404,22 @@ priv fn reads(input: aws.s3.GetObjectRequest, checksums: Checksums) -> Reads fai
         checksum_mode,
     }
     Reads { head, get }
+}
+
+/// The checksum of `algorithm` that `head` states of the whole object, or nothing where it
+/// states none of that algorithm, or one that is of the checksums of parts.
+priv fn stated_of(head: aws.s3.HeadObjectOutput, algorithm: str) -> Option<str> {
+    if head.checksum_type is .Some(kind) && kind != aws.s3.ChecksumType.FULL_OBJECT { return .None }
+    let value: Option<str> = if algorithm == aws.checksum.CRC32 {
+        head.checksum_crc32.clone()
+    } else if algorithm == aws.checksum.CRC32C {
+        head.checksum_crc32_c.clone()
+    } else if algorithm == aws.checksum.CRC64NVME {
+        head.checksum_crc64_nvme.clone()
+    } else {
+        .None
+    }
+    let .Some(v) = value else { return .None }
+    if of_parts(v) { return .None }
+    .Some(v.clone())
 }

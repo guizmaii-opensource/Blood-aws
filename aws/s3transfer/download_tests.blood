@@ -4,9 +4,9 @@ priv fn from(key: str) -> aws.s3.GetObjectRequest {
     aws.s3.GetObjectRequest { bucket: "bucket", key: key.clone() }
 }
 
-/// Ranges of `part_size` bytes, `concurrency` at a time.
-priv fn ranged(part_size: u64, concurrency: u64) -> Options {
-    Options { part_size, concurrency }
+/// Ranges of `range_size` bytes, `concurrency` at a time.
+priv fn ranged(range_size: u64, concurrency: u64) -> DownloadOptions {
+    DownloadOptions { range_size, concurrency }
 }
 
 /// The CRC32 of `bytes`, as S3 states it.
@@ -22,7 +22,7 @@ priv fn object(size: u64) -> Spec {
 test "an empty object is learnt from HeadObject, and nothing is read" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
         let pieces: u64 = 0
-        let done = download(from("empty"), Options {}, { _ =>
+        let done = download(from("empty"), DownloadOptions {}, { _ =>
             pieces += 1
             .Ok(())
         })?
@@ -34,8 +34,10 @@ test "an empty object is learnt from HeadObject, and nothing is read" {
 
 test "an object of one part or less is one GetObject of the object the head saw" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(object(8)), FakeS3() } {
-        let got = download_bytes(from("small"), ranged(8, 4))?
+        let (got, facts) = download_bytes(from("small"), ranged(8, 4))?
         assert got == letters(8)
+        // The bytes come with what the download says of them.
+        assert facts.size == 8 && facts.requests == 1 && facts.e_tag == "\"v1\"" && facts.checked == .Some(aws.s3.ChecksumAlgorithm.CRC32)
         let seen = Fake.seen()
         assert seen.events == ["head", "get all"]
         // The checksum of the object is asked for with the head.
@@ -49,7 +51,7 @@ test "an object of one part or less is one GetObject of the object the head saw"
             .Ok(())
         })?
         assert done.size == 8 && done.requests == 1 && pieces == 1
-        assert done.checked == .Some("CRC32")
+        assert done.checked == .Some(aws.s3.ChecksumAlgorithm.CRC32)
         assert done.head.content_type == .Some("text/plain")
     }
 }
@@ -66,7 +68,7 @@ test "a longer object is read in ranges, each of the object the head saw" {
         assert got == letters(10) && sizes == [4, 4, 2]
         assert done.size == 10 && done.requests == 3 && done.e_tag == "\"v1\""
         // The bytes that were handed over have the CRC32 S3 states of the object.
-        assert done.checked == .Some("CRC32")
+        assert done.checked == .Some(aws.s3.ChecksumAlgorithm.CRC32)
         let seen = Fake.seen()
         // One at a time, so in this order. The last range ends at the last byte.
         assert seen.events == ["head", "get bytes=0-3", "get bytes=4-7", "get bytes=8-9"]
@@ -78,7 +80,7 @@ test "a longer object is read in ranges, each of the object the head saw" {
     }
     // An object of exactly two ranges has no third request.
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(object(8)), FakeS3() } {
-        assert download_bytes(from("even"), ranged(4, 1))? == letters(8)
+        assert download_bytes(from("even"), ranged(4, 1))?.0 == letters(8)
         assert Fake.seen().events == ["head", "get bytes=0-3", "get bytes=4-7"]
     }
 }
@@ -100,7 +102,7 @@ test "ranges that are answered out of their order are handed over in it" {
         for i in 0..10 {
             assert starts[i] == letters(40)[i * 4]
         }
-        assert done.requests == 10 && done.checked == .Some("CRC32")
+        assert done.requests == 10 && done.checked == .Some(aws.s3.ChecksumAlgorithm.CRC32)
         let seen = Fake.seen()
         assert !seen.stalled
         // Four ranges were asked for when the first one was answered, and no more: the three
@@ -157,7 +159,7 @@ test "an object that changes while it is read fails the download" {
     }
     // The same for an object that is read in one request.
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { e_tag: "\"v0\"", changes_after: 0, ..object(4) }), FakeS3() } {
-        assert download_bytes(from("still"), ranged(4, 1))? == letters(4)
+        assert download_bytes(from("still"), ranged(4, 1))?.0 == letters(4)
         assert Fake.seen().gets[0].if_match == .Some("\"v0\"")
     }
 }
@@ -221,11 +223,11 @@ test "a checksum of the checksums of parts is not one of the bytes, and nothing 
     let plain = Spec { object: letters(10), checksum_crc32: crc32_of(letters(10)) }
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(plain), FakeS3() } {
         let done = download(from("big"), ranged(4, 2), { _ => .Ok(()) })?
-        assert done.checked == .Some("CRC32")
+        assert done.checked == .Some(aws.s3.ChecksumAlgorithm.CRC32)
     }
-    // With checksums off none is asked for, and damaged bytes pass.
+    // A download that does not verify asks for none, and damaged bytes pass.
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { damaged_at: 5, ..object(10) }), FakeS3() } {
-        let off = Options { part_size: 4, concurrency: 2, checksums: .Off }
+        let off = DownloadOptions { range_size: 4, concurrency: 2, verify: false }
         let done = download(from("big"), off, { _ => .Ok(()) })?
         assert done.checked.is_none()
         assert Fake.seen().heads[0].checksum_mode.is_none()
@@ -265,8 +267,8 @@ test "a download is of the whole object, with what the request says of how to re
         assert failure_of(try download_bytes(part, ranged(4, 1))).message.contains("the request names a `range`")
         let numbered = aws.s3.GetObjectRequest { bucket: "bucket", key: "k", part_number: .Some(1) }
         assert failure_of(try download_bytes(numbered, ranged(4, 1))).message.contains("the request names a `part_number`")
-        assert failure_of(try download_bytes(from("k"), Options { part_size: 0 })).code == "InvalidOptions"
-        assert failure_of(try download_bytes(from("k"), Options { concurrency: 0 })).code == "InvalidOptions"
+        assert failure_of(try download_bytes(from("k"), DownloadOptions { range_size: 0 })).code == "InvalidOptions"
+        assert failure_of(try download_bytes(from("k"), DownloadOptions { concurrency: 0 })).code == "InvalidOptions"
         assert Fake.seen().events.is_empty()
 
         let asked = aws.s3.GetObjectRequest {
@@ -305,7 +307,7 @@ test "a download to a file leaves the file whole, or as it was" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(object(10)), FakeS3() } {
         std.sys.Fs.make_dir_all("/data")?
         let done = download_file(from("big"), ranged(4, 2), "/data/big.bin")?
-        assert done.size == 10 && done.checked == .Some("CRC32")
+        assert done.size == 10 && done.checked == .Some(aws.s3.ChecksumAlgorithm.CRC32)
         assert std.sys.Fs.read("/data/big.bin")? == letters(10)
         // The file it was written to has the name of the object's file now.
         assert std.sys.Fs.list("/data")?.len() == 1
@@ -316,7 +318,7 @@ test "a download to a file leaves the file whole, or as it was" {
         assert std.sys.Fs.list("/data")?.len() == 1
 
         let nowhere = failure_of(try download_file(from("big"), ranged(4, 2), "/no-such-dir/big.bin"))
-        assert nowhere.kind == .Config && nowhere.code == "FileError" && nowhere.message.contains("cannot create")
+        assert nowhere.kind == .Transport && nowhere.code == "FileError" && nowhere.message.contains("cannot create")
     }
     // Bytes that fail the checksum of the object do not reach the file.
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.MemFs, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec { damaged_at: 5, ..object(10) }), FakeS3() } {
@@ -327,5 +329,74 @@ test "a download to a file leaves the file whole, or as it was" {
         assert std.sys.Fs.read("/data/big.bin")? == std.bytes.of_str("what was there")
         // And the file they were written to is gone.
         assert std.sys.Fs.list("/data")?.len() == 1
+    }
+}
+
+test "a range whose turn comes after another failed is not asked for" {
+    // `read_ranges` by itself, one task with three ranges waiting. The object is not the one
+    // whose ETag the ranges name, so the first range fails, and the task says so to every
+    // other, itself included.
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(object(12)), FakeS3() } {
+        let ranges: std.sync.Channel<Range> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move ranges)
+        let results: std.sync.Channel<RangeResult> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move results)
+        for index in 0..3 {
+            let _ = ranges.send(Range { index, first: index * 4, last: index * 4 + 3 })
+        }
+        std.sync.Channel.close(ranges)
+        let stop: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        read_ranges(ranges, results, stop, from("big"), "\"v0\"")
+        assert stop.load(.Acquire)
+        assert Fake.seen().events == ["get bytes=0-3"]
+        let outcomes: Vec<str> = []
+        loop {
+            let got = results.try_recv()
+            let .Ok(result) = got else { break }
+            outcomes.push(match result.outcome {
+                .Read(_) => "${result.index} read",
+                .Failed(e) => "${result.index} failed as ${e.code}",
+                .Skipped => "${result.index} skipped",
+            })
+        }
+        assert outcomes == ["0 failed as PreconditionFailed", "1 skipped", "2 skipped"]
+    }
+}
+
+test "after the sink fails no range that waits for a task is asked for" {
+    // Tasks that run only when this one waits. The sink fails at the second piece, when a
+    // further range was handed over and waits for a task: the download is stopped before a
+    // task takes it.
+    provide { std.tasks.Tasks.Deterministic, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(object(400)), FakeS3() } {
+        let pieces: u64 = 0
+        let e = failure_of(try download(from("big"), ranged(4, 4), { _ =>
+            pieces += 1
+            if pieces == 2 {
+                .Err(aws.Error { kind: .Transport, code: "SinkBroke", message: "the disk is full" })
+            } else {
+                .Ok(())
+            }
+        }))
+        assert e.code == "SinkBroke" && pieces == 2
+        // Four ranges were asked for at once, and a fifth was handed over when the first
+        // piece had gone to the sink: it is not asked for.
+        assert Fake.seen().events == ["head", "get bytes=0-3", "get bytes=4-7", "get bytes=8-11", "get bytes=12-15"]
+    }
+}
+
+test "a checksum that S3 says is of the checksums of parts is not held against the bytes" {
+    // The value has no number of parts behind it, so only what S3 says of its type tells
+    // that it is no checksum of the bytes. Held against them it would fail the download.
+    let composite = Spec { object: letters(10), checksum_crc32: "bU5mWg==", checksum_type: "COMPOSITE" }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(composite), FakeS3() } {
+        let (got, done) = download_bytes(from("big"), ranged(4, 2))?
+        assert got == letters(10) && done.checked.is_none()
+        // S3 was asked, and what it said is in the answer of the head.
+        assert done.head.checksum_crc32 == .Some("bU5mWg==") && done.head.checksum_type == .Some(aws.s3.ChecksumType.COMPOSITE)
+    }
+    // The same value as a checksum of the whole object is one of the bytes, and is not theirs.
+    let whole = Spec { object: letters(10), checksum_crc32: "bU5mWg==", checksum_type: "FULL_OBJECT" }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(whole), FakeS3() } {
+        assert failure_of(try download_bytes(from("big"), ranged(4, 2))).code == "ChecksumMismatch"
     }
 }

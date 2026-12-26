@@ -1,24 +1,97 @@
 namespace aws.s3transfer
 
+/// The words of `line`: what stands between its spaces and tabs.
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(line)
+    // Where the word that is being read starts, or the length of the line where none is.
+    let start = bytes.len()
+    for i in 0..bytes.len() {
+        let blank = bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r'
+        if blank && start < i {
+            let word: str = line[start..i].clone()
+            out.push(word)
+            start = bytes.len()
+        } else if !blank && start == bytes.len() {
+            start = i
+        }
+    }
+    if start < bytes.len() {
+        let word: str = line[start..].clone()
+        out.push(word)
+    }
+    out
+}
+
 /// The names of the members of the struct `name` in the generated source `types`, in the
 /// order they are written.
+///
+/// It reads what the generator writes, a member to a line, whatever the spaces: the struct
+/// opens at a line whose words are `pub struct NAME {`, with the brace apart or not, a member
+/// is a line that starts with the word `pub` and has a `:`, and the struct ends at a line
+/// that is `}` and nothing else.
 priv fn members_of(types: str, name: str) -> Vec<str> {
     let out: Vec<str> = []
     let inside = false
     for line in types.split("\n") {
+        let found = words(line)
         if !inside {
-            if line == "pub struct ${name} {" { inside = true }
+            if found.len() >= 3 && found[0] == "pub" && found[1] == "struct" && (found[2] == name || found[2] == "${name}{") { inside = true }
             continue
         }
-        if line == "}" { break }
-        let text = line.trim()
-        if !text.starts_with("pub ") { continue }
-        let rest: str = text[4..].clone()
+        if found.len() == 1 && found[0] == "}" { break }
+        if found.len() < 2 || found[0] != "pub" { continue }
+        // What follows `pub`, up to the colon: `name: T`, `name : T` and `name:T` alike.
+        let rest: str = line.trim()[3..].clone()
         let name_and_type = rest.split(":")
         if name_and_type.len() < 2 { continue }
-        out.push(name_and_type[0].clone())
+        out.push(name_and_type[0].trim().clone())
     }
     out
+}
+
+/// What the test below is given when the source of the model's types cannot be found.
+priv fn no_types(message: str) -> aws.Error {
+    aws.Error { kind: .Config, code: "NoGeneratedTypes", message: message.clone() }
+}
+
+/// The file `relative` of the workspace, which is looked for in `from` and in every directory
+/// above it: `blood test` may be started in the root of the workspace or in a package of it.
+priv fn workspace_file(from: str, relative: str) -> str needs { std.sys.Fs } fails { aws.Error } {
+    let dir = from.clone()
+    loop {
+        let candidate = std.path.join(dir, relative)
+        let read = try std.sys.Fs.read(candidate)
+        if read is .Ok(bytes) { return std.text.from_utf8_lossy(bytes) }
+        let above = try std.path.parent(dir)
+        let .Ok(parent) = above else { break }
+        if parent == dir || parent.is_empty() { break }
+        dir = parent
+    }
+    fail no_types("`${relative}` is in neither `${from}` nor a directory above it: this test reads the generated source of the model's types, so it has to run inside the workspace")
+}
+
+test "the members of a struct are read whatever the spaces of the source" {
+    let source = "pub struct Other {\n    pub wrong: str\n}\n\npub  struct\tThing{\r\n\t/// Words: with a colon.\n  @rest(header: \"x\")\n\tpub first:str\r\n    pub   second : Option<Map<str, str>> = .None\n    priv hidden: u64\n  }  \npub struct ThingRequest {\n    pub third: str\n}\n"
+    assert members_of(source, "Thing") == ["first", "second"]
+    assert members_of(source, "ThingRequest") == ["third"]
+    assert members_of(source, "Other") == ["wrong"]
+    // A struct that is not there has no members, and so fails a comparison with any list.
+    assert members_of(source, "Thin").is_empty()
+}
+
+test "the generated types are found from a directory inside the workspace, or said to be missing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo/aws/s3")?
+        std.sys.Fs.make_dir_all("/repo/aws/s3transfer/deep")?
+        std.sys.Fs.make_dir_all("/elsewhere/deep")?
+        std.sys.Fs.write("/repo/aws/s3/types.blood", std.bytes.of_str("pub struct A {\n}\n"))?
+        assert workspace_file("/repo", "aws/s3/types.blood")? == "pub struct A {\n}\n"
+        assert workspace_file("/repo/aws/s3transfer/deep", "aws/s3/types.blood")? == "pub struct A {\n}\n"
+        let lost = failure_of(try workspace_file("/elsewhere/deep", "aws/s3/types.blood"))
+        assert lost.code == "NoGeneratedTypes"
+        assert lost.message == "`aws/s3/types.blood` is in neither `/elsewhere/deep` nor a directory above it: this test reads the generated source of the model's types, so it has to run inside the workspace"
+    }
 }
 
 test "every member the model has of the requests of a transfer has a place" {
@@ -28,7 +101,11 @@ test "every member the model has of the requests of a transfer has a place" {
     // looked at for whether a transfer has something to put there. A member the model adds
     // is in none of these lists, and this test fails until it has a place and is listed.
     provide { std.sys.SystemFs } {
-        let types = std.sys.Fs.read_text("aws/s3/types.blood")?
+        let here = try std.sys.Fs.resolve(".")
+        let .Ok(from) = here else { fail no_types("the directory this test runs in cannot be told, so the generated source of the model's types cannot be looked for") }
+        let types = workspace_file(from, "aws/s3/types.blood")?
+        // The file that was found is the one that is meant: it has the struct at all.
+        assert !members_of(types, "PutObjectRequest").is_empty()
 
         assert members_of(types, "PutObjectRequest") == [
             "acl", "body", "bucket", "cache_control", "content_disposition", "content_encoding", "content_language",
@@ -191,7 +268,7 @@ test "what a multipart upload has no place for fails the upload before anything 
         let sha = aws.s3.PutObjectRequest { bucket: "bucket", key: "k", checksum_sha256: .Some("abc") }
         assert failure_of(try send(small(4, 1), sha, letters(8))).message.contains("Amazon S3 has no SHA256 of the whole of an object")
         let named = aws.s3.PutObjectRequest { bucket: "bucket", key: "k", checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.SHA256) }
-        assert failure_of(try send(small(4, 1), named, letters(8))).message.contains("ask for `Checksums.Composite`")
+        assert failure_of(try send(small(4, 1), named, letters(8))).message.contains("ask for `ObjectChecksum.Composite`")
         // Two checksums of the whole body, or one that is not of the algorithm that is named.
         let two = aws.s3.PutObjectRequest { bucket: "bucket", key: "k", checksum_crc32: .Some("a"), checksum_crc32_c: .Some("b") }
         assert failure_of(try send(small(4, 1), two, letters(8))).message.contains("is set for CRC32 and for CRC32C")
@@ -231,9 +308,9 @@ test "a checksum of the whole body that the caller states is held against the by
     }
 }
 
-test "a composite checksum lists the checksums of the parts, and no checksum is none" {
+test "a composite checksum lists the checksums of the parts" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
-        let composite = Options { multipart_threshold: 4, part_size: 4, concurrency: 1, checksums: .Composite }
+        let composite = UploadOptions { multipart_threshold: 4, part_size: 4, concurrency: 1, checksum: .Composite }
         let sha = aws.s3.PutObjectRequest { bucket: "bucket", key: "k", checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.SHA256) }
         let _ = send(composite, sha, letters(8))?
         let seen = Fake.seen()
@@ -257,16 +334,37 @@ test "a composite checksum lists the checksums of the parts, and no checksum is 
         let md5 = aws.s3.PutObjectRequest { bucket: "bucket", key: "k", checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.MD5) }
         assert failure_of(try send(composite, md5, letters(8))).message.contains("this client does not compute the MD5 of a part")
 
-        let off = Options { multipart_threshold: 4, part_size: 4, concurrency: 1, checksums: .Off }
-        let _ = send(off, to("k"), letters(8))?
+    }
+}
+
+test "an upload that states no checksum adds nothing of one, and not the size either" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, aws.Call.Offline, aws.s3.S3.Live, FakeWorld(Spec {}), FakeS3() } {
+        let none = UploadOptions { multipart_threshold: 4, part_size: 4, concurrency: 1, checksum: ObjectChecksum.None }
+        let _ = send(none, to("k"), letters(8))?
         let seen = Fake.seen()
-        assert seen.creates[2].checksum_algorithm.is_none() && seen.creates[2].checksum_type.is_none()
-        assert seen.parts[seen.parts.len() - 1].checksum_algorithm.is_none()
-        let last = seen.completes[2]
-        assert last.checksum_type.is_none() && last.checksum_crc32.is_none() && last.mpu_object_size == .Some(8)
+        assert seen.creates[0].checksum_algorithm.is_none() && seen.creates[0].checksum_type.is_none()
+        for part in seen.parts {
+            assert part.checksum_algorithm.is_none() && part.checksum_crc32.is_none() && part.content_md5.is_none()
+        }
+        let last = seen.completes[0]
+        assert last.checksum_type.is_none() && last.checksum_crc32.is_none()
+        // The size of the object is an extra that the upload states with a checksum, and not
+        // without: nothing goes that the model does not require.
+        assert last.mpu_object_size.is_none()
         let listed = (last.multipart_upload ?? aws.s3.CompletedMultipartUpload {}).parts ?? []
-        assert listed[0].e_tag == .Some("\"p1\"") && listed[0].checksum_crc32.is_none()
-        // Naming an algorithm and asking for no checksum cannot both be meant.
-        assert failure_of(try send(off, sha, letters(8))).message == "the request names the checksum algorithm SHA256, and `Checksums.Off` asks for none"
+        assert listed.len() == 2 && listed[0].e_tag == .Some("\"p1\"") && listed[0].checksum_crc32.is_none()
+
+        // Naming an algorithm, or stating a checksum, and stating none cannot both be meant.
+        let sha = aws.s3.PutObjectRequest { bucket: "bucket", key: "k", checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.SHA256) }
+        assert failure_of(try send(none, sha, letters(8))).message == "the request names the checksum algorithm SHA256, and `ObjectChecksum.None` states none"
+        let crc = aws.s3.PutObjectRequest { bucket: "bucket", key: "k", checksum_crc32: .Some("AAAAAA==") }
+        assert failure_of(try send(none, crc, letters(8))).message.contains("states a CRC32 of the whole body, and `ObjectChecksum.None` states no checksum")
+        assert Fake.seen().events.len() == 4
+
+        // A body that goes in one request is not the option's to speak of: what the request
+        // says goes with the `PutObject` as it is.
+        let whole = UploadOptions { multipart_threshold: 100, part_size: 4, concurrency: 1, checksum: ObjectChecksum.None }
+        let _ = send(whole, sha, letters(8))?
+        assert Fake.seen().puts[0].checksum_algorithm == .Some(aws.s3.ChecksumAlgorithm.SHA256)
     }
 }
