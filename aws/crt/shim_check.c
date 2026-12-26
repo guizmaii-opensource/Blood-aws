@@ -66,6 +66,8 @@
  *   - a busy pool: a long row of callers that left before the connection came free, a caller
  *     that waits longer than the pool lets one wait, and that the waits of callers that left end;
  *   - a caller that asks again as soon as it has its answer, on one processor: one connection;
+ *   - a caller that comes for its outcome when the exchange is over and its connection not back
+ *     in the pool yet: one connection too;
  *   - a long row of waiting calls whose requests the CRT will not write;
  *   - a runtime that is closed: what is called on it afterwards, or on a number that never named
  *     one, is refused, and closing waits for a call that still holds the runtime;
@@ -203,6 +205,10 @@ static int s_failures = 0;
 #define S3_KEY "AKIAIOSFODNN7EXAMPLE"
 #define S3_SECRET "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 #define S3_TIME 1369353600000ull
+
+#ifndef BA_CHECK_HOLD_MS
+#define BA_CHECK_HOLD_MS 0 /* as in shim.c: how long that file holds up the end of every exchange */
+#endif
 
 static void s_pause_ms(long ms) {
     struct timespec pause = {.tv_sec = ms / 1000, .tv_nsec = (ms % 1000) * 1000 * 1000};
@@ -6160,6 +6166,10 @@ static void s_upload_answer(uint64_t rt, struct uploaded *u) {
     }
 }
 
+/* How long s_upload waits between the end of its body and its first question about the answer
+ * (s_check_asked_late). */
+static atomic_long s_answer_pause_ms;
+
 /*
  * One upload: `len` bytes of s_pattern in pieces of `piece`, to `url` with `headers`, and the
  * answer. `stop_at`, when it is not SIZE_MAX, is where the writer stops without an end and
@@ -6233,8 +6243,69 @@ static struct uploaded s_upload(
     if (u.code == -9) {
         return u;
     }
+    if (atomic_load(&s_answer_pause_ms) > 0) {
+        s_pause_ms(atomic_load(&s_answer_pause_ms));
+    }
     s_upload_answer(rt, &u);
     return u;
+}
+
+/*
+ * A caller that comes late for its outcome: one connection all the same. An exchange is over a
+ * moment before its connection is back in the pool, and only then is its caller told. One that
+ * was waiting hears nothing before. One that first asks in that moment must not be let through
+ * either: it would ask for its next connection while the pool is without this one, and the pool
+ * would open another.
+ *
+ * The moment is a few microseconds, and BA_CHECK_HOLD_MS makes it that long: the callers here
+ * come in the middle of it. Every answer is asked for late (LATE), or is the answer to an upload,
+ * which is never there before its request is written.
+ */
+static void s_check_asked_late(struct server *server) {
+    uint64_t rt = s_runtime();
+    char url[64];
+    long into_the_hold = BA_CHECK_HOLD_MS / 2 + 1;
+
+    /* A call without a descriptor, whose caller waits inside the shim. */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/", (unsigned)server->port);
+    int before = s_server_accepted(server);
+    for (int i = 0; i < 3; ++i) {
+        int32_t code = 1;
+        int32_t fd = -2;
+        uint8_t err[256];
+        size_t err_len = 0;
+        void *call = blood_aws_http_start(
+            rt, B("GET"), (const uint8_t *)url, strlen(url), B("x-check-late\n10\n"), NULL, 0, 5000, 0, 0, &fd, &code, err,
+            sizeof(err), &err_len);
+        CHECK(call != NULL, "a call to ask late for: code %d: %.*s", code, (int)err_len, err);
+        if (call == NULL) {
+            continue;
+        }
+        s_pause_ms(10 + into_the_hold);
+        blood_aws_http_wait(call, 0);
+        void *r = blood_aws_http_take(call, &code, err, sizeof(err), &err_len);
+        CHECK(r != NULL && blood_aws_result_status(r) == 200, "a call asked for late: code %d: %.*s", code, (int)err_len, err);
+        blood_aws_result_free(r);
+        blood_aws_http_drop(call);
+    }
+    CHECK(
+        s_server_accepted(server) == before + 1, "calls whose callers came late for the outcome took %d connections",
+        s_server_accepted(server) - before);
+
+    /* An upload, whose caller asks whether there is an answer before it waits for one. */
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u/upload", (unsigned)server->port);
+    before = s_server_accepted(server);
+    atomic_store(&s_answer_pause_ms, into_the_hold);
+    for (int i = 0; i < 3; ++i) {
+        struct uploaded u = s_upload(rt, url, "x-check-upload\nsum\ncontent-length\n1000\n", 1000, 1000, 0, 5000, SIZE_MAX);
+        CHECK(u.code == 0 && u.status == 200, "an upload whose answer is asked for late: code %d, status %u (%s)", u.code, u.status, u.err);
+    }
+    atomic_store(&s_answer_pause_ms, 0);
+    CHECK(
+        s_server_accepted(server) == before, "uploads whose callers came late for the answer took %d more connections",
+        s_server_accepted(server) - before);
+    blood_aws_runtime_free(rt);
+    CHECK(s_crt_threads_settled() == 0, "threads left after the callers that came late: %d", s_crt_threads());
 }
 
 static void s_check_uploads(struct server *server, uint16_t silent_port) {
@@ -6787,6 +6858,7 @@ int main(void) {
     s_check_two_responses_streamed(&answering);
     s_check_leaving_as_the_exchange_ends(&answering);
     s_check_uploads(&answering, silent.port);
+    s_check_asked_late(&answering);
     struct server speaking_h2;
     s_server_start(&speaking_h2, 2);
     s_check_http2(&speaking_h2, &answering);

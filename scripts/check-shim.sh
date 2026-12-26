@@ -9,7 +9,8 @@
 # connection back to its pool as an exchange ends, the caller asks for the next one a
 # moment later, and what the CRT still does to the connection in between is seen by
 # that next call on a slow machine only. Held for 30 ms (BA_CHECK_HOLD_MS), it is seen
-# every time.
+# every time. The same hold comes a second time, between the moment an exchange is over and the
+# moment its connection is back in the pool: a caller that asks in between is seen every time too.
 #
 # The sanitizer runs link their own copies of the CRT, built with the same
 # sanitizer, so that the checks reach into the CRT: AddressSanitizer then sees a

@@ -436,6 +436,111 @@ test "DynamoDB goes to the endpoint of the account its credentials name, as the 
     }
 }
 
+/// `OwnedNetFake` with a DynamoDB that says where its calls go: at `cell-1.ddb.us-east-1.amazonaws.com`
+/// when `discovery` is `answers`, with an error when it is `denies`, and not at all, as a
+/// network without a way there, when it is `deaf`. The question is noted like every request,
+/// with `(DescribeEndpoints)` behind it.
+priv layer FoundNetFake(w: std.sync.Shared<std.sync.Mutex<Vec<str>>>, account: str, discovery: str): aws.Transport, aws.Signer {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        let asks = (req.header("x-amz-target") ?? "") == "DynamoDB_20120810.DescribeEndpoints"
+        let line = "${req.method} ${req.url} for ${req.header("x-signed-for") ?? "nobody"}${if asks { " (DescribeEndpoints)" } else { "" }}"
+        std.sync.Shared.with_mutex<Vec<str>, bool>(w, |mut lines: Vec<str>| -> bool {
+            lines.push(line)
+            true
+        })
+        if !asks { return aws.HttpResponse { status: 200 } }
+        if discovery == "deaf" { fail aws.Error { kind: .Transport, code: "ConnectionError", message: "connection refused", retryable: true } }
+        if discovery == "denies" {
+            return aws.HttpResponse { status: 400, headers: [aws.Header { name: "x-amzn-errortype", value: "AccessDeniedException" }], body: std.bytes.of_str("{\"message\":\"not allowed to ask\"}") }
+        }
+        aws.HttpResponse { status: 200, body: std.bytes.of_str("{\"Endpoints\":[{\"Address\":\"cell-1.ddb.us-east-1.amazonaws.com\",\"CachePeriodInMinutes\":1440}]}") }
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let headers = req.headers.clone()
+        headers.push(aws.Header { name: "x-signed-for", value: "${signing_region}/${signing_name}" })
+        aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+
+    fn account_id() -> str fails { aws.Error } {
+        account.clone()
+    }
+}
+
+/// Two `DescribeTable` calls, one after the other: the codes of those that failed.
+priv fn described_twice(table: str) -> Vec<str> needs { aws.dynamodb.DynamoDb } {
+    let failures: Vec<str> = []
+    for _ in 0..2 {
+        let out = try aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: table.clone() })
+        if out is .Err(e) { failures.push("failed: ${e.code}") }
+    }
+    failures
+}
+
+/// One way of calling DynamoDB through `aws.Call.Discovery`, and the requests it is to send.
+priv struct Found {
+    config: aws.Config
+    account: str = "111111111111"
+    discovery: str = "answers"
+    table: str = "jobs"
+    sends: Vec<str>
+}
+
+priv fn discovering(mode: aws.EndpointDiscovery) -> aws.Config {
+    aws.Config { region_name: "us-east-1", endpoint_discovery: mode }
+}
+
+priv const DDB_AT_ACCOUNT: str = "POST https://111111111111.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+priv const DDB_AT_CELL: str = "POST https://cell-1.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb"
+priv const DDB_ASKED_AT_ACCOUNT: str = "POST https://111111111111.ddb.us-east-1.amazonaws.com/ for us-east-1/dynamodb (DescribeEndpoints)"
+priv const DDB_ASKED_AT_REGION: str = "POST https://dynamodb.us-east-1.amazonaws.com/ for us-east-1/dynamodb (DescribeEndpoints)"
+
+test "DynamoDB asks where its calls go only when the settings turn discovery on, and a discovered address stands in for the endpoint of the account" {
+    // What the model says: 46 operations that can be discovered and none that must be.
+    let api = aws.dynamodb.DynamoDb.api()
+    assert api.discovery == "DescribeEndpoints" && api.discovered == ""
+    assert api.discoverable.split(" ").len() == 46
+    assert aws.internal.marked(api.discoverable, "GetItem") && aws.internal.marked(api.discoverable, "DescribeTable")
+    assert !aws.internal.marked(api.discoverable, "DescribeEndpoints") && !aws.internal.marked(api.discoverable, "ExecuteStatement")
+
+    let required = discovering(.Enabled)
+    required.account_id_endpoint_mode = .Required
+    let local = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566", endpoint_discovery: .Enabled }
+    let ways: Vec<Found> = [
+        // As the settings come, and turned off: nothing is asked, with the layer provided too.
+        Found { config: in_region("us-east-1"), sends: [DDB_AT_ACCOUNT, DDB_AT_ACCOUNT] },
+        Found { config: discovering(.Disabled), sends: [DDB_AT_ACCOUNT, DDB_AT_ACCOUNT] },
+        // Turned on: one question, which goes where every call of the account goes, and the
+        // calls go where the answer says. botocore 1.45.8 sends the three requests to the
+        // same three hosts.
+        Found { config: discovering(.Enabled), sends: [DDB_ASKED_AT_ACCOUNT, DDB_AT_CELL, DDB_AT_CELL] },
+        Found { config: discovering(.Enabled), account: "", sends: [DDB_ASKED_AT_REGION, DDB_AT_CELL, DDB_AT_CELL] },
+        // The discovered address wins where the endpoint of an account is required too, and
+        // over the account an ARN names: botocore replaces the URL of the rules whatever it is.
+        Found { config: required, sends: [DDB_ASKED_AT_ACCOUNT, DDB_AT_CELL, DDB_AT_CELL] },
+        Found { config: discovering(.Enabled), table: "arn:aws:dynamodb:us-east-1:222222222222:table/jobs", sends: [DDB_ASKED_AT_ACCOUNT, DDB_AT_CELL, DDB_AT_CELL] },
+        // No way to the question: the calls go to the endpoint of the account, and the second
+        // one does not ask again.
+        Found { config: discovering(.Enabled), discovery: "deaf", sends: [DDB_ASKED_AT_ACCOUNT, DDB_AT_ACCOUNT, DDB_AT_ACCOUNT] },
+        // A question that is refused fails the call, as in botocore, and the next one asks again.
+        Found { config: discovering(.Enabled), discovery: "denies", sends: [DDB_ASKED_AT_ACCOUNT, DDB_ASKED_AT_ACCOUNT, "failed: AccessDeniedException", "failed: AccessDeniedException"] },
+        // An emulator is addressed as given and asked nothing.
+        Found { config: local, sends: ["POST http://127.0.0.1:4566/ for us-east-1/dynamodb", "POST http://127.0.0.1:4566/ for us-east-1/dynamodb"] },
+    ]
+    for way in ways {
+        let w = net()
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, FoundNetFake(w, way.account, way.discovery), aws.Call.Live(way.config), aws.Call.Discovery(way.config), aws.dynamodb.DynamoDb.Live } {
+            let failures = described_twice(way.table)
+            let lines = net_sent(w)
+            for failure in failures {
+                lines.push(failure.clone())
+            }
+            assert lines == way.sends
+        }
+        net_hang_up(move w)
+    }
+}
+
 priv const USERS_TABLE: str = "arn:aws:dynamodb:us-east-1:333333333333:table/users"
 
 priv fn dynamodb_batch(config: aws.Config, account: str, tables: Vec<str>) -> str needs { std.sys.Random } {

@@ -226,6 +226,9 @@ priv struct Shape {
     /// not handle the operation, which must go to an address the service's discovery
     /// operation gives.
     priv discovered: bool = false
+    /// The same trait without `required: true`: the regional endpoint handles the operation,
+    /// and it can go to an address the service's discovery operation gives as well.
+    priv discoverable: bool = false
     /// `smithy.api#auth` on an operation: the ways it authenticates, most wanted first, where
     /// the model says so for the operation itself. An empty list is an operation that takes
     /// no authentication.
@@ -678,6 +681,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
         shape.static_params = static_params_text(traits)
         shape.context_paths = context_paths_of(traits)
         shape.discovered = trait_flag(traits, "aws.api#clientDiscoveredEndpoint", "required")
+        shape.discoverable = has_trait(traits, "aws.api#clientDiscoveredEndpoint") && !shape.discovered
         shape.paging = paging_of(traits)
         read_waiters(traits, mut shape.waiters)
         if traits is .Some(given) {

@@ -295,6 +295,11 @@ priv struct OpDef {
     priv discovery_handled: bool = false
     /// The operation that gives that address, as the client calls it: `describe_endpoints`.
     priv discovery: str = ""
+    /// The regional endpoint handles the operation, and it can go to an address `discovery`
+    /// gives as well (`aws.api#clientDiscoveredEndpoint`, not required), which
+    /// `aws.Call.Discovery` looks up where the settings ask for it. Only where the client
+    /// can call `discovery`.
+    priv discoverable: bool = false
     /// How the answer is read when it does not come whole: `events` for an operation that
     /// answers with events (`aws.Events`), `duplex` for one that is sent events as well while
     /// it answers (`aws.Duplex`), `bytes` for the variant of an operation that hands its
@@ -388,6 +393,9 @@ priv struct Plan {
     /// cannot ask: the operation is not generated, or the service speaks no awsJson.
     priv discovery: str = ""
     priv discovered: str = ""
+    /// The operations that can go where `discovery` says and need not, as
+    /// `aws.Api.discoverable` takes them.
+    priv discoverable: str = ""
     /// The endpoint rule set of the model, a JSON document, with the parameters the model
     /// fixes for single operations added under `operationParams`. Empty when the model has
     /// no rule set.
@@ -2412,6 +2420,7 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
             token: if !rest && reasons[k].is_empty() { token_member(model, op.input, protocol) } else { "" },
             auth: if op_auth == service_auth { "" } else { op_auth },
             discovered: reasons[k].is_empty() && op.discovered,
+            discoverable: reasons[k].is_empty() && op.discoverable,
             answer: if sends[k] is .Some(_) { "duplex" } else if streams[k] is .Some(_) { "events" } else { "" },
             events: if streams[k] is .Some(found) { names[found.union].clone() } else { "" },
             sends: if sends[k] is .Some(found) { names[found.union].clone() } else { "" },
@@ -2473,7 +2482,18 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
     // endpoint discovery speak it.
     let finder_wire = if finder.is_empty() || !(protocol == "awsJson1_0" || protocol == "awsJson1_1") { "" } else { shape_name(traits.discovery_operation) }
     let discovered: Vec<str> = []
+    let discoverable: Vec<str> = []
     for k in 0..ops.len() {
+        if ops[k].discoverable {
+            // Nothing is said of an address that nobody here can ask for: the operation goes
+            // to the regional endpoint, which handles it.
+            ops[k].discoverable = !finder_wire.is_empty()
+            if ops[k].discoverable {
+                ops[k].discovery = finder.clone()
+                discoverable.push(ops[k].wire.clone())
+            }
+            continue
+        }
         if !ops[k].discovered { continue }
         ops[k].discovery = finder.clone()
         if finder_wire.is_empty() { continue }
@@ -2591,8 +2611,9 @@ priv fn plan(model: Model, source: str) -> Plan fails { Error } {
         headers: fixed_headers(traits.sdk_id, traits.version),
         retryable: std.text.join(retryable, " "),
         throttling: std.text.join(throttling, " "),
-        discovery: if discovered.is_empty() { "" } else { finder_wire },
+        discovery: if discovered.is_empty() && discoverable.is_empty() { "" } else { finder_wire },
         discovered: std.text.join(discovered, " "),
+        discoverable: std.text.join(discoverable, " "),
         protocol,
         target_prefix: if rest || query { "" } else { service_shape.name.clone() },
         version: traits.version.clone(),

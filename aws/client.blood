@@ -25,7 +25,9 @@ namespace aws
 /// `discovery` names the operation that says where the operations listed in `discovered` go,
 /// with a space between them, for a service the regional endpoint does not handle all of:
 /// `discovery: "DescribeEndpoints", discovered: "Query CancelQuery"` (see `aws.Api.discovered`
-/// and `aws.Call.Discovery`).
+/// and `aws.Call.Discovery`). `discoverable` lists, the same way, the operations that can go
+/// where `discovery` says and are handled at the regional endpoint too (see
+/// `aws.Api.discoverable`).
 pub trait api {}
 
 /// Operation attribute. `name` is the operation's name in the model, and all an operation
@@ -156,9 +158,10 @@ priv const API_KEYS: [str; 5] = ["sdk_id", "endpoint_prefix", "signing_name", "p
 /// The `@aws.api(...)` keys only some services use: an awsJson and an rpcv2Cbor service
 /// must give `target_prefix`, a restXml service may give `xml_namespace`, and any service
 /// may give `headers`, `retryable` and `throttling`, the codes of the errors its model
-/// marks so, and `discovery` and `discovered`, the operation that says where the operations
-/// with a discovered endpoint go and those operations.
-priv const API_OPTIONAL_KEYS: [str; 7] = ["target_prefix", "xml_namespace", "headers", "retryable", "throttling", "discovery", "discovered"]
+/// marks so, and `discovery`, `discovered` and `discoverable`, the operation that says where
+/// the operations with a discovered endpoint go, those operations, and the ones that can go
+/// there.
+priv const API_OPTIONAL_KEYS: [str; 8] = ["target_prefix", "xml_namespace", "headers", "retryable", "throttling", "discovery", "discovered", "discoverable"]
 
 /// The `@aws.api(...)` key that names the function returning the endpoint rule set of the
 /// service: `endpoint_rules: aws.sqs.endpoint_rules`. What it returns becomes

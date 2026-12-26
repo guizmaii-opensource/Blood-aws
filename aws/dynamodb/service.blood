@@ -6,7 +6,7 @@ namespace aws.dynamodb
 /// operating and scaling a distributed database, so that you don't have to worry about hardware
 /// provisioning, setup and configuration, replication, software patching, or cluster scaling.
 @derive(aws.Client)
-@aws.api(sdk_id: "DynamoDB", endpoint_prefix: "dynamodb", signing_name: "dynamodb", protocol: "awsJson1_0", target_prefix: "DynamoDB_20120810", version: "2012-08-10", retryable: "ReplicatedWriteConflictException", endpoint_rules: aws.dynamodb.endpoint_rules)
+@aws.api(sdk_id: "DynamoDB", endpoint_prefix: "dynamodb", signing_name: "dynamodb", protocol: "awsJson1_0", target_prefix: "DynamoDB_20120810", version: "2012-08-10", retryable: "ReplicatedWriteConflictException", discovery: "DescribeEndpoints", discoverable: "BatchGetItem BatchWriteItem CancelBulkOperation CreateBackup CreateGlobalTable CreateTable DeleteBackup DeleteItem DeleteResourcePolicy DeleteTable DescribeBackup DescribeBulkOperation DescribeContinuousBackups DescribeGlobalTable DescribeGlobalTableSettings DescribeKinesisStreamingDestination DescribeLimits DescribeTable DescribeTimeToLive DisableKinesisStreamingDestination EnableKinesisStreamingDestination GetItem GetResourcePolicy ListBackups ListBulkOperations ListGlobalTables ListTables ListTagsOfResource PutItem PutResourcePolicy Query RestoreTableFromBackup RestoreTableToPointInTime Scan StartBulkPutItems TagResource TransactGetItems TransactWriteItems UntagResource UpdateContinuousBackups UpdateGlobalTable UpdateGlobalTableSettings UpdateItem UpdateKinesisStreamingDestination UpdateTable UpdateTimeToLive", endpoint_rules: aws.dynamodb.endpoint_rules)
 pub shareable service DynamoDb {
     /// This operation allows you to perform batch reads or writes on data stored in DynamoDB, using
     /// PartiQL. Each read statement in a BatchExecuteStatement must specify an equality condition
@@ -23,6 +23,11 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "BatchGetItem", endpoint_params: aws.dynamodb.endpoint.batch_get_item)
     fn batch_get_item(input: BatchGetItemInput) -> BatchGetItemOutput fails { aws.Error }
 
@@ -37,6 +42,11 @@ pub shareable service DynamoDb {
     /// `ItemCollectionSizeLimitExceededException`, `ProvisionedThroughputExceededException`,
     /// `ReplicatedWriteConflictException`, `RequestLimitExceeded`, `ResourceNotFoundException`,
     /// `ThrottlingException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "BatchWriteItem", endpoint_params: aws.dynamodb.endpoint.batch_write_item)
     fn batch_write_item(input: BatchWriteItemInput) -> BatchWriteItemOutput fails { aws.Error }
 
@@ -45,6 +55,11 @@ pub shareable service DynamoDb {
     /// it reaches a terminal status.
     ///
     /// Errors: `InvalidEndpointException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "CancelBulkOperation", endpoint_params: aws.dynamodb.endpoint.cancel_bulk_operation)
     fn cancel_bulk_operation(input: CancelBulkOperationInput) -> CancelBulkOperationOutput fails { aws.Error }
 
@@ -53,6 +68,11 @@ pub shareable service DynamoDb {
     /// Errors: `BackupInUseException`, `ContinuousBackupsUnavailableException`,
     /// `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `TableInUseException`, `TableNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "CreateBackup", endpoint_params: aws.dynamodb.endpoint.create_backup)
     fn create_backup(input: CreateBackupInput) -> CreateBackupOutput fails { aws.Error }
 
@@ -62,6 +82,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `GlobalTableAlreadyExistsException`, `InternalServerError`,
     /// `InvalidEndpointException`, `LimitExceededException`, `TableNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "CreateGlobalTable", endpoint_params: aws.dynamodb.endpoint.create_global_table)
     fn create_global_table(input: CreateGlobalTableInput) -> CreateGlobalTableOutput fails { aws.Error }
 
@@ -71,6 +96,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "CreateTable", endpoint_params: aws.dynamodb.endpoint.create_table)
     fn create_table(input: CreateTableInput) -> CreateTableOutput fails { aws.Error }
 
@@ -78,6 +108,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `BackupInUseException`, `BackupNotFoundException`, `InternalServerError`,
     /// `InvalidEndpointException`, `LimitExceededException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DeleteBackup", endpoint_params: aws.dynamodb.endpoint.delete_backup)
     fn delete_backup(input: DeleteBackupInput) -> DeleteBackupOutput fails { aws.Error }
 
@@ -89,6 +124,11 @@ pub shareable service DynamoDb {
     /// `ProvisionedThroughputExceededException`, `ReplicatedWriteConflictException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionConflictException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DeleteItem", endpoint_params: aws.dynamodb.endpoint.delete_item)
     fn delete_item(input: DeleteItemInput) -> DeleteItemOutput fails { aws.Error }
 
@@ -96,6 +136,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `PolicyNotFoundException`, `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DeleteResourcePolicy", endpoint_params: aws.dynamodb.endpoint.delete_resource_policy)
     fn delete_resource_policy(input: DeleteResourcePolicyInput) -> DeleteResourcePolicyOutput fails { aws.Error }
 
@@ -108,18 +153,33 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DeleteTable", endpoint_params: aws.dynamodb.endpoint.delete_table)
     fn delete_table(input: DeleteTableInput) -> DeleteTableOutput fails { aws.Error }
 
     /// Describes an existing backup of a table.
     ///
     /// Errors: `BackupNotFoundException`, `InternalServerError`, `InvalidEndpointException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeBackup", endpoint_params: aws.dynamodb.endpoint.describe_backup)
     fn describe_backup(input: DescribeBackupInput) -> DescribeBackupOutput fails { aws.Error }
 
     /// Describes the specified bulk operation.
     ///
     /// Errors: `InvalidEndpointException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeBulkOperation", endpoint_params: aws.dynamodb.endpoint.describe_bulk_operation)
     fn describe_bulk_operation(input: DescribeBulkOperationInput) -> DescribeBulkOperationOutput fails { aws.Error }
 
@@ -128,6 +188,11 @@ pub shareable service DynamoDb {
     /// enabled, PointInTimeRecoveryStatus will be set to ENABLED.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `TableNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeContinuousBackups", endpoint_params: aws.dynamodb.endpoint.describe_continuous_backups)
     fn describe_continuous_backups(input: DescribeContinuousBackupsInput) -> DescribeContinuousBackupsOutput fails { aws.Error }
 
@@ -151,12 +216,22 @@ pub shareable service DynamoDb {
     /// Returns information about the specified global table.
     ///
     /// Errors: `GlobalTableNotFoundException`, `InternalServerError`, `InvalidEndpointException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeGlobalTable", endpoint_params: aws.dynamodb.endpoint.describe_global_table)
     fn describe_global_table(input: DescribeGlobalTableInput) -> DescribeGlobalTableOutput fails { aws.Error }
 
     /// Describes Region-specific settings for a global table.
     ///
     /// Errors: `GlobalTableNotFoundException`, `InternalServerError`, `InvalidEndpointException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeGlobalTableSettings", endpoint_params: aws.dynamodb.endpoint.describe_global_table_settings)
     fn describe_global_table_settings(input: DescribeGlobalTableSettingsInput) -> DescribeGlobalTableSettingsOutput fails { aws.Error }
 
@@ -169,6 +244,11 @@ pub shareable service DynamoDb {
     /// Returns information about the status of Kinesis streaming.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeKinesisStreamingDestination", endpoint_params: aws.dynamodb.endpoint.describe_kinesis_streaming_destination)
     fn describe_kinesis_streaming_destination(input: DescribeKinesisStreamingDestinationInput) -> DescribeKinesisStreamingDestinationOutput fails { aws.Error }
 
@@ -176,6 +256,11 @@ pub shareable service DynamoDb {
     /// Region, both for the Region as a whole and for any one DynamoDB table that you create there.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeLimits")
     fn describe_limits(input: DescribeLimitsInput) -> DescribeLimitsOutput fails { aws.Error }
 
@@ -183,6 +268,11 @@ pub shareable service DynamoDb {
     /// created, the primary key schema, and any indexes on the table.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeTable", endpoint_params: aws.dynamodb.endpoint.describe_table)
     fn describe_table(input: DescribeTableInput) -> DescribeTableOutput fails { aws.Error }
 
@@ -195,6 +285,11 @@ pub shareable service DynamoDb {
     /// Gives a description of the Time to Live (TTL) status on the specified table.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DescribeTimeToLive", endpoint_params: aws.dynamodb.endpoint.describe_time_to_live)
     fn describe_time_to_live(input: DescribeTimeToLiveInput) -> DescribeTimeToLiveOutput fails { aws.Error }
 
@@ -203,6 +298,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "DisableKinesisStreamingDestination", endpoint_params: aws.dynamodb.endpoint.disable_kinesis_streaming_destination)
     fn disable_kinesis_streaming_destination(input: KinesisStreamingDestinationInput) -> KinesisStreamingDestinationOutput fails { aws.Error }
 
@@ -213,6 +313,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "EnableKinesisStreamingDestination", endpoint_params: aws.dynamodb.endpoint.enable_kinesis_streaming_destination)
     fn enable_kinesis_streaming_destination(input: KinesisStreamingDestinationInput) -> KinesisStreamingDestinationOutput fails { aws.Error }
 
@@ -252,6 +357,11 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "GetItem", endpoint_params: aws.dynamodb.endpoint.get_item)
     fn get_item(input: GetItemInput) -> GetItemOutput fails { aws.Error }
 
@@ -260,6 +370,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `PolicyNotFoundException`,
     /// `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "GetResourcePolicy", endpoint_params: aws.dynamodb.endpoint.get_resource_policy)
     fn get_resource_policy(input: GetResourcePolicyInput) -> GetResourcePolicyOutput fails { aws.Error }
 
@@ -275,6 +390,11 @@ pub shareable service DynamoDb {
     /// in a page. You can also specify a maximum number of entries to be returned in a page.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "ListBackups", endpoint_params: aws.dynamodb.endpoint.list_backups)
     fn list_backups(input: ListBackupsInput) -> ListBackupsOutput fails { aws.Error }
 
@@ -283,6 +403,11 @@ pub shareable service DynamoDb {
     /// Results are paginated. Use the NextToken parameter to retrieve additional results.
     ///
     /// Errors: `InvalidEndpointException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "ListBulkOperations")
     fn list_bulk_operations(input: ListBulkOperationsInput) -> ListBulkOperationsOutput fails { aws.Error }
 
@@ -302,6 +427,11 @@ pub shareable service DynamoDb {
     /// Lists all global tables that have a replica in the specified Region.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "ListGlobalTables")
     fn list_global_tables(input: ListGlobalTablesInput) -> ListGlobalTablesOutput fails { aws.Error }
 
@@ -315,6 +445,11 @@ pub shareable service DynamoDb {
     /// from ListTables is paginated, with each page returning a maximum of 100 table names.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "ListTables")
     fn list_tables(input: ListTablesInput) -> ListTablesOutput fails { aws.Error }
 
@@ -322,6 +457,11 @@ pub shareable service DynamoDb {
     /// per second, per account.
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "ListTagsOfResource", endpoint_params: aws.dynamodb.endpoint.list_tags_of_resource)
     fn list_tags_of_resource(input: ListTagsOfResourceInput) -> ListTagsOfResourceOutput fails { aws.Error }
 
@@ -337,6 +477,11 @@ pub shareable service DynamoDb {
     /// `ProvisionedThroughputExceededException`, `ReplicatedWriteConflictException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionConflictException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "PutItem", endpoint_params: aws.dynamodb.endpoint.put_item)
     fn put_item(input: PutItemInput) -> PutItemOutput fails { aws.Error }
 
@@ -346,6 +491,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `PolicyNotFoundException`, `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "PutResourcePolicy", endpoint_params: aws.dynamodb.endpoint.put_resource_policy)
     fn put_resource_policy(input: PutResourcePolicyInput) -> PutResourcePolicyOutput fails { aws.Error }
 
@@ -356,6 +506,11 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "Query", endpoint_params: aws.dynamodb.endpoint.query)
     fn query(input: QueryInput) -> QueryOutput fails { aws.Error }
 
@@ -365,6 +520,11 @@ pub shareable service DynamoDb {
     /// Errors: `BackupInUseException`, `BackupNotFoundException`, `InternalServerError`,
     /// `InvalidEndpointException`, `LimitExceededException`, `TableAlreadyExistsException`,
     /// `TableInUseException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "RestoreTableFromBackup", endpoint_params: aws.dynamodb.endpoint.restore_table_from_backup)
     fn restore_table_from_backup(input: RestoreTableFromBackupInput) -> RestoreTableFromBackupOutput fails { aws.Error }
 
@@ -377,6 +537,11 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `InvalidRestoreTimeException`,
     /// `LimitExceededException`, `PointInTimeRecoveryUnavailableException`,
     /// `TableAlreadyExistsException`, `TableInUseException`, `TableNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "RestoreTableToPointInTime", endpoint_params: aws.dynamodb.endpoint.restore_table_to_point_in_time)
     fn restore_table_to_point_in_time(input: RestoreTableToPointInTimeInput) -> RestoreTableToPointInTimeOutput fails { aws.Error }
 
@@ -387,6 +552,11 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "Scan", endpoint_params: aws.dynamodb.endpoint.scan)
     fn scan(input: ScanInput) -> ScanOutput fails { aws.Error }
 
@@ -404,6 +574,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `IdempotentParameterMismatchException`, `InvalidEndpointException`,
     /// `LimitExceededException`, `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "StartBulkPutItems", token: "ClientToken", endpoint_params: aws.dynamodb.endpoint.start_bulk_put_items)
     fn start_bulk_put_items(input: StartBulkPutItemsInput) -> StartBulkPutItemsOutput fails { aws.Error }
 
@@ -413,6 +588,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "TagResource", endpoint_params: aws.dynamodb.endpoint.tag_resource)
     fn tag_resource(input: TagResourceInput) fails { aws.Error }
 
@@ -426,6 +606,11 @@ pub shareable service DynamoDb {
     /// Errors: `InternalServerError`, `InvalidEndpointException`,
     /// `ProvisionedThroughputExceededException`, `RequestLimitExceeded`,
     /// `ResourceNotFoundException`, `ThrottlingException`, `TransactionCanceledException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "TransactGetItems", endpoint_params: aws.dynamodb.endpoint.transact_get_items)
     fn transact_get_items(input: TransactGetItemsInput) -> TransactGetItemsOutput fails { aws.Error }
 
@@ -439,6 +624,11 @@ pub shareable service DynamoDb {
     /// `InvalidEndpointException`, `ProvisionedThroughputExceededException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionCanceledException`, `TransactionInProgressException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "TransactWriteItems", token: "ClientRequestToken", endpoint_params: aws.dynamodb.endpoint.transact_write_items)
     fn transact_write_items(input: TransactWriteItemsInput) -> TransactWriteItemsOutput fails { aws.Error }
 
@@ -447,6 +637,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "UntagResource", endpoint_params: aws.dynamodb.endpoint.untag_resource)
     fn untag_resource(input: UntagResourceInput) fails { aws.Error }
 
@@ -457,6 +652,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `ContinuousBackupsUnavailableException`, `InternalServerError`,
     /// `InvalidEndpointException`, `TableNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "UpdateContinuousBackups", endpoint_params: aws.dynamodb.endpoint.update_continuous_backups)
     fn update_continuous_backups(input: UpdateContinuousBackupsInput) -> UpdateContinuousBackupsOutput fails { aws.Error }
 
@@ -478,6 +678,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `GlobalTableNotFoundException`, `InternalServerError`, `InvalidEndpointException`,
     /// `ReplicaAlreadyExistsException`, `ReplicaNotFoundException`, `TableNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "UpdateGlobalTable", endpoint_params: aws.dynamodb.endpoint.update_global_table)
     fn update_global_table(input: UpdateGlobalTableInput) -> UpdateGlobalTableOutput fails { aws.Error }
 
@@ -486,6 +691,11 @@ pub shareable service DynamoDb {
     /// Errors: `GlobalTableNotFoundException`, `IndexNotFoundException`, `InternalServerError`,
     /// `InvalidEndpointException`, `LimitExceededException`, `ReplicaNotFoundException`,
     /// `ResourceInUseException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "UpdateGlobalTableSettings", endpoint_params: aws.dynamodb.endpoint.update_global_table_settings)
     fn update_global_table_settings(input: UpdateGlobalTableSettingsInput) -> UpdateGlobalTableSettingsOutput fails { aws.Error }
 
@@ -499,6 +709,11 @@ pub shareable service DynamoDb {
     /// `ProvisionedThroughputExceededException`, `ReplicatedWriteConflictException`,
     /// `RequestLimitExceeded`, `ResourceNotFoundException`, `ThrottlingException`,
     /// `TransactionConflictException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "UpdateItem", endpoint_params: aws.dynamodb.endpoint.update_item)
     fn update_item(input: UpdateItemInput) -> UpdateItemOutput fails { aws.Error }
 
@@ -506,6 +721,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "UpdateKinesisStreamingDestination", endpoint_params: aws.dynamodb.endpoint.update_kinesis_streaming_destination)
     fn update_kinesis_streaming_destination(input: UpdateKinesisStreamingDestinationInput) -> UpdateKinesisStreamingDestinationOutput fails { aws.Error }
 
@@ -514,6 +734,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "UpdateTable", endpoint_params: aws.dynamodb.endpoint.update_table)
     fn update_table(input: UpdateTableInput) -> UpdateTableOutput fails { aws.Error }
 
@@ -531,6 +756,11 @@ pub shareable service DynamoDb {
     ///
     /// Errors: `InternalServerError`, `InvalidEndpointException`, `LimitExceededException`,
     /// `ResourceInUseException`, `ResourceNotFoundException`.
+    ///
+    /// The model says this operation can go to an address that `describe_endpoints` returns, and
+    /// the regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
     @aws.op(name: "UpdateTimeToLive", endpoint_params: aws.dynamodb.endpoint.update_time_to_live)
     fn update_time_to_live(input: UpdateTimeToLiveInput) -> UpdateTimeToLiveOutput fails { aws.Error }
 }

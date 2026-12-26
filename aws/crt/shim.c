@@ -2179,6 +2179,9 @@ static void s_on_stream_complete(struct aws_http_stream *stream, int error_code,
         s_check_hold();
         return; /* the task has this callback's reference */
     }
+    /* Held up here too: the outcome is final and its connection not back yet, and a caller that
+     * first asks in this moment is one that has to be kept waiting (s_call_tell_locked). */
+    s_check_hold();
     s_exchange_let_go(call, stream, connection);
     s_check_hold();
 }
@@ -2253,8 +2256,6 @@ static bool s_colon_then_slash(struct aws_byte_cursor text) {
  * event loop thread; without one it can run on the thread that asked, inside
  * aws_http_connection_manager_acquire_connection.
  */
-static void s_end_empty_body(struct ba_http_call *call);
-
 static void s_on_connection(struct aws_http_connection *connection, int error_code, void *user_data) {
     struct ba_http_call *call = user_data;
 
@@ -2326,7 +2327,29 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
     options.on_response_body = s_on_response_body;
     options.on_metrics = s_on_stream_metrics;
     options.on_complete = s_on_stream_complete;
-    options.use_manual_data_writes = call->manual;
+    /*
+     * A body of no bytes is whole as the head of its request goes out, so the CRT is not asked
+     * to wait for pieces of it. Asked to, it takes the request for unfinished until an end is
+     * handed over, and it takes an end only once the request is under way: the head is then on
+     * the wire a turn of the event loop before the CRT gets to that end. A peer that answers
+     * within that turn (one on the same machine can, on a busy one most of all) has answered
+     * "before the end of the body" as far as anyone here can tell, the connection is closed for
+     * it (s_note_early_answer), and the next call pays for a new one.
+     *
+     * The end is noted here instead, before there is a request: no answer comes before that, so
+     * none is taken to have come instead of the body, and the time stands for the one at which
+     * the CRT would have said that the last piece was written (s_on_stream_metrics).
+     */
+    bool no_body = call->manual && call->fixed && call->fixed_len == 0;
+    if (no_body) {
+        aws_mutex_lock(&call->lock);
+        call->end_asked = true;
+        call->end_asked_ns = s_now_ns();
+        call->end_written = true;
+        call->end_written_ns = call->end_asked_ns;
+        aws_mutex_unlock(&call->lock);
+    }
+    options.use_manual_data_writes = call->manual && !no_body;
 
     aws_atomic_fetch_add(&call->refs, 1); /* the completion callback's */
     call->h2 = aws_http_connection_get_version(connection) == AWS_HTTP_VERSION_2;
@@ -2346,11 +2369,6 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
         if (aws_http_stream_activate(stream) != AWS_OP_SUCCESS) {
             request_error = aws_last_error();
         } else if (call->manual) {
-            /* A body of no bytes is whole as the request goes out: said here, before the peer can
-             * answer a request that the CRT would still take for unfinished. */
-            if (call->fixed && call->fixed_len == 0) {
-                s_end_empty_body(call);
-            }
             /* The CRT takes the body from here on. Whoever waits to write is told. */
             aws_mutex_lock(&call->lock);
             if (!call->over && !call->given_up) {
@@ -2407,10 +2425,13 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
     s_http_call_release(call); /* this callback's */
 }
 
-/* What ends the wait of a caller: the exchange is over, or the head of a stream is there. */
+/* What ends the wait of a caller: the exchange is over and its caller told, or the head of a
+ * stream is there. Not `over` alone: an outcome is final a moment before its connection is back in
+ * the pool, and a caller that came to wait in that moment and was let through would ask for its
+ * next connection while the pool is without this one (s_call_tell_locked). */
 static bool s_call_has_news(void *user_data) {
     struct ba_http_call *call = user_data;
-    return call->over || call->head_ready;
+    return call->settled || call->head_ready;
 }
 
 /*
@@ -3180,33 +3201,6 @@ static void s_on_piece_written(struct aws_http_stream *stream, int error_code, v
     s_http_call_release(call);
 }
 
-/* The end of a body that has no bytes, said by the shim itself as the request goes out. */
-static void s_end_empty_body(struct ba_http_call *call) {
-    struct ba_piece *piece = aws_mem_calloc(call->alloc, 1, sizeof(struct ba_piece));
-    if (piece == NULL) {
-        return; /* the caller's own end says it then */
-    }
-    piece->call = call;
-    piece->end = true;
-    struct aws_http_stream_write_data_options options;
-    AWS_ZERO_STRUCT(options);
-    options.end_stream = true;
-    options.on_complete = s_on_piece_written;
-    options.user_data = piece;
-    aws_mutex_lock(&call->lock);
-    aws_atomic_fetch_add(&call->refs, 1); /* the piece's */
-    if (call->crt_stream != NULL && aws_http_stream_write_data(call->crt_stream, &options) == AWS_OP_SUCCESS) {
-        call->write_busy = true;
-        call->end_asked = true;
-        call->end_asked_ns = s_now_ns();
-        piece = NULL;
-    } else {
-        aws_atomic_fetch_sub(&call->refs, 1);
-    }
-    aws_mutex_unlock(&call->lock);
-    s_piece_destroy(piece);
-}
-
 /*
  * Starts an exchange whose body is written afterwards and returns its number, or 0 with
  * *out_code set. The headers say how the body is framed: a content-length, and exactly that many
@@ -3431,10 +3425,11 @@ static bool s_exchange_can_write(void *user_data) {
     return call->shut || call->over || (call->writable && !call->write_busy && call->write_error == 0);
 }
 
-/* What ends the wait for an answer: the exchange is over, or the head of a stream is there. */
+/* What ends the wait for an answer: the exchange is over and its caller told, or the head of a
+ * stream is there (s_call_has_news). */
 static bool s_exchange_has_answer(void *user_data) {
     struct ba_http_call *call = user_data;
-    return call->shut || call->over || call->head_ready;
+    return call->shut || call->settled || call->head_ready;
 }
 
 /*

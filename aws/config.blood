@@ -28,6 +28,26 @@ pub fn AccountIdEndpointMode.text(mode: AccountIdEndpointMode) -> str {
     }
 }
 
+/// Which calls go to an address their service's discovery operation returns
+/// (`DescribeEndpoints`) and not to the endpoint of its rules: the
+/// `endpoint_discovery_enabled` of the AWS SDKs. `aws.Call.Discovery` is the layer that asks,
+/// and the only reader of this but for `Call.Live`, which refuses what `.Disabled` refuses:
+/// without that layer nothing is discovered, whatever this says.
+@derive(Copy, Eq)
+pub enum EndpointDiscovery {
+    /// Those of the operations the regional endpoint does not handle (`Api.discovered`: the
+    /// operations of Amazon Timestream), and no other. What the SDKs do unless told otherwise.
+    Auto
+    /// Those too of the operations that the regional endpoint handles and that can go to a
+    /// discovered address as well (`Api.discoverable`: most operations of Amazon DynamoDB).
+    /// Each service is asked `DescribeEndpoints` once for every caller and again when its
+    /// answer is too old, so its credentials must be allowed to ask.
+    Enabled
+    /// None. A call of an operation the regional endpoint does not handle is refused before
+    /// anything is sent, as `EndpointDiscoveryRequired`, unless `Config.endpoint_url` is set.
+    Disabled
+}
+
 /// Where Amazon S3 is told the bucket of a call: the `addressing_style` of the AWS SDKs.
 @derive(Copy, Eq)
 pub enum S3AddressingStyle {
@@ -81,6 +101,11 @@ pub struct Config {
     /// Whether the services that have an endpoint for each account are called there:
     /// see `AccountIdEndpointMode`. Without effect with `endpoint_url`.
     pub account_id_endpoint_mode: AccountIdEndpointMode = .Preferred
+    /// Which calls `aws.Call.Discovery` sends to an address their service's discovery
+    /// operation returns: see `EndpointDiscovery`. Without effect with `endpoint_url`. Where
+    /// a call goes to a discovered address it does not go to the endpoint of the caller's
+    /// account (`account_id_endpoint_mode`): the address stands in for it, as in the AWS SDKs.
+    pub endpoint_discovery: EndpointDiscovery = .Auto
     /// Which requests are given a checksum of their body that the caller did not ask for.
     /// `.WhenSupported`: every request of an operation that takes one, a CRC32. It travels in
     /// the header `x-amz-checksum-crc32` where the body is at hand, and behind a body that is
@@ -213,6 +238,17 @@ priv fn env_account_mode() -> AccountIdEndpointMode needs { std.sys.Env } fails 
     fail Error { kind: .Config, code: "InvalidAccountIdEndpointMode", message: "AWS_ACCOUNT_ID_ENDPOINT_MODE is `${written}`, and it can be `preferred`, `disabled` or `required`" }
 }
 
+/// `AWS_ENDPOINT_DISCOVERY_ENABLED`: `true`, `false` or `auto`, in upper or lower case; `auto`
+/// when it is not set. Anything else is refused, as botocore refuses it.
+priv fn env_discovery() -> EndpointDiscovery needs { std.sys.Env } fails { Error } {
+    let written = std.sys.Env.var_non_empty("AWS_ENDPOINT_DISCOVERY_ENABLED") ?? "auto"
+    let word = std.text.ascii_lower_str(written)
+    if word == "auto" { return .Auto }
+    if word == "true" { return .Enabled }
+    if word == "false" { return .Disabled }
+    fail Error { kind: .Config, code: "InvalidEndpointDiscovery", message: "AWS_ENDPOINT_DISCOVERY_ENABLED is `${written}`, and it can be `true`, `false` or `auto`" }
+}
+
 /// Whether `set` can be the regions of a Signature Version 4A: `*`, or region names with
 /// commas between them. It goes into a header that is signed, so nothing else is let in.
 pub fn region_set_ok(set: str) -> bool {
@@ -251,7 +287,7 @@ priv fn env_region_set() -> str needs { std.sys.Env } fails { Error } {
 
 /// `AWS_REGION`, else `AWS_DEFAULT_REGION`, plus the optional `AWS_ENDPOINT_URL`,
 /// `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
-/// `AWS_REQUEST_CHECKSUM_CALCULATION`, `AWS_RESPONSE_CHECKSUM_VALIDATION`,
+/// `AWS_ENDPOINT_DISCOVERY_ENABLED`, `AWS_REQUEST_CHECKSUM_CALCULATION`, `AWS_RESPONSE_CHECKSUM_VALIDATION`,
 /// `AWS_SIGV4A_SIGNING_REGION_SET`, `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH`,
 /// `AWS_S3_USE_ARN_REGION`, `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS`,
 /// `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` and `AWS_STS_REGIONAL_ENDPOINTS`: the variables of
@@ -268,6 +304,7 @@ pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
         use_fips: env_flag("AWS_USE_FIPS_ENDPOINT"),
         use_dual_stack: env_flag("AWS_USE_DUALSTACK_ENDPOINT"),
         account_id_endpoint_mode: env_account_mode()?,
+        endpoint_discovery: env_discovery()?,
         request_checksums: env_checksums("AWS_REQUEST_CHECKSUM_CALCULATION")?,
         response_checksums: env_checksums("AWS_RESPONSE_CHECKSUM_VALIDATION")?,
         sigv4a_signing_region_set: env_region_set()?,

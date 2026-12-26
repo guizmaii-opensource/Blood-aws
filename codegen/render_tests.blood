@@ -531,7 +531,7 @@ test "the header keeps the model's name on one line" {
     assert one_line("") == ""
 }
 
-test "an operation that wants a discovered endpoint says so, and which operation gives it" {
+test "an operation that wants a discovered endpoint, or can have one, says so, and which operation gives it" {
     let marked = sample_with("\"output\": {\"target\": \"com.example#PingOutput\"},\n            \"traits\": {", "\"output\": {\"target\": \"com.example#PingOutput\"},\n            \"traits\": {\"aws.api#clientDiscoveredEndpoint\": {\"required\": true}, ")
     // Without the service saying which operation gives the address, the doc cannot name it.
     let .Ok(unnamed) = plan_text(marked) else {
@@ -576,6 +576,28 @@ test "an operation that wants a discovered endpoint says so, and which operation
     }
     assert !the_op(optional, "Ping").discovered
     assert !the_op(sample_plan(), "Ping").discovered
+    // Nobody can ask where it may go: nothing is said of it.
+    assert !the_op(optional, "Ping").discoverable && optional.discoverable == "" && optional.discovery == ""
+    assert !std.text.contains(render_service_as(optional, true), "discover")
+    assert !the_op(named, "Ping").discoverable && named.discoverable == ""
+    // With an operation to ask, the service's description lists it apart from those that
+    // must be discovered, and its doc says who looks the address up and when.
+    let .Ok(may) = plan_text(std.text.replace(std.text.replace(marked, "{\"required\": true}", "{}"), "\"aws.api#service\": {", "\"aws.api#clientEndpointDiscovery\": {\"operation\": \"com.example#ListThings\", \"error\": \"com.example#Throttled\"},\n                \"aws.api#service\": {")) else {
+        assert false
+        return
+    }
+    assert the_op(may, "Ping").discoverable && !the_op(may, "Ping").discovered && !the_op(may, "Ping").discovery_handled
+    assert !the_op(may, "SendThing").discoverable
+    assert may.discovery == "ListThings" && may.discovered == "" && may.discoverable == "Ping"
+    assert std.text.contains(render_op(the_op(may, "Ping")), r#"    /// The model says this operation can go to an address that `list_things` returns, and the
+    /// regional endpoint handles it too. `aws.Call.Discovery` looks the address up where
+    /// `aws.Config.endpoint_discovery` is `.Enabled`; otherwise the call goes to the endpoint of
+    /// its rules like any other.
+    @aws.op(name: "Ping")
+"#)
+    assert std.text.contains(render_service_as(may, true), ", discovery: \"ListThings\", discoverable: \"Ping\"")
+    assert std.text.contains(render_service_as(may, false), ", discovery: \"ListThings\", discoverable: \"Ping\" }")
+    assert !std.text.contains(render_service_as(may, true), "discovered:")
 }
 
 test "an operation's doc comment ends with its errors" {
