@@ -23,27 +23,41 @@ priv const BEGUN_BUCKETS_MOST: u64 = 1024
 /// The region a call to a bucket of Amazon S3 goes to in place of the region of the settings,
 /// on the request that is sent there (`Request.bucket_region`): the region Amazon S3 named when
 /// it refused a call to that bucket. `aws.Call.S3Redirect` is what makes one, and `aws.Call.Live`
-/// what reads it: a program can hand one on with its request, and can neither write one nor
-/// change what it holds, so no request is aimed at a region by anything but an answer of the
-/// service. It is good for the bucket it was learned for only.
+/// what reads it: a program can neither write one nor change what it holds. It can hand one on,
+/// and so can put one it took from a request onto another call to the same bucket: what
+/// `Call.Live` holds such a call to is that it is a call of Amazon S3 to that bucket, and that
+/// the region is one of the partition of the settings.
 pub struct BucketRegion {
     priv bucket: str
     priv name: str
 }
 
-/// Whether `name` is a region a call is sent to because an answer named it: what `region_ok`
-/// lets into a host name, and what botocore takes for a region (`validate_region_name`: a label
-/// of a host name, so no hyphen at either end, and not a number).
-priv fn bucket_region_ok(name: str) -> bool {
-    if !region_ok(name) || name.byte(0) == '-' || name.byte(name.len() - 1) == '-' { return false }
-    for i in 0..name.len() {
-        let c = name.byte(i)
-        if c < '0' || c > '9' { return true }
-    }
-    false
+/// Whether a call under settings of the region `home` is sent to the region `name` because an
+/// answer named it: `name` can be written into a host name (`region_ok`), fits the pattern of
+/// the region names of a partition (`aws.rules.partition_matching`), and that partition is the
+/// one `home` is in.
+///
+/// The name of a bucket is its own within a partition and no further: the bucket of that
+/// name in another partition is somebody else's, and a call that was sent there would hand
+/// its headers and its body to whoever owns it. A name that fits no pattern is no region a
+/// bucket is in: one somebody made up (`evil` would be called at `s3.evil.amazonaws.com`),
+/// a name with `fips` in it (`fips-us-gov-west-1`, `us-east-1-fips`: the settings say whether
+/// a call goes to a FIPS endpoint, not an answer), and `aws-global`, which Amazon S3 names
+/// for no bucket and which would be called at the endpoint of the whole partition, where the
+/// call would be refused again.
+priv fn bucket_region_ok(name: str, home: str) -> bool {
+    if !region_ok(name) { return false }
+    let .Some(theirs) = aws.rules.partition_matching(name) else { return false }
+    theirs.name == aws.rules.partition_of(home).name
 }
 
 /// `req` as the call that goes to the region `there`, where its bucket is.
+///
+/// This copies the request, its body included: a layer is lent the request it is to send, and
+/// the region is a field of it, so the request that carries one is another request. A call to
+/// a bucket in another region than the settings name therefore holds its body once more for
+/// as long as it is sent, beside the copy `Call.Live` makes for the transport. A call to a
+/// bucket nothing is remembered of is passed on as it is, uncopied.
 priv fn in_bucket_region(req: Request, there: str) -> Request {
     let out = req.clone()
     out.bucket_region = .Some(BucketRegion { bucket: req.bucket.clone(), name: there.clone() })
@@ -62,26 +76,34 @@ priv fn bucket_region_refused(req: Request, why: str) -> Error {
 /// Amazon S3 to a bucket that is named by its name. A bucket that is named by an ARN is in
 /// the region its ARN says (botocore sends no such call again either), and a directory bucket
 /// is in the zone its name says, with a session of that zone: neither is in a region an answer
-/// could name. With an address of the settings' own every call goes to that address.
+/// could name. With an address of the settings' own every call goes to that address. A call
+/// whose `Api` hands the endpoint rules a `Bucket` of its own (`bucket_given_twice`) goes to
+/// that bucket and not to the one of the request, so what is known of the latter is not for it.
 priv fn follows_bucket(config: Config, req: Request) -> bool {
-    config.endpoint_url.is_empty() && req.api.sdk_id == "S3" && !req.bucket.is_empty() && !req.bucket.starts_with("arn:") && !names_directory_bucket(req.bucket)
+    config.endpoint_url.is_empty() && req.api.sdk_id == "S3" && !req.bucket.is_empty() && !req.bucket.starts_with("arn:") && !names_directory_bucket(req.bucket) && !bucket_given_twice(req)
 }
 
 /// The settings the call `req` is resolved with when it carries `there`, the region of its
 /// bucket: those of `config` in that region. Nothing else is taken from the request, and a
 /// call that carries a region and is not one that `follows_bucket` is refused: one of another
-/// service or without a bucket, one whose bucket is not the one the region was learned for,
-/// one that is signed with a session or goes to a discovered address. No endpoint of an
-/// account is asked for in the other region.
+/// service or without a bucket, one whose bucket is not the one the region was learned for or
+/// whose endpoint rules are handed another bucket than the one of the request, one that is
+/// signed with a session or goes to a discovered address. So is a region that is not one of
+/// the partition of the settings (`bucket_region_ok`), whoever put it on the request. No
+/// endpoint of an account is asked for in the other region.
 priv fn settings_in_bucket_region(config: Config, req: Request, there: BucketRegion) -> Config fails { Error } {
     if req.api.sdk_id != "S3" || req.bucket.is_empty() { fail bucket_region_refused(req, "it is no call of Amazon S3 to a bucket") }
     if there.bucket != req.bucket { fail bucket_region_refused(req, "the region is that of another bucket") }
+    // The rules take the first `Bucket` they are given, and the parameters of the `Api` come
+    // before the bucket of the request: the call would go to that other bucket.
+    if bucket_given_twice(req) { fail bucket_region_refused(req, "its endpoint rules are given a `Bucket` of their own (`Api.endpoint_params`), which is where it would go") }
     if !config.endpoint_url.is_empty() { fail bucket_region_refused(req, "the settings name an address of their own (`Config.endpoint_url`)") }
     if req.bucket.starts_with("arn:") { fail bucket_region_refused(req, "its bucket is named by an ARN, which says its region itself") }
     if names_directory_bucket(req.bucket) || req.session is .Some(_) { fail bucket_region_refused(req, "its bucket is a directory bucket, which is in the zone its name says") }
     if !req.address.is_empty() || req.discovered() { fail bucket_region_refused(req, "it goes to a discovered address") }
     // It goes into a host name and into the scope of a signature.
-    if !bucket_region_ok(there.name) { fail bucket_region_refused(req, "`${there.name}` is not a region name") }
+    if !region_ok(there.name) { fail bucket_region_refused(req, "`${there.name}` is not a region name") }
+    if !bucket_region_ok(there.name, config.region_name) { fail bucket_region_refused(req, "`${there.name}` is no region of the partition the settings are in (`${config.region_name}`)") }
     let out = config.clone()
     out.region_name = there.name.clone()
     out.account_id_endpoint_mode = .Disabled
@@ -95,9 +117,22 @@ priv fn settings_in_bucket_region(config: Config, req: Request, there: BucketReg
 priv fn target_for(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, req: Request) -> Target needs { Signer } fails { Error } {
     let .Some(there) = req.bucket_region else { return target_cached(cache, config, req)? }
     let target = target_cached(cache, settings_in_bucket_region(config, req, there)?, req)?
-    // No session of a directory bucket is used in a region an answer named.
+    // No session of a directory bucket is used in a region an answer named. The rules of
+    // Amazon S3 answer such an endpoint for the name of a directory bucket alone, which is
+    // refused above, so this is reached by an `Api` that calls itself `S3` with rules of its
+    // own. Such a call carries no session (that is refused above too) and would not be sent
+    // without this either: it would fail as `NoS3ExpressSession`, with advice to provide a
+    // layer that does not help it.
     if target.scheme == SCHEME_S3EXPRESS { fail bucket_region_refused(req, "its endpoint is signed with a session of a directory bucket") }
     target
+}
+
+/// The `Region` of an error document of Amazon S3, where `body` is one and names it.
+priv fn region_in_document(body: Vec<u8>) -> Option<str> {
+    if body.is_empty() { return .None }
+    let .Some(root) = (try aws.xml.parse(body)).ok() else { return .None }
+    let .Some(text) = root.child_text("Region") else { return .None }
+    .Some(text.trim())
 }
 
 /// What an answer of Amazon S3 says of where the bucket of its call is: nothing where it is
@@ -116,24 +151,24 @@ priv fn target_for(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, req: 
 ///   with, on `HeadObject`, and on `HeadBucket` where the answer names the region in a header.
 ///
 /// The region is the one of the header `x-amz-bucket-region`, else the `Region` of the error
-/// document.
+/// document. The document is read only where the status and the code leave the answer open:
+/// every other error of a call to a bucket, a `NoSuchKey` as much as an `AccessDenied`, is
+/// told apart by those two and its body is not parsed here.
 priv fn elsewhere_said(operation: str, status: u16, code: str, headers: Vec<Header>, body: Vec<u8>) -> Option<str> {
     let in_header = find_header(headers, BUCKET_REGION_HEADER)
-    let in_body: Option<str> = .None
-    if !body.is_empty() {
-        if (try aws.xml.parse(body)).ok() is .Some(root) {
-            if root.child_text("Region") is .Some(text) { in_body = .Some(text.trim()) }
-        }
-    }
     let bare = body.is_empty() && (status == 301 || status == 400)
+    // What asks whatever its document says.
     let asks = status == 301 || status == 302 || status == 307
         || code == "PermanentRedirect"
-        || (code == "AuthorizationHeaderMalformed" && in_body is .Some(_))
         || (code == "IllegalLocationConstraintException" && operation != "CreateBucket")
         || (bare && operation == "HeadObject")
         || (bare && operation == "HeadBucket" && in_header is .Some(_))
-    if !asks { return .None }
-    if in_header is .Some(named) { return .Some(named) }
+    // And what asks only with a region in its document.
+    if !asks && code != "AuthorizationHeaderMalformed" { return .None }
+    if asks && in_header is .Some(_) { return in_header }
+    let in_body = region_in_document(body)
+    if !asks && in_body is .None { return .None }
+    if in_header is .Some(_) { return in_header }
     .Some(in_body ?? "")
 }
 
@@ -143,14 +178,55 @@ priv fn error_says_elsewhere(operation: str, e: Error) -> Option<str> {
     elsewhere_said(operation, e.status, e.code, e.headers, e.body)
 }
 
-/// The same of the answer to a call that was begun, which comes whatever its status is.
-priv fn answer_says_elsewhere(operation: str, resp: HttpResponse) -> Option<str> {
-    if resp.status < 300 { return .None }
-    let code = match try aws.xml.parse(resp.body) {
+/// The code of the error document `resp` holds, the answer to a call that was begun, which
+/// comes whatever its status is; an empty text where it holds none.
+priv fn code_answered(resp: HttpResponse) -> str {
+    match try aws.xml.parse(resp.body) {
         .Ok(root) => (root.child_text("Code") ?? "").trim(),
         .Err(_) => "",
     }
-    elsewhere_said(operation, resp.status, code, resp.headers, resp.body)
+}
+
+/// The same of the answer to a call that was begun.
+priv fn answer_says_elsewhere(operation: str, resp: HttpResponse) -> Option<str> {
+    if resp.status < 300 { return .None }
+    elsewhere_said(operation, resp.status, code_answered(resp), resp.headers, resp.body)
+}
+
+/// The code Amazon S3 answers with where it has no bucket of the name it was asked for.
+priv const NO_SUCH_BUCKET: str = "NoSuchBucket"
+
+/// Whether `e` is the failure of a call that was not sent because of the region it was aimed
+/// at: the endpoint rules have no endpoint there under these settings (`NoEndpoint`, as for a
+/// FIPS endpoint a region lacks), or `Call.Live` refused the region (`InvalidBucketRegion`).
+priv fn not_sent_there(e: Error) -> bool {
+    e.kind == .Config && (e.code == aws.rules.NO_ENDPOINT || e.code == BUCKET_REGION_REFUSED)
+}
+
+/// Whether `e`, the failure of the operation `operation` on a bucket in the region it was
+/// sent to, says or lets suspect that the bucket is not there:
+///
+/// - the call was not sent because of that region (`not_sent_there`);
+/// - no answer was read (`kind: .Transport`): there may be nobody at that address;
+/// - Amazon S3 answered that the bucket is elsewhere (`error_says_elsewhere`), or that it has
+///   no such bucket (`NoSuchBucket`).
+///
+/// Every other failure is an answer of Amazon S3 about the call itself, a `NoSuchKey` or an
+/// `AccessDenied` or a 503, and says nothing against the region.
+priv fn region_disproved(operation: str, e: Error) -> bool {
+    if not_sent_there(e) || e.kind == .Transport { return true }
+    e.kind == .Service && (e.code == NO_SUCH_BUCKET || error_says_elsewhere(operation, e) is .Some(_))
+}
+
+/// Whether `result`, what came of the operation `operation` sent to a region an answer named,
+/// shows that the bucket is in that region: Amazon S3 answered there, with a success or with
+/// an error, and the answer is not one that `region_disproved`. A failure without an answer
+/// of the service shows nothing.
+priv fn region_confirmed(operation: str, result: Result<HttpResponse, Error>) -> bool {
+    match result {
+        .Ok(_) => true,
+        .Err(e) => e.kind == .Service && !region_disproved(operation, e),
+    }
 }
 
 /// A bucket and the region an answer of Amazon S3 said it is in.
@@ -186,38 +262,67 @@ priv fn bucket_region_kept(mut s: BucketRegions, bucket: str, there: str) {
     s.known = kept
 }
 
+/// Forgets that `bucket` is in the region `was`, if that is still what is remembered of it:
+/// what another task has learned since is not what was just found wrong.
+priv fn bucket_region_dropped(mut s: BucketRegions, bucket: str, was: str) {
+    let kept: Vec<Located> = []
+    for one in s.known {
+        if one.bucket != bucket || one.in_region != was { kept.push(one.clone()) }
+    }
+    s.known = kept
+}
+
+/// The failure of the call `req` whose question for the region of its bucket failed with `e`,
+/// an error another try can get past: the same failure, with a message that says which call
+/// it was that failed.
+priv fn bucket_question_failed(req: Request, e: Error) -> Error {
+    let out = e.clone()
+    out.message = "${req.api.sdk_id} HeadBucket, which asks where the bucket ${req.bucket} is after ${req.operation} was refused for the region it was sent to, failed, and ${req.operation} was not sent again: ${e.message}"
+    out
+}
+
 /// Asks Amazon S3 where the bucket of `req` is, with a `HeadBucket` in the region of the
 /// settings: its answer names the region in a header, whether it is a success or, as for a
-/// bucket that is elsewhere, an error. Nothing where the question got no answer, or one that
-/// names no region.
-priv fn bucket_region_asked(req: Request) -> Option<str> needs { Call } {
+/// bucket that is elsewhere, an error. Nothing where the answer names no region.
+///
+/// A question that fails with an error another try can get past (`Error.retryable`, which is
+/// what the retry layers go by: a 503 `SlowDown`, a timeout, a connection that broke) and
+/// names no region fails here with that error: nothing was found out, and the next try may
+/// find it.
+priv fn bucket_region_asked(req: Request) -> Option<str> needs { Call } fails { Error } {
     let api = req.api.clone()
     api.endpoint_params = []
     let question = Request { api, operation: "HeadBucket", method: "HEAD", path: "/", headers: [], body: [], bucket: req.bucket.clone() }
     match try Call.send(question) {
         .Ok(resp) => resp.header(BUCKET_REGION_HEADER),
-        .Err(e) => find_header(e.headers, BUCKET_REGION_HEADER),
+        .Err(e) => {
+            let named = find_header(e.headers, BUCKET_REGION_HEADER)
+            if named is .None && e.retryable { fail bucket_question_failed(req, e) }
+            named
+        },
     }
 }
 
-/// The region the call `req` is sent to again after it failed with `e` in the region `sent_to`,
-/// remembered for its bucket; nothing where it is not sent again.
+/// The region the call `req` is sent to again after it failed with `e` in the region `sent_to`;
+/// nothing where it is not sent again. Nothing is remembered here: the region is only what an
+/// answer said, until the call has been sent there (`region_confirmed`).
 ///
 /// The region is the one the answer names, else the one another task has learned since, else
-/// the one a `HeadBucket` finds. It is taken only when it is a region name and not the region
-/// the call was sent to already, where the same call would get the same answer.
-priv fn region_after(state: std.sync.Mutex<BucketRegions>, req: Request, e: Error, sent_to: str) -> Option<str> needs { Call } {
+/// the one a `HeadBucket` finds. It is taken only when it is a region of the partition the
+/// settings are in (`bucket_region_ok`) and not the region the call was sent to already, where
+/// the same call would get the same answer. Fails where the `HeadBucket` fails with an error
+/// another try can get past (`bucket_region_asked`).
+priv fn region_after(state: std.sync.Mutex<BucketRegions>, config: Config, req: Request, e: Error, sent_to: str) -> Option<str> needs { Call } fails { Error } {
     let .Some(said) = error_says_elsewhere(req.operation, e) else { return .None }
     let found = said
     if found.is_empty() {
         let learned = state.with { mut s => bucket_region_known(s, req.bucket) }
         found = match learned {
-            .Some(there) => if there != sent_to { there } else { bucket_region_asked(req) ?? "" },
-            .None => bucket_region_asked(req) ?? "",
+            .Some(there) => if there != sent_to { there } else { bucket_region_asked(req)? ?? "" },
+            .None => bucket_region_asked(req)? ?? "",
         }
     }
-    if !bucket_region_ok(found) || found == sent_to { return .None }
-    state.with { mut s => bucket_region_kept(mut s, req.bucket, found) }
+    if !bucket_region_ok(found, config.region_name) || found == sent_to { return .None }
     .Some(found)
 }
 
@@ -232,13 +337,22 @@ priv fn sent_to_bucket(state: std.sync.Mutex<BucketRegions>, config: Config, req
         .Some(there) => try Call.send(in_bucket_region(req, there)),
         .None => try Call.send(req),
     }
-    match first {
+    let refusal = match first {
+        .Ok(resp) => return resp,
+        .Err(e) => e,
+    }
+    // What was remembered is not believed past the first sign that it is wrong.
+    if known is .Some(was) {
+        if region_disproved(req.operation, refusal) { state.with { mut s => bucket_region_dropped(mut s, req.bucket, was) } }
+    }
+    let .Some(there) = region_after(state, config, req, refusal, known ?? config.region_name)? else { fail refusal }
+    // Once: what the second answer says is the answer of the call.
+    let second = try Call.send(in_bucket_region(req, there))
+    if region_confirmed(req.operation, second) { state.with { mut s => bucket_region_kept(mut s, req.bucket, there) } }
+    match second {
         .Ok(resp) => resp,
-        .Err(e) => {
-            // Once: what the second answer says is the answer of the call.
-            let .Some(there) = region_after(state, req, e, known ?? config.region_name) else { fail e }
-            Call.send(in_bucket_region(req, there))?
-        },
+        // Nothing was sent a second time: the call has the one answer it got.
+        .Err(e) => if not_sent_there(e) { fail refusal } else { fail e },
     }
 }
 
@@ -266,29 +380,74 @@ priv fn take_begun_to_bucket(mut all: Vec<BegunToBucket>, upload: u64) -> Option
     .None
 }
 
+/// Where the call `upload` was begun, if it is noted in `all`. It stays noted.
+priv fn begun_to_bucket_at(all: Vec<BegunToBucket>, upload: u64) -> Option<BegunToBucket> {
+    for one in all {
+        if one.upload == upload { return .Some(one.clone()) }
+    }
+    .None
+}
+
 /// Begins `req`, in the region its bucket is known to be in where one is known, and notes the
 /// call in `begun` until it is closed: its answer comes later, and may name another region.
+/// A call that cannot be begun in the region that is remembered, for want of an endpoint or
+/// of an answer there (`not_sent_there`, `kind: .Transport`), drops what is remembered.
 priv fn begun_to_bucket(state: std.sync.Mutex<BucketRegions>, begun: std.sync.Mutex<Vec<BegunToBucket>>, config: Config, req: Request) -> u64 needs { Call } fails { Error } {
     if !follows_bucket(config, req) || req.bucket_region is .Some(_) { return Call.begin(req)? }
     let known = state.with { mut s => bucket_region_known(s, req.bucket) }
-    let upload = match known {
-        .Some(there) => Call.begin(in_bucket_region(req, there))?,
-        .None => Call.begin(req)?,
+    let started = match known {
+        .Some(there) => try Call.begin(in_bucket_region(req, there)),
+        .None => try Call.begin(req),
+    }
+    let upload = match started {
+        .Ok(upload) => upload,
+        .Err(e) => {
+            if known is .Some(was) {
+                if not_sent_there(e) || e.kind == .Transport { state.with { mut s => bucket_region_dropped(mut s, req.bucket, was) } }
+            }
+            fail e
+        },
     }
     let one = BegunToBucket { upload, bucket: req.bucket.clone(), operation: req.operation.clone(), sent_to: known ?? config.region_name.clone() }
     begun.with { mut all => note_begun_to_bucket(mut all, move one) }
     upload
 }
 
-/// Remembers the region `resp` names, the answer to the call `upload` that was begun, where it
-/// refuses the call for being sent to the wrong one. The call is not sent again: the bytes
-/// that went out are not kept. Nobody is asked where the bucket is either: the next call to
-/// it finds out.
-priv fn answered_by_bucket(state: std.sync.Mutex<BucketRegions>, begun: std.sync.Mutex<Vec<BegunToBucket>>, upload: u64, resp: HttpResponse) {
-    let .Some(one) = begun.with { mut all => take_begun_to_bucket(mut all, upload) } else { return }
-    let .Some(said) = answer_says_elsewhere(one.operation, resp) else { return }
-    if !bucket_region_ok(said) || said == one.sent_to { return }
-    state.with { mut s => bucket_region_kept(mut s, one.bucket, said) }
+/// Learns from `got`, what came of the call `upload` that was begun under the settings
+/// `config`, and hands it on as it is.
+///
+/// An answer that refuses the call for being sent to the wrong region drops what is
+/// remembered of the bucket, where that is the region the call went to, and the region the
+/// answer names is remembered in its place when it is one of the partition of the settings.
+/// So does an answer that there is no such bucket, which names none. This is the one region
+/// that is remembered before a call was answered there: the call is not sent again, since the
+/// bytes that went out are not kept, so the next call to the bucket is the one that tries the
+/// region, and drops it again where it is wrong. Nobody is asked where the bucket is either.
+/// A call that got no answer (`kind: .Transport`) drops what is remembered the same way.
+priv fn answered_by_bucket(state: std.sync.Mutex<BucketRegions>, begun: std.sync.Mutex<Vec<BegunToBucket>>, config: Config, upload: u64, move got: Result<HttpResponse, Error>) -> HttpResponse fails { Error } {
+    let resp = match got {
+        .Ok(resp) => resp,
+        .Err(e) => {
+            // The call stays noted: a failure here is not always its end.
+            if e.kind == .Transport {
+                let noted = begun.with { mut all => begun_to_bucket_at(all, upload) }
+                if noted is .Some(one) { state.with { mut s => bucket_region_dropped(mut s, one.bucket, one.sent_to) } }
+            }
+            fail e
+        },
+    }
+    let .Some(one) = begun.with { mut all => take_begun_to_bucket(mut all, upload) } else { return resp }
+    if resp.status < 300 { return resp }
+    let code = code_answered(resp)
+    let said = elsewhere_said(one.operation, resp.status, code, resp.headers, resp.body)
+    if said is .None && code != NO_SUCH_BUCKET { return resp }
+    let there = said ?? ""
+    let taken = bucket_region_ok(there, config.region_name) && there != one.sent_to
+    state.with { mut s =>
+        bucket_region_dropped(mut s, one.bucket, one.sent_to)
+        if taken { bucket_region_kept(mut s, one.bucket, there) }
+    }
+    resp
 }
 
 /// Sends a call to a bucket of Amazon S3 that is in another region than the settings name to
@@ -296,9 +455,9 @@ priv fn answered_by_bucket(state: std.sync.Mutex<BucketRegions>, begun: std.sync
 ///
 /// Amazon S3 refuses a call that reaches the wrong region, and says where the bucket is. The
 /// layer sends such a call once more, to that region and signed for it, and remembers the
-/// region for the bucket: the next call to it, by any task that calls through the layer, goes
-/// there at once. These are the answers it sends a call again for, the ones botocore does
-/// (`S3RegionRedirectorv2`):
+/// region for the bucket once Amazon S3 has answered the call there: the next call to it, by
+/// any task that calls through the layer, goes there at once. These are the answers it sends
+/// a call again for, the ones botocore does (`S3RegionRedirectorv2`):
 ///
 /// - a status of 301, 302 or 307, and the code `PermanentRedirect`;
 /// - `AuthorizationHeaderMalformed` with a `Region` in its error document;
@@ -309,23 +468,70 @@ priv fn answered_by_bucket(state: std.sync.Mutex<BucketRegions>, begun: std.sync
 /// The region is the one the answer names in its header `x-amz-bucket-region`, else the
 /// `Region` of its error document, else the one a `HeadBucket` of the bucket is answered
 /// with, which the layer then sends first: one request more, which needs the permission to
-/// look at the bucket. The call is sent again only to a region that is a region name (small
-/// letters, digits and hyphens, as `aws.region_ok` has it, with no hyphen at either end and
-/// not a number), and not to the region it was just sent to. Where no region is found, or
-/// what is found is no region name, the call fails with the error it was refused with, the
-/// first one. Whatever the second answer is, it is the answer of the call: no call is sent a
-/// third time, not even one that went to a remembered region that is no longer the bucket's,
-/// which is sent once to the region the new answer names.
+/// look at the bucket.
 ///
-/// A region is remembered for as long as the layer lives, for at most 1024 buckets: then the
-/// one learned longest ago makes room. An answer that names another region for a bucket
-/// replaces what was remembered.
+/// The call is sent again only to a region of the partition the settings are in: a name
+/// that fits the pattern of that partition's region names (`us-west-2` under settings of
+/// `eu-west-1`), and not the region the call was just sent to. The name of a bucket is its
+/// own within a partition only, so an answer that names a region of another partition
+/// (`cn-north-1`, `us-gov-west-1`, `us-iso-east-1` under settings of `eu-west-1`) would send
+/// the call, with its credentials' token, its headers and its body, to the bucket of that
+/// name of somebody else. A name that fits no pattern is not called either: one somebody
+/// made up, a name with `fips` in it (`fips-us-gov-west-1`, `us-east-1-fips`), and
+/// `aws-global`, which Amazon S3 names for no bucket. (botocore takes any name that can be
+/// a label of a host name, of any partition: this is stricter on purpose.) Where no region
+/// is found, or what is found is not such a region, the call fails with the error it was
+/// refused with, the first one. It fails with that error too where it cannot be sent to the
+/// region that was found: where the endpoint rules have no endpoint there under the
+/// settings, as for a FIPS endpoint a region lacks (`NoEndpoint`), nothing is sent a second
+/// time, and the answer the call got is the one the caller sees.
+///
+/// Where the `HeadBucket` that asks for the region fails with an error another try can get
+/// past (`Error.retryable`: a 503 `SlowDown`, a timeout, a connection that broke) and names
+/// no region, the call fails with that error, whose message says that it was the question
+/// that failed: a retry layer above does not try a 301 again, and does try this. Any other
+/// failure of the question leaves the call with the error it was refused with.
+///
+/// Whatever the second answer is, it is the answer of the call: no call is sent a third
+/// time.
+///
+/// What is remembered. A region is remembered for a bucket once the call that was sent again
+/// has an answer of Amazon S3 from there that does not itself say that the bucket is
+/// elsewhere or that there is no such bucket: a success, or any other error, a `NoSuchKey` or
+/// an `AccessDenied` as much as a 503. A call that got no answer there, or was not sent,
+/// leaves nothing remembered. It is remembered for as long as the layer lives, for at most
+/// 1024 buckets (then the one learned longest ago makes room), and until a call that was
+/// sent to it shows that it is wrong, which drops it:
+///
+/// - Amazon S3 answers there that the bucket is elsewhere (one of the answers above) or that
+///   it has no such bucket (`NoSuchBucket`);
+/// - no answer is read (`kind: .Transport`);
+/// - the call cannot be sent there under the settings (`NoEndpoint`, `InvalidBucketRegion`).
+///
+/// (botocore remembers a region as soon as an answer names it, before it has sent anything
+/// there, and keeps it whatever becomes of the calls it sends there.)
+///
+/// A call that finds its remembered region wrong by an answer that names another is sent
+/// once to that one, as any call is, and that region is remembered in its place if Amazon S3
+/// answers there; if it sends the call on again, the caller gets that second refusal and
+/// nothing is remembered of the bucket. After a failure without an answer the call fails
+/// with that failure and is not sent elsewhere: the next call to the bucket, or the next try
+/// of a retry layer above, starts in the region of the settings again. So a region that is
+/// wrong costs one failed request and not every call from then on. There is no time after
+/// which a region is forgotten unasked, and botocore has none either: a bucket does not
+/// change its region, a bucket that was deleted and made again elsewhere is answered for
+/// with one of the answers that drop what was remembered, and a clock would have every
+/// program that runs for long pay a refused request for each bucket each time it ran out.
 ///
 /// The call is aimed at the other region by a value on the request that only this package
-/// writes (`aws.BucketRegion`, in `Request.bucket_region`), so nothing but an answer of
-/// Amazon S3 sends a call anywhere but where the settings say. `Call.Live` resolves the
-/// endpoint anew with it, under the same settings in the other region: FIPS and dual-stack
-/// endpoints, the bucket in the host name or in the path, acceleration.
+/// writes (`aws.BucketRegion`, in `Request.bucket_region`). `Call.Live` resolves the endpoint
+/// anew with it, under the same settings in the other region: FIPS and dual-stack endpoints,
+/// the bucket in the host name or in the path, acceleration. It holds the value to the same
+/// rules as this layer does, whoever put it on the request: a call of Amazon S3 to the bucket
+/// the value was made for, in a region of the partition of the settings. A program that
+/// takes such a value from a request it sees can put it on another call to the same bucket,
+/// which then goes to that region; it cannot make one, change one, or use one for another
+/// bucket, another partition or another service.
 ///
 /// What is not sent elsewhere, and passes untouched:
 ///
@@ -336,23 +542,36 @@ priv fn answered_by_bucket(state: std.sync.Mutex<BucketRegions>, begun: std.sync
 ///   (`Config.s3_use_arn_region`);
 /// - a call to a directory bucket of S3 Express One Zone, which is in the zone its name says
 ///   and is signed with a session of that zone;
+/// - a call of an `Api` written by hand that gives the endpoint rules a `Bucket` among its
+///   own parameters (`Api.endpoint_params`): that is the bucket it goes to, whatever
+///   `Request.bucket` says. No generated operation of Amazon S3 does;
 /// - a call without a bucket, and the calls of every other service.
 ///
 /// A call that is begun (`begin`), whose body is written piece by piece, starts in the region
 /// that is remembered for its bucket. It is not sent again, since the bytes that went out are
 /// not kept: where its answer refuses it for the wrong region it fails with that answer, and
 /// the region the answer names is remembered, so that the same upload started again goes to
-/// the right one. A URL (`presign`) is for the region that is remembered for its bucket, else
-/// for the region of the settings: presigning sends nothing, so there is no answer to learn
-/// from. (botocore aims such a URL at the remembered region too and signs it for the region
-/// of the settings; here it is signed for the region it goes to.)
+/// the right one. That region has not been tried when it is remembered, the one case of it:
+/// the next call tries it, and drops it where it is wrong. A URL (`presign`) is for the
+/// region that is remembered for its bucket, else for the region of the settings: presigning
+/// sends nothing, so there is no answer to learn from. (botocore aims such a URL at the
+/// remembered region too and signs it for the region of the settings; here it is signed for
+/// the region it goes to.)
+///
+/// A call that goes to another region than the settings name is copied for it, its body
+/// included: the region travels on the request, and a layer is lent the request it sends.
+/// A call to a bucket nothing is remembered of is passed on uncopied.
 ///
 /// `config` is what the layer reads `endpoint_url` and the region of the settings from: give
 /// it the settings `Call.Live` has. A `Call.Live` whose settings name an address of their own
 /// refuses a call this layer aimed, as `InvalidBucketRegion`.
 ///
-/// Provide it after `Call.Live`. It goes with the other layers in any order: beneath a retry
-/// layer every try passes through it, and a try after the first finds the region remembered.
+/// Provide it after `Call.Live`, and before a retry layer where there is one. Above it a
+/// retry layer tries the whole of this again: a try after the first finds the region
+/// remembered, and a `HeadBucket` that failed with an error another try can get past is
+/// asked again. Beneath it, between `Call.Live` and this layer, every request this layer
+/// sends is tried again by itself, the `HeadBucket` too, which works as well; what such a
+/// retry layer never sees is the call as a whole.
 ///
 /// ```blood
 /// provide { ..., aws.Call.Live(config), aws.Call.S3Redirect(config), aws.s3.S3.Live } { ... }
@@ -374,15 +593,13 @@ pub layer Call.S3Redirect(config: Config): Call needs { Call } {
     }
 
     fn finish(upload: u64) -> HttpResponse fails { Error } {
-        let resp = Call.finish(upload)?
-        answered_by_bucket(state, begun, upload, resp)
-        resp
+        let got = try Call.finish(upload)
+        answered_by_bucket(state, begun, config, upload, move got)?
     }
 
     fn answer(upload: u64) -> HttpResponse fails { Error } {
-        let resp = Call.answer(upload)?
-        answered_by_bucket(state, begun, upload, resp)
-        resp
+        let got = try Call.answer(upload)
+        answered_by_bucket(state, begun, config, upload, move got)?
     }
 
     fn close(stream: u64) {

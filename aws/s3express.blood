@@ -40,8 +40,19 @@ priv fn with_session(req: Request, creds: Credentials) -> Request {
     out
 }
 
+/// The failure of the call `req`, which would be signed with a session of the bucket of the
+/// request and go to another: the one its `Api` names (`bucket_given_twice`).
+priv fn session_of_other_bucket(req: Request) -> Error {
+    Error {
+        kind: .Config,
+        code: NO_S3EXPRESS_SESSION,
+        message: "${req.api.sdk_id} ${req.operation} gives its endpoint rules a `Bucket` of their own (`Api.endpoint_params`) beside the bucket of the request, and goes to the former: it is not signed with a session, which is one of the bucket of the request",
+    }
+}
+
 /// The credentials `session` signs the call `req` with. A session is of one bucket: a request
-/// that carries the session of another is refused, and nothing is signed with it.
+/// that carries the session of another is refused, and nothing is signed with it. So is a
+/// request that goes to another bucket than the one it says (`bucket_given_twice`).
 priv fn session_keys(req: Request, session: S3ExpressSession) -> Credentials fails { Error } {
     if session.bucket != req.bucket {
         fail Error {
@@ -50,6 +61,7 @@ priv fn session_keys(req: Request, session: S3ExpressSession) -> Credentials fai
             message: "${req.api.sdk_id} ${req.operation} carries a session that is not one of its bucket (`Request.session`), and a call is signed with a session of its own bucket only",
         }
     }
+    if bucket_given_twice(req) { fail session_of_other_bucket(req) }
     session.creds.clone()
 }
 
@@ -299,6 +311,20 @@ priv fn names_directory_bucket(bucket: str) -> bool {
     bucket.ends_with("--x-s3") || bucket.ends_with("--xa-s3")
 }
 
+/// Whether the `Api` of the call `req` hands the endpoint rules a `Bucket` among its own
+/// parameters (`Api.endpoint_params`). The rules take the first `Bucket` they are given, and
+/// those parameters come before `Request.bucket`: such a call goes to the bucket its `Api`
+/// names, whatever bucket the request says. No generated operation of Amazon S3 does this,
+/// whose bucket travels in `Request.bucket` alone, so only an `Api` written by hand can; and
+/// what is bound to the bucket of a request, a session or a region, is not for such a call.
+priv fn bucket_given_twice(req: Request) -> bool {
+    if req.bucket.is_empty() { return false }
+    for given in req.api.endpoint_params {
+        if given.name == "Bucket" { return true }
+    }
+    false
+}
+
 /// Where the call `req` goes, when it is one a session signs: one whose endpoint rules answer
 /// an endpoint that is signed with `sigv4-s3express`. The rules decide, as they do in
 /// `Call.Live`: they know a directory bucket by its name, the operations that are signed with
@@ -327,6 +353,9 @@ priv struct Given {
 /// held is about to end. Nothing for a call no session signs.
 priv fn session_for(state: std.sync.Mutex<SessionState>, flights: std.sync.SingleFlight<str, Credentials, Error>, rule_sets: std.sync.Mutex<aws.rules.Cache>, config: Config, req: Request) -> Option<Given> needs { Call, Signer, std.sys.Clock } fails { Error } {
     let .Some(target) = session_target(rule_sets, config, req) else { return .None }
+    // The session would be one of the bucket of the request, and the call go to the bucket
+    // its `Api` names: no session is asked for, and nothing is signed or presigned.
+    if bucket_given_twice(req) { fail session_of_other_bucket(req) }
     // The access key the signer signs with is the caller. The account of the credentials is
     // not: two roles of one account are two callers, and a session is its caller's alone.
     let who = Signer.key_id()?

@@ -91,6 +91,31 @@ priv fn is_number(part: str) -> bool {
 
 priv const COMMERCIAL_AREAS: [str; 9] = ["us", "eu", "ap", "sa", "ca", "me", "af", "il", "mx"]
 
+/// The partition whose pattern of region names (the `regionRegex` of `partitions.json`)
+/// `region_name` fits, and nothing for a name that fits none: a name somebody made up, a name
+/// for the whole of a partition (`aws-global`), a name with `fips` in it. `partition_of`
+/// answers `aws` for all of those, which is right for an endpoint the settings ask for and
+/// wrong for whoever has to know that a name is a region of its partition.
+pub fn partition_matching(region_name: str) -> Option<Partition> {
+    let parts = std.text.split(region_name, "-")
+    if parts.len() == 3 && is_word(parts[1]) && is_number(parts[2]) {
+        // `^(us|eu|ap|sa|ca|me|af|il|mx)\-\w+\-\d+$` and `^cn\-\w+\-\d+$`
+        if parts[0] == "cn" { return .Some(china()) }
+        for area in COMMERCIAL_AREAS {
+            if parts[0] == area { return .Some(commercial()) }
+        }
+    }
+    if parts.len() == 4 && is_word(parts[2]) && is_number(parts[3]) {
+        if parts[0] == "us" && parts[1] == "gov" { return .Some(us_gov()) }
+        if parts[0] == "us" && parts[1] == "iso" { return .Some(iso()) }
+        if parts[0] == "us" && parts[1] == "isob" { return .Some(iso_b()) }
+        if parts[0] == "eu" && parts[1] == "isoe" { return .Some(iso_e()) }
+        if parts[0] == "us" && parts[1] == "isof" { return .Some(iso_f()) }
+        if parts[0] == "eusc" && parts[1] == "de" { return .Some(eusc()) }
+    }
+    .None
+}
+
 /// The partition `region_name` belongs to.
 ///
 /// As the SDKs do it: the names every partition lists for the whole of itself (`aws-global`),
@@ -105,21 +130,5 @@ pub fn partition_of(region_name: str) -> Partition {
     if region_name == "aws-iso-e-global" { return iso_e() }
     if region_name == "aws-iso-f-global" { return iso_f() }
 
-    let parts = std.text.split(region_name, "-")
-    if parts.len() == 3 && is_word(parts[1]) && is_number(parts[2]) {
-        // `^(us|eu|ap|sa|ca|me|af|il|mx)\-\w+\-\d+$` and `^cn\-\w+\-\d+$`
-        if parts[0] == "cn" { return china() }
-        for area in COMMERCIAL_AREAS {
-            if parts[0] == area { return commercial() }
-        }
-    }
-    if parts.len() == 4 && is_word(parts[2]) && is_number(parts[3]) {
-        if parts[0] == "us" && parts[1] == "gov" { return us_gov() }
-        if parts[0] == "us" && parts[1] == "iso" { return iso() }
-        if parts[0] == "us" && parts[1] == "isob" { return iso_b() }
-        if parts[0] == "eu" && parts[1] == "isoe" { return iso_e() }
-        if parts[0] == "us" && parts[1] == "isof" { return iso_f() }
-        if parts[0] == "eusc" && parts[1] == "de" { return eusc() }
-    }
-    commercial()
+    partition_matching(region_name) ?? commercial()
 }

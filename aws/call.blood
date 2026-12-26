@@ -156,11 +156,12 @@ pub struct Request {
     pub session: Option<S3ExpressSession> = .None
     /// The region the call goes to in place of `Config.region_name`, for a call to a bucket of
     /// Amazon S3 that is in another region. `aws.Call.S3Redirect` sets it, from what Amazon S3
-    /// answered a call to that bucket with, and nobody else can: what is in an
-    /// `aws.BucketRegion` is written inside this package only. `Call.Live` resolves the
-    /// endpoint of the call in that region and signs for it, and refuses, as
-    /// `InvalidBucketRegion`, a call that carries one and is not a call of Amazon S3 to that
-    /// same bucket by its name, under settings without an address of their own.
+    /// answered a call to that bucket with, and nobody else can make one: what is in an
+    /// `aws.BucketRegion` is written inside this package only, though one that was taken from
+    /// a request can be put on another. `Call.Live` resolves the endpoint of the call in that
+    /// region and signs for it, and refuses, as `InvalidBucketRegion`, a call that carries one
+    /// and is not a call of Amazon S3 to that same bucket by its name, to a region of the
+    /// partition the settings are in, under settings without an address of their own.
     pub bucket_region: Option<BucketRegion> = .None
 }
 
