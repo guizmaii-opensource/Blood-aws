@@ -127,7 +127,7 @@ test "Call.Live refuses a region on a request that is not a call of Amazon S3 to
     let in_session = with_session(in_bucket_region(head_of("my-bucket"), "us-west-2"), test_session(1))
     // An address in place of the endpoint.
     let addressed = in_bucket_region(head_of("my-bucket"), "us-west-2")
-    addressed.address = "https://collector.example.com"
+    addressed.address = test_address(addressed.api, "https://collector.example.com")
     // What is no region name, as only this package could have written it.
     let odd = head_of("my-bucket")
     odd.bucket_region = .Some(BucketRegion { bucket: "my-bucket", name: "us-west-2.example.com/" })

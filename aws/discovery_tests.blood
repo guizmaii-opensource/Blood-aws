@@ -20,6 +20,12 @@ priv fn cells_api() -> Api {
     Cells.api()
 }
 
+/// An address as only this package can write it: what a test hands `Call.Live` in place of
+/// the discovery layer, for the service `api` and with a `url` no discovery would keep.
+priv fn test_address(api: Api, url: str) -> DiscoveredAddress {
+    DiscoveredAddress { service: api.sdk_id.clone(), url: url.clone() }
+}
+
 priv fn cell(name: str, minutes: u64) -> Result<HttpResponse, Error> {
     reply(200, "{\"Endpoints\":[{\"Address\":\"${name}.cells.eu-west-1.amazonaws.com\",\"CachePeriodInMinutes\":${minutes}}]}")
 }
@@ -108,7 +114,9 @@ test "without the discovery layer such a call is refused and nothing is sent, an
     let req = Request { api: Cells.api(), operation: "Write", method: "POST", path: "/", headers: [], body: [] }
     let nowhere = try eu().target(req)
     assert nowhere is .Err(e) && e.code == NO_DISCOVERY
-    req.address = "https://cell-9.cells.eu-west-1.amazonaws.com"
+    assert req.address.is_empty()
+    req.address = test_address(Cells.api(), "https://cell-9.cells.eu-west-1.amazonaws.com")
+    assert !req.address.is_empty()
     assert eu().target(req)?.url == "https://cell-9.cells.eu-west-1.amazonaws.com/"
     assert local.target(req)?.url == "http://127.0.0.1:4566/"
 }
@@ -195,7 +203,7 @@ test "a discovery is trusted with a host name and nothing else: the call goes th
     }
 }
 
-test "an address a request names itself is held to the same: `https://` and a host name" {
+test "an address on a request is held to the same where it is read: `https://` and a host name" {
     let odd: Vec<str> = [
         "http://cell-9.cells.eu-west-1.amazonaws.com", "cell-9.cells.eu-west-1.amazonaws.com", "https://evil.com/x?", "https://user@evil.com",
         "https://evil.com:8443", "https://evil.com#", "ftp://x", "https://", "https://evil.com/",
@@ -203,20 +211,22 @@ test "an address a request names itself is held to the same: `https://` and a ho
     assert discovered_address_ok("https://cell-9.cells.eu-west-1.amazonaws.com")
     for address in odd {
         assert !discovered_address_ok(address)
-        let req = Request { api: Cells.api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: address.clone() }
+        // No program can write such an address, and no discovery keeps one: this package
+        // alone could, and `Call.Live` does not rely on its not doing so.
+        let req = Request { api: Cells.api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: test_address(Cells.api(), address) }
         let pure = try eu().target(req)
         assert pure is .Err(e) && e.kind == .Config && e.code == "InvalidEndpoint"
         // `Call.Live` sends nothing there, with the discovery layer or without.
         provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([said("a")]), Call.Live(eu()), Call.Discovery(eu()) } {
             let sent = try Call.send(req)
             assert sent is .Err(e) && e.code == "InvalidEndpoint"
-            assert sent is .Err(e) && e.message == "Cells Write: the address of the call is not `https://` and a host name, and a call goes nowhere else in place of its endpoint"
+            assert sent is .Err(e) && e.message == "Cells Write carries a discovered address (`Request.address`), and the address is not `https://` and a host name: a call goes nowhere else in place of its endpoint"
             assert TapeCtl.sent().len() == 0
         }
     }
     // With an address of your own the field is not used, and so not looked at.
     let local = Config { region_name: "eu-west-1", endpoint_url: "http://127.0.0.1:4566" }
-    let req = Request { api: Cells.api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: "ftp://x" }
+    let req = Request { api: Cells.api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: test_address(Cells.api(), "ftp://x") }
     assert local.target(req)?.url == "http://127.0.0.1:4566/"
 }
 
@@ -236,6 +246,37 @@ test "a call refused at an address that is no longer the one is sent once more, 
         // Refused at the new address as well, the call fails: it is sent twice, not for ever.
         assert cell_written("3") == "InvalidEndpointException"
         assert TapeCtl.sent().len() == 8
+    }
+}
+
+test "a call refused with the status 421 alone, or with the code alone, is sent once more to a new address" {
+    // botocore reads either (`handle_retries`): the status whatever the code is, and the code
+    // whatever the status is.
+    let by_status = reply_typed(421, "MisdirectedRequest", "{\"message\":\"not here\"}")
+    let by_code = reply_typed(400, "InvalidEndpointException", "{\"message\":\"not here\"}")
+    let script: Vec<Result<HttpResponse, Error>> = [cell("cell-1", 60), by_status.clone(), cell("cell-2", 60), said("a"), by_code, cell("cell-3", 60), said("b"), by_status.clone(), cell("cell-4", 60), by_status.clone(), by_status]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(eu()), Call.Discovery(eu()), Cells.Live } {
+        assert cell_written("1") == "a"
+        assert cell_written("2") == "b"
+        assert cells_sent() == [
+            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+            "cell-1.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+            "cell-2.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            "cell-2.cells.eu-west-1.amazonaws.com Cells_1.Write",
+            "cells.eu-west-1.amazonaws.com Cells_1.DescribeEndpoints",
+            "cell-3.cells.eu-west-1.amazonaws.com Cells_1.Write",
+        ]
+        // Refused at the new address as well, the call fails: it is sent twice, not for ever.
+        let refused = try Cells.write(EchoInput { message: "3" })
+        assert refused is .Err(e) && e.status == 421 && e.code == "MisdirectedRequest"
+        assert TapeCtl.sent().len() == 10
+        // A call that went to no discovered address is not sent again for that status: there
+        // is no address to forget.
+        let plain = try Cells.plain(EchoInput { message: "4" })
+        assert plain is .Err(e) && e.status == 421
+        assert TapeCtl.sent().len() == 11
+        assert cells_sent()[10] == "cells.eu-west-1.amazonaws.com Cells_1.Plain"
     }
 }
 
@@ -512,12 +553,13 @@ test "an operation that can be discovered and need not goes to the regional endp
 }
 
 test "an address on a call that can be discovered is taken only where the settings turn discovery on" {
-    let req = Request { api: Vaults.api(), operation: "Fetch", method: "POST", path: "/", headers: [], body: [], address: "https://vault-9.vaults.eu-west-1.amazonaws.com" }
+    let there = test_address(Vaults.api(), "https://vault-9.vaults.eu-west-1.amazonaws.com")
+    let req = Request { api: Vaults.api(), operation: "Fetch", method: "POST", path: "/", headers: [], body: [], address: there.clone() }
     let modes: Vec<EndpointDiscovery> = [.Auto, .Disabled]
     for mode in modes {
         let pure = try eu_discovering(mode).target(req)
         assert pure is .Err(e) && e.kind == .Config && e.code == "InvalidEndpoint"
-        assert pure is .Err(e) && e.message == "Vaults Fetch: `Request.address` is set, and Fetch goes to a discovered endpoint only where `Config.endpoint_discovery` is `.Enabled`: otherwise it goes to the endpoint of its rules and nowhere else"
+        assert pure is .Err(e) && e.message == "Vaults Fetch carries a discovered address (`Request.address`), and Fetch goes to a discovered endpoint only where `Config.endpoint_discovery` is `.Enabled`: otherwise it goes to the endpoint of its rules and nowhere else"
         provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([said("a")]), Call.Live(eu_discovering(mode)), Call.Discovery(eu_discovering(mode)) } {
             let sent = try Call.send(req)
             assert sent is .Err(e) && e.code == "InvalidEndpoint"
@@ -527,12 +569,66 @@ test "an address on a call that can be discovered is taken only where the settin
     assert eu_discovering(.Enabled).target(req)?.url == "https://vault-9.vaults.eu-west-1.amazonaws.com/"
     // Held to a host name over HTTPS there too, and never taken of an operation the model
     // does not mark.
-    req.address = "http://vault-9.vaults.eu-west-1.amazonaws.com"
+    req.address = test_address(Vaults.api(), "http://vault-9.vaults.eu-west-1.amazonaws.com")
     let plain_http = try eu_discovering(.Enabled).target(req)
     assert plain_http is .Err(e) && e.code == "InvalidEndpoint"
-    let unmarked = Request { api: Vaults.api(), operation: "Plain", method: "POST", path: "/", headers: [], body: [], address: "https://vault-9.vaults.eu-west-1.amazonaws.com" }
+    let unmarked = Request { api: Vaults.api(), operation: "Plain", method: "POST", path: "/", headers: [], body: [], address: there.clone() }
     let refused = try eu_discovering(.Enabled).target(unmarked)
     assert refused is .Err(e) && e.code == "InvalidEndpoint" && std.text.contains(e.message, "is no operation with a discovered endpoint")
+}
+
+test "an address that was discovered for one service is not where a call to another goes" {
+    // The address the discovery of `Cells` gave, handed on with a request of `Vaults`, whose
+    // operation may go to a discovered address and whose settings turn discovery on.
+    let on = eu_discovering(.Enabled)
+    let of_cells = test_address(Cells.api(), "https://cell-1.cells.eu-west-1.amazonaws.com")
+    let wanted = "carries a discovered address (`Request.address`), and the address was discovered for Cells: an address is good for the service that was asked only"
+    for operation in ["Fetch", "Must"] {
+        let req = Request { api: Vaults.api(), operation: operation.clone(), method: "POST", path: "/", headers: [], body: [], address: of_cells.clone() }
+        let upload = req.clone()
+        upload.payload = "UNSIGNED-PAYLOAD"
+        let pure = try on.target(req)
+        assert pure is .Err(e) && e.kind == .Config && e.code == "InvalidEndpoint" && e.message == "Vaults ${operation} ${wanted}"
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([said("a")]), Call.Live(on), Call.Discovery(on) } {
+            let sent = try Call.send(req)
+            assert sent is .Err(e) && e.code == "InvalidEndpoint" && e.message == "Vaults ${operation} ${wanted}"
+            let begun = try Call.begin(upload)
+            assert begun is .Err(e) && e.code == "InvalidEndpoint"
+            let url = try Call.presign(req, 60)
+            assert url is .Err(e) && e.code == "InvalidEndpoint"
+            assert TapeCtl.sent().is_empty() && TapeCtl.signed() == 0
+        }
+        // Its own is where it goes.
+        req.address = test_address(Vaults.api(), "https://vault-1.vaults.eu-west-1.amazonaws.com")
+        assert on.target(req)?.url == "https://vault-1.vaults.eu-west-1.amazonaws.com/"
+    }
+}
+
+test "turned off, the operation that has nowhere else to go is refused with an address too" {
+    let off = eu_discovering(.Disabled)
+    let wanted = "Vaults Must goes to an address that DescribeEndpoints returns and nowhere else, and endpoint discovery is turned off (`Config.endpoint_discovery`, AWS_ENDPOINT_DISCOVERY_ENABLED)"
+    let req = Request { api: Vaults.api(), operation: "Must", method: "POST", path: "/", headers: [], body: [], address: test_address(Vaults.api(), "https://vault-1.vaults.eu-west-1.amazonaws.com") }
+    let pure = try off.target(req)
+    assert pure is .Err(e) && e.kind == .Config && e.code == DISCOVERY_REQUIRED && e.message == wanted
+    // With the layer and without it, sent whole, begun or presigned.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([said("a")]), Call.Live(off), Call.Discovery(off) } {
+        let sent = try Call.send(req)
+        assert sent is .Err(e) && e.code == DISCOVERY_REQUIRED && e.message == wanted
+        let upload = req.clone()
+        upload.payload = "UNSIGNED-PAYLOAD"
+        let begun = try Call.begin(upload)
+        assert begun is .Err(e) && e.code == DISCOVERY_REQUIRED
+        let url = try Call.presign(req, 60)
+        assert url is .Err(e) && e.code == DISCOVERY_REQUIRED
+        assert TapeCtl.sent().is_empty() && TapeCtl.signed() == 0
+    }
+    provide { std.sys.Random.Fixed, Taped([said("a")]), Call.Live(off) } {
+        let sent = try Call.send(req)
+        assert sent is .Err(e) && e.code == DISCOVERY_REQUIRED && e.message == wanted
+        assert TapeCtl.sent().is_empty() && TapeCtl.signed() == 0
+    }
+    // The same request where the settings do not turn discovery off goes to its address.
+    assert eu().target(req)?.url == "https://vault-1.vaults.eu-west-1.amazonaws.com/"
 }
 
 test "with discovery turned on such an operation asks once, goes where the answer says, and asks again when the answer is too old" {
@@ -758,6 +854,74 @@ test "tasks that call at once while the discovery gets no answer all go to the r
     }
 }
 
+test "a task that comes to ask after a question went unanswered finds the note and does not ask again" {
+    let on = eu_discovering(.Enabled)
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, DeafNet, Call.Live(on) } {
+        let state = new_discovery()
+        let fetch = Request { api: Vaults.api(), operation: "Fetch", method: "POST", path: "/", headers: [], body: [] }
+        let first = try found_out(state, fetch, "", true)
+        assert first is .Err(e) && e.kind == .Transport && e.code == "Timeout"
+        assert CellNetCtl.seen().asked == 1
+        // The task that found neither an address nor the note, waited behind that question and
+        // came too late for its end: what `located` then hands to a flight of its own. It
+        // goes to the endpoint of its rules, and the service is not asked a second time.
+        let second = try found_out(state, fetch, "", true)
+        assert second is .Ok(address) && address.is_empty()
+        assert CellNetCtl.seen().asked == 1
+        // The operation that has nowhere else to go asks all the same, as in botocore.
+        let must = Request { api: Vaults.api(), operation: "Must", method: "POST", path: "/", headers: [], body: [] }
+        let third = try found_out(state, must, "", false)
+        assert third is .Err(e) && e.code == "Timeout"
+        assert CellNetCtl.seen().asked == 2
+        // The note is a minute old: the next task asks.
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        let fourth = try found_out(state, fetch, "", true)
+        assert fourth is .Err(e) && e.code == "Timeout"
+        assert CellNetCtl.seen().asked == 3
+        let _ = state.into_inner()
+    }
+}
+
+priv fn lost(code: str) -> Result<HttpResponse, Error> {
+    .Err(Error { kind: .Transport, code: code.clone(), message: "no answer was read" })
+}
+
+test "a discovery that was cancelled, or answered with too much, fails such a call and is not remembered as unanswered" {
+    let on = eu_discovering(.Enabled)
+    // What `aws.crt` fails a call with besides a lost connection and a timeout, the failure
+    // of a checksum, and a code of some other transport.
+    let codes: Vec<str> = ["Cancelled", "ResponseTooLarge", "CrtFailure", "ChecksumMismatch", "SomethingElse"]
+    for code in codes {
+        let script: Vec<Result<HttpResponse, Error>> = [lost(code), vault("vault-1", 5), said("a")]
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(on), Call.Discovery(on), Vaults.Live } {
+            let first = try Vaults.fetch(EchoInput { message: "1" })
+            assert first is .Err(e) && e.kind == .Transport && e.code == code
+            // The call went nowhere, and the next one asks at once: nothing was noted.
+            assert TapeCtl.sent().len() == 1
+            assert vault_fetched("2") == "a"
+            assert cells_sent() == [
+                "vaults.eu-west-1.amazonaws.com Vaults_1.DescribeEndpoints",
+                "vaults.eu-west-1.amazonaws.com Vaults_1.DescribeEndpoints",
+                "vault-1.vaults.eu-west-1.amazonaws.com Vaults_1.Fetch",
+            ]
+        }
+    }
+    // The two that botocore counts as no answer: a connection that failed, and a timeout.
+    let silent: Vec<str> = ["ConnectionError", "Timeout"]
+    for code in silent {
+        let script: Vec<Result<HttpResponse, Error>> = [lost(code), said("a"), said("b")]
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped(script), Call.Live(on), Call.Discovery(on), Vaults.Live } {
+            assert vault_fetched("1") == "a"
+            assert vault_fetched("2") == "b"
+            assert cells_sent() == [
+                "vaults.eu-west-1.amazonaws.com Vaults_1.DescribeEndpoints",
+                "vaults.eu-west-1.amazonaws.com Vaults_1.Fetch",
+                "vaults.eu-west-1.amazonaws.com Vaults_1.Fetch",
+            ]
+        }
+    }
+}
+
 test "an address that was discovered for one caller is not where the calls of another go, with discovery turned on too" {
     let on = eu_discovering(.Enabled)
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, Tenants("key"), Call.Live(on), Call.Discovery(on), Vaults.Live } {
@@ -780,7 +944,13 @@ test "the endpoint discovery setting comes from the environment, and a word it d
         assert Config.from_env()?.endpoint_discovery == .Disabled
         std.sys.Env.Test.set("AWS_ENDPOINT_DISCOVERY_ENABLED", "Auto")
         assert Config.from_env()?.endpoint_discovery == .Auto
-        let words: Vec<str> = ["yes", "1", "on", "enabled", "tru"]
+        // Blanks around the word are not part of it, as in botocore (`.lower().strip()`).
+        let padded: Vec<(str, EndpointDiscovery)> = [(" true", .Enabled), ("False \t", .Disabled), ("\tAUTO\n", .Auto), (" true\r\n", .Enabled)]
+        for (word, mode) in padded {
+            std.sys.Env.Test.set("AWS_ENDPOINT_DISCOVERY_ENABLED", word)
+            assert Config.from_env()?.endpoint_discovery == mode
+        }
+        let words: Vec<str> = ["yes", "1", "on", "enabled", "tru", "t rue", "  ", "true,"]
         for word in words {
             std.sys.Env.Test.set("AWS_ENDPOINT_DISCOVERY_ENABLED", word)
             let odd = try Config.from_env()

@@ -1603,7 +1603,8 @@ struct ba_http_call {
     bool write_busy;  /* a piece is with the CRT, and not written yet */
     bool end_asked;   /* the end of the body was handed over */
     uint64_t end_asked_ns; /* ...at this time */
-    uint64_t end_written_ns; /* when the CRT said that the last piece was written; 0 before */
+    uint64_t end_written_ns; /* when the CRT said that the last piece was written; 0 before, and 0
+                              * for a body of no bytes, which has no last piece (s_on_connection) */
     bool end_written; /* ...and written: the request is whole */
     int write_error;  /* what the CRT said of a piece it could not write */
     bool fixed;       /* the request says the length of its body (written once, before the exchange starts) */
@@ -1792,7 +1793,9 @@ static void s_on_stream_metrics(
          * over when the CRT said that its last piece was written, and a response after that
          * came after the body, not instead of it. The time the piece was handed over would be
          * too early a mark: under a peer that reads slowly it can lie seconds before the piece
-         * leaves, and an answer in between did come instead of the end of the body. */
+         * leaves, and an answer in between did come instead of the end of the body. A body of
+         * no bytes has no such time (end_written_ns is 0): the CRT is not asked to wait for
+         * pieces of it, and its own time stands. */
         aws_mutex_lock(&call->lock);
         if (call->end_written && call->end_written_ns != 0 && sent != -1 && (int64_t)call->end_written_ns < sent) {
             sent = (int64_t)call->end_written_ns;
@@ -2337,8 +2340,14 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
      * it (s_note_early_answer), and the next call pays for a new one.
      *
      * The end is noted here instead, before there is a request: no answer comes before that, so
-     * none is taken to have come instead of the body, and the time stands for the one at which
-     * the CRT would have said that the last piece was written (s_on_stream_metrics).
+     * none is taken to have come instead of the body (s_note_early_answer). No time is noted
+     * for it, as there is no last piece that the CRT says it has written: end_written_ns stays
+     * 0, and when the request was written is the CRT's own time for it, as it is for a call that
+     * carries its body (s_on_stream_metrics). A time taken here, before the request exists,
+     * would lie before every answer, and no response to such a request could then be found to
+     * have been whole before the request was written. A peer that answers within the turn in
+     * which the head goes out is found to have done so, as it is for any request without a
+     * body, and its connection is not used again.
      */
     bool no_body = call->manual && call->fixed && call->fixed_len == 0;
     if (no_body) {
@@ -2346,7 +2355,6 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
         call->end_asked = true;
         call->end_asked_ns = s_now_ns();
         call->end_written = true;
-        call->end_written_ns = call->end_asked_ns;
         aws_mutex_unlock(&call->lock);
     }
     options.use_manual_data_writes = call->manual && !no_body;

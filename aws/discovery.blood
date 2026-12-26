@@ -12,6 +12,11 @@ pub const DISCOVERY_FAILED: str = "EndpointDiscoveryFailed"
 /// The code a service refuses a call with at an address that is no longer the one to call.
 priv const INVALID_ENDPOINT: str = "InvalidEndpointException"
 
+/// The status a service refuses a call with at an address that is no longer the one to call
+/// (421, Misdirected Request), whatever the code of the error is: botocore reads either
+/// (`EndpointDiscoveryHandler.handle_retries`).
+priv const MISDIRECTED: u16 = 421
+
 /// The longest an address is kept, whatever the service says: a week.
 priv const KEPT_AT_MOST_MIN: u64 = 10_080
 
@@ -22,6 +27,23 @@ priv const FAILED_FOR_NS: u64 = 60_000_000_000
 /// The shortest an address is kept. An answer that names no time, or none that can be read,
 /// would otherwise put a question before every call.
 priv const KEPT_AT_LEAST_MIN: u64 = 1
+
+/// Where a call goes in place of the endpoint of its rules, on the request that is sent there
+/// (`Request.address`): the address the discovery operation of its service returned.
+/// `aws.Call.Discovery` is what makes one, and `aws.Call.Live` what reads it: a program can hand
+/// one on with its request, and can neither write one nor change what it holds, so no request
+/// is aimed at a host by anything but an answer of its service. It is good for the service it
+/// was asked of only. A request that carries none has an empty one (`is_empty`), which is
+/// what a request is written with when it does not say.
+pub struct DiscoveredAddress {
+    priv service: str = ""
+    priv url: str = ""
+}
+
+/// Whether this is no address: the call goes to the endpoint of its rules.
+pub fn DiscoveredAddress.is_empty(a: DiscoveredAddress) -> bool {
+    a.url.is_empty()
+}
 
 /// The address of one service for one caller, and the reading of the clock up to which it
 /// holds.
@@ -76,6 +98,17 @@ priv fn DiscoveryState.last_address(s: DiscoveryState, service: str, who: str) -
     .None
 }
 
+/// What a task that is about to ask finds: the address of the calls of `who` to `service`
+/// when there is one that holds, and, for a call that has the endpoint of its rules to go to
+/// (`optional`), the last address there was, or none, when a question got no answer less
+/// than a minute ago. Nothing when the service is to be asked. One look at the state, so
+/// that no answer and no failed question of another task falls between two.
+priv fn DiscoveryState.settled(s: DiscoveryState, service: str, who: str, now_ns: u64, optional: bool) -> Option<str> {
+    if s.address(service, who, now_ns) is .Some(address) { return .Some(address) }
+    if optional && s.asked_in_vain(service, who, now_ns) { return .Some(s.last_address(service, who) ?? "") }
+    .None
+}
+
 /// Whether a question of `who` to `service` got no answer less than a minute ago.
 priv fn DiscoveryState.asked_in_vain(s: DiscoveryState, service: str, who: str, now_ns: u64) -> bool {
     for one in s.unanswered {
@@ -121,16 +154,6 @@ pub fn discovered_address_ok(address: str) -> bool {
     address.starts_with("https://") && address.len() <= 261 && aws.rules.is_valid_host_label(address[8..], true)
 }
 
-/// Refuses a `Request.address` that is not one, before anything is signed for it.
-priv fn address_checked(req: Request) fails { Error } {
-    if discovered_address_ok(req.address) { return }
-    fail Error {
-        kind: .Config,
-        code: "InvalidEndpoint",
-        message: "${req.api.sdk_id} ${req.operation}: the address of the call is not `https://` and a host name, and a call goes nowhere else in place of its endpoint",
-    }
-}
-
 /// Whether the settings and the model have the call `req` looked up: an operation the
 /// regional endpoint does not handle, or, where the settings turn discovery on, one that can
 /// go to a discovered address as well.
@@ -138,25 +161,59 @@ priv fn looked_up(config: Config, req: Request) -> bool {
     req.discovered() || (config.endpoint_discovery == .Enabled && req.discoverable())
 }
 
-/// Refuses a `Request.address` on a call that takes none: only an operation with a discovered
-/// endpoint goes anywhere but where the rules of its service say, and one that merely can
-/// have such an endpoint only where the settings turn discovery on. Any other call that names
-/// an address would be signed for its service, with the caller's credentials or with a
-/// session, and sent to a host that is not the service's, so it is not sent at all.
-priv fn address_taken(config: Config, req: Request) fails { Error } {
-    if req.address.is_empty() || looked_up(config, req) { return }
-    if req.discoverable() {
-        fail Error {
-            kind: .Config,
-            code: "InvalidEndpoint",
-            message: "${req.api.sdk_id} ${req.operation}: `Request.address` is set, and ${req.operation} goes to a discovered endpoint only where `Config.endpoint_discovery` is `.Enabled`: otherwise it goes to the endpoint of its rules and nowhere else",
+priv fn address_refused(req: Request, why: str) -> Error {
+    Error { kind: .Config, code: "InvalidEndpoint", message: "${req.api.sdk_id} ${req.operation} carries a discovered address (`Request.address`), and ${why}" }
+}
+
+/// The URL the call `req` goes to in place of the endpoint of its rules: what the address it
+/// carries holds, or nothing when it carries none or the settings name an address of their
+/// own (`Config.endpoint_url`), which is where every call goes.
+///
+/// Only the discovery layer writes an address, from an answer of the service. A program can
+/// still hand one on with another request than the one it was made for, so it is taken only
+/// of a call the layer itself would have given one: a call to the service that was asked,
+/// of an operation with a discovered endpoint, or of one that merely can have such an
+/// endpoint where the settings turn discovery on. Any other call that carries one would be
+/// signed for its service, with the caller's credentials or with a session, and sent to a
+/// host that is not the service's, so it is not sent at all. What the address holds is held
+/// once more to what a discovery may answer, `https://` and a host name, before anything is
+/// signed for it.
+priv fn discovered_base(config: Config, req: Request) -> str fails { Error } {
+    if req.address.is_empty() { return "" }
+    if req.address.service != req.api.sdk_id {
+        fail address_refused(req, "the address was discovered for ${req.address.service}: an address is good for the service that was asked only")
+    }
+    if !looked_up(config, req) {
+        if req.discoverable() {
+            fail address_refused(req, "${req.operation} goes to a discovered endpoint only where `Config.endpoint_discovery` is `.Enabled`: otherwise it goes to the endpoint of its rules and nowhere else")
         }
+        fail address_refused(req, "${req.operation} is no operation with a discovered endpoint (`Api.discovered`): every other call goes to the endpoint of its rules and nowhere else")
     }
-    fail Error {
-        kind: .Config,
-        code: "InvalidEndpoint",
-        message: "${req.api.sdk_id} ${req.operation}: `Request.address` is set, and ${req.operation} is no operation with a discovered endpoint (`Api.discovered`): every other call goes to the endpoint of its rules and nowhere else",
+    if !config.endpoint_url.is_empty() { return "" }
+    if !discovered_address_ok(req.address.url) {
+        fail address_refused(req, "the address is not `https://` and a host name: a call goes nowhere else in place of its endpoint")
     }
+    req.address.url.clone()
+}
+
+/// What of the failures of a question means that the service gave no answer, so that a call
+/// with the endpoint of its rules to go to goes there and the service is left alone for a
+/// minute. botocore counts its `ConnectionError` and `HTTPClientError` so
+/// (`_refresh_current_endpoints`): a connection that failed, and a timeout. Of the failures
+/// without an answer (`ErrorKind.Transport`), by their code:
+///
+/// - `ConnectionError`: no connection, or one that was lost. Counted.
+/// - `Timeout`: no answer in the time the transport allows. Counted.
+/// - `Cancelled`: the task was cancelled, or a timeout around the call ran out. That says
+///   nothing of the service: the call fails as cancelled, and nothing is noted.
+/// - `ResponseTooLarge`: the service answered, with more than is kept in memory. An answer
+///   that cannot be used: it fails the call.
+/// - `CrtFailure`: the CRT failed in a way that is none of the above, which is a fault on
+///   this side and no silence of the service. It fails the call.
+/// - `ChecksumMismatch`, and any code a transport of your own gives: an answer came, or
+///   nothing is known of what happened. It fails the call.
+priv fn unanswered(e: Error) -> bool {
+    e.kind == .Transport && (e.code == "ConnectionError" || e.code == "Timeout")
 }
 
 /// Whose calls these are, as far as the signer says: the access key id it signs with, else
@@ -221,23 +278,26 @@ priv fn discover(req: Request) -> (str, u64) needs { Call } fails { Error } {
     ("https://${address}", if minutes < KEPT_AT_LEAST_MIN { KEPT_AT_LEAST_MIN } else { minutes })
 }
 
-/// The address of the calls of `who` to the service of `req`, asked for and kept.
+/// The address of the calls of `who` to the service of `req`, asked for and kept. Nothing,
+/// for a call that has the endpoint of its rules to go to (`optional`), when a question got
+/// no answer less than a minute ago and there is no older address either.
 ///
-/// A question that got no answer at all (`ErrorKind.Transport`: no connection, a timeout) is
-/// noted, for the calls that have the endpoint of their rules to go to: on their account the
-/// service is not asked again for a minute (`located`). The error is the same either way.
-priv fn found_out(state: std.sync.Mutex<DiscoveryState>, req: Request, who: str) -> str needs { Call, std.sys.Clock } fails { Error } {
-    // A task that waited for the question of another and came too late for its answer finds
-    // the answer here.
-    let known = state.with { mut s => s.address(req.api.sdk_id, who, std.sys.Clock.now()) }
-    if known is .Some(address) { return address }
+/// A question that got no answer at all (`unanswered`: no connection, a timeout) is noted,
+/// for the calls that have the endpoint of their rules to go to: on their account the
+/// service is not asked again for a minute. The error is the same either way.
+priv fn found_out(state: std.sync.Mutex<DiscoveryState>, req: Request, who: str, optional: bool) -> str needs { Call, std.sys.Clock } fails { Error } {
+    // A task that waited for the question of another and came too late for what it came to
+    // finds it here, the answer or the note that there was none: it does not ask again.
+    let before = std.sys.Clock.now()
+    let settled = state.with { mut s => s.settled(req.api.sdk_id, who, before, optional) }
+    if settled is .Some(address) { return address }
     // Not while the state is held: the question is a call.
     let answer = try discover(req)
     let now = std.sys.Clock.now()
     let (address, minutes) = match answer {
         .Ok(found) => found,
         .Err(e) => {
-            if e.kind == .Transport {
+            if unanswered(e) {
                 state.with { mut s => s.note_unanswered(req.api.sdk_id, who, now, now + FAILED_FOR_NS) }
             }
             fail e
@@ -269,42 +329,51 @@ priv fn discovery_allowed(config: Config, req: Request) fails { Error } {
 /// `state` holds for its caller, or a new one when it holds none or the one it held is past
 /// its time.
 ///
+/// A request that carries an address already (`Request.address`) is passed on as it is,
+/// asking nothing: `Call.Live` takes the address only of the service it was discovered for
+/// and of an operation the layer would have looked up, and refuses the call otherwise.
+///
 /// A call that can go to a discovered address and is handled at the regional endpoint too
 /// (`Request.discoverable`, with discovery turned on) is not stopped by a service that gives
 /// no answer, as it is not in botocore (`EndpointDiscoveryManager.describe_endpoint`): it
 /// goes to the last address its caller had, however old, else it is returned without one, for
 /// the endpoint of its rules. The service is then left alone for a minute. Any other failure
-/// of the question fails such a call too: an answer that is an error, or one that names no
-/// address a call may go to.
+/// of the question fails such a call too: an answer that is an error, one that names no
+/// address a call may go to, one that is too large, or a question that was cancelled
+/// (`unanswered`).
 priv fn located(state: std.sync.Mutex<DiscoveryState>, flights: std.sync.SingleFlight<str, str, Error>, config: Config, req: Request) -> Request needs { Call, Signer, std.sys.Clock } fails { Error } {
     // An address of your own is where every call goes: there is nothing to find out.
-    if !config.endpoint_url.is_empty() || !req.address.is_empty() || !looked_up(config, req) { return req.clone() }
+    if !config.endpoint_url.is_empty() || !looked_up(config, req) { return req.clone() }
     discovery_allowed(config, req)?
+    if !req.address.is_empty() { return req.clone() }
     let optional = !req.discovered()
     let who = caller_of(req)?
     let now = std.sys.Clock.now()
-    let known = state.with { mut s => s.address(req.api.sdk_id, who, now) }
-    let out = req.clone()
-    if known is .Some(address) {
-        out.address = address
-        return out
-    }
-    // The service gave no answer less than a minute ago: it is not asked now.
-    let in_vain = state.with { mut s => s.asked_in_vain(req.api.sdk_id, who, now) }
-    if optional && in_vain {
-        out.address = last_known(state, req, who)
-        return out
-    }
-    // One task asks, and those that find nothing meanwhile take its answer.
-    let asked = try flights.run_cloned("${req.api.sdk_id} ${who}", || -> Result<str, Error> { try found_out(state, req, who) })
-    out.address = match asked {
+    // An address that holds, or, for a call that can go elsewhere, a service that gave no
+    // answer less than a minute ago and is not asked now.
+    let settled = state.with { mut s => s.settled(req.api.sdk_id, who, now, optional) }
+    if settled is .Some(address) { return aimed_at(req, address) }
+    // One task asks, and those that find nothing meanwhile take its answer. The calls that
+    // can go elsewhere and those that cannot do not wait for each other's question: only the
+    // first are answered by the note of a question that got no answer.
+    let flight = if optional { "${req.api.sdk_id} ${who} optional" } else { "${req.api.sdk_id} ${who}" }
+    let asked = try flights.run_cloned(flight, || -> Result<str, Error> { try found_out(state, req, who, optional) })
+    let address = match asked {
         .Ok(.Ok(address)) => address,
         .Ok(.Err(e)) => {
-            if !optional || e.kind != .Transport { fail e }
+            if !optional || !unanswered(e) { fail e }
             last_known(state, req, who)
         },
         .Err(_) => fail Error { kind: .Transport, code: "Cancelled", message: "${req.api.sdk_id} ${req.operation} was cancelled while ${req.api.discovery} was asked where it goes" },
     }
+    aimed_at(req, address)
+}
+
+/// `req` as the call that goes to `url`, the address its service answered with, or as it is
+/// when there is none.
+priv fn aimed_at(req: Request, url: str) -> Request {
+    let out = req.clone()
+    if !url.is_empty() { out.address = DiscoveredAddress { service: req.api.sdk_id.clone(), url: url.clone() } }
     out
 }
 
@@ -315,21 +384,27 @@ priv fn located(state: std.sync.Mutex<DiscoveryState>, flights: std.sync.SingleF
 /// `DescribeEndpoints` returns. The layer asks once and keeps the address for the minutes
 /// the answer names (`CachePeriodInMinutes`; one minute when it names none, a week at most),
 /// for every task that calls through it; then it asks again. Tasks that find no address at
-/// the same moment send one question between them. A discovery that fails fails the call,
+/// the same moment send one question between them (one for the operations that have nowhere
+/// else to go and one for those that have, where a service has both and both are called at
+/// that moment). A discovery that fails fails the call,
 /// with the error of `DescribeEndpoints` or as `EndpointDiscoveryFailed`, which is also what
 /// an answer is refused as whose address is anything but a host name: the call goes there
-/// over HTTPS. A call the service refuses as `InvalidEndpointException` is sent once more, to
-/// an address asked for anew. Every other call passes untouched, and so does every call when
-/// `config.endpoint_url` is set.
+/// over HTTPS. A call the service refuses at a discovered address as
+/// `InvalidEndpointException`, or with the status 421 whatever the code, is sent once more, to
+/// an address asked for anew, as in botocore. Every other call passes untouched, and so does
+/// every call when `config.endpoint_url` is set.
 ///
 /// With `config.endpoint_discovery` at `.Enabled` the layer does the same for the operations
 /// that the regional endpoint handles and that can go to a discovered address as well
 /// (`Api.discoverable`: most operations of Amazon DynamoDB), with one difference, which is
-/// botocore's: a discovery that gets no answer at all (no connection, a timeout) does not
-/// fail such a call. It goes to the last address its caller had, however old, else to the
-/// endpoint of its rules, and the service is not asked again for a minute. A
-/// `DescribeEndpoints` that is answered with an error fails the call as it fails any other,
-/// so the credentials must be allowed to ask (`dynamodb:DescribeEndpoints`). At `.Auto`,
+/// botocore's: a discovery that gets no answer at all (no connection, a timeout:
+/// `ErrorKind.Transport` with the code `ConnectionError` or `Timeout`) does not fail such a
+/// call. It goes to the last address its caller had, however old, else to the endpoint of its
+/// rules, and the service is not asked again for a minute, by such a call: an operation that
+/// has nowhere else to go asks all the same. A `DescribeEndpoints` that is answered with an
+/// error fails the call as it fails any other, so the credentials must be allowed to ask
+/// (`dynamodb:DescribeEndpoints`), and so does one that was cancelled or whose answer is too
+/// large to keep: neither is remembered, and the next call asks again. At `.Auto`,
 /// which is the default, such an operation passes untouched and nothing is asked; at
 /// `.Disabled` an operation that has nowhere else to go is refused as
 /// `EndpointDiscoveryRequired`. A discovered address stands in for the endpoint of the
@@ -362,11 +437,12 @@ pub layer Call.Discovery(config: Config): Call needs { Call, Signer, std.sys.Clo
         match first {
             .Ok(resp) => resp,
             .Err(e) => {
-                if e.code != INVALID_ENDPOINT || aimed.address.is_empty() || !req.address.is_empty() || !config.endpoint_url.is_empty() { fail e }
+                let misdirected = e.code == INVALID_ENDPOINT || e.status == MISDIRECTED
+                if !misdirected || aimed.address.is_empty() || !req.address.is_empty() || !config.endpoint_url.is_empty() { fail e }
                 // The address is no longer the one: the service did nothing with the call.
                 // Only that address is forgotten: another task may have found the next one.
                 let who = caller_of(req)?
-                state.with { mut s => s.forget(req.api.sdk_id, who, aimed.address) }
+                state.with { mut s => s.forget(req.api.sdk_id, who, aimed.address.url) }
                 Call.send(located(state, flights, config, req)?)?
             },
         }

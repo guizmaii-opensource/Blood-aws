@@ -238,11 +238,12 @@ priv fn env_account_mode() -> AccountIdEndpointMode needs { std.sys.Env } fails 
     fail Error { kind: .Config, code: "InvalidAccountIdEndpointMode", message: "AWS_ACCOUNT_ID_ENDPOINT_MODE is `${written}`, and it can be `preferred`, `disabled` or `required`" }
 }
 
-/// `AWS_ENDPOINT_DISCOVERY_ENABLED`: `true`, `false` or `auto`, in upper or lower case; `auto`
-/// when it is not set. Anything else is refused, as botocore refuses it.
+/// `AWS_ENDPOINT_DISCOVERY_ENABLED`: `true`, `false` or `auto`, in upper or lower case, with
+/// or without blanks around the word, as botocore reads it (`.lower().strip()`); `auto` when
+/// it is not set. Anything else is refused, as botocore refuses it.
 priv fn env_discovery() -> EndpointDiscovery needs { std.sys.Env } fails { Error } {
     let written = std.sys.Env.var_non_empty("AWS_ENDPOINT_DISCOVERY_ENABLED") ?? "auto"
-    let word = std.text.ascii_lower_str(written)
+    let word = std.text.ascii_lower_str(written).trim()
     if word == "auto" { return .Auto }
     if word == "true" { return .Enabled }
     if word == "false" { return .Disabled }

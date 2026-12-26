@@ -512,10 +512,10 @@ test "the URL of a copy is all that is aimed at the region of the source: the ca
         assert form.starts_with("Action=Copy&Version=2020-01-01&Id=a&PreSignedUrl=https%3A%2F%2Fcopies.us-east-1")
         assert AccountAsked.times() == 1
 
-        // A copy that names an address of its own is refused: only an operation with a
+        // A copy that carries a discovered address is refused: only an operation with a
         // discovered endpoint may, and no copy is one.
         let found = copy.clone()
-        found.address = "https://cell-7.copies.eu-west-1.example.com"
+        found.address = test_address(copy.api, "https://cell-7.copies.eu-west-1.example.com")
         let refused = try Call.send(found)
         assert refused is .Err(e) && e.code == "InvalidEndpoint"
         assert SumCtl.sent().len() == 1

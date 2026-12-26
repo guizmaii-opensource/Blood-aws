@@ -107,14 +107,16 @@ pub struct Request {
     /// the answer before it is read: it looks for such a document in a whole answer to a call
     /// that says this, and sends the call again as it would after any other error.
     pub late_errors: bool = false
-    /// Where the call goes instead of the endpoint its rules give: `https://` and a host
-    /// name, nothing more (`https://cell-1.example.amazonaws.com`), the address endpoint
-    /// discovery found for it. `aws.Call.Discovery` sets it. Anything else is refused as
-    /// `InvalidEndpoint` before the call is signed, and so is an address on a call of an
-    /// operation that has no discovered endpoint (`Request.discovered`, and
-    /// `Request.discoverable` where `Config.endpoint_discovery` is `.Enabled`): no other call
-    /// is sent anywhere but where its rules say. Not used with `Config.endpoint_url`.
-    pub address: str = ""
+    /// Where the call goes instead of the endpoint its rules give: the address endpoint
+    /// discovery found for it, over HTTPS. `aws.Call.Discovery` sets it, from what the
+    /// discovery operation of the service answered, and nobody else can: what is in an
+    /// `aws.DiscoveredAddress` is written inside this package only, so a request names no
+    /// host of its own. `Call.Live` refuses, as `InvalidEndpoint` and before the call is
+    /// signed, a call that carries the address of another service, or one of an operation
+    /// that has no discovered endpoint (`Request.discovered`, and `Request.discoverable`
+    /// where `Config.endpoint_discovery` is `.Enabled`): no other call is sent anywhere but
+    /// where its rules say. Not used with `Config.endpoint_url`.
+    pub address: DiscoveredAddress = DiscoveredAddress {}
     /// The call copies from another region and takes a presigned URL of itself for it: what
     /// `Call.Live.send` presigns for the region of the source and adds to the form in `body`.
     /// A generated client sets it for the few operations that work so; see `PresignedCopy`.
@@ -387,9 +389,8 @@ priv fn patterned(config: Config, req: Request) -> str fails { Error } {
         fail Error { kind: .Config, code: aws.rules.NO_ENDPOINT, message: "${req.api.sdk_id} has no endpoint rules, so its FIPS and dual-stack endpoints are not known" }
     }
     let custom = !config.endpoint_url.is_empty()
-    address_taken(config, req)?
-    if !custom && !req.address.is_empty() { address_checked(req)? }
-    let base = if custom || req.address.is_empty() { config.endpoint(req.api.endpoint_prefix)? } else { req.address.clone() }
+    let discovered = discovered_base(config, req)?
+    let base = if discovered.is_empty() { config.endpoint(req.api.endpoint_prefix)? } else { discovered }
     let path = req.path.clone()
     let in_front = if custom { "" } else { req.host_prefix.clone() }
     if !req.bucket.is_empty() {
@@ -493,9 +494,9 @@ pub fn Request.discoverable(req: Request) -> bool {
 pub const DISCOVERY_REQUIRED: str = "EndpointDiscoveryRequired"
 
 /// Refuses a call the regional endpoint does not handle when nobody found out where it goes,
-/// or when the settings say that nobody shall.
+/// or when the settings say that nobody shall: then also when it carries an address.
 priv fn discovery_checked(config: Config, req: Request) fails { Error } {
-    if !config.endpoint_url.is_empty() || !req.address.is_empty() || !req.discovered() { return }
+    if !config.endpoint_url.is_empty() || !req.discovered() { return }
     if config.endpoint_discovery == .Disabled {
         fail Error {
             kind: .Config,
@@ -503,6 +504,7 @@ priv fn discovery_checked(config: Config, req: Request) fails { Error } {
             message: "${req.api.sdk_id} ${req.operation} goes to an address that ${req.api.discovery} returns and nowhere else, and endpoint discovery is turned off (`Config.endpoint_discovery`, AWS_ENDPOINT_DISCOVERY_ENABLED)",
         }
     }
+    if !req.address.is_empty() { return }
     fail Error {
         kind: .Config,
         code: NO_DISCOVERY,
@@ -592,11 +594,8 @@ pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
 priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint) -> Target fails { Error } {
     let custom = !config.endpoint_url.is_empty()
     // A discovered address stands in for the URL of the rules; what they say of signing stays.
-    // The field is anybody's to set, so it is held to what a discovery may answer, and taken
-    // of an operation with a discovered endpoint alone.
-    address_taken(config, req)?
-    if !custom && !req.address.is_empty() { address_checked(req)? }
-    let base = std.text.trim_matches(if custom || req.address.is_empty() { endpoint.url } else { req.address }, "/")
+    let discovered = discovered_base(config, req)?
+    let base = std.text.trim_matches(if discovered.is_empty() { endpoint.url } else { discovered }, "/")
     // S3 in path style: the rules end the URL with the bucket, and an operation on the bucket
     // itself adds no slash to it.
     let on_bucket = !req.bucket.is_empty() && has_path(base)

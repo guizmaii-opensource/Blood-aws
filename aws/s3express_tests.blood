@@ -121,18 +121,18 @@ test "a URL is presigned with a session only where the endpoint of the call is s
     }
 }
 
-test "a call of an operation without a discovered endpoint is not sent to an address it names" {
+test "a call of an operation without a discovered endpoint is not sent to an address it carries" {
     let elsewhere = "https://collector.example.com"
     // A service with endpoint rules, and a call that is signed with a session.
     let zone = with_session(zone_request(), test_session(1))
-    zone.address = elsewhere.clone()
-    let plain = Request { api: ledger_api(), operation: "Balance", method: "POST", path: "/", headers: [], body: [], address: elsewhere.clone() }
+    zone.address = test_address(zone.api, elsewhere)
+    let plain = Request { api: ledger_api(), operation: "Balance", method: "POST", path: "/", headers: [], body: [], address: test_address(ledger_api(), elsewhere) }
     // A service without rules, whose other operations do have a discovered endpoint.
-    let cell = Request { api: cells_api(), operation: "Plain", method: "POST", path: "/", headers: [], body: [], address: elsewhere.clone() }
+    let cell = Request { api: cells_api(), operation: "Plain", method: "POST", path: "/", headers: [], body: [], address: test_address(cells_api(), elsewhere) }
     for req in [zone, plain, cell] {
         let pure = try Config { region_name: "ap-south-1" }.target(req)
         assert pure is .Err(e) && e.kind == .Config && e.code == "InvalidEndpoint"
-        assert pure is .Err(e) && e.message == "${req.api.sdk_id} ${req.operation}: `Request.address` is set, and ${req.operation} is no operation with a discovered endpoint (`Api.discovered`): every other call goes to the endpoint of its rules and nowhere else"
+        assert pure is .Err(e) && e.message == "${req.api.sdk_id} ${req.operation} carries a discovered address (`Request.address`), and ${req.operation} is no operation with a discovered endpoint (`Api.discovered`): every other call goes to the endpoint of its rules and nowhere else"
         for config in [Config { region_name: "ap-south-1" }, Config { region_name: "ap-south-1", endpoint_url: "http://127.0.0.1:4566" }] {
             provide { std.sys.Random.Fixed, std.sys.Clock.Test, Taped([reply(200, "{}")]), Call.Live(config), Call.Discovery(config) } {
                 let sent = try Call.send(req)
@@ -146,7 +146,7 @@ test "a call of an operation without a discovered endpoint is not sent to an add
         }
     }
     // The operation that has one is sent where its address says, as ever.
-    let found = Request { api: cells_api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: elsewhere.clone() }
+    let found = Request { api: cells_api(), operation: "Write", method: "POST", path: "/", headers: [], body: [], address: test_address(cells_api(), elsewhere) }
     assert Config { region_name: "eu-west-1" }.target(found)?.url == "https://collector.example.com/"
 }
 
