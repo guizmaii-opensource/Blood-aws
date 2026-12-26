@@ -3,10 +3,11 @@
 /// The libraries are looked for in two places, in this order. `vendor/`, inside this package,
 /// is where `scripts/build-crt.sh` puts them for work on this workspace. A program that depends
 /// on this package from Git gets a copy that holds only what the repository holds, so
-/// `scripts/install-crt.sh` copies them to `/usr/local/include/blood-aws-crt` and
-/// `/usr/local/lib/blood-aws-crt`: Blood lets a package name directories outside itself only
-/// under a few system trees, and these two are of their own so that the headers of AWS-LC,
-/// which are named like OpenSSL's, stay out of every other build on the machine.
+/// `scripts/install-crt.sh` puts them into `/usr/local/include/blood-aws-crt` and
+/// `/usr/local/lib/blood-aws-crt`, from a build of the machine or from the archive a release
+/// carries: Blood lets a package name directories outside itself only under a few system
+/// trees, and these two are of their own so that the headers of AWS-LC, which are named like
+/// OpenSSL's, stay out of every other build on the machine.
 Package {
     name: "aws.crt"
     version: "0.6.0"
@@ -32,10 +33,17 @@ Package {
         }
         // On Windows the CRT rests on the system: Schannel for TLS, BCrypt for hashes. There is
         // no s2n-tls and no AWS-LC to link, and the system's libraries take their place.
+        //
+        // The second place is the same two names as above, because Blood lets a package write
+        // no name of Windows: none with a drive letter or a backslash. Windows reads a path
+        // that starts with a slash on the drive of the directory the compiler runs in, so for
+        // a project on `C:` they are `C:\usr\local\include\blood-aws-crt` and
+        // `C:\usr\local\lib\blood-aws-crt`, which is where `scripts/install-crt.sh` puts the
+        // libraries there.
         windows: Link {
             c_sources: ["shim.c"]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ivendor/include"]
-            ld_flags: ["-Lvendor/lib"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ivendor/include", "-I/usr/local/include/blood-aws-crt"]
+            ld_flags: ["-Lvendor/lib", "-L/usr/local/lib/blood-aws-crt"]
             libs: ["aws-c-auth", "aws-c-http", "aws-c-sdkutils", "aws-c-io", "aws-c-compression", "aws-c-cal", "aws-c-common", "bcrypt", "ncrypt", "crypt32", "secur32", "ws2_32", "shlwapi", "psapi", "userenv", "advapi32"]
         }
     }

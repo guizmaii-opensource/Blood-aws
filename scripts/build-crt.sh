@@ -8,6 +8,7 @@
 #
 #   scripts/build-crt.sh            # fetch the pinned sources, build, install
 #   CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
+#   scripts/build-crt.sh --pins     # print the table of what is built, and build nothing
 #
 # Needs: git, cmake >= 3.15, ninja (or make), a C compiler. No Go or Perl.
 # Sources and build trees go to $CRT_WORK_DIR (default ~/.cache/blood-aws/crt), and one
@@ -25,10 +26,46 @@
 # aws/crt/patches/NAME/*.patch are applied to the pinned sources of NAME, in the order of
 # their names. Each says in its head why it is there and when to drop it.
 #
+# The licence and notice files of each library go to licenses/NAME beside include/ and lib/:
+# a copy of the archives that leaves this machine (scripts/package-crt.sh) has to carry them.
+#
 # Nothing here is specific to Blood: this is the same dependency chain that
 # aws-crt-python, aws-crt-java, aws-crt-swift, ... build before they add their
 # own language glue on top.
 set -eu
+
+# name|repository|tag|commit, in dependency order. The commit is what the tag named when it
+# was pinned here. A tag can be moved, and this is the code that speaks TLS and signs requests,
+# so a checkout that is not that commit is refused. To move to another release, change both:
+#
+#   git ls-remote https://github.com/awslabs/aws-c-io 'refs/tags/v1.1.5*'
+#
+# prints the commit (for an annotated tag, on the line that ends in ^{}).
+LIBS='
+aws-lc|https://github.com/aws/aws-lc|v5.19.0|99ba05918ab9a80159d7404f8aefc2c21fb668ed
+s2n-tls|https://github.com/aws/s2n-tls|v1.7.16|a2b91239cc587b818c4d44b6a369410be27350f1
+aws-c-common|https://github.com/awslabs/aws-c-common|v1.0.8|0bd1085c424a3040bb7061f34a9f66f0d8f0ab8c
+aws-c-cal|https://github.com/awslabs/aws-c-cal|v1.0.0|2441187f3bdbe0f0fe7fa5dd1736be98227ad556
+aws-c-io|https://github.com/awslabs/aws-c-io|v1.1.5|a7f60214f6ab6201f882569ece32fbe02446b22f
+aws-c-compression|https://github.com/awslabs/aws-c-compression|v1.0.0|891312c058e69a4d55f569f79dde1ee221982532
+aws-c-http|https://github.com/awslabs/aws-c-http|v1.3.2|d73ecbe0fa253af42d74a349c077c6406d2edaf0
+aws-c-sdkutils|https://github.com/awslabs/aws-c-sdkutils|v1.0.1|66a79c011dbe057fcc6e9620f93a52c2c29843e8
+aws-c-auth|https://github.com/awslabs/aws-c-auth|v1.2.1|24bae874ee6964b56f1ccc9aac6cae220f699907
+'
+
+# What scripts/package-crt.sh writes into the manifest of an archive: the table as it is.
+case ${1:-} in
+  '') ;;
+  --pins)
+    [ "$#" -eq 1 ] || { echo "usage: scripts/build-crt.sh [--pins]" >&2; exit 2; }
+    printf '%s\n' "$LIBS" | grep .
+    exit 0
+    ;;
+  *)
+    echo "usage: scripts/build-crt.sh [--pins]" >&2
+    exit 2
+    ;;
+esac
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PREFIX=${CRT_PREFIX:-$ROOT/aws/crt/vendor}
@@ -51,25 +88,6 @@ BUILD_TYPE=${CRT_BUILD_TYPE:-Release}
 EXTRA_CFLAGS=${CRT_CFLAGS:-}
 # Build trees are per prefix, so a second prefix never reuses objects built with other flags.
 BUILD_ROOT=$WORK/build/$(printf '%s' "$PREFIX" | cksum | cut -d' ' -f1)
-
-# name|repository|tag|commit, in dependency order. The commit is what the tag named when it
-# was pinned here. A tag can be moved, and this is the code that speaks TLS and signs requests,
-# so a checkout that is not that commit is refused. To move to another release, change both:
-#
-#   git ls-remote https://github.com/awslabs/aws-c-io 'refs/tags/v1.1.5*'
-#
-# prints the commit (for an annotated tag, on the line that ends in ^{}).
-LIBS='
-aws-lc|https://github.com/aws/aws-lc|v5.19.0|99ba05918ab9a80159d7404f8aefc2c21fb668ed
-s2n-tls|https://github.com/aws/s2n-tls|v1.7.16|a2b91239cc587b818c4d44b6a369410be27350f1
-aws-c-common|https://github.com/awslabs/aws-c-common|v1.0.8|0bd1085c424a3040bb7061f34a9f66f0d8f0ab8c
-aws-c-cal|https://github.com/awslabs/aws-c-cal|v1.0.0|2441187f3bdbe0f0fe7fa5dd1736be98227ad556
-aws-c-io|https://github.com/awslabs/aws-c-io|v1.1.5|a7f60214f6ab6201f882569ece32fbe02446b22f
-aws-c-compression|https://github.com/awslabs/aws-c-compression|v1.0.0|891312c058e69a4d55f569f79dde1ee221982532
-aws-c-http|https://github.com/awslabs/aws-c-http|v1.3.2|d73ecbe0fa253af42d74a349c077c6406d2edaf0
-aws-c-sdkutils|https://github.com/awslabs/aws-c-sdkutils|v1.0.1|66a79c011dbe057fcc6e9620f93a52c2c29843e8
-aws-c-auth|https://github.com/awslabs/aws-c-auth|v1.2.1|24bae874ee6964b56f1ccc9aac6cae220f699907
-'
 
 # On Windows CMake picks the generator: Visual Studio's, which finds the compiler itself.
 # Ninja would need the compiler's environment set up around this script.
@@ -152,6 +170,20 @@ fetch() {
   printf '%s\n' "$pin" >"$src/.blood-aws-pin"
 }
 
+# licenses NAME: the licence and notice files at the top of the sources of NAME, copied whole
+# into licenses/NAME of the prefix. It replaces what is there.
+licenses() {
+  rm -rf "$PREFIX/licenses/$1"
+  mkdir -p "$PREFIX/licenses/$1"
+  for file in "$WORK/src/$1"/LICENSE* "$WORK/src/$1"/NOTICE* "$WORK/src/$1"/THIRD-PARTY*; do
+    [ ! -f "$file" ] || cp "$file" "$PREFIX/licenses/$1/"
+  done
+  if [ -z "$(ls "$PREFIX/licenses/$1")" ]; then
+    echo "build-crt.sh: the sources of $1 hold no licence file: nothing of it may be handed on" >&2
+    exit 1
+  fi
+}
+
 # What was built so far in this run, with which options: build() adds to it.
 CHAIN=''
 
@@ -173,13 +205,18 @@ build() {
   CHAIN="$CHAIN|$name $tag $commit $*${patched:+ patched $patched}"
   want="$tag $commit $(printf '%s' "$CHAIN|$BUILD_TYPE|$EXTRA_CFLAGS|${CC:-cc}" | cksum | tr ' ' '-')"
   if [ "$(cat "$stamp" 2>/dev/null)" = "$want" ]; then
+    # A copy built before the licences were kept gets them now, from the pinned sources.
+    if [ ! -d "$PREFIX/licenses/$name" ]; then
+      fetch "$name" "$url" "$tag" "$commit"
+      licenses "$name"
+    fi
     say "$name $tag: up to date"
     return 0
   fi
   fetch "$name" "$url" "$tag" "$commit"
   say "build $name $tag"
   # From nothing: a build tree keeps the compiler and the flags it was first configured with.
-  rm -rf "$bld" "$stamp"
+  rm -rf "$bld" "$stamp" "$stamp.info"
   cmake -S "$src" -B "$bld" ${GEN:+-G "$GEN"} \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_INSTALL_PREFIX="$PREFIX" \
@@ -196,6 +233,23 @@ build() {
     { tail -60 "$BUILD_ROOT/$name.build.log" >&2; exit 1; }
   cmake --install "$bld" --config "$BUILD_TYPE" >"$BUILD_ROOT/$name.install.log" 2>&1 ||
     { tail -40 "$BUILD_ROOT/$name.install.log" >&2; exit 1; }
+  licenses "$name"
+  # What it was built with, for the manifest of an archive: CMake's own record of the compiler
+  # it found and of the flags it gave it. Nothing reads it to decide what to build.
+  {
+    echo "generator: ${GEN:-chosen by CMake}"
+    echo "build-type: $BUILD_TYPE"
+    echo "options: $*"
+    sed -n \
+      -e 's/^set(CMAKE_C_COMPILER_ID "\(.*\)")$/compiler-id: \1/p' \
+      -e 's/^set(CMAKE_C_COMPILER_VERSION "\(.*\)")$/compiler-version: \1/p' \
+      "$bld"/CMakeFiles/*/CMakeCCompiler.cmake 2>/dev/null || :
+    sed -n \
+      -e 's/^CMAKE_C_FLAGS:[A-Z]*=\(.*\)$/c-flags: \1/p' \
+      -e 's/^CMAKE_C_FLAGS_'"$(printf '%s' "$BUILD_TYPE" | tr '[:lower:]' '[:upper:]')"':[A-Z]*=\(.*\)$/c-flags-of-the-build-type: \1/p' \
+      -e 's/^CMAKE_OSX_DEPLOYMENT_TARGET:[A-Z]*=\(.*\)$/macos-deployment-target: \1/p' \
+      "$bld/CMakeCache.txt" 2>/dev/null || :
+  } >"$PREFIX/.built-$name.info"
   printf '%s\n' "$want" >"$stamp"
 }
 

@@ -2,7 +2,7 @@
 # Checks that a program outside this workspace can depend on the packages the way a user
 # would: `blood pkg add` from a Git repository, then check, build and run.
 #
-#   scripts/build-crt.sh && sudo scripts/install-crt.sh   # once
+#   scripts/build-crt.sh && sudo scripts/install-crt.sh   # once (or install-crt.sh --prebuilt)
 #   scripts/check-consumer.sh                             # this checkout
 #   scripts/check-consumer.sh github:OWNER/NAME COMMIT    # a commit, as a server has it
 #   scripts/check-consumer.sh github:OWNER/NAME TAG       # a release, the same way
@@ -46,13 +46,25 @@ if [ -z "$version" ]; then
   exit 1
 fi
 
-if [ ! -f /usr/local/lib/blood-aws-crt/libaws-c-auth.a ]; then
-  echo "check-consumer.sh: no CRT under /usr/local/lib/blood-aws-crt:" \
-    "run scripts/build-crt.sh, then scripts/install-crt.sh as root" >&2
+work=$(mktemp -d "${TMPDIR:-/tmp}/aws-consumer.XXXXXX")
+# On Windows, in Git Bash, the CRT is on a drive: the one of the program that is built here,
+# because that is where the compiler looks (see scripts/install-crt.sh). A program is an .exe.
+case $(uname -s) in
+  MINGW* | MSYS* | CYGWIN*)
+    crt=$(cd "$work" && pwd -W | cut -c1-2)/usr/local/lib/blood-aws-crt/aws-c-auth.lib
+    exe=.exe
+    ;;
+  *)
+    crt=/usr/local/lib/blood-aws-crt/libaws-c-auth.a
+    exe=
+    ;;
+esac
+if [ ! -f "$crt" ]; then
+  rmdir "$work"
+  echo "check-consumer.sh: no CRT at $crt:" \
+    "run scripts/build-crt.sh and scripts/install-crt.sh, or scripts/install-crt.sh --prebuilt" >&2
   exit 1
 fi
-
-work=$(mktemp -d "${TMPDIR:-/tmp}/aws-consumer.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT QUIT PIPE TERM
 
@@ -69,7 +81,12 @@ if [ -z "$source" ]; then
   git -C "$work/repo" -c user.name=check -c user.email=check@example.invalid \
     -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m "The checkout"
   git -C "$work/repo" -c tag.gpgsign=false tag v0.0.0
-  source="file://$work/repo"
+  # A Windows program is given the directory as Windows names it, with its drive.
+  if [ -n "$exe" ]; then
+    source="file:///$(cd "$work/repo" && pwd -W)"
+  else
+    source="file://$work/repo"
+  fi
   set -- --tag v0.0.0
 
   # The packages of one repository depend on each other, and only a direct dependency may
@@ -148,7 +165,7 @@ BLOOD
 say "blood check"
 blood check
 say "blood build"
-blood build app.main -o "$work/app.bin"
+blood build app.main -o "$work/program$exe"
 
 say "run: a signed request to a port nothing listens on"
 # The request has to go to that port: the caller's proxy and the switches that pick another
@@ -158,7 +175,7 @@ set +e
 out=$(AWS_REGION=us-east-1 AWS_ENDPOINT_URL=http://127.0.0.1:1 \
   AWS_ACCESS_KEY_ID=AKIDCONSUMERCHECK AWS_SECRET_ACCESS_KEY=not-a-secret \
   NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
-  "$work/app.bin" 2>&1)
+  "$work/program$exe" 2>&1)
 code=$?
 set -e
 printf '%s\n' "$out"

@@ -108,8 +108,9 @@ jobs:
       # one exchange over TLS: with AWS itself, verified against this system's trust store.
       - name: One request to the real Amazon SQS, without an account
         run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list${{ matrix.exe }}"
-      # A package fetched from Git holds no CRT, and finds one under /usr/local. Windows has no
-      # such place that Blood lets a package name, so the steps below are not for it.
+      # A package fetched from Git holds no CRT, and finds one under /usr/local. On Windows
+      # that is a directory of one drive, and the job "CRT archives" puts the CRT there and
+      # builds the program outside the workspace: the steps below are not for Windows.
       - name: Install the CRT where a fetched package finds it
         if: runner.os != 'Windows'
         run: sudo scripts/install-crt.sh
@@ -126,6 +127,27 @@ jobs:
       - name: The client of any service is generated into a program outside the workspace
         if: runner.os != 'Windows'
         run: scripts/check-add-client.sh
+      # The archive of the CRT a release carries, for macOS: built and packed as a release
+      # does it, then installed in place of the copy above, and the same program links
+      # against it. The other systems have a job for it, "CRT archives": here it is steps of
+      # this job, because runners for macOS are scarce and one job waits for them, not two.
+      - name: Restore the CRT as a release builds it
+        if: runner.os == 'macOS'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blood-aws/crt-archive/prefix
+          key: crt-archive-${{ matrix.runner }}-${{ hashFiles('scripts/build-crt.sh', 'scripts/package-crt.sh', 'aws/crt/patches/**') }}
+      - name: Build the CRT as a release does and pack it
+        if: runner.os == 'macOS'
+        run: scripts/package-crt.sh --build v0.0.0 "$RUNNER_TEMP/crt"
+      - name: The installer refuses what it must, installs the archive, and a program links against it
+        if: runner.os == 'macOS'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" v0.0.0 "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          else
+            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" v0.0.0
+          fi
       # On Windows the client is generated in the checkout, as a package of the workspace.
       # This is the job's last step, and it removes what it wrote.
       - name: The client of a service is generated in the checkout
@@ -134,6 +156,21 @@ jobs:
           blood run aws.codegen.main -- add kms
           test -f aws/kms/service.blood
           rm -rf aws/kms
+
+  # The archives of the CRT that a release carries, built, packed, installed and linked
+  # against on every push, so that a release is not the first time any of it runs. Nothing
+  # is published: release-crt.yml does that, for a tag. macOS is in the job above.
+  archives:
+    name: CRT archives
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    uses: ./.github/workflows/crt-archives.yml
+    with:
+      version: v0.0.0
+      # As GitHub serves this commit, which is how a user's `blood pkg add` fetches it. A pull
+      # request's merge commit is on no branch: there the program depends on the checkout.
+      revision: ${{ github.event_name == 'push' && github.sha || '' }}
+      cache: true
+      macos: false
 
   shim:
     name: C shim under sanitizers
@@ -265,7 +302,7 @@ jobs:
   ci:
     name: CI
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork)
-    needs: [core, platforms, shim, integration, generate, clients]
+    needs: [core, platforms, archives, shim, integration, generate, clients]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

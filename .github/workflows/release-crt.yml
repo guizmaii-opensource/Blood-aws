@@ -1,0 +1,183 @@
+name: Release the CRT archives
+
+# Attaches the AWS Common Runtime, built for each system, to a release: the archives that
+# `scripts/install-crt.sh --prebuilt --version TAG` installs, their SHA256SUMS, and for each
+# archive a signed statement of where it was built (a GitHub artifact attestation).
+#
+# It runs when a release is published, and for its tag: the workflow, the scripts and the
+# pins it uses are the ones of the tag, never those of a branch. It can be run again by hand
+# for a tag that has a release, should the first run fail:
+#
+#   gh workflow run release-crt.yml --ref v0.7.0
+#
+# The ref has to be the tag. A run started on a branch stops at its first job: what it built
+# would be signed as built from the branch, and the installer asks for the tag.
+#
+# What each job may do:
+#   archives  builds, packs and checks (crt-archives.yml). It reads the repository, no more.
+#             It is the only job that runs code from elsewhere: the pinned sources of the
+#             CRT, and Blood for the check.
+#   attest    signs. It may ask GitHub for the identity of this run and store attestations.
+#   publish   attaches. It alone may write to the repository's releases, and it runs nothing
+#             but GitHub's CLI on files whose sums were signed by the job before.
+# No secret is used but the token GitHub gives each job. No job runs for a fork: neither
+# event exists there.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-crt-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tag:
+    name: The run is for a tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: The ref is a version tag
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::this run is for $GITHUB_REF, which is no tag. Start it for the tag of a release: gh workflow run release-crt.yml --ref v0.7.0"
+            exit 1
+          fi
+          case $GITHUB_REF_NAME in
+            v[0-9]*) ;;
+            *)
+              echo "::error::the tag $GITHUB_REF_NAME is not a version: v0.7.0"
+              exit 1
+              ;;
+          esac
+      # Before the minutes of building: there has to be a release to attach to.
+      - name: The tag has a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --json tagName,isDraft,url; then
+            echo "::error::there is no release for the tag $GITHUB_REF_NAME: publish one, and this starts by itself"
+            exit 1
+          fi
+
+  archives:
+    name: Archives
+    needs: tag
+    uses: ./.github/workflows/crt-archives.yml
+    with:
+      version: ${{ github.ref_name }}
+      # The program of the check depends on the release as a user's does: by its tag.
+      revision: ${{ github.ref_name }}
+      cache: false
+      macos: true
+
+  attest:
+    name: Sign where the archives were built
+    needs: archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To ask GitHub for a token that names this run, which Sigstore signs for.
+      id-token: write
+      # To store the attestations with the repository, where `gh attestation verify` finds them.
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: crt-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/crt
+      - name: Sum the archives
+        run: |
+          cd "$RUNNER_TEMP/crt"
+          ls -l
+          # One archive for each system, and nothing else, goes into the sums.
+          for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
+            test -f "blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz"
+          done
+          test "$(find . -type f | wc -l)" -eq 4
+          sha256sum blood-aws-crt-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      # Build provenance for each archive named in the sums: this workflow, this tag, this
+      # commit, GitHub's runner. v4.2.2, by its commit.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/crt/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crt-sums
+          path: ${{ runner.temp }}/crt/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Attach the archives to the release
+    needs: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To add assets to the release. Nothing else in this workflow may write.
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: crt-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/crt
+      - name: The archives are the ones that were signed
+        run: |
+          cd "$RUNNER_TEMP/crt"
+          test "$(find . -type f | wc -l)" -eq 5
+          sha256sum --check --strict SHA256SUMS
+      # An asset of a release is what users have checked sums of. One that is there already
+      # is left alone when it is the same file, and stops the run when it is another: a
+      # second run does not build the same bytes on every system (see scripts/package-crt.sh),
+      # and replacing a published file is for a person to decide, by deleting it first.
+      - name: Nothing that is published is replaced
+        run: |
+          cd "$RUNNER_TEMP/crt"
+          mkdir "$RUNNER_TEMP/there"
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets"
+          : > "$RUNNER_TEMP/upload"
+          for file in blood-aws-crt-*.tar.gz SHA256SUMS; do
+            if grep -q -x -F "$file" "$RUNNER_TEMP/assets"; then
+              gh release download "$GITHUB_REF_NAME" --pattern "$file" --dir "$RUNNER_TEMP/there"
+              if ! cmp -s "$file" "$RUNNER_TEMP/there/$file"; then
+                echo "::error::the release $GITHUB_REF_NAME already carries another $file. Nothing was attached. If the published one is to be replaced, delete it from the release and run this again."
+                exit 1
+              fi
+              echo "$file is attached already, the same file"
+            else
+              echo "$file" >> "$RUNNER_TEMP/upload"
+            fi
+          done
+      # The sums go last: where they are, the archives they name are too.
+      - name: Attach
+        run: |
+          cd "$RUNNER_TEMP/crt"
+          for file in blood-aws-crt-*.tar.gz SHA256SUMS; do
+            if grep -q -x -F "$file" "$RUNNER_TEMP/upload"; then
+              gh release upload "$GITHUB_REF_NAME" "$file"
+            fi
+          done
+          {
+            echo "### Attached to $GITHUB_REF_NAME"
+            echo
+            echo '```text'
+            cat SHA256SUMS
+            echo '```'
+            echo
+            echo "Install one with \`scripts/install-crt.sh --prebuilt --version $GITHUB_REF_NAME\`."
+          } >> "$GITHUB_STEP_SUMMARY"
