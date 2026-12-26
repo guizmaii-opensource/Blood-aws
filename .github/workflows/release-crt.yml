@@ -29,6 +29,11 @@ name: Release the CRT archives
 #   archives  crt-archives.yml. Its build jobs make the archives from the pinned sources
 #             and nothing else, and give their SHA-256; its check jobs then run code from
 #             elsewhere (Blood) on copies of them. It reads the repository, no more.
+#   compare   compares what the build jobs say they made with what the release carries
+#             already, before anything is signed: a second run for a tag does not build
+#             the same bytes on every system, and would otherwise sign archives that
+#             publish then refuses to attach. It reads the release, no more, and runs no
+#             code of the repository.
 #   attest    signs, after it has seen that the files are the ones the build jobs made. It
 #             may ask GitHub for the identity of this run and store attestations. It runs
 #             no code of the repository.
@@ -94,9 +99,50 @@ jobs:
       cache: false
       macos: true
 
+  # An asset of a release is what users have checked sums of, and an attestation cannot be
+  # taken back. So where the release carries an archive already, this run has to have built
+  # that very file, or it stops here, before the signing: an archive that publish would
+  # refuse to attach gets no provenance that says it is the tag's.
+  compare:
+    name: Nothing that is published would be replaced
+    needs: archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
+      BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
+      BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
+      BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+    steps:
+      - name: What the release carries already is what this run built
+        run: |
+          mkdir "$RUNNER_TEMP/there"
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets"
+          for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
+            file=blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz
+            name=BUILT_${platform//-/_}
+            built=${!name}
+            test "${#built}" -eq 64
+            if grep -q -x -F "$file" "$RUNNER_TEMP/assets"; then
+              gh release download "$GITHUB_REF_NAME" --pattern "$file" --dir "$RUNNER_TEMP/there"
+              there=$(sha256sum "$RUNNER_TEMP/there/$file" | cut -d' ' -f1)
+              if [ "$there" != "$built" ]; then
+                echo "::error::the release $GITHUB_REF_NAME already carries another $file (SHA-256 $there; this run built $built). Nothing was signed and nothing was attached. If the published one is to be replaced, delete it from the release and run this again."
+                exit 1
+              fi
+              echo "$file is attached already, the same file"
+            else
+              echo "$file is not attached yet"
+            fi
+          done
+
   attest:
     name: Sign where the archives were built
-    needs: archives
+    needs: [archives, compare]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -222,7 +268,9 @@ jobs:
       # An asset of a release is what users have checked sums of. One that is there already
       # is left alone when it is the same file, and stops the run when it is another: a
       # second run does not build the same bytes on every system (see scripts/package-crt.sh),
-      # and replacing a published file is for a person to decide, by deleting it first.
+      # and replacing a published file is for a person to decide, by deleting it first. The
+      # job compare asked the same of the archives before the signing; this asks again,
+      # of the files themselves and of the sums, at the moment of attaching.
       - name: Nothing that is published is replaced
         run: |
           cd "$RUNNER_TEMP/crt"

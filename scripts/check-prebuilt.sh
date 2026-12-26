@@ -17,8 +17,8 @@
 #     file outside its directory, with an absolute name, with a name through "..", with a
 #     symbolic link, a hard link, a pipe or a directory with modes of its own in it; one that
 #     unpacks to too much or to too many files; one whose manifest does not list a file,
-#     lists another SHA-256 for one, or has a name with a blank; one that says it is of
-#     another version; one that needs a newer system; a directory without an archive; a
+#     lists another SHA-256 for one, or has a name with a blank; one without the libraries;
+#     one that says it is of another version; one that needs a newer system; a directory without an archive; a
 #     version that is none;
 #   - provenance: `gh` is played by a script here, so what is checked is what this installer
 #     asks it and does with its answer, not GitHub. A gh that is not there (also where a
@@ -26,11 +26,17 @@
 #     verifies; and that the last line says in capitals when nothing was checked;
 #   - --vendor: aws/crt/vendor of the copy becomes what the archive holds and nothing else,
 #     over what was there; a directory with a build of the machine in it, an archive of
-#     other pins or of other patches than the checkout's, and the script on the standard
-#     input of sh are refused;
+#     other pins or of other patches than the checkout's, a vendor directory that is a
+#     symbolic link, and the script on the standard input of sh are refused; and
+#     scripts/build-crt.sh clears a directory for its build only when it holds the manifest of
+#     an archive and no build;
 #   - what a good install leaves: the bytes of the archive, file for file, as 0755
 #     directories and 0644 files whatever the umask and the modes in the archive; nothing of
-#     an interrupted install beside it; and --remove takes it all away;
+#     an interrupted install beside it, and nothing where a link left beside it points; the
+#     line that says whose it is, and the warning where others than root can write the
+#     directory it is in; sudo is asked for when a place or the directory it is in is not
+#     yours to write, and only then (played by a script, and not tried as root); and --remove
+#     takes it all away;
 #   - the script read from the standard input of sh, in a directory with a program called
 #     `sh` in it, which nothing may run.
 #
@@ -102,6 +108,8 @@ replaced=no
 restore() { :; }
 finish() {
   restore
+  # (One check takes the right to write from directories it made.)
+  chmod -R u+w "$work" 2>/dev/null || :
   rm -rf "$work"
 }
 trap finish EXIT
@@ -336,6 +344,13 @@ echo x >"$work/blank.tree/$base/include/a b.h"
 relist blank
 pack blank
 attempt 1 "holds a name with more than" "an archive with a blank in a name" -- --version "$version" --from "$work/blank" --attestation skip
+# Headers and licences, each as its manifest lists it, and no library.
+repacked bare
+rm "$work/bare.tree/$base"/lib/*."$ext"
+relist bare
+pack bare
+attempt 1 "holds no lib/$probe" "an archive without the libraries" -- --version "$version" --from "$work/bare" --attestation skip
+grep -q 'nothing was installed' "$work/out" || fail "an archive without the libraries: it does not say that nothing was installed"
 
 # 8. The archive of one version under the name of another, and versions that are none.
 repacked renamed
@@ -540,6 +555,44 @@ expect 0 "shim.c of this checkout is not the one of $version" "--vendor, in a ch
 unpacked "--vendor, in a checkout whose shim.c is another"
 rm -rf "$vendor"
 cp "$ROOT/aws/crt/shim.c" "$clone/aws/crt/shim.c"
+# A vendor directory that is a link, here to a build of this machine: the link is not
+# replaced, and what it points to is not touched.
+mkdir "$work/linked-to"
+: >"$work/linked-to/.built-aws-c-common"
+ln -s "$work/linked-to" "$vendor" 2>/dev/null || :
+if [ -L "$vendor" ]; then
+  into_clone --version "$version" --from "$dir" --attestation skip
+  expect 1 "is a symbolic link" "--vendor, where aws/crt/vendor is a symbolic link"
+  [ -L "$vendor" ] || fail "--vendor, where aws/crt/vendor is a symbolic link: it was refused, and yet the link was replaced"
+  [ "$(ls -A "$work/linked-to")" = .built-aws-c-common ] ||
+    fail "--vendor, where aws/crt/vendor is a symbolic link: what it points to was changed"
+  rm "$vendor"
+else
+  rm -rf "$vendor"
+  say "--vendor, where aws/crt/vendor is a symbolic link: not tried, this system makes none here"
+fi
+# scripts/build-crt.sh clears a directory for its build only when that holds the manifest of
+# an archive and nothing it built itself. Both times it stops before it fetches anything.
+for kind_of in other both; do
+  mkdir -p "$work/prefix-$kind_of/include" "$work/prefix-$kind_of/lib" "$work/prefix-$kind_of/licenses"
+  echo keep >"$work/prefix-$kind_of/include/keep.h"
+  if [ "$kind_of" = other ]; then
+    echo "the manifest of something else" >"$work/prefix-$kind_of/MANIFEST.txt"
+    text="is not the manifest of an archive of the CRT"
+    what="scripts/build-crt.sh, into a directory with a MANIFEST.txt of something else"
+  else
+    cp "$tree/MANIFEST.txt" "$work/prefix-$kind_of/MANIFEST.txt"
+    : >"$work/prefix-$kind_of/.built-aws-c-common"
+    text="and a build of this machine"
+    what="scripts/build-crt.sh, into a directory with the manifest of an archive and a build"
+  fi
+  run env CRT_PREFIX="$work/prefix-$kind_of" CRT_WORK_DIR="$work/crt-work" "$ROOT/scripts/build-crt.sh"
+  expect 1 "$text" "$what"
+  if [ ! -f "$work/prefix-$kind_of/include/keep.h" ] || [ ! -d "$work/prefix-$kind_of/lib" ] ||
+    [ ! -d "$work/prefix-$kind_of/licenses" ] || [ ! -f "$work/prefix-$kind_of/MANIFEST.txt" ]; then
+    fail "$what: it stopped, and yet something was deleted"
+  fi
+done
 run sh -c 'cd "$1" && sh -s -- --prebuilt --vendor --version "$2" --from "$3" --attestation skip <scripts/install-crt.sh' sh "$clone" "$version" "$dir"
 expect 2 "cannot tell which checkout" "--vendor, with the script on the standard input of sh"
 run "$clone/scripts/install-crt.sh" --vendor
@@ -574,9 +627,22 @@ mkdir -p "$root/usr/local/include/blood-aws-crt.new.123" "$root/usr/local/lib/bl
   "$root/usr/local/include/blood-aws-crt/aws" "$root/usr/local/lib/blood-aws-crt"
 echo stale >"$root/usr/local/include/blood-aws-crt/aws/gone-in-this-version.h"
 echo stale >"$root/usr/local/lib/blood-aws-crt.old.456/libold.a"
+# And a link beside them, under a name of the kind the copy once went to: nothing goes there.
+mkdir "$work/elsewhere"
+ln -s "$work/elsewhere" "$root/usr/local/lib/blood-aws-crt.new.$$"
 run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
 expect 0 "build provenance: NOT CHECKED: --attestation skip was given" "the archive as it is, over an older install and what an interrupted one left"
 last "--attestation skip"
+[ -z "$(ls -A "$work/elsewhere")" ] || fail "the archive as it is: something was copied through a link left beside the place"
+# Whose it is: the one who ran it, as no sudo came into it. And the directories it is in
+# are that one's too, which is worth a warning unless that one is root.
+if [ "$(id -u)" -eq 0 ]; then
+  expect 0 "installed the headers into .*\. They are root's\.$" "the line that says whose the install is"
+  if grep -q 'WARNING' "$work/out"; then fail "installed as root into directories of root: and yet a warning" "$(grep WARNING "$work/out")"; fi
+else
+  expect 0 "installed the headers into .*\. They are yours ($(id -un), uid $(id -u)), not root's" "the line that says whose the install is"
+  expect 0 "WARNING: $root/usr/local/lib belongs to uid $(id -u)" "the warning for a directory that is not root's"
+fi
 mkdir "$work/expected"
 cp -R "$tree/include" "$work/expected/include"
 mkdir "$work/expected/lib"
@@ -631,6 +697,66 @@ run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" CRT_PREFIX="$2" "$3"' sh "$root" "
 expect 0 "installed the headers" "umask 000 and a build whose files and directories are 6777"
 same "$root" "umask 000 and a build whose files and directories are 6777"
 modes "$root" "umask 000 and a build whose files and directories are 6777"
+
+# Directories that their group can write, as /usr/local is on Debian (root:staff, 2775).
+next_root
+mkdir -p "$root/usr/local/include" "$root/usr/local/lib"
+chmod 2775 "$root/usr/local/include" "$root/usr/local/lib"
+run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+expect 0 "WARNING: $root/usr/local/include .*can be written by its group" "the warning for a directory its group can write"
+grep -q "WARNING: $root/usr/local/lib .*can be written by its group" "$work/out" ||
+  fail "the warning for a directory its group can write: nothing about usr/local/lib"
+last "the warning for a directory its group can write"
+same "$root" "directories their group can write"
+
+# A build named by a relative path that begins like an option.
+mkdir "$work/dash-prefix"
+cp -R "$tree" "$work/dash-prefix/-r"
+next_root
+run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" CRT_PREFIX=-r "$3"' sh "$work/dash-prefix" "$root" "$install"
+expect 0 "installed the headers" "CRT_PREFIX=-r, a build in a directory of that name"
+same "$root" "CRT_PREFIX=-r"
+run env CRT_INSTALL_ROOT="$work/root-none" CRT_PREFIX="$work/no-such-build" "$install"
+expect 1 "no built CRT at $work/no-such-build" "CRT_PREFIX that names no directory"
+
+# When sudo is asked for: replacing a place is a rename in the directory it is in, so that
+# one decides, and the place itself for what is in it. sudo is played by a script that
+# writes down that it was asked and refuses; root is never asked, so there is nothing to try.
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir "$work/sudo"
+  {
+    echo '#!/bin/sh'
+    echo "echo \"\$*\" >>'$work/sudo/asked'"
+    echo 'exit 1'
+  } >"$work/sudo/sudo"
+  chmod +x "$work/sudo/sudo"
+  # asked WHAT: the last run went to sudo, with the one command, and changed nothing.
+  asked() {
+    expect 1 "== sudo, for " "$1"
+    grep -q '^/usr/bin/env -i /bin/sh -c ' "$work/sudo/asked" || fail "$1: sudo was not asked for /usr/bin/env -i /bin/sh -c"
+    rm "$work/sudo/asked"
+    chmod u+w "$root/usr/local/include" "$root/usr/local/lib" "$root/usr/local/lib/blood-aws-crt"
+    same "$root" "$1"
+  }
+  next_root
+  (
+    PATH="$work/sudo:$PATH"
+    run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+    expect 0 "installed the headers" "places that are yours, and the directories they are in"
+    [ ! -e "$work/sudo/asked" ] || fail "places that are yours, and the directories they are in: sudo was asked"
+    # Yours, in directories that are not yours to write.
+    chmod a-w "$root/usr/local/include" "$root/usr/local/lib"
+    run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+    asked "an install over places that are yours, in directories you cannot write"
+    chmod a-w "$root/usr/local/include" "$root/usr/local/lib"
+    run env CRT_INSTALL_ROOT="$root" "$install" --remove
+    asked "--remove of places that are yours, in directories you cannot write"
+    # Not yours to write, in directories that are.
+    chmod a-w "$root/usr/local/lib/blood-aws-crt"
+    run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+    asked "an install over a place you cannot write, in a directory that is yours"
+  )
+fi
 
 # A build with a link in it is not installed.
 repacked linked

@@ -355,7 +355,21 @@ fi
 # The archive of a release, unpacked here by `scripts/install-crt.sh --prebuilt --vendor`,
 # is nothing this script built: it left no .built-NAME, so everything is built now, and the
 # archive goes first, whole, with the manifest that says where its files came from.
+# Only that is cleared: a MANIFEST.txt that is not an archive's (CRT_PREFIX can name any
+# directory), or one beside a build of this script, is somebody's to look at first.
 if [ -f "$PREFIX/MANIFEST.txt" ]; then
+  if [ "$(sed -n 1p "$PREFIX/MANIFEST.txt")" != "blood-aws-crt-manifest: 1" ]; then
+    echo "build-crt.sh: $PREFIX holds a MANIFEST.txt that is not the manifest of an archive of the CRT" \
+      "(its first line is not 'blood-aws-crt-manifest: 1')." >&2
+    echo "  Nothing was deleted and nothing was built. Build into another directory, or remove that file." >&2
+    exit 1
+  fi
+  if [ -n "$(find "$PREFIX" -maxdepth 1 -name '.built-*' | head -n 1)" ]; then
+    echo "build-crt.sh: $PREFIX holds the manifest of an archive of a release and a build of this machine (.built-*):" \
+      "which of the two its files are cannot be told." >&2
+    echo "  Nothing was deleted and nothing was built. Remove the directory, or its MANIFEST.txt if the build is to stay." >&2
+    exit 1
+  fi
   say "$PREFIX holds the archive of a release: it makes way for this build"
   (cd "$PREFIX" && rm -rf include lib licenses MANIFEST.txt)
 fi

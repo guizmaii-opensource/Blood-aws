@@ -99,8 +99,10 @@ built. `package-crt.sh` writes those lines into the manifest of an archive, and
 
 The build also copies the licence and notice files of each library into `licenses/NAME`, beside
 `include/` and `lib/`, with those of the code a library bundles and compiles in. When the directory
-holds a `MANIFEST.txt`, it was filled from an archive by `install-crt.sh --vendor`: the script then
-clears it and builds all of it.
+holds a `MANIFEST.txt` whose first line is `blood-aws-crt-manifest: 1`, and no `.built-NAME` file,
+it was filled from an archive by `install-crt.sh --vendor`: the script then clears it and builds
+all of it. Any other `MANIFEST.txt`, or one beside a build, stops it with status 1 and nothing is
+deleted.
 
 ## `install-crt.sh` {#install-crt}
 
@@ -169,7 +171,9 @@ sh -s -- --prebuilt --version v0.7.0 < install-crt.sh
 | `--from DIR` | Takes the archive and `SHA256SUMS` from a directory of this machine in place of the release: for a machine without a network, and for the checks of this repository |
 | `--vendor` | Unpacks into `aws/crt/vendor` of the clone in place of `/usr/local`: see [below](#install-crt-vendor) |
 
-The checks, in order. Each one that fails stops the script with status 1, and nothing is installed:
+The checks, in order. Each one that fails stops the script, and nothing is installed. The status is
+1, except where no archive fits: a release without `SHA256SUMS` or without an archive for this
+system, and the system check (5), end with status 3:
 
 1. **The SHA-256.** The archive has the sum that `SHA256SUMS` of the release gives it, or the one
    given with `--sha256`. The download is HTTPS only, with a bound on its size, and `curl` does not
@@ -195,11 +199,17 @@ check it.
 temporary directory of mode `0700`. Then one command is run through `sudo`: `/bin/sh`, with an empty
 environment, a fixed `PATH` and a text that is written in the script. It takes the prepared
 directory and the two places as arguments, copies, sets owner and modes, and moves into place. The
-script itself is never run again as root. Where both places are yours to write, or when you are
-root, `sudo` is not used. `--remove` goes the same way.
+script itself is never run again as root. That command copies into directories it has just made
+itself (`mktemp -d`), never into a name that could be told beforehand. `sudo` is not used when you
+are root, or where both places are yours to replace: the directory each is in is yours to write,
+and so is the place itself if it is there. `--remove` goes the same way.
 
-What is installed belongs to root, directories `0755` and files `0644`, whatever the `umask` and
-whatever modes the archive gives. Beside the libraries, `/usr/local/lib/blood-aws-crt` now also
+What is installed is root's when it was installed through `sudo` or as root; otherwise it is yours.
+Directories are `0755` and files `0644`, whatever the `umask` and whatever modes the archive gives.
+The line that ends an install says whose the two directories are. A warning follows when
+`/usr/local/include` or `/usr/local/lib` does not belong to root or can be written by its group or
+by everybody, as with Homebrew on an Intel Mac or Debian's `root:staff` `/usr/local`: whoever can
+write there can replace what every build on the machine links, whoever owns the files. Beside the libraries, `/usr/local/lib/blood-aws-crt` now also
 holds `licenses/`, the licence and notice files of each library, and, after an install from an
 archive, `MANIFEST.txt`. A copy of a build of this machine carries `licenses/` too, and no manifest.
 
@@ -246,6 +256,8 @@ It refuses, with status 1:
   archive, or build.
 - **A vendor directory that holds a build of this machine.** Remove it first:
   `rm -rf aws/crt/vendor`.
+- **A vendor directory that is a symbolic link.** The script would replace the link, not fill what
+  it points to, and does not look behind it for a build. Remove the link first.
 
 That `shim.c` of the checkout is not the one of the tag is not refused: it is the usual state of a
 clone between two releases, and the script says it in one line.

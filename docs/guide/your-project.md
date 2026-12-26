@@ -94,7 +94,9 @@ sh install-crt.sh --prebuilt --version v0.7.0</code></pre></div>
 In a clone it is `scripts/install-crt.sh --prebuilt --version v0.7.0`. Write no `sudo` in front. The
 script prepares everything as you, in a temporary directory only you can read, and asks for `sudo`
 once, for one fixed command that copies the checked files into place and makes them root's. Where
-the two directories are yours to write, it does not ask.
+the two directories are yours to write (Homebrew on an Intel Mac, a member of the group `staff` on
+Debian), it does not ask, and what it installs is then yours, not root's: its last lines say whose
+it is, and warn when others than root can write where it was put.
 
 `--version` is the tag your project depends on. It is not guessed: the C file of `aws.crt` at that
 tag is compiled against these headers. The script needs `curl`, `tar`, `gzip`, and `sha256sum` or
@@ -167,8 +169,9 @@ reproducible.
 library in `/usr/local/lib/blood-aws-crt/licenses`, and the manifest in
 `/usr/local/lib/blood-aws-crt/MANIFEST.txt`. The manifest records the version and the system, the
 commit of this repository, each library with its tag and commit, the patches, the compiler and
-flags, the oldest glibc or macOS the libraries run on, and the SHA-256 of every file. Everything
-belongs to root, directories `0755` and files `0644`.
+flags, the oldest glibc or macOS the libraries run on, and the SHA-256 of every file. Directories
+are `0755` and files `0644`. Everything is root's when it was installed through `sudo` or as root;
+otherwise it is yours.
 
 #### Upgrading and removing {#crt-upgrade}
 

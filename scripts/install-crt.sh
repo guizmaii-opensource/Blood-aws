@@ -31,15 +31,21 @@
 # CRT_PREFIX names another build to copy (default: aws/crt/vendor). Write it after sudo, as
 # above: sudo does not hand the variables of your shell to the command it runs.
 #
-# What is installed belongs to root and is 0755 and 0644, whatever the umask, the modes of
-# what is copied or those an archive gives: nobody but root can change what every build on
-# the machine links.
+# What is installed is 0755 and 0644, whatever the umask, the modes of what is copied or
+# those an archive gives. It is root's when it is installed through sudo or as root;
+# otherwise it is yours. sudo is used only where it is needed: where /usr/local/include and
+# /usr/local/lib are yours to write (Homebrew on an Intel Mac, a member of the group staff
+# on Debian, any CRT_INSTALL_ROOT of yours), nothing is run as root and nothing changes
+# owner. The line that ends an install says whose it is, and a warning says when one of the
+# two directories it was put in is not root's alone to write: whoever can write there can
+# replace what every build on the machine links, whoever owns the files.
 #
 # How root comes into it. Without sudo in front, everything is prepared as you, in a
 # temporary directory only you can read (mktemp -d, mode 0700), and one command is then run
 # through sudo: /bin/sh with a text that is written in this file, that takes the prepared
-# directory and the two places as arguments, and that copies, sets owner and modes, and
-# moves into place. This script is never run again as root, and that command depends on
+# directory and the two places as arguments, and that copies into directories it has just
+# made itself, under names nobody can tell beforehand, sets owner and modes, and moves into
+# place. This script is never run again as root, and that command depends on
 # nothing of yours: not on how this script was started, not on PATH, not on the environment.
 # What it copies is what was checked, out of a directory that only you, the one who asked
 # for the install, could have changed in between.
@@ -123,7 +129,8 @@
 # which compiler and flags this machine built a library: nothing was built. So a later
 # scripts/build-crt.sh does not take the archive for its own work: it finds MANIFEST.txt,
 # clears the directory and builds all of it. The other way round nothing is cleared: a
-# vendor directory that holds a build of this machine is refused, to be removed by hand.
+# vendor directory that holds a build of this machine is refused, to be removed by hand,
+# and so is one that is a symbolic link, whatever it points to.
 #
 # Windows
 #
@@ -301,7 +308,9 @@ at_least() {
 
 # COMMIT STAGE INCLUDE LIB OWNER: STAGE/include and STAGE/lib become INCLUDE and LIB.
 # Each is copied next to its place and replaced whole, so that nothing of an older version
-# stays behind. What is there is moved aside, the copies are moved in, and only then is the
+# stays behind. The copy goes into a directory that mktemp has just made, which fails rather
+# than take a name that is there: a link put under a name that could be told beforehand
+# would send what root copies elsewhere. What is there is moved aside, the copies are moved in, and only then is the
 # old install deleted: a run that is interrupted leaves the install that was there, both
 # directories of it, and one that is not leaves the new one. What an interrupted run of
 # before left beside them goes first.
@@ -313,6 +322,8 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 stage=$1 include=$2 lib=$3 owner=$4
 tag=$$
+new_include=
+new_lib=
 finished=no
 include_moved=no
 lib_moved=no
@@ -322,29 +333,32 @@ back() {
   if [ -e "$include.old.$tag" ]; then mv "$include.old.$tag" "$include"; fi
   if [ "$lib_moved" = yes ]; then rm -rf "$lib"; fi
   if [ -e "$lib.old.$tag" ]; then mv "$lib.old.$tag" "$lib"; fi
-  rm -rf "$include.new.$tag" "$lib.new.$tag"
+  if [ -n "$new_include" ]; then rm -rf "$new_include"; fi
+  if [ -n "$new_lib" ]; then rm -rf "$new_lib"; fi
 }
 trap back EXIT
 trap "exit 130" INT
 trap "exit 143" TERM HUP
 mkdir -p "${include%/*}" "${lib%/*}"
 rm -rf "$include".new.* "$include".old.* "$lib".new.* "$lib".old.*
-cp -R "$stage/include" "$include.new.$tag"
-cp -R "$stage/lib" "$lib.new.$tag"
-if [ -n "$(find "$include.new.$tag" "$lib.new.$tag" ! -type f ! -type d | head -n 1)" ]; then
+new_include=$(mktemp -d "$include.new.XXXXXXXX")
+new_lib=$(mktemp -d "$lib.new.XXXXXXXX")
+cp -R "$stage/include/." "$new_include/"
+cp -R "$stage/lib/." "$new_lib/"
+if [ -n "$(find "$new_include" "$new_lib" ! -type f ! -type d | head -n 1)" ]; then
   echo "install-crt.sh: what was prepared holds something that is neither a file nor a directory" >&2
   exit 1
 fi
-if [ -n "$owner" ]; then chown -R "$owner" "$include.new.$tag" "$lib.new.$tag"; fi
-chmod -R a-st "$include.new.$tag" "$lib.new.$tag"
-find "$include.new.$tag" "$lib.new.$tag" -type d -exec chmod u=rwx,go=rx {} +
-find "$include.new.$tag" "$lib.new.$tag" -type f -exec chmod u=rw,go=r {} +
+if [ -n "$owner" ]; then chown -R "$owner" "$new_include" "$new_lib"; fi
+chmod -R a-st "$new_include" "$new_lib"
+find "$new_include" "$new_lib" -type d -exec chmod u=rwx,go=rx {} +
+find "$new_include" "$new_lib" -type f -exec chmod u=rw,go=r {} +
 if [ -e "$include" ] || [ -L "$include" ]; then mv "$include" "$include.old.$tag"; fi
 include_moved=yes
-mv "$include.new.$tag" "$include"
+mv "$new_include" "$include"
 if [ -e "$lib" ] || [ -L "$lib" ]; then mv "$lib" "$lib.old.$tag"; fi
 lib_moved=yes
-mv "$lib.new.$tag" "$lib"
+mv "$new_lib" "$lib"
 finished=yes
 rm -rf "$include.old.$tag" "$lib.old.$tag"
 '
@@ -359,8 +373,11 @@ rm -rf "$1" "$2" "$1".new.* "$1".old.* "$2".new.* "$2".old.*
 '
 
 # as_owner TEXT ARGUMENT...: runs one of the two, as you where the places are yours to
-# write, and through sudo where they are not. Its last argument is whose the install
-# becomes: root's, where root does it.
+# replace, and through sudo where they are not. Its last argument is whose the install
+# becomes: root's, where root does it. A place is replaced and removed by a rename in the
+# directory it is in, so that one has to be yours to write (or, where it is not there yet,
+# the nearest one above it that is); and the place itself too, if it is there, for what is
+# in it to be deleted.
 as_owner() {
   need=no
   owner=''
@@ -368,18 +385,56 @@ as_owner() {
     owner=0:0
   else
     for place in "$INCLUDE" "$LIB"; do
+      if [ -e "$place" ] || [ -L "$place" ]; then
+        [ -w "$place" ] || need=yes
+      fi
+      place=$(dirname -- "$place")
       while [ ! -e "$place" ]; do place=$(dirname -- "$place"); done
       [ -w "$place" ] || need=yes
     done
   fi
   if [ "$need" = yes ]; then
     command -v sudo >/dev/null 2>&1 ||
-      refuse "$INCLUDE and $LIB are not yours to write, and there is no sudo: run this as root"
+      refuse "$INCLUDE and $LIB are not yours to replace, and there is no sudo: run this as root"
     echo "== sudo, for $INCLUDE and $LIB: one command, /bin/sh with a text of this script"
     sudo /usr/bin/env -i /bin/sh -c "$1" sh "$2" "$3" "${4:-}" 0:0
   else
     /bin/sh -c "$1" sh "$2" "$3" "${4:-}" "$owner"
   fi
+}
+
+# whose: sets $whose to whom the two places belong now, as the line that ends an install
+# says it, and $open to a warning for each directory they are in that is not root's alone
+# to write.
+whose() {
+  open=
+  # shellcheck disable=SC2012
+  uids=$(ls -ldn "$INCLUDE" "$LIB" | awk '{ print $3 }' | sort -u | tr '\n' ' ')
+  uids=${uids% }
+  if [ "$uids" = 0 ]; then
+    whose="They are root's."
+  elif [ "$uids" = "$(id -u)" ]; then
+    whose="They are yours ($(id -un), uid $uids), not root's: both places were yours to write, so sudo was not used and no owner was changed."
+  else
+    whose="They belong to uid $uids, not to root."
+  fi
+  for place in "$INCLUDE" "$LIB"; do
+    place=$(dirname -- "$place")
+    # shellcheck disable=SC2012
+    line=$(ls -ldn "$place")
+    uid=$(printf '%s\n' "$line" | awk '{ print $3 }')
+    why=''
+    if [ "$uid" != 0 ]; then why="belongs to uid $uid"; fi
+    # As ls writes modes: the sixth character is the group's w, the ninth everybody's.
+    case $line in
+      ????????w*) why="${why:+$why and }can be written by everybody" ;;
+      ?????w*) why="${why:+$why and }can be written by its group (gid $(printf '%s\n' "$line" | awk '{ print $4 }'))" ;;
+    esac
+    if [ -n "$why" ]; then
+      open="${open:+$open
+}install-crt.sh: WARNING: $place $why: whoever can write there can replace ${INCLUDE##*/} in it, and with it what every build on this machine compiles and links, whoever owns the files."
+    fi
+  done
 }
 
 if [ "$mode" = remove ]; then
@@ -638,6 +693,8 @@ prebuilt() {
       "    '<' is the manifest, '>' is what the archive holds):" \
       "$(diff "$work/listed" "$work/summed" | grep '^[<>]' | head -n 4 | sed 's/^/    /')"
   fi
+  [ -f "$PREFIX/lib/$probe" ] ||
+    refuse "$archive holds no lib/$probe: it is not an archive of the CRT's libraries for this system"
   echo "== $(wc -l <"$work/found" | tr -d ' ') files, each as the manifest lists it"
 
   case $platform in
@@ -733,6 +790,10 @@ if [ "$vendor" = yes ]; then
     echo "install-crt.sh: $ROOT is not a checkout of the repository: --vendor fills aws/crt/vendor of a clone" >&2
     exit 2
   fi
+  if [ -L "$VENDOR" ]; then
+    refuse "$VENDOR is a symbolic link: this script cannot tell what is behind it, and would replace the link, not fill what it points to." \
+      "    Unpack into a directory: remove the link first (rm aws/crt/vendor), or build into what it points to with scripts/build-crt.sh"
+  fi
   if [ -n "$(find "$VENDOR" -maxdepth 1 -name '.built-*' 2>/dev/null | head -n 1)" ]; then
     refuse "$VENDOR holds a build of this machine (scripts/build-crt.sh)." \
       "    To take the archive in its place, remove it first: rm -rf aws/crt/vendor"
@@ -763,7 +824,11 @@ if [ "$mode" = prebuilt ]; then
   prebuilt
 else
   if [ -n "${CRT_PREFIX:-}" ]; then
-    PREFIX=$CRT_PREFIX
+    # By its full name from here on: a directory may be called -r.
+    PREFIX=$(CDPATH='' cd -- "$CRT_PREFIX" 2>/dev/null && pwd -P) || {
+      echo "install-crt.sh: no built CRT at $CRT_PREFIX (CRT_PREFIX): no such directory" >&2
+      exit 1
+    }
   else
     checkout ", or name the build with CRT_PREFIX"
     PREFIX=$ROOT/aws/crt/vendor
@@ -790,6 +855,8 @@ fi
 
 as_owner "$COMMIT" "$work/stage" "$INCLUDE" "$LIB" ||
   refuse "the copy into $INCLUDE and $LIB failed"
-echo "installed the headers into $INCLUDE and the archives into $LIB"
+whose
+echo "installed the headers into $INCLUDE and the archives into $LIB. $whose"
 if [ -n "$summary" ]; then echo "== installed $summary"; fi
+if [ -n "$open" ]; then printf '%s\n' "$open" >&2; fi
 if [ -n "$notice" ]; then printf '%s\n' "$notice" >&2; fi
