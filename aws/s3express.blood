@@ -396,9 +396,7 @@ priv fn presigned_in_session(state: std.sync.Mutex<SessionState>, flights: std.s
     let target = given.target.clone()
     let headers = req.headers.clone()
     add_fixed_headers(req.api, mut headers)
-    for wanted in target.headers {
-        headers.push(Header { name: wanted.name.clone(), value: wanted.value.clone() })
-    }
+    add_endpoint_headers(target, mut headers)
     headers.push(Header { name: "host", value: host_of(target.url)? })
     let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone() }
     aws.sigv4.presign_s3express(http, given.creds, target.signing_region, target.signing_name, std.sys.Clock.wall(), expires_s)?

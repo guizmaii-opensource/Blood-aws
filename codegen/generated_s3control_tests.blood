@@ -1,0 +1,277 @@
+/// Where the generated `aws.s3control` sends its calls, and with which headers: through the
+/// derived `Live` layer and the real `aws.Call.Live`, which asks the rule set of the model,
+/// into a transport and a signer that note what they were given. Each address is the one an
+/// endpoint test of the model expects for the same input (`smithy.rules#endpointTests` of
+/// `s3-control-2018-08-20.json`, named by its documentation), or the one botocore 1.45.8 sends
+/// the same call to, run without a network.
+namespace aws.codegen
+
+/// Every value of the header `name` of `req`, with a comma between them: `-` where it has none.
+priv fn control_header(req: aws.HttpRequest, name: str) -> str {
+    let out = ""
+    let found = false
+    for h in req.headers {
+        if !std.text.eq_ignore_ascii_case(h.name, name) { continue }
+        if found { out.push(",") }
+        out.push(h.value)
+        found = true
+    }
+    if found { out } else { "-" }
+}
+
+/// A signer that stamps what it was asked to sign for, and a transport that notes where every
+/// request goes, and the account and the outpost it names:
+/// `METHOD URL for REGION/NAME account=ACCOUNT outpost=OUTPOST`.
+priv layer ControlNet(w: std.sync.Shared<std.sync.Mutex<Vec<str>>>): aws.Transport, aws.Signer {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        let line = "${req.method} ${req.url} for ${req.header("x-signed-for") ?? "nobody"} account=${control_header(req, "x-amz-account-id")} outpost=${control_header(req, "x-amz-outpost-id")}"
+        std.sync.Shared.with_mutex<Vec<str>, bool>(w, |mut lines: Vec<str>| -> bool {
+            lines.push(line)
+            true
+        })
+        aws.HttpResponse { status: 200 }
+    }
+
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        let headers = req.headers.clone()
+        headers.push(aws.Header { name: "x-signed-for", value: "${signing_region}/${signing_name}" })
+        aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
+    }
+}
+
+priv const CONTROL_ACCOUNT: str = "123456789012"
+priv const CONTROL_OUTPOST: str = "op-01234567890123456"
+
+/// The ARN of an access point on an outpost, in `place`.
+priv fn outpost_access_point(place: str) -> str {
+    "arn:aws:s3-outposts:${place}:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint"
+}
+
+/// The ARN of a bucket on an outpost, in `place`.
+priv fn outpost_bucket(place: str) -> str {
+    "arn:aws:s3-outposts:${place}:123456789012:outpost:op-01234567890123456:bucket:mybucket"
+}
+
+/// `arn` as it travels in a path: every colon percent-encoded.
+priv fn in_path(arn: str) -> str {
+    std.text.replace(arn, ":", "%3A")
+}
+
+priv fn west() -> aws.Config {
+    aws.Config { region_name: "us-west-2" }
+}
+
+/// What `GetAccessPoint` for `name` in `account` came to under `config`.
+priv fn access_point_goes(config: aws.Config, account: str, name: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { ControlNet(w), aws.Call.Live(config), aws.s3control.S3Control.Live } {
+        failure_of<aws.s3control.GetAccessPointResult>(try aws.s3control.S3Control.get_access_point(aws.s3control.GetAccessPointRequest { account_id: account.clone(), name: name.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+/// What `GetBucket` for `bucket` in `account` came to under `config`.
+priv fn control_bucket_goes(config: aws.Config, account: str, bucket: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { ControlNet(w), aws.Call.Live(config), aws.s3control.S3Control.Live } {
+        failure_of<aws.s3control.GetBucketResult>(try aws.s3control.S3Control.get_bucket(aws.s3control.GetBucketRequest { account_id: account.clone(), bucket: bucket.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+/// What `ListRegionalBuckets` of `account`, on `outpost` where one is named, came to.
+priv fn regional_buckets_go(config: aws.Config, account: str, outpost: Option<str>) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { ControlNet(w), aws.Call.Live(config), aws.s3control.S3Control.Live } {
+        failure_of<aws.s3control.ListRegionalBucketsResult>(try aws.s3control.S3Control.list_regional_buckets(aws.s3control.ListRegionalBucketsRequest { account_id: account.clone(), outpost_id: outpost.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+/// What `CreateBucket` of `mybucket`, on `outpost` where one is named, came to.
+priv fn control_bucket_made(config: aws.Config, outpost: Option<str>) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { ControlNet(w), aws.Call.Live(config), aws.s3control.S3Control.Live } {
+        failure_of<aws.s3control.CreateBucketResult>(try aws.s3control.S3Control.create_bucket(aws.s3control.CreateBucketRequest { bucket: "mybucket", outpost_id: outpost.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+/// What `CreateAccessPoint` of `newap` on `bucket` in `account` came to.
+priv fn access_point_made(config: aws.Config, account: str, bucket: str) -> str needs { std.sys.Random } {
+    let w = net()
+    defer net_hang_up(move w)
+    let failure = provide { ControlNet(w), aws.Call.Live(config), aws.s3control.S3Control.Live } {
+        failure_of<aws.s3control.CreateAccessPointResult>(try aws.s3control.S3Control.create_access_point(aws.s3control.CreateAccessPointRequest { account_id: account.clone(), name: "newap", bucket: bucket.clone() }))
+    }
+    went(net_sent(w), failure)
+}
+
+test "S3 Control is called at the endpoint of the account, which is also a header" {
+    provide { std.sys.Random.Fixed } {
+        // botocore sends each of these to the same address, with the same header.
+        assert access_point_goes(west(), CONTROL_ACCOUNT, "myap") == "GET https://123456789012.s3-control.us-west-2.amazonaws.com/v20180820/accesspoint/myap for us-west-2/s3 account=123456789012 outpost=-"
+        assert access_point_goes(aws.Config { region_name: "us-west-2", use_fips: true }, CONTROL_ACCOUNT, "myap") == "GET https://123456789012.s3-control-fips.us-west-2.amazonaws.com/v20180820/accesspoint/myap for us-west-2/s3 account=123456789012 outpost=-"
+        assert access_point_goes(aws.Config { region_name: "us-west-2", use_dual_stack: true }, CONTROL_ACCOUNT, "myap") == "GET https://123456789012.s3-control.dualstack.us-west-2.amazonaws.com/v20180820/accesspoint/myap for us-west-2/s3 account=123456789012 outpost=-"
+        assert access_point_goes(aws.Config { region_name: "us-west-2", use_fips: true, use_dual_stack: true }, CONTROL_ACCOUNT, "myap") == "GET https://123456789012.s3-control-fips.dualstack.us-west-2.amazonaws.com/v20180820/accesspoint/myap for us-west-2/s3 account=123456789012 outpost=-"
+        assert access_point_goes(in_region("cn-north-1"), CONTROL_ACCOUNT, "myap") == "GET https://123456789012.s3-control.cn-north-1.amazonaws.com.cn/v20180820/accesspoint/myap for cn-north-1/s3 account=123456789012 outpost=-"
+        // An address of the settings' own has the account in front of it too.
+        assert access_point_goes(aws.Config { region_name: "us-west-2", endpoint_url: "https://control.example.com" }, CONTROL_ACCOUNT, "myap") == "GET https://123456789012.control.example.com/v20180820/accesspoint/myap for us-west-2/s3 account=123456789012 outpost=-"
+        assert control_bucket_goes(west(), CONTROL_ACCOUNT, "mybucket") == "GET https://123456789012.s3-control.us-west-2.amazonaws.com/v20180820/bucket/mybucket for us-west-2/s3 account=123456789012 outpost=-"
+        assert regional_buckets_go(west(), CONTROL_ACCOUNT, .None) == "GET https://123456789012.s3-control.us-west-2.amazonaws.com/v20180820/bucket for us-west-2/s3 account=123456789012 outpost=-"
+        // `CreateBucket` takes no account, and is called at the endpoint of the region
+        // ("CreateBucket without OutpostId = regular endpoint").
+        assert control_bucket_made(west(), .None) == "PUT https://s3-control.us-west-2.amazonaws.com/v20180820/bucket/mybucket for us-west-2/s3 account=- outpost=-"
+
+        // An account that cannot be part of a host name is refused before anything is sent
+        // ("invalid account id prefix").
+        assert access_point_goes(west(), "/?invalid&not-host*label", "myap") == "NoEndpoint: AccountId must only contain a-z, A-Z, 0-9 and `-`."
+        // And so is an empty one: the account is a member every input has to give.
+        assert access_point_goes(west(), "", "myap") == "NoEndpoint: AccountId must only contain a-z, A-Z, 0-9 and `-`."
+    }
+}
+
+test "an access point on an outpost, named by its ARN, is called at the Outposts endpoint of the region" {
+    provide { std.sys.Random.Fixed } {
+        let arn = outpost_access_point("us-west-2")
+        // "Vanilla outposts without ARN region + access point ARN": the host, the name the
+        // call is signed for, and the two headers, of which the rules give the outpost's. The
+        // ARN stays in the path, percent-encoded, which is what botocore sends as well.
+        assert access_point_goes(west(), CONTROL_ACCOUNT, arn) == "GET https://s3-outposts.us-west-2.amazonaws.com/v20180820/accesspoint/${in_path(arn)} for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        assert in_path(arn) == "arn%3Aaws%3As3-outposts%3Aus-west-2%3A123456789012%3Aoutpost%3Aop-01234567890123456%3Aaccesspoint%3Amyaccesspoint"
+        // "gov cloud with fips@us-west-2", and what botocore sends with dual-stack on.
+        assert access_point_goes(aws.Config { region_name: "us-west-2", use_fips: true }, CONTROL_ACCOUNT, arn) == "GET https://s3-outposts-fips.us-west-2.amazonaws.com/v20180820/accesspoint/${in_path(arn)} for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        assert access_point_goes(aws.Config { region_name: "us-west-2", use_dual_stack: true }, CONTROL_ACCOUNT, arn) == "GET https://s3-outposts.us-west-2.api.aws/v20180820/accesspoint/${in_path(arn)} for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        // "outpost access points support fips + dualstack@af-south-1".
+        let south = outpost_access_point("af-south-1")
+        assert access_point_goes(aws.Config { region_name: "af-south-1", use_fips: true, use_dual_stack: true }, CONTROL_ACCOUNT, south) == "GET https://s3-outposts-fips.af-south-1.api.aws/v20180820/accesspoint/${in_path(south)} for af-south-1/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        // "vanilla outposts china@cn-north-1".
+        let china = "arn:aws-cn:s3-outposts:cn-north-1:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint"
+        assert access_point_goes(in_region("cn-north-1"), CONTROL_ACCOUNT, china) == "GET https://s3-outposts.cn-north-1.amazonaws.com.cn/v20180820/accesspoint/${in_path(china)} for cn-north-1/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        // An address of the settings' own takes no account in front of it here (botocore).
+        assert access_point_goes(aws.Config { region_name: "us-west-2", endpoint_url: "https://control.example.com" }, CONTROL_ACCOUNT, arn) == "GET https://control.example.com/v20180820/accesspoint/${in_path(arn)} for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+
+        // What is no access point on an outpost is refused by the rules, before anything is
+        // sent: "invalid ARN: must be include outpost ID", "invalid ARN: must specify access
+        // point", "access point name with a bucket arn".
+        assert access_point_goes(west(), CONTROL_ACCOUNT, "arn:aws:s3-outposts:us-west-2:123456789012:outpost") == "NoEndpoint: Invalid ARN: The Outpost Id was not set"
+        assert access_point_goes(west(), CONTROL_ACCOUNT, "arn:aws:s3-outposts:us-west-2:123456789012:outpost:op-01234567890123456") == "NoEndpoint: Invalid ARN: Expected a 4-component resource"
+        assert access_point_goes(west(), CONTROL_ACCOUNT, outpost_bucket("us-west-2")) == "NoEndpoint: Expected an outpost type `accesspoint`, found `bucket`"
+    }
+}
+
+test "a bucket on an outpost, named by its ARN, is called at the Outposts endpoint too" {
+    provide { std.sys.Random.Fixed } {
+        let arn = outpost_bucket("us-west-2")
+        // What botocore sends for the same input.
+        assert control_bucket_goes(west(), CONTROL_ACCOUNT, arn) == "GET https://s3-outposts.us-west-2.amazonaws.com/v20180820/bucket/${in_path(arn)} for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        assert control_bucket_goes(aws.Config { region_name: "us-west-2", use_dual_stack: true }, CONTROL_ACCOUNT, arn) == "GET https://s3-outposts.us-west-2.api.aws/v20180820/bucket/${in_path(arn)} for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        // "bucket ARN in aws partition with FIPS@us-east-2", and with "fips + dualstack".
+        let east = outpost_bucket("us-east-2")
+        assert control_bucket_goes(aws.Config { region_name: "us-east-2", use_fips: true }, CONTROL_ACCOUNT, east) == "GET https://s3-outposts-fips.us-east-2.amazonaws.com/v20180820/bucket/${in_path(east)} for us-east-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        assert control_bucket_goes(aws.Config { region_name: "us-east-2", use_fips: true, use_dual_stack: true }, CONTROL_ACCOUNT, east) == "GET https://s3-outposts-fips.us-east-2.api.aws/v20180820/bucket/${in_path(east)} for us-east-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        // "bucket ARN in gov partition with FIPS@us-gov-west-1".
+        let gov = "arn:aws-us-gov:s3-outposts:us-gov-west-1:123456789012:outpost:op-01234567890123456:bucket:mybucket"
+        assert control_bucket_goes(aws.Config { region_name: "us-gov-west-1", use_fips: true }, CONTROL_ACCOUNT, gov) == "GET https://s3-outposts-fips.us-gov-west-1.amazonaws.com/v20180820/bucket/${in_path(gov)} for us-gov-west-1/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        // An access point that is made on such a bucket goes there as well, under its own
+        // name ("vanilla bucket arn requires account id").
+        assert access_point_made(west(), CONTROL_ACCOUNT, arn) == "PUT https://s3-outposts.us-west-2.amazonaws.com/v20180820/accesspoint/newap for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+
+        // "Invalid ARN: missing bucket", "Invalid ARN: missing bucket id", "bucket arn with
+        // access point name".
+        assert control_bucket_goes(west(), CONTROL_ACCOUNT, "arn:aws:s3-outposts:us-west-2:123456789012:outpost:op-01234567890123456") == "NoEndpoint: Invalid ARN: Expected a 4-component resource"
+        assert control_bucket_goes(west(), CONTROL_ACCOUNT, "arn:aws:s3-outposts:us-west-2:123456789012:outpost:op-01234567890123456:bucket") == "NoEndpoint: Invalid ARN: expected a bucket name"
+        assert control_bucket_goes(west(), CONTROL_ACCOUNT, outpost_access_point("us-west-2")) == "NoEndpoint: Invalid ARN: Expected an outpost type `bucket`, found `accesspoint`"
+    }
+}
+
+test "an ARN in another region is followed only where the settings say so" {
+    provide { std.sys.Random.Fixed } {
+        let on = aws.Config { region_name: "us-west-2", s3_use_arn_region: .Some(true) }
+        let off = aws.Config { region_name: "us-west-2", s3_use_arn_region: .Some(false) }
+        let point = outpost_access_point("us-east-1")
+        let bucket = outpost_bucket("us-east-1")
+        // Unset is off for S3 Control, as in botocore, which refuses with the same words.
+        for config in [west(), off] {
+            assert access_point_goes(config, CONTROL_ACCOUNT, point) == "NoEndpoint: Invalid configuration: region from ARN `us-east-1` does not match client region `us-west-2` and UseArnRegion is `false`"
+            assert control_bucket_goes(config, CONTROL_ACCOUNT, bucket) == "NoEndpoint: Invalid configuration: region from ARN `us-east-1` does not match client region `us-west-2` and UseArnRegion is `false`"
+        }
+        // On: the call goes to the region of the ARN and is signed for it ("Vanilla outposts
+        // with ARN region + access point ARN", "bucket arn with UseArnRegion = true").
+        assert access_point_goes(on, CONTROL_ACCOUNT, point) == "GET https://s3-outposts.us-east-1.amazonaws.com/v20180820/accesspoint/${in_path(point)} for us-east-1/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        assert control_bucket_goes(on, CONTROL_ACCOUNT, bucket) == "GET https://s3-outposts.us-east-1.amazonaws.com/v20180820/bucket/${in_path(bucket)} for us-east-1/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        // Never to another partition (botocore refuses with the same words).
+        let china = "arn:aws-cn:s3-outposts:cn-north-1:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint"
+        assert access_point_goes(on, CONTROL_ACCOUNT, china) == "NoEndpoint: Client was configured for partition `aws` but ARN has `aws-cn`"
+    }
+}
+
+test "the operations that take an outpost by its id are called at the Outposts endpoint when one is named" {
+    provide { std.sys.Random.Fixed } {
+        let outpost: Option<str> = .Some(CONTROL_OUTPOST)
+        // What botocore sends; the model has the same hosts for the outpost `op-123`
+        // ("ListRegionalBuckets + OutpostId = outposts endpoint", "ListRegionalBucket +
+        // OutpostId with fips", "... + fips + dualstack", "CreateBucket + OutpostId").
+        assert regional_buckets_go(west(), CONTROL_ACCOUNT, outpost) == "GET https://s3-outposts.us-west-2.amazonaws.com/v20180820/bucket for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        assert regional_buckets_go(aws.Config { region_name: "us-west-2", use_fips: true }, CONTROL_ACCOUNT, outpost) == "GET https://s3-outposts-fips.us-west-2.amazonaws.com/v20180820/bucket for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        assert regional_buckets_go(aws.Config { region_name: "us-west-2", use_dual_stack: true }, CONTROL_ACCOUNT, outpost) == "GET https://s3-outposts.us-west-2.api.aws/v20180820/bucket for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+        assert regional_buckets_go(aws.Config { region_name: "us-east-2", use_fips: true, use_dual_stack: true }, CONTROL_ACCOUNT, .Some("op-123")) == "GET https://s3-outposts-fips.us-east-2.api.aws/v20180820/bucket for us-east-2/s3-outposts account=123456789012 outpost=op-123"
+        assert control_bucket_made(west(), outpost) == "PUT https://s3-outposts.us-west-2.amazonaws.com/v20180820/bucket/mybucket for us-west-2/s3-outposts account=- outpost=op-01234567890123456"
+        assert control_bucket_made(aws.Config { region_name: "us-east-2", use_fips: true }, .Some("123")) == "PUT https://s3-outposts-fips.us-east-2.amazonaws.com/v20180820/bucket/mybucket for us-east-2/s3-outposts account=- outpost=123"
+        // "CreateBucket + OutpostId endpoint url": the address of the settings, signed for
+        // the Outposts.
+        assert control_bucket_made(aws.Config { region_name: "us-west-2", endpoint_url: "https://control.example.com" }, outpost) == "PUT https://control.example.com/v20180820/bucket/mybucket for us-west-2/s3-outposts account=- outpost=op-01234567890123456"
+        // An outpost id that cannot be part of a host name (botocore refuses with the same words).
+        assert regional_buckets_go(west(), CONTROL_ACCOUNT, .Some("op-0123/456")) == "NoEndpoint: OutpostId must only contain a-z, A-Z, 0-9 and `-`."
+    }
+}
+
+test "the account of an ARN and the account of the input are one, or the call is refused" {
+    provide { std.sys.Random.Fixed } {
+        let point = outpost_access_point("us-west-2")
+        let bucket = outpost_bucket("us-west-2")
+        // "Account ID set inline and in ARN and they do not match": the rules refuse it.
+        // botocore refuses the same input before it asks the rules, in words of its own.
+        assert access_point_goes(west(), "999999999999", point) == "NoEndpoint: Invalid ARN: the accountId specified in the ARN (`123456789012`) does not match the parameter (`999999999999`)"
+        assert control_bucket_goes(west(), "999999999999", bucket) == "NoEndpoint: Invalid ARN: the accountId specified in the ARN (`123456789012`) does not match the parameter (`999999999999`)"
+        assert access_point_made(west(), "999999999999", bucket) == "NoEndpoint: Invalid ARN: the accountId specified in the ARN (`123456789012`) does not match the parameter (`999999999999`)"
+        // botocore lets a caller leave the account out beside an ARN, and takes the one of the
+        // ARN. Here the account is a member the input always has, and an empty one is not
+        // the account of the ARN.
+        assert access_point_goes(west(), "", point) == "NoEndpoint: Invalid ARN: the accountId specified in the ARN (`123456789012`) does not match the parameter (``)"
+        assert control_bucket_goes(west(), "", bucket) == "NoEndpoint: Invalid ARN: the accountId specified in the ARN (`123456789012`) does not match the parameter (``)"
+    }
+}
+
+test "acceleration is no setting of S3 Control: its rules do not know it, and a call goes where it goes without it" {
+    provide { std.sys.Random.Fixed } {
+        let accelerated = aws.Config { region_name: "us-west-2", s3_accelerate: true }
+        // The rule set of S3 Control binds no built-in for acceleration.
+        assert !std.text.contains(aws.s3control.endpoint_rules(), "Accelerate")
+        assert std.text.contains(aws.s3.endpoint_rules(), "\"builtIn\":\"AWS::S3::Accelerate\"")
+        // botocore sends these three to the same addresses under `use_accelerate_endpoint`.
+        assert access_point_goes(accelerated, CONTROL_ACCOUNT, "myap") == "GET https://123456789012.s3-control.us-west-2.amazonaws.com/v20180820/accesspoint/myap for us-west-2/s3 account=123456789012 outpost=-"
+        assert regional_buckets_go(accelerated, CONTROL_ACCOUNT, .None) == "GET https://123456789012.s3-control.us-west-2.amazonaws.com/v20180820/bucket for us-west-2/s3 account=123456789012 outpost=-"
+        assert control_bucket_made(accelerated, .Some(CONTROL_OUTPOST)) == "PUT https://s3-outposts.us-west-2.amazonaws.com/v20180820/bucket/mybucket for us-west-2/s3-outposts account=- outpost=op-01234567890123456"
+        // A call that names its resource by an ARN is one botocore refuses under that
+        // setting, by hand (`S3ControlArnParamHandlerv2`: "S3 control client does not support
+        // accelerate endpoints"). Here it goes to the Outposts endpoint, as without the setting.
+        let arn = outpost_access_point("us-west-2")
+        assert access_point_goes(accelerated, CONTROL_ACCOUNT, arn) == "GET https://s3-outposts.us-west-2.amazonaws.com/v20180820/accesspoint/${in_path(arn)} for us-west-2/s3-outposts account=123456789012 outpost=op-01234567890123456"
+    }
+}
+
+test "the generated S3 Control service describes itself" {
+    let api = aws.s3control.S3Control.api()
+    assert api.sdk_id == "S3 Control" && api.endpoint_prefix == "s3-control" && api.signing_name == "s3" && api.protocol == "restXml" && api.version == "2018-08-20"
+    assert api.xml_namespace == "http://awss3control.amazonaws.com/doc/2018-08-20/"
+    // The operations that need the account say so to the rules. `CreateBucket`, which takes
+    // none, says nothing.
+    assert std.text.contains(aws.s3control.endpoint_rules(), "\"GetAccessPoint\":{\"RequiresAccountId\":true}")
+    assert std.text.contains(aws.s3control.endpoint_rules(), "\"ListRegionalBuckets\":{\"RequiresAccountId\":true}")
+    assert !std.text.contains(aws.s3control.endpoint_rules(), "\"CreateBucket\":{")
+}

@@ -780,3 +780,17 @@ test "Config.from_env reads the settings of S3 and STS that the AWS SDKs read fr
         assert other is .Err(e) && e.code == "InvalidRegionalEndpoints"
     }
 }
+
+test "a header the endpoint asks for takes the place of one of that name the request has" {
+    let target = Target { url: "https://example.amazonaws.com/", signing_region: "eu-west-1", signing_name: "demo", headers: [Header { name: "x-amz-account-id", value: "123456789012" }, Header { name: "x-amz-outpost-id", value: "op-1" }] }
+    let headers: Vec<Header> = [Header { name: "content-type", value: "application/xml" }, Header { name: "X-Amz-Account-Id", value: "999999999999" }, Header { name: "x-amz-date", value: "d" }]
+    add_endpoint_headers(target, mut headers)
+    assert headers == [
+        Header { name: "content-type", value: "application/xml" }, Header { name: "x-amz-date", value: "d" },
+        Header { name: "x-amz-account-id", value: "123456789012" }, Header { name: "x-amz-outpost-id", value: "op-1" },
+    ]
+    // An endpoint that asks for none, as almost every one does, leaves the request as it is.
+    let plain = Target { url: "https://example.amazonaws.com/", signing_region: "eu-west-1", signing_name: "demo" }
+    add_endpoint_headers(plain, mut headers)
+    assert headers.len() == 4 && headers[0].name == "content-type"
+}

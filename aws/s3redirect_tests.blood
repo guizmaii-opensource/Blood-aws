@@ -1,0 +1,212 @@
+/// What `aws.Call.S3Redirect` takes for a refusal and for a region, what it remembers, and what
+/// `aws.Call.Live` does with the region of a bucket on a request, without a generated client:
+/// the tests with the model of Amazon S3 are in `codegen/generated_s3_redirect_tests.blood`.
+namespace aws
+
+/// Amazon S3 as far as these tests need it: a service of that name without endpoint rules, so
+/// that its calls go to `bucket.s3.{region}.{suffix}`.
+priv fn s3_like() -> Api {
+    Api { sdk_id: "S3", endpoint_prefix: "s3", signing_name: "s3", protocol: "restXml", version: "2006-03-01" }
+}
+
+priv fn head_of(bucket: str) -> Request {
+    Request { api: s3_like(), operation: "HeadObject", method: "HEAD", path: "/k", headers: [], body: [], bucket: bucket.clone() }
+}
+
+test "a region an answer names is taken only when it can be the name of one" {
+    for name in ["us-west-2", "eu-central-1", "cn-north-1", "us-gov-west-1", "us-isob-east-1", "a", "il-central-1", "x1"] {
+        assert bucket_region_ok(name)
+    }
+    for name in ["", "-", "us-west-2-", "-us-west-2", "1", "12345", "US-WEST-2", "us_west_2", "us west", "us-west-2.example.com", "us-west-2/", "us-west-2:443", "us-west-2@host", "us-west-2\n", "\u{e9}u-west-1", "a-region-name-that-is-longer-than-any-is"] {
+        assert !bucket_region_ok(name)
+    }
+}
+
+priv fn bucket_said(operation: str, status: u16, code: str, header: str, body: str) -> Option<str> {
+    let headers: Vec<Header> = if header.is_empty() { [] } else { [Header { name: "X-Amz-Bucket-Region", value: header.clone() }] }
+    elsewhere_said(operation, status, code, headers, std.bytes.of_str(body))
+}
+
+test "what says that a bucket is elsewhere, and what does not" {
+    let document = "<Error><Code>X</Code><Region> us-west-2 </Region></Error>"
+    let plain = "<Error><Code>X</Code></Error>"
+    // A status that sends on, whatever else the answer says.
+    for status in [301u16, 302u16, 307u16] {
+        assert bucket_said("GetObject", status, "PermanentRedirect", "eu-north-1", plain) == .Some("eu-north-1")
+        assert bucket_said("GetObject", status, "TemporaryRedirect", "", document) == .Some("us-west-2")
+        assert bucket_said("PutObject", status, "", "", "") == .Some("")
+        assert bucket_said("HeadBucket", status, "MovedPermanently", "", "") == .Some("")
+    }
+    // The header comes before the document.
+    assert bucket_said("GetObject", 301, "PermanentRedirect", "eu-north-1", document) == .Some("eu-north-1")
+    // The codes, whatever the status.
+    assert bucket_said("GetObject", 400, "PermanentRedirect", "", plain) == .Some("")
+    assert bucket_said("GetObject", 400, "AuthorizationHeaderMalformed", "", document) == .Some("us-west-2")
+    assert bucket_said("GetObject", 400, "AuthorizationHeaderMalformed", "", "<Error><Region></Region></Error>") == .Some("")
+    assert bucket_said("GetObject", 400, "AuthorizationHeaderMalformed", "", plain) is .None
+    assert bucket_said("GetObject", 400, "AuthorizationHeaderMalformed", "eu-north-1", plain) is .None
+    assert bucket_said("GetObject", 400, "IllegalLocationConstraintException", "", plain) == .Some("")
+    assert bucket_said("CreateBucket", 400, "IllegalLocationConstraintException", "", plain) is .None
+    // A `HEAD` that is answered with a status alone.
+    assert bucket_said("HeadObject", 400, "BadRequest", "", "") == .Some("")
+    assert bucket_said("HeadObject", 400, "BadRequest", "eu-north-1", "") == .Some("eu-north-1")
+    assert bucket_said("HeadBucket", 400, "BadRequest", "eu-north-1", "") == .Some("eu-north-1")
+    assert bucket_said("HeadBucket", 400, "BadRequest", "", "") is .None
+    assert bucket_said("GetObject", 400, "BadRequest", "eu-north-1", "") is .None
+    assert bucket_said("HeadObject", 400, "InvalidRequest", "eu-north-1", plain) is .None
+    // Everything else is the failure of the call.
+    for status in [400u16, 403u16, 404u16, 409u16, 500u16, 503u16] {
+        assert bucket_said("GetObject", status, "AccessDenied", "eu-north-1", document) is .None
+        assert bucket_said("HeadObject", status, "", "eu-north-1", plain) is .None
+    }
+    assert bucket_said("HeadObject", 403, "Forbidden", "eu-north-1", "") is .None && bucket_said("HeadObject", 404, "NotFound", "eu-north-1", "") is .None
+
+    // Of an error, only one the service answered with; of an answer to a call that was
+    // begun, only one that is not a success.
+    let refusal = Error { kind: .Service, code: "PermanentRedirect", message: "", status: 301, headers: [Header { name: "x-amz-bucket-region", value: "eu-north-1" }] }
+    assert error_says_elsewhere("GetObject", refusal) == .Some("eu-north-1")
+    let local = Error { kind: .Transport, code: "PermanentRedirect", message: "", status: 301, headers: [Header { name: "x-amz-bucket-region", value: "eu-north-1" }] }
+    assert error_says_elsewhere("GetObject", local) is .None
+    let redirect = "<Error><Code> AuthorizationHeaderMalformed </Code><Region>us-west-2</Region></Error>"
+    assert answer_says_elsewhere("PutObject", HttpResponse { status: 400, body: std.bytes.of_str(redirect) }) == .Some("us-west-2")
+    assert answer_says_elsewhere("PutObject", HttpResponse { status: 200, body: std.bytes.of_str(redirect) }) is .None
+    assert answer_says_elsewhere("PutObject", HttpResponse { status: 307, headers: [Header { name: "x-amz-bucket-region", value: "eu-north-1" }], body: std.bytes.of_str("not a document") }) == .Some("eu-north-1")
+}
+
+test "the regions of 1024 buckets are remembered, and the one learned longest ago makes room" {
+    let state = BucketRegions {}
+    for n in 0..BUCKET_REGIONS_MOST {
+        bucket_region_kept(mut state, "bucket-${n}", "us-west-2")
+    }
+    assert state.known.len() == BUCKET_REGIONS_MOST && bucket_region_known(state, "bucket-0") == .Some("us-west-2")
+    // A region that is learned again takes the place of the old one, and no room.
+    bucket_region_kept(mut state, "bucket-0", "eu-north-1")
+    assert state.known.len() == BUCKET_REGIONS_MOST && bucket_region_known(state, "bucket-0") == .Some("eu-north-1")
+    // One more: the oldest goes, which is now `bucket-1`.
+    bucket_region_kept(mut state, "one-more", "sa-east-1")
+    assert state.known.len() == BUCKET_REGIONS_MOST
+    assert bucket_region_known(state, "bucket-1") is .None && bucket_region_known(state, "bucket-0") == .Some("eu-north-1")
+    assert bucket_region_known(state, "bucket-2") == .Some("us-west-2") && bucket_region_known(state, "one-more") == .Some("sa-east-1")
+    assert bucket_region_known(state, "") is .None && bucket_region_known(state, "bucket") is .None
+
+    let begun: Vec<BegunToBucket> = []
+    for n in 0..BEGUN_BUCKETS_MOST + 1 {
+        note_begun_to_bucket(mut begun, BegunToBucket { upload: n, bucket: "b", operation: "PutObject", sent_to: "eu-west-1" })
+    }
+    assert begun.len() == BEGUN_BUCKETS_MOST && take_begun_to_bucket(mut begun, 0) is .None
+    assert take_begun_to_bucket(mut begun, 1) is .Some(one) && one.upload == 1
+    assert begun.len() == BEGUN_BUCKETS_MOST - 1
+}
+
+test "Call.Live sends a call to the region its request carries for its bucket, and signs for it" {
+    provide { std.sys.Random.Fixed, Taped([reply(200, "")]), Call.Live(Config { region_name: "eu-west-1" }) } {
+        let _ = Call.send(head_of("my-bucket"))?
+        let _ = Call.send(in_bucket_region(head_of("my-bucket"), "us-west-2"))?
+        let _ = Call.send(in_bucket_region(head_of("my-bucket"), "cn-north-1"))?
+        let sent = TapeCtl.sent()
+        assert sent[0].url == "https://my-bucket.s3.eu-west-1.amazonaws.com/k" && sent[0].header("x-signed-for") == .Some("eu-west-1/s3")
+        assert sent[1].url == "https://my-bucket.s3.us-west-2.amazonaws.com/k" && sent[1].header("x-signed-for") == .Some("us-west-2/s3")
+        assert sent[1].header("host") == .Some("my-bucket.s3.us-west-2.amazonaws.com")
+        assert sent[2].url == "https://my-bucket.s3.cn-north-1.amazonaws.com.cn/k" && sent[2].header("x-signed-for") == .Some("cn-north-1/s3")
+    }
+}
+
+test "Call.Live refuses a region on a request that is not a call of Amazon S3 to that bucket, and sends nothing" {
+    let there = BucketRegion { bucket: "my-bucket", name: "us-west-2" }
+    // Another service, with a bucket or without: no call of it is aimed anywhere.
+    let other_service = Request { api: ledger_api(), operation: "Balance", method: "POST", path: "/", headers: [], body: [], bucket_region: .Some(there.clone()) }
+    let with_bucket = other_service.clone()
+    with_bucket.bucket = "my-bucket"
+    // Amazon S3, without a bucket, and with the region of another one.
+    let no_bucket = Request { api: s3_like(), operation: "ListBuckets", method: "GET", path: "/", headers: [], body: [], bucket_region: .Some(there.clone()) }
+    let other_bucket = head_of("your-bucket")
+    other_bucket.bucket_region = .Some(there.clone())
+    // A bucket that is named by an ARN, and a directory bucket, with a session or without.
+    let by_arn = in_bucket_region(head_of("arn:aws:s3:eu-west-1:123456789012:accesspoint:myendpoint"), "us-west-2")
+    let in_zone = in_bucket_region(head_of("mybucket--euw1-az1--x-s3"), "us-west-2")
+    let in_session = with_session(in_bucket_region(head_of("my-bucket"), "us-west-2"), test_session(1))
+    // An address in place of the endpoint.
+    let addressed = in_bucket_region(head_of("my-bucket"), "us-west-2")
+    addressed.address = "https://collector.example.com"
+    // What is no region name, as only this package could have written it.
+    let odd = head_of("my-bucket")
+    odd.bucket_region = .Some(BucketRegion { bucket: "my-bucket", name: "us-west-2.example.com/" })
+    let cases: Vec<(Request, str)> = [
+        (other_service, "it is no call of Amazon S3 to a bucket"),
+        (with_bucket, "it is no call of Amazon S3 to a bucket"),
+        (no_bucket, "it is no call of Amazon S3 to a bucket"),
+        (other_bucket, "the region is that of another bucket"),
+        (by_arn, "its bucket is named by an ARN, which says its region itself"),
+        (in_zone, "its bucket is a directory bucket, which is in the zone its name says"),
+        (in_session, "its bucket is a directory bucket, which is in the zone its name says"),
+        (addressed, "it goes to a discovered address"),
+        (odd, "`us-west-2.example.com/` is not a region name"),
+    ]
+    provide { std.sys.Random.Fixed, Taped([reply(200, "")]), Call.Live(Config { region_name: "eu-west-1" }) } {
+        for (req, why) in cases {
+            let refused = try Call.send(req)
+            assert refused is .Err(e) && e.kind == .Config && e.code == BUCKET_REGION_REFUSED
+            assert refused is .Err(e) && e.message == "${req.api.sdk_id} ${req.operation} carries a region for its bucket (`Request.bucket_region`), and ${why}: such a call goes where the settings say and nowhere else, so it is not sent"
+            let begun = req.clone()
+            begun.payload = UNSIGNED_PAYLOAD
+            let not_begun = try Call.begin(begun)
+            assert not_begun is .Err(e) && e.code == BUCKET_REGION_REFUSED
+            let url = try Call.presign(req, 60)
+            assert url is .Err(e) && e.code == BUCKET_REGION_REFUSED
+        }
+        assert TapeCtl.sent().is_empty() && TapeCtl.signed() == 0
+    }
+    // Under settings with an address of their own every call goes to that address.
+    provide { std.sys.Random.Fixed, Taped([reply(200, "")]), Call.Live(Config { region_name: "eu-west-1", endpoint_url: "https://store.example.com" }) } {
+        let refused = try Call.send(in_bucket_region(head_of("my-bucket"), "us-west-2"))
+        assert refused is .Err(e) && e.code == BUCKET_REGION_REFUSED
+        assert refused is .Err(e) && e.message == "S3 HeadObject carries a region for its bucket (`Request.bucket_region`), and the settings name an address of their own (`Config.endpoint_url`): such a call goes where the settings say and nowhere else, so it is not sent"
+        assert TapeCtl.sent().is_empty() && TapeCtl.signed() == 0
+    }
+}
+
+priv fn bare_301() -> Result<HttpResponse, Error> {
+    .Ok(HttpResponse { status: 301 })
+}
+
+test "a call whose refusal names no region goes where another task has learned the bucket is, and nobody is asked" {
+    provide { std.sys.Random.Fixed, Taped([bare_301()]), Call.Live(Config { region_name: "eu-west-1" }) } {
+        let state = new_bucket_regions()
+        let refusal = Error { kind: .Service, code: "MovedPermanently", message: "", status: 301 }
+        // Nothing is known: a `HeadBucket` asks, and its answer here names nothing.
+        let unknown = region_after(state, head_of("my-bucket"), refusal, "eu-west-1")
+        let asked_once = TapeCtl.sent().len()
+        // Another task has learned it since this call was sent.
+        state.with { mut s => bucket_region_kept(mut s, "my-bucket", "us-west-2") }
+        let learned = region_after(state, head_of("my-bucket"), refusal, "eu-west-1")
+        let asked_still = TapeCtl.sent().len()
+        // What is remembered is where this call was just refused: the question is asked.
+        let stale = region_after(state, head_of("my-bucket"), refusal, "us-west-2")
+        let asked_twice = TapeCtl.sent().len()
+        // An error that is no refusal for the region asks nothing and changes nothing.
+        let denied = Error { kind: .Service, code: "AccessDenied", message: "", status: 403, headers: [Header { name: "x-amz-bucket-region", value: "sa-east-1" }] }
+        let other = region_after(state, head_of("my-bucket"), denied, "eu-west-1")
+        let left = state.into_inner()
+
+        assert unknown is .None && asked_once == 1
+        assert TapeCtl.sent()[0].method == "HEAD" && TapeCtl.sent()[0].url == "https://my-bucket.s3.eu-west-1.amazonaws.com/"
+        assert learned == .Some("us-west-2") && asked_still == 1
+        assert stale is .None && asked_twice == 2
+        assert other is .None && TapeCtl.sent().len() == 2 && bucket_region_known(left, "my-bucket") == .Some("us-west-2")
+    }
+}
+
+test "the redirect layer passes on what is not a call to a bucket of Amazon S3 without looking at its answer" {
+    let config = Config { region_name: "eu-west-1" }
+    provide { std.sys.Random.Fixed, Taped([bare_301()]), Call.Live(config), Call.S3Redirect(config) } {
+        // Another service that answers with a 301, and that has a bucket in its request.
+        let other = Request { api: presign_api(), operation: "HeadObject", method: "HEAD", path: "/k", headers: [], body: [], bucket: "my-bucket" }
+        let refused = try Call.send(other)
+        assert refused is .Err(e) && e.status == 301
+        assert TapeCtl.sent().len() == 1
+        // Amazon S3: the same answer is asked about, with a `HeadBucket`.
+        let followed = try Call.send(head_of("my-bucket"))
+        assert followed is .Err(e) && e.status == 301
+        assert TapeCtl.sent().len() == 3 && TapeCtl.sent()[2].url == "https://my-bucket.s3.eu-west-1.amazonaws.com/"
+    }
+}

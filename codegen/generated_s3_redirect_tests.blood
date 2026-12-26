@@ -1,0 +1,436 @@
+/// The generated `aws.s3` and a bucket that is in another region than the settings name,
+/// without a network: the real `aws.Call.Live` and `aws.Call.S3Redirect` over the endpoint
+/// rules of the model, the pure-Blood signer with a clock that stands still, and the scripted
+/// transport of the S3 Express tests (`ExpressFake`), whose credentials are those of the
+/// script the signatures here were made with: botocore 1.45.8, run without a network against
+/// the same answers, with its clock at the same moment.
+namespace aws.codegen
+
+priv const ELSEWHERE_BUCKET: str = "my-bucket"
+
+priv fn redirect_config() -> aws.Config {
+    aws.Config { region_name: "eu-west-1" }
+}
+
+/// What Amazon S3 answers a call that reached the wrong region with: `status`, the header
+/// that names the region of the bucket where `header` is not empty, and `body`.
+priv fn elsewhere(status: u16, header: str, body: str) -> Result<aws.HttpResponse, aws.Error> {
+    let headers: Vec<aws.Header> = [aws.Header { name: "x-amz-request-id", value: "R" }]
+    if !header.is_empty() { headers.push(aws.Header { name: "x-amz-bucket-region", value: header.clone() }) }
+    .Ok(aws.HttpResponse { status, headers, body: std.bytes.of_str(body) })
+}
+
+/// An error document of Amazon S3 with the code `code`, and with `more` behind its message.
+priv fn s3_error_document(code: str, more: str) -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>${code}</Code><Message>m</Message>${more}<RequestId>R</RequestId></Error>"
+}
+
+priv fn permanent_redirect() -> str {
+    s3_error_document("PermanentRedirect", "<Endpoint>my-bucket.s3.us-west-2.amazonaws.com</Endpoint>")
+}
+
+/// The `Authorization` header of the request number `at` that was sent.
+priv fn authorization_of(at: u64) -> str needs { ExpressCtl } {
+    ExpressCtl.sent()[at].header("authorization") ?? ""
+}
+
+/// What a `HeadObject` of `key` in the bucket came to: `ok`, or the code of its error.
+priv fn head_outcome(key: str) -> str needs { aws.s3.S3 } {
+    match try express_head(ELSEWHERE_BUCKET, key) {
+        .Ok(_) => "ok",
+        .Err(e) => e.code,
+    }
+}
+
+test "a call that is refused with a 301 and the region of the bucket is sent again there, and the next call goes there at once" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        ExpressCtl.answers([elsewhere(301, "us-west-2", permanent_redirect()), .Ok(aws.HttpResponse { status: 200, body: std.bytes.of_str("the object") })])
+        let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: ELSEWHERE_BUCKET, key: "a/b c" })?
+        assert (got.body ?? aws.Blob { bytes: [] }).to_text()? == "the object"
+        assert express_lines() == [
+            "GET https://my-bucket.s3.eu-west-1.amazonaws.com/a/b%20c?x-id=GetObject AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "GET https://my-bucket.s3.us-west-2.amazonaws.com/a/b%20c?x-id=GetObject AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+        ]
+        // The second request is the first but for its host and its signature.
+        let sent = ExpressCtl.sent()
+        assert sent[1].header("host") == .Some("my-bucket.s3.us-west-2.amazonaws.com") && sent[1].header("x-amz-checksum-mode") == .Some("ENABLED")
+        assert sent[1].header("x-amz-date") == sent[0].header("x-amz-date") && sent[1].header("x-amz-content-sha256") == sent[0].header("x-amz-content-sha256")
+        // Its signature, made with `hmac` and `hashlib` of Python over the canonical request
+        // written out by hand (botocore sends `GetObject` without `x-id`, so it signs another
+        // request).
+        assert authorization_of(1) == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request, SignedHeaders=host;x-amz-checksum-mode;x-amz-content-sha256;x-amz-date, Signature=516d027b8101260a8ed31e93a7551764e7fa8c4aa4c86c874cd82512e0394e55"
+
+        // The region is remembered: the next call to the bucket asks the right one first.
+        express_head(ELSEWHERE_BUCKET, "k")?
+        assert express_lines()[2] == "HEAD https://my-bucket.s3.us-west-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request"
+        // What botocore signs for that `HeadObject` once it has learned the region.
+        assert authorization_of(2) == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=bcf9b1c9dc9043e2b9a2aa1bf96c769686b2f09cdf19221c79fd8cd3fbe56e95"
+        // Another bucket is called where the settings say.
+        express_head("other-bucket", "k")?
+        assert express_lines()[3] == "HEAD https://other-bucket.s3.eu-west-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request"
+        assert ExpressCtl.sent().len() == 4
+    }
+}
+
+test "without the redirect layer the same call fails with what Amazon S3 answered, as it always did" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.s3.S3.Live } {
+        ExpressCtl.answers([elsewhere(301, "us-west-2", permanent_redirect())])
+        let refused = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: ELSEWHERE_BUCKET, key: "k" })
+        assert refused is .Err(e) && e.kind == .Service && e.code == "PermanentRedirect" && e.status == 301
+        assert ExpressCtl.sent().len() == 1
+    }
+}
+
+test "the region is read from the error document where no header names it" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        // A 301 that names the region in its document alone.
+        ExpressCtl.answers([elsewhere(301, "", s3_error_document("PermanentRedirect", "<Region>ap-southeast-2</Region>"))])
+        assert head_outcome("k") == "ok"
+        // A 400 that says the call was signed for the wrong region.
+        ExpressCtl.answers([elsewhere(400, "", s3_error_document("AuthorizationHeaderMalformed", "<Region>us-east-2</Region>"))])
+        let _ = aws.s3.S3.list_objects_v2(aws.s3.ListObjectsV2Request { bucket: "signed-wrongly" })?
+        assert express_lines() == [
+            "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "HEAD https://my-bucket.s3.ap-southeast-2.amazonaws.com/k AKIDEXAMPLE/19700101/ap-southeast-2/s3/aws4_request",
+            "GET https://signed-wrongly.s3.eu-west-1.amazonaws.com/?list-type=2 AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "GET https://signed-wrongly.s3.us-east-2.amazonaws.com/?list-type=2 AKIDEXAMPLE/19700101/us-east-2/s3/aws4_request",
+        ]
+        // The header comes before the document where an answer has both.
+        ExpressCtl.answers([elsewhere(301, "us-west-2", s3_error_document("PermanentRedirect", "<Region>ca-central-1</Region>"))])
+        express_head("both-ways", "k")?
+        assert express_lines()[5] == "HEAD https://both-ways.s3.us-west-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request"
+    }
+}
+
+test "an AuthorizationHeaderMalformed that names no region is the failure of the call" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        ExpressCtl.answers([elsewhere(400, "", s3_error_document("AuthorizationHeaderMalformed", ""))])
+        let refused = try aws.s3.S3.list_objects_v2(aws.s3.ListObjectsV2Request { bucket: ELSEWHERE_BUCKET })
+        assert refused is .Err(e) && e.code == "AuthorizationHeaderMalformed" && e.status == 400
+        // botocore sends nothing more either: not the call, and no question.
+        assert ExpressCtl.sent().len() == 1
+    }
+}
+
+test "a bucket in a region that is called by its own name is found with a HeadBucket" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        // The refusal names no region. The `HeadBucket` that asks is refused too, and names it.
+        ExpressCtl.answers([elsewhere(400, "", s3_error_document("IllegalLocationConstraintException", "")), elsewhere(301, "me-south-1", "")])
+        let _ = aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: ELSEWHERE_BUCKET, key: "k" })?
+        assert express_lines() == [
+            "GET https://my-bucket.s3.eu-west-1.amazonaws.com/k?tagging AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/ AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "GET https://my-bucket.s3.me-south-1.amazonaws.com/k?tagging AKIDEXAMPLE/19700101/me-south-1/s3/aws4_request",
+        ]
+        // The question is the `HeadBucket` botocore asks, signed as botocore signs it.
+        assert authorization_of(1) == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=b892033c0a0df9d562c66e3557eeffdf5a3ef338ac9828b96131843eb0e0c110"
+
+        // `CreateBucket` is refused so for a constraint that is wrong, and is not sent again.
+        ExpressCtl.answers([elsewhere(400, "", s3_error_document("IllegalLocationConstraintException", ""))])
+        let refused = try aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest { bucket: "new-bucket" })
+        assert refused is .Err(e) && e.code == "IllegalLocationConstraintException"
+        assert ExpressCtl.sent().len() == 4
+    }
+}
+
+test "a HEAD that is answered with a bare 301 or 400 is sent again where the bucket is" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        // A 301 with the header.
+        ExpressCtl.answers([elsewhere(301, "us-west-2", "")])
+        assert head_outcome("k") == "ok"
+        assert express_lines() == [
+            "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "HEAD https://my-bucket.s3.us-west-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+        ]
+        // Both as botocore signs them: the call as it was first sent, and as it is sent again.
+        assert authorization_of(0) == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=f73b22992a8e158c57efea450102c7a1ac8e41f038ba6a00484d2c4d0f592adb"
+        assert authorization_of(1) == "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=bcf9b1c9dc9043e2b9a2aa1bf96c769686b2f09cdf19221c79fd8cd3fbe56e95"
+
+        // A 400 without the header, which is what a `HEAD` that was signed for the wrong
+        // region gets: a `HeadBucket` asks, and its answer, a 400 too, names the region.
+        ExpressCtl.answers([elsewhere(400, "", ""), elsewhere(400, "eu-central-1", "")])
+        let _ = aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: "second-bucket", key: "k" })?
+        assert express_lines()[2..].to_vec() == [
+            "HEAD https://second-bucket.s3.eu-west-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "HEAD https://second-bucket.s3.eu-west-1.amazonaws.com/ AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "HEAD https://second-bucket.s3.eu-central-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-central-1/s3/aws4_request",
+        ]
+
+        // `HeadBucket` itself: sent again for a 301 or a 400 that names the region.
+        ExpressCtl.answers([elsewhere(400, "us-west-2", "")])
+        let _ = aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: "third-bucket" })?
+        assert express_lines()[5..].to_vec() == [
+            "HEAD https://third-bucket.s3.eu-west-1.amazonaws.com/ AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "HEAD https://third-bucket.s3.us-west-2.amazonaws.com/ AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+        ]
+        // A 400 that names none is the failure of the call, and nobody is asked: the
+        // question would be the call itself.
+        ExpressCtl.answers([elsewhere(400, "", "")])
+        let refused = try aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: "fourth-bucket" })
+        assert refused is .Err(e) && e.status == 400 && e.code == "BadRequest"
+        assert ExpressCtl.sent().len() == 8
+
+        // A 403 or a 404 says nothing of regions, whatever header comes with it.
+        for status in [403u16, 404u16] {
+            ExpressCtl.answers([elsewhere(status, "us-west-2", "")])
+            let other = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: "fifth-bucket", key: "k" })
+            assert other is .Err(e) && e.status == status
+        }
+        assert ExpressCtl.sent().len() == 10
+    }
+}
+
+test "a call is sent again once, and what the second answer says is its answer" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        // Each answer sends the call on.
+        ExpressCtl.answers([elsewhere(301, "us-west-2", permanent_redirect()), elsewhere(301, "us-east-2", permanent_redirect()), elsewhere(301, "sa-east-1", permanent_redirect())])
+        let refused = try aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: ELSEWHERE_BUCKET, key: "k" })
+        assert refused is .Err(e) && e.code == "PermanentRedirect" && e.status == 301
+        assert refused is .Err(e) && aws.find_header(e.headers, "x-amz-bucket-region") == .Some("us-east-2")
+        assert express_lines() == [
+            "GET https://my-bucket.s3.eu-west-1.amazonaws.com/k?tagging AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "GET https://my-bucket.s3.us-west-2.amazonaws.com/k?tagging AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+        ]
+        // Nothing was learned from the second answer, as botocore learns nothing from it: the
+        // next call starts in the region the first answer named, and is sent on once by the
+        // answer it gets there, to where the transport has run out of refusals.
+        assert head_outcome("k") == "ok"
+        assert express_lines()[2..].to_vec() == [
+            "HEAD https://my-bucket.s3.us-west-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+            "HEAD https://my-bucket.s3.sa-east-1.amazonaws.com/k AKIDEXAMPLE/19700101/sa-east-1/s3/aws4_request",
+        ]
+    }
+}
+
+test "a retry layer above or beneath does not make a call go round" {
+    let script: Vec<Result<aws.HttpResponse, aws.Error>> = [
+        elsewhere(301, "us-west-2", permanent_redirect()),
+        express_error(500, "InternalError"),
+        .Ok(aws.HttpResponse { status: 200 }),
+    ]
+    let wanted: Vec<str> = [
+        "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+        "HEAD https://my-bucket.s3.us-west-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+        "HEAD https://my-bucket.s3.us-west-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+    ]
+    // Above: the try that follows the 500 finds the region remembered.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.Call.Retry(aws.RetryPolicy {}), aws.s3.S3.Live } {
+        ExpressCtl.answers(script)
+        assert head_outcome("k") == "ok"
+        assert express_lines() == wanted
+    }
+    // Beneath: the call that is sent again is tried again there.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.Retry(aws.RetryPolicy {}), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        ExpressCtl.answers(script)
+        assert head_outcome("k") == "ok"
+        assert express_lines() == wanted
+    }
+    // A bucket that every region sends on: two requests, with the strategies of the AWS
+    // SDKs too, which try nothing again after a 301.
+    let round: Vec<Result<aws.HttpResponse, aws.Error>> = [elsewhere(301, "us-west-2", permanent_redirect()), elsewhere(301, "eu-west-1", permanent_redirect())]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.Call.Retry.Standard(aws.RetryStrategy {}), aws.s3.S3.Live } {
+        ExpressCtl.answers(round)
+        assert head_outcome("k") == "PermanentRedirect"
+        assert ExpressCtl.sent().len() == 2
+    }
+    // Two redirect layers are one: the call the outer one aims passes the inner one as it is.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        ExpressCtl.answers([elsewhere(301, "us-west-2", permanent_redirect()), elsewhere(301, "us-east-2", permanent_redirect()), elsewhere(301, "sa-east-1", permanent_redirect()), elsewhere(301, "ca-central-1", permanent_redirect())])
+        assert head_outcome("k") == "PermanentRedirect"
+        // The inner layer sends its call again, and the outer one sends its own again, aimed:
+        // three requests, and no fourth.
+        assert express_lines() == [
+            "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "HEAD https://my-bucket.s3.us-west-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+            "HEAD https://my-bucket.s3.us-east-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-east-2/s3/aws4_request",
+        ]
+    }
+}
+
+test "a region that is no region name is not called, and the call fails with the error it was refused with" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        let names = ["evil.example.com/", "us-west-2.evil.example.com", "us-west-2/..", "US-WEST-2", "us west", "-", "us-west-2-", "-us-west-2", "12345", "us-west-2\r\nx-evil: 1", "a-region-name-that-is-longer-than-any-is"]
+        for name in names {
+            let before = ExpressCtl.sent().len()
+            // In the header, and in the document.
+            ExpressCtl.answers([elsewhere(301, name, permanent_redirect())])
+            let refused = try aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: ELSEWHERE_BUCKET, key: "k" })
+            assert refused is .Err(e) && e.code == "PermanentRedirect" && aws.find_header(e.headers, "x-amz-bucket-region") == .Some(name.clone())
+            ExpressCtl.answers([elsewhere(400, "", s3_error_document("AuthorizationHeaderMalformed", "<Region>${name}</Region>"))])
+            let malformed = try aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: ELSEWHERE_BUCKET, key: "k" })
+            assert malformed is .Err(e) && e.code == "AuthorizationHeaderMalformed"
+            // And in the answer to the question.
+            ExpressCtl.answers([elsewhere(301, "", permanent_redirect()), elsewhere(301, name, "")])
+            let asked = try aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: ELSEWHERE_BUCKET, key: "k" })
+            assert asked is .Err(e) && e.code == "PermanentRedirect"
+            assert ExpressCtl.sent().len() == before + 4
+        }
+        // Nothing was remembered, and every request went to the region of the settings.
+        for line in express_lines() {
+            assert std.text.contains(line, "https://my-bucket.s3.eu-west-1.amazonaws.com/") && line.ends_with(" AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request")
+        }
+        // The region the call was sent to already is not called again either: the same call
+        // would get the same answer.
+        let before = ExpressCtl.sent().len()
+        ExpressCtl.answers([elsewhere(301, "eu-west-1", permanent_redirect())])
+        assert head_outcome("k") == "PermanentRedirect"
+        assert ExpressCtl.sent().len() == before + 1
+    }
+}
+
+test "a question that finds no region leaves the call with the error it was refused with" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        let lost: Vec<Result<aws.HttpResponse, aws.Error>> = [
+            // The `HeadBucket` is refused without a word of the region, is answered with a
+            // success that names none, or gets no answer at all.
+            elsewhere(403, "", ""),
+            elsewhere(200, "", ""),
+            .Err(aws.Error { kind: .Transport, code: "ConnectionError", message: "connection reset", retryable: true }),
+        ]
+        for answer in lost {
+            let before = ExpressCtl.sent().len()
+            ExpressCtl.answers([elsewhere(301, "", s3_error_document("PermanentRedirect", "<Endpoint>my-bucket.s3.amazonaws.com</Endpoint>")), answer.clone()])
+            let refused = try aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: ELSEWHERE_BUCKET, key: "k" })
+            // The first error, whole: not the one of the question.
+            assert refused is .Err(e) && e.kind == .Service && e.code == "PermanentRedirect" && e.status == 301 && e.request_id == "R"
+            assert refused is .Err(e) && std.text.contains(std.text.from_utf8_lossy(e.body), "<Endpoint>my-bucket.s3.amazonaws.com</Endpoint>")
+            assert ExpressCtl.sent().len() == before + 2
+            assert express_lines()[before + 1] == "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/ AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request"
+        }
+        // Nothing was remembered of it.
+        assert head_outcome("k") == "ok"
+        assert express_lines()[6] == "HEAD https://my-bucket.s3.eu-west-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request"
+    }
+}
+
+test "what is not a call to a bucket by its name is not sent anywhere else" {
+    let redirecting: Vec<Result<aws.HttpResponse, aws.Error>> = [elsewhere(301, "us-west-2", permanent_redirect())]
+    // With an address of the settings' own.
+    let own = aws.Config { region_name: "eu-west-1", endpoint_url: "https://store.example.com" }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(own), aws.Call.S3Redirect(own), aws.s3.S3.Live } {
+        ExpressCtl.answers(redirecting)
+        assert head_outcome("k") == "PermanentRedirect"
+        ExpressCtl.answers([elsewhere(400, "", s3_error_document("AuthorizationHeaderMalformed", "<Region>us-west-2</Region>"))])
+        let malformed = try aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: ELSEWHERE_BUCKET, key: "k" })
+        assert malformed is .Err(e) && e.code == "AuthorizationHeaderMalformed"
+        assert express_lines() == [
+            "HEAD https://store.example.com/my-bucket/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "GET https://store.example.com/my-bucket/k?tagging AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+        ]
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.Call.S3Express(redirect_config()), aws.s3.S3.Live } {
+        // An access point, named by its ARN: botocore sends no such call again either.
+        ExpressCtl.answers(redirecting)
+        let by_arn = try express_head("arn:aws:s3:eu-west-1:123456789012:accesspoint:myendpoint", "k")
+        assert by_arn is .Err(e) && e.status == 301
+        assert express_lines() == ["HEAD https://myendpoint-123456789012.s3-accesspoint.eu-west-1.amazonaws.com/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request"]
+        // A directory bucket, which is in the zone its name says: neither the question for
+        // its session nor the call that is signed with the session goes anywhere else.
+        // (botocore sends the question again, to a zone of the other region.)
+        ExpressCtl.answers(redirecting)
+        let in_zone = try express_head("mybucket--euw1-az1--x-s3", "k")
+        assert in_zone is .Err(e) && e.status == 301
+        assert express_lines()[1..].to_vec() == [
+            "GET https://mybucket--euw1-az1--x-s3.s3express-euw1-az1.eu-west-1.amazonaws.com/?session AKIDEXAMPLE/19700101/eu-west-1/s3express/aws4_request",
+            "HEAD https://mybucket--euw1-az1--x-s3.s3express-euw1-az1.eu-west-1.amazonaws.com/k SESSIONKEY1/19700101/eu-west-1/s3express/aws4_request",
+        ]
+        // A call without a bucket.
+        ExpressCtl.answers(redirecting)
+        let listed = try aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest {})
+        assert listed is .Err(e) && e.code == "PermanentRedirect"
+        assert ExpressCtl.sent().len() == 4
+    }
+}
+
+test "the settings of the call hold in the region it is sent again to" {
+    let redirecting: Vec<Result<aws.HttpResponse, aws.Error>> = [elsewhere(301, "us-west-2", "")]
+    // Dual-stack, and the bucket in the path: what botocore sends under the same settings.
+    let in_path = aws.Config { region_name: "eu-west-1", use_dual_stack: true, s3_addressing_style: .Path }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(in_path), aws.Call.S3Redirect(in_path), aws.s3.S3.Live } {
+        ExpressCtl.answers(redirecting)
+        assert head_outcome("k") == "ok"
+        assert express_lines() == [
+            "HEAD https://s3.dualstack.eu-west-1.amazonaws.com/my-bucket/k AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request",
+            "HEAD https://s3.dualstack.us-west-2.amazonaws.com/my-bucket/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+        ]
+    }
+    let fips = aws.Config { region_name: "us-east-1", use_fips: true }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(fips), aws.Call.S3Redirect(fips), aws.s3.S3.Live } {
+        ExpressCtl.answers(redirecting)
+        assert head_outcome("k") == "ok"
+        assert express_lines() == [
+            "HEAD https://my-bucket.s3-fips.us-east-1.amazonaws.com/k AKIDEXAMPLE/19700101/us-east-1/s3/aws4_request",
+            "HEAD https://my-bucket.s3-fips.us-west-2.amazonaws.com/k AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request",
+        ]
+    }
+    // A bucket in another partition's region is called at the names of that partition.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        ExpressCtl.answers([elsewhere(301, "cn-north-1", "")])
+        assert head_outcome("k") == "ok"
+        assert express_lines()[1] == "HEAD https://my-bucket.s3.cn-north-1.amazonaws.com.cn/k AKIDEXAMPLE/19700101/cn-north-1/s3/aws4_request"
+    }
+}
+
+test "a URL is presigned for the region that is remembered for its bucket, and presigning asks nobody" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        let input = aws.s3.GetObjectRequest { bucket: ELSEWHERE_BUCKET, key: "k" }
+        // Nothing is known of the bucket: the URL is for the region of the settings.
+        let before = aws.s3.presign.get_object(input, 900)?
+        assert before.url.starts_with("https://my-bucket.s3.eu-west-1.amazonaws.com/k?x-id=GetObject&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F19700101%2Feu-west-1%2Fs3%2Faws4_request&")
+        assert ExpressCtl.sent().is_empty()
+        // A call learns where the bucket is.
+        ExpressCtl.answers([elsewhere(301, "us-west-2", "")])
+        assert head_outcome("k") == "ok"
+        let after = aws.s3.presign.get_object(input, 900)?
+        // The signature is the one `hmac` and `hashlib` of Python make of the canonical
+        // request written out by hand, for the region the URL goes to.
+        assert after.url == "https://my-bucket.s3.us-west-2.amazonaws.com/k?x-id=GetObject&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F19700101%2Fus-west-2%2Fs3%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=d9c441dfacd05a714eb2f576590e18392c76bb94d549db0d10a04c341a81a9fe"
+        assert ExpressCtl.sent().len() == 2
+    }
+}
+
+/// What an upload of `hello` under `key` to the bucket came to: `ok`, or the code of its error.
+priv fn uploaded_elsewhere(key: str) -> str needs { aws.s3.S3, aws.Call } {
+    let begun = try aws.s3.S3.put_object_upload(aws.s3.PutObjectRequest { bucket: ELSEWHERE_BUCKET, key: key.clone() }, aws.UploadOptions { length: .Some(5) })
+    let upload = match begun {
+        .Ok(upload) => upload,
+        .Err(e) => return e.code,
+    }
+    defer upload.close()
+    if (try upload.write(std.bytes.of_str("hello"))) is .Err(e) { return e.code }
+    match try upload.finish() {
+        .Ok(_) => "ok",
+        .Err(e) => e.code,
+    }
+}
+
+test "an upload that is written piece by piece is not sent again, and the next one starts where the bucket is" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        // The body is on its way when the answer comes: the upload fails with that answer.
+        ExpressCtl.answers([elsewhere(301, "us-west-2", permanent_redirect())])
+        assert uploaded_elsewhere("k") == "PermanentRedirect"
+        assert express_lines() == ["PUT https://my-bucket.s3.eu-west-1.amazonaws.com/k?x-id=PutObject AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request"]
+        // The region it named is remembered: the same upload, started again, goes there.
+        assert uploaded_elsewhere("k") == "ok"
+        assert express_lines()[1] == "PUT https://my-bucket.s3.us-west-2.amazonaws.com/k?x-id=PutObject AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request"
+        assert ExpressCtl.sent()[1].header("x-amz-trailer") == .Some("x-amz-checksum-crc32")
+        assert std.text.from_utf8_lossy(ExpressCtl.written()) == "5\r\nhello\r\n0\r\nx-amz-checksum-crc32:NhCmhg==\r\n\r\n5\r\nhello\r\n0\r\nx-amz-checksum-crc32:NhCmhg==\r\n\r\n"
+        // Nobody is asked where the bucket is for an upload whose answer does not say.
+        ExpressCtl.answers([elsewhere(301, "", s3_error_document("PermanentRedirect", ""))])
+        assert uploaded_elsewhere("k") == "PermanentRedirect"
+        assert ExpressCtl.sent().len() == 3
+    }
+}
+
+test "the transfer manager reads and writes a bucket in another region through the layer, unchanged" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(redirect_config()), aws.Call.S3Redirect(redirect_config()), aws.s3.S3.Live } {
+        ExpressCtl.answers([elsewhere(301, "us-west-2", permanent_redirect())])
+        let _ = aws.s3transfer.upload_bytes(aws.s3.PutObjectRequest { bucket: ELSEWHERE_BUCKET, key: "k" }, aws.s3transfer.UploadOptions {}, std.bytes.of_str("hello"))?
+        let lines = express_lines()
+        assert lines.len() == 2
+        assert lines[0].starts_with("PUT https://my-bucket.s3.eu-west-1.amazonaws.com/k?") && lines[0].ends_with(" AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request")
+        assert lines[1].starts_with("PUT https://my-bucket.s3.us-west-2.amazonaws.com/k?") && lines[1].ends_with(" AKIDEXAMPLE/19700101/us-west-2/s3/aws4_request")
+        // The body went out whole both times.
+        assert ExpressCtl.sent()[0].body == std.bytes.of_str("hello") && ExpressCtl.sent()[1].body == std.bytes.of_str("hello")
+    }
+}

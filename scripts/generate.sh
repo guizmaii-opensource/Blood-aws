@@ -159,6 +159,7 @@ generate dynamodb aws/dynamodb
 generate scheduler aws/scheduler
 generate lambda aws/lambda
 generate s3 aws/s3
+generate s3-control aws/s3control
 generate sts aws/sts
 generate iam aws/iam
 generate sns aws/sns
