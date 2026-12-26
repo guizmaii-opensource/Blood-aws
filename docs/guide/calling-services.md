@@ -169,6 +169,55 @@ four.
 A call fails with an [`aws.Error`](/guide/errors) and, unless a [retry layer](/guide/retries-logging)
 is provided, is sent once.
 
+## Copies from another region {#presigned-copies}
+
+<Badge type="warning" text="coming in 0.6.0" /> Not in v0.5.0, where such a call is sent as the input says it and the caller makes the URL.
+
+Ten operations copy something from another region and take, in a member of their input, a
+presigned URL of the same operation in the region of the source. The service of the region the
+copy is for shows that URL to the source region, which is how the source region learns that the
+caller may read the source. No model says so. The AWS SDKs fill the member by hand, and so does
+`aws.Call.Live`, as botocore does:
+
+| Service | Operations |
+|---|---|
+| Amazon EC2 | `CopySnapshot` |
+| Amazon RDS | `CopyDBClusterSnapshot`, `CopyDBSnapshot`, `CreateDBCluster`, `CreateDBInstanceReadReplica`, `StartDBInstanceAutomatedBackupsReplication` |
+| Amazon Neptune | `CopyDBClusterSnapshot`, `CreateDBCluster` |
+| Amazon DocumentDB | `CopyDBClusterSnapshot`, `CreateDBCluster` |
+
+- **Name the source region.** EC2's input has `source_region` in its model. Where the model of
+  an operation has no such member, the generator adds `source_region` to its input, and it is the
+  client's alone: it is not sent.
+- **The URL is made when the source region is another than `aws.Config.region_name`** and the
+  input states no URL. It is a `GET` of the same operation with the same input and
+  `DestinationRegion` set to the region of the call, for the endpoint of the source region, good
+  for one hour, with no signed header but `host`.
+- **A copy inside one region is sent as the input says it.** The service needs no URL for it.
+  botocore presigns that one too.
+- **A URL the input states is left alone**, and so is a call under settings that name no region.
+- **A signer that presigns nothing** answers `NoPresigning`, as a signer of your own does that
+  only signs requests. The call then goes out without the URL, as it did in v0.5.0. Any other
+  failure of the presigning fails the call, and nothing is sent: a source region that is not a
+  region name fails as `InvalidRegion`.
+- **With `endpoint_url`** the URL is for that address and its signature for the source region.
+  Where the host name of the address holds the region of the call, as that of an interface
+  endpoint of a VPC does, the URL has the source region in its place.
+- **A fake `aws.Call` in a test** is handed the call as the input says it. Only `aws.Call.Live`
+  makes the URL.
+
+The request says so in `aws.Request.copy`, which the generated client sets from
+[`presigned_url` and `sends_regions`](/reference/attributes#op) of the operation:
+
+<<< @/.vitepress/excerpts/presigned-copy.blood
+
+The test below sends RDS's `CopyDBSnapshot` through the signer written in Blood and compares the
+form with the one botocore sends:
+
+<<< @/.vitepress/excerpts/test-presigned-copy.blood
+
+None of the ten has met AWS or the emulator. What the services make of the URL is not tested.
+
 ## What the generator leaves out
 
 An operation the generator cannot get right is left out, with its reason, and the rest of its

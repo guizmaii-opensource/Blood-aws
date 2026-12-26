@@ -41,6 +41,33 @@ Without it `aws.Call.Live` refuses such an operation before anything is sent:
 endpoint rule sets it has parsed for as long as it is provided:
 [What it costs](/guide/endpoints#cost).
 
+<Badge type="warning" text="coming in 0.6.0" /> Three more things are on the `main` branch, and not in v0.5.0:
+
+| Layer | Provides | Needs | What it does |
+|---|---|---|---|
+| `aws.Call.S3Express(config)` | `aws.Call` | `aws.Call`, `aws.Signer`, `std.sys.Clock` | Asks `CreateSession` for the session a call to a [directory bucket](/guide/s3#directory-buckets) is signed with, keeps it for the bucket and the caller, and renews it. Every other call passes untouched |
+| `aws.Call.Bearer.WithProvider(signing_name)` | `aws.Call` | `aws.Call`, `aws.TokenProvider` | Gives the calls of one service a bearer token it asks for at each call: [A token that is asked for](/guide/credentials#token-provider) |
+| `aws.TokenProvider.Static(token)` | `aws.TokenProvider` | | A token that does not change, for a test |
+
+`aws.crt.Live` provides `aws.TokenProvider` there as well as the three services of the table above:
+the token of the IAM Identity Center session of the profile.
+
+`aws.Call.S3Express(config)` stands where `aws.Call.Discovery(config)` does: after
+`aws.Call.Live(config)`, with the same `config`, and before a retry layer, so that a try that
+finds its session refused is made again with a new one. A stack that needs both has both there, in
+either order: each passes on the calls that are not its own. `aws.Call.Bearer.WithProvider` stands
+where `aws.Call.Bearer` does: after `aws.Call.Live`, and after what provides `aws.TokenProvider`.
+
+```blood
+provide {
+    ...,
+    aws.Call.Live(config),
+    aws.Call.S3Express(config),
+    aws.Call.Retry(aws.RetryPolicy {}),
+    aws.s3.S3.Live,
+} { ... }
+```
+
 `std.sys.Host`, which `main` needs, brings the clock, the poller, the random numbers, the environment
 and standard output that these layers use.
 
@@ -139,6 +166,10 @@ run. [Testing your code](/guide/testing) shows the layers to swap.
 
 <<< @/.vitepress/excerpts/transport.blood
 
+<Badge type="warning" text="coming in 0.6.0" /> `aws.Signer.SigV4` does not sign Signature Version 4A: a call to one of the few
+[endpoints that take nothing else](/guide/endpoints#sigv4a) fails as `NoSigV4A` in a stack without
+`aws.crt`. It signs for a directory bucket.
+
 `presign`, `account_id` and `key_id` of `aws.Signer` are new in 0.5.0. Each has a body, so a signer
 of your own that only signs requests compiles unchanged: `presign` fails as `NoPresigning`, and
 `account_id` and `key_id` answer the empty text, which keeps its calls on the regional endpoints. `aws.Signer.SigV4`, `aws.crt.Live` and `aws.crt.Live.WithProvider` give it, and all three
@@ -150,7 +181,7 @@ sign a [presigned URL](/guide/s3#presigned) in Blood, with `aws.sigv4.presign`.
 2. `aws.sqs.Sqs.Live` encodes the request for the service's protocol and hands an `aws.Request` to
    `aws.Call.send`.
 3. The wrapping layers see it, outermost first.
-4. `aws.Call.Live` works out the URL, adds `host` and `user-agent`, and asks `aws.Signer` to sign,
+4. `aws.Call.Live` works out the URL and how the endpoint is signed, adds `host` and `user-agent`, and asks `aws.Signer` to sign,
    unless the service takes a [bearer token](/guide/credentials#bearer) or the model leaves the
    operation [unsigned](/guide/credentials#unsigned).
 5. `aws.Transport` sends it. With `aws.crt.Live`, signing is one call into the CRT, and sending

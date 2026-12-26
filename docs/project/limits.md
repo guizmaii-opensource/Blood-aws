@@ -22,6 +22,61 @@ other service the codec reads the test vectors the AWS SDKs share, and the clien
 a scripted server over a real connection. A body read as it arrives has met the emulator as well:
 see [What is tested](/project/testing#end-to-end).
 
+## What the `main` branch changes {#next}
+
+<Badge type="warning" text="coming in 0.6.0" /> This page describes v0.5.0. The `main` branch, which becomes 0.6.0, removes some of its limits
+and brings limits of its own. Where a section below is changed by it, a mark says so and points
+here.
+
+No longer limits on `main`:
+
+- [Signature Version 4A](/guide/endpoints#sigv4a), with the layers of `aws.crt`: a Multi-Region
+  Access Point of S3, the global endpoints of EventBridge, CloudFront KeyValueStore.
+- [Directory buckets](/guide/s3#directory-buckets) of S3 Express, with the layer
+  `aws.Call.S3Express`.
+- [A checksum behind a body that is written piece by piece](/guide/s3#trailer-checksums), for
+  Amazon S3 over HTTPS.
+- [The presigned URL of a copy from another region](/guide/calling-services#presigned-copies), for
+  ten operations of EC2, RDS, Neptune and DocumentDB.
+- [The settings of S3 and STS](/guide/endpoints#s3-settings): acceleration, the addressing style,
+  the region of an ARN, Multi-Region Access Points off, the endpoint of `us-east-1`, the regional
+  endpoints of STS.
+- [IAM Identity Center and `aws login` profiles](/guide/credentials#sso), and
+  [a bearer token from an IAM Identity Center session](/guide/credentials#token-provider).
+- [A transfer manager for S3](/guide/s3#transfer-manager), whose API is still under review.
+
+What has met what. Nothing of it has met AWS, like everything else here:
+
+| What | Has met |
+|---|---|
+| The checksum behind a streamed upload | AWS Emulator, in CI: the S3 example writes 3 MiB in 49 pieces through `put_object_upload` over TLS, and the emulator takes it |
+| The transfer manager | AWS Emulator, in CI: the S3 example uploads 5 MiB in two parts and reads them back in three ranges, checked against the CRC32 of the object. The rest is tested against a fake of the S3 client |
+| Signature Version 4A | Nothing. The signature of the CRT is verified in a test with the public key the test suite of aws-c-auth publishes for its credentials, and the addresses are those of the endpoint tests of the models |
+| Directory buckets and their sessions | Nothing. The tests play `CreateSession` from a script |
+| IAM Identity Center and `aws login` profiles | Nothing that answers with credentials. The tests renew a token at an SSO OIDC service they play, and see through a proxy which hosts the chain asks. No test has the portal or the sign-in service answer |
+| The presigned URL of a copy | Nothing. The forms are compared with those botocore sends |
+| The settings of S3 and STS | Nothing. The addresses are those of the endpoint tests of the models, and of botocore where a test says so |
+
+The limits `main` brings:
+
+- **SigV4A needs the CRT.** `aws.Signer.SigV4` fails such a call as `NoSigV4A`. A stream of events
+  and a presigned URL are not signed with it.
+- **Directory buckets need a layer**, `aws.Call.S3Express`, and without it are refused as
+  `NoS3ExpressSession`. A presigned URL for one is good for one to five minutes, the life of its
+  session, whatever was asked.
+- **The trailer is for an unsigned payload over HTTPS.** Over plain HTTP, with a SHA-256 in the
+  options of the upload, and for a service that signs its payload, no checksum follows the body,
+  and an upload that has to carry one is refused as `InvalidRequest`.
+- **An SSO or login profile is the whole chain.** The environment comes first and nothing comes
+  after the session. `role_arn` over a `source_profile` that signs in through IAM Identity Center
+  is not followed. A session that has ended is not renewed past its refresh token: the message
+  says which command to run.
+- **The transfer manager keeps parts in memory**, up to as many as it has requests under way, and
+  resumes nothing: a failed upload is aborted, and a failed download starts again.
+- **Still not there for S3:** following a redirect to the region of a bucket, and taking an
+  Outposts ARN apart for S3 Control.
+- **Optional endpoint discovery**, which DynamoDB's model allows, is not done.
+
 ## Blood is pre-alpha {#blood}
 
 Blood itself is early pre-alpha and makes no compatibility promise. This was written against Blood
@@ -51,7 +106,7 @@ is less proven than the others:
 A request is signed with Signature Version 4, carries a bearer token, or is sent as it is: the model of
 its service says which, and [Credentials](/guide/credentials#unsigned) shows each. What is missing:
 
-- **Other signatures.** An endpoint that can be signed with nothing but SigV4A or a session is refused
+- **Other signatures.** <Badge type="warning" text="coming in 0.6.0" /> [No longer a limit on `main`](#next). In v0.5.0 an endpoint that can be signed with nothing but SigV4A or a session is refused
   before anything is sent, with a `Config` error whose code is `UnsupportedAuth`:
   - every operation of CloudFront KeyValueStore, the global endpoints of EventBridge (`PutEvents`
     with an `EndpointId`), the multi-region endpoints of SES and the Multi-Region Access Points of
@@ -59,6 +114,8 @@ its service says which, and [Credentials](/guide/credentials#unsigned) shows eac
   - the directory buckets of S3 Express, which sign with a session.
 - **Finding a bearer token.** `aws.Call.Bearer` sends the token the program gives it and never
   refreshes it. Nothing reads one from an IAM Identity Center session.
+  <Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) `aws.Call.Bearer.WithProvider` asks an `aws.TokenProvider` at each call,
+  and `aws.crt.Live` is one.
 
 ## Streams: what is missing {#streaming}
 
@@ -130,7 +187,8 @@ The calls that go both ways and HTTP/2 came with 0.4.0. What they do not do, or 
 
 What writing a body piece by piece does not do:
 
-- **No checksum is computed for it.** The client sends no trailer behind such a body (`aws-chunked`),
+- **No checksum is computed for it.** <Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) one follows the body in a trailer,
+  for Amazon S3 over HTTPS. In v0.5.0 the client sends no trailer behind such a body (`aws-chunked`),
   and no `x-amz-checksum-*` or `Content-MD5` of its own making: all of them take the whole body, or
   a framing the transport does not write. A checksum the caller knows goes in a header of the input.
   A body that is at hand whole [is given a checksum](/guide/s3#checksums).
@@ -208,12 +266,15 @@ Not there:
 - a checksum of a body that is [written piece by piece](#streaming), and such a body without its
   length.
 
+<Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) only the redirect and the body without its length are left of that list.
+
 ### Checksums {#checksums}
 
 [Checksums](/guide/s3#checksums) says what a request carries and what is checked of an answer. What
 is left of it:
 
-- **A body written piece by piece carries none.** The client does not write the `aws-chunked`
+- **A body written piece by piece carries none.** <Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) it carries one in a
+  trailer. In v0.5.0 the client does not write the `aws-chunked`
   framing and its trailer. An `_upload` function sends what it sent in 0.4.0.
 - **Six algorithms.** CRC32, CRC32C, CRC64NVME, SHA-1, SHA-256 and SHA-512 are computed, in Blood.
   The model of S3 also names MD5, XXHASH64, XXHASH3 and XXHASH128. A request that names one of those
@@ -249,10 +310,13 @@ is left of it:
 
 - **Generated functions for S3 alone.** `aws.Call.presign` takes a request written by hand for any
   service signed with Signature Version 4.
-- **Nothing fills in a `PresignedUrl`.** EC2 `CopySnapshot` and the copies of RDS across regions
+- **Nothing fills in a `PresignedUrl`.** <Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) `aws.Call.Live` fills it. In
+  v0.5.0 EC2 `CopySnapshot` and the copies of RDS across regions
   take a presigned URL of the copy itself in their input. The caller still makes it: see
   [below](#by-hand).
 - **No SigV4A.** A Multi-Region Access Point is refused as it is for a call that is sent.
+  <Badge type="warning" text="coming in 0.6.0" /> On `main` the call is sent, and the URL is still refused: a URL is presigned with Signature
+  Version 4 alone.
 - **No `select_object_content`**, and no `_stream` or `_upload` form: an operation is presigned in
   its whole form only. `aws.Call.presign` refuses a request marked as one whose body comes
   afterwards, or as one of HTTP/2.
@@ -263,7 +327,8 @@ is left of it:
   `query-*` vectors of aws-c-auth, and URLs whose signatures are botocore's.
 
 Access points on Outposts are untested, and S3 Control does not take an Outposts ARN apart the way the
-SDKs do.
+SDKs do. <Badge type="warning" text="coming in 0.6.0" /> On `main` the tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
+through a scripted transport. S3 Control is as it was.
 
 `WriteGetObjectResponse`, the answer of an S3 Object Lambda function, is generated and goes to the host
 S3's rules name for it. Its model lets the body travel unsigned. `write_get_object_response`, which
@@ -367,7 +432,8 @@ Neither has been sent to AWS. The rest of what the SDK for Python adds by hand i
   `upload_multipart_part_upload`, which take the body piece by piece, want that SHA-256 from the
   caller as well, in `aws.UploadOptions.sha256`, for the signature.
 - **EC2 `RunInstances`.** `user_data` is the Base64 of the script, which the caller encodes.
-- **EC2 `CopySnapshot`, and the copies of RDS across regions.** They take a presigned URL of the
+- **EC2 `CopySnapshot`, and the copies of RDS across regions.** <Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) the client
+  fills the URL in. In v0.5.0 they take a presigned URL of the
   copy itself. `aws.Call.presign` [presigns a request written by hand](/guide/s3#presigned), and
   nothing fills the member in: the caller makes the URL and sets it.
 - **Amazon S3 with a key of your own (SSE-C).** The key travels as Base64 next to the Base64 of its
@@ -623,8 +689,9 @@ it gets a `Config` error, code `RuntimeClosed`, for what it asks then: see
 
 ## Credentials {#credentials}
 
-Credentials come from the CRT's default chain or from static keys. SSO profiles need
-[a workaround](/guide/credentials#sso).
+Credentials come from the CRT's default chain or from static keys. In v0.5.0 SSO profiles need
+[a workaround](/guide/credentials#sso-v050). <Badge type="warning" text="coming in 0.6.0" /> [On `main`](#next) a profile that signs in through
+IAM Identity Center or `aws login` is read.
 
 A question of the chain that its endpoint never answers stays the CRT's to wait for. Until that
 endpoint closes the connection, every lookup runs into `credentials_timeout_ms` and fails as

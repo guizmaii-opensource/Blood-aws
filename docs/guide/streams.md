@@ -235,7 +235,15 @@ takes a [bearer token](/guide/credentials#bearer) signs nothing, and needs none.
 The `body` of the input stays unset: an input that holds one is refused, as `InvalidRequest`. And
 the client sends no `Content-MD5` with an upload, since that takes the whole body: a service that
 wants a checksum is given one in a header of the input. A body that is at hand whole is given
-[a checksum](/guide/s3#checksums); an upload is not.
+[a checksum](/guide/s3#checksums). In v0.5.0 an upload is given none.
+
+<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch an upload to an operation that takes a checksum ends with one, in a
+trailer behind the body (`aws-chunked`), when its payload is not signed and the call goes over
+HTTPS. That is Amazon S3 with its length given. With a `sha256` in the options, and over plain
+HTTP, no checksum is sent, and an upload that names an algorithm or whose operation requires a
+checksum is refused as `InvalidRequest`. Two tasks may not write to such an upload at once: the
+second fails as `ConcurrentWrite`. [A checksum behind a streamed upload](/guide/s3#trailer-checksums)
+has what is sent.
 
 ### When the service answers early {#refused-upload}
 
@@ -518,9 +526,12 @@ A call that goes both ways is the exception: a fake of the client answers it wit
 - **Events in a request that gets a plain answer**, or in a request of a protocol other than
   restJson1. No operation of AWS's models at the pinned commit has either.
 - **Many calls on one HTTP/2 connection.** A connection carries [one exchange at a time](#http2).
-- **A checksum of a body that is written piece by piece.** The client computes none: no trailer
-  behind the body (`aws-chunked`), and no `x-amz-checksum-*` or `Content-MD5` of its own making.
-  One that the caller knows goes in a header of the input.
+- **A checksum of a body that is written piece by piece**, in v0.5.0. The client computes none
+  there: no trailer behind the body (`aws-chunked`), and no `x-amz-checksum-*` or `Content-MD5` of
+  its own making. One that the caller knows goes in a header of the input. <Badge type="warning" text="coming in 0.6.0" /> The `main` branch
+  sends [a trailer](/guide/s3#trailer-checksums) where the payload is not signed and the call goes
+  over HTTPS. What is left is a trailer behind a signed payload, and behind a body without a
+  length where the service is not Amazon S3.
 - **A body that is no payload.** Only an operation of a REST service whose input holds a stream of
   bytes has an `_upload` variant. A document that the client encodes is whole in memory.
 - **An operation without input** has no `_stream` variant.

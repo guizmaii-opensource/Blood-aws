@@ -187,6 +187,16 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket, the endpoints of an account for DynamoDB and three
   other services.
+- **Coming in 0.6.0, not in v0.5.0:** on the `main` branch, and marked on the [website][site] wherever it is described.
+  Signature Version 4A through the CRT, for S3 Multi-Region Access Points and the few other
+  endpoints that take nothing else. S3 directory buckets, with a layer that asks for their
+  sessions. A checksum in a trailer behind a body that is written piece by piece to S3. The
+  presigned URL that EC2 `CopySnapshot` and nine operations of RDS, Neptune and DocumentDB take
+  for a copy from another region. The S3 and STS endpoint settings of the AWS SDKs:
+  acceleration, addressing style, `use_arn_region`, regional endpoints. Profiles that sign in
+  through IAM Identity Center (SSO) or `aws login`, and a bearer token from an IAM Identity
+  Center session. A transfer manager for S3, `aws.s3transfer`, whose API is still under
+  review. 978 tests.
 - **Tested.** 856 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and eleven example programs against
   AWS Emulator on every push.
@@ -229,12 +239,16 @@ default chain looks: the `AWS_*` environment variables, a profile in `~/.aws` (s
 AWS_REGION=eu-west-1 blood run examples.list.main
 ```
 
-IAM Identity Center (SSO) profiles are not in that chain as of aws-c-auth 1.2.1. With one, hand
-the session's credentials over through the environment:
+IAM Identity Center (SSO) profiles are not in that chain as of aws-c-auth 1.2.1. With v0.5.0,
+hand the session's credentials over through the environment:
 
 ```sh
 eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 ```
+
+**Coming in 0.6.0, not in v0.5.0:** the `main` branch reads a profile that signs in through IAM Identity Center or
+`aws login`, and renews the token of an `sso-session`. No such profile has been answered with
+credentials in a test.
 
 <details>
 <summary><b>The eleven examples, and what each one writes to an account</b></summary>
@@ -248,7 +262,7 @@ eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
 | `examples.sqs.main` | Sends, sends three more in parallel, receives, deletes, matches an error by its code | Creates and deletes the queue `blood-aws-example` |
 | `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused and reads the item that was there from the error, with `error.of` | Creates and deletes the table `blood-aws-example` |
 | `examples.scheduler.main` | Creates, reads, updates, lists, tags and deletes a schedule | Creates and deletes the schedule group `blood-aws-example`. Needs an IAM role of that name that EventBridge Scheduler may assume |
-| `examples.s3.main` | Puts, heads and reads an object, a range of it, the object once more through a presigned URL, tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
+| `examples.s3.main` | Puts, heads and reads an object, a range of it, the object once more through a presigned URL, tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete. **Coming in 0.6.0, not in v0.5.0:** an object of 5 MiB moved up and down with the transfer manager | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
 | `examples.iam.main` | Asks STS who is calling; creates, reads, tags, lists and assumes a role, gives it an inline policy, has a second role of that name refused | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
 | `examples.sns.main` | Subscribes a queue to a topic, publishes with message attributes, receives the message from the queue, lists the subscription | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | `examples.ec2.main` | Lists regions and zones; creates a VPC, a subnet and a security group with two ingress rules, finds them by tag and filter | Creates and deletes them. Starts no instance |
@@ -365,6 +379,7 @@ pub shareable service Scheduler {
 |---|---|---|
 | `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, pagination and waiters, checksums, idempotency tokens, a SigV4 signer that also presigns, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
+| `aws/s3transfer/` | `aws.s3transfer` | **Coming in 0.6.0, not in v0.5.0:** a transfer manager for Amazon S3, written by hand over the generated client |
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The eleven checked-in clients. Generated: do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |
@@ -453,16 +468,20 @@ only reads, with real credentials would close that gap.
 - **Events that are only read** have met AWS Emulator for one service, Amazon Bedrock
   Runtime; for the others they have met scripted servers.
 - **A body written piece by piece gets no checksum from the client**, in a trailer or
-  otherwise, and is never retried. Amazon S3 wants its length first; a service that signs the
+  otherwise, and is never retried. **Coming in 0.6.0, not in v0.5.0:** a checksum in a trailer, for S3 over HTTPS. Amazon S3 wants its length first; a service that signs the
   body, as Glacier and Lambda do, wants its SHA-256 first.
 - **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points.
+  **Coming in 0.6.0, not in v0.5.0:** SigV4A, with the layers of `aws.crt` and not with the signer written in Blood, and a
+  bearer token read from an IAM Identity Center session.
 - **Presigned URLs for Amazon S3 only**, new in 0.5.0. `aws.s3.presign` has a function for
   each of 114 operations, and `aws.Call.presign` takes a request written by hand. The
   signatures are those of the example in the Amazon S3 API reference, of eleven vectors of
   aws-c-auth and of URLs signed by botocore. One presigned `GET` has met AWS Emulator; none
   has met AWS. The operations of other services that take a presigned URL of themselves, EC2
-  `CopySnapshot` among them, are not given one.
-- **S3 is the plain path**: no directory buckets, no transfer manager. Since 0.5.0 a request
+  `CopySnapshot` among them, are not given one. **Coming in 0.6.0, not in v0.5.0:** ten of them are.
+- **S3 is the plain path**: no directory buckets, no transfer manager. **Coming in 0.6.0, not in v0.5.0:** both, and the
+  endpoint settings of the AWS SDKs. A redirect to the region of a bucket is still not
+  followed. Since 0.5.0 a request
   whose body is at hand carries a CRC32, or the checksum of the algorithm it names, and an
   answer that states a checksum is checked against its body. That puts new headers on
   `PutObject`, `UploadPart` and `GetObject` by default: a store that speaks S3's protocol and
@@ -478,6 +497,10 @@ only reads, with real credentials would close that gap.
 - **The endpoints of an account and endpoint discovery have met no service**, AWS or
   emulator. Timestream needs the layer `aws.Call.Discovery`, and without it its 32 discovered
   operations are refused.
+- **Coming in 0.6.0, not in v0.5.0:** **none of it has met AWS.** The trailer and the transfer manager have met AWS Emulator,
+  through the S3 example in CI. SigV4A, directory buckets, the SSO and login profiles where
+  they are answered with credentials, and the presigned URL of a copy have met nothing but
+  scripted peers.
 - **Unions are `enum`s since 0.5.0**, which breaks code written for 0.4.0, where a union was
   a structure of optional members. A member this client does not know is read as `Unknown`,
   without its content.

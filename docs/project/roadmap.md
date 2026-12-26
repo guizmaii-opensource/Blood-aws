@@ -1,6 +1,6 @@
 ---
 title: Roadmap
-description: What 0.5.0 holds, and what is still missing for production use, version by version, up to 1.0.0.
+description: What 0.5.0 holds, what 0.6.0 will hold and how much of it is done, and what is still missing for production use, up to 1.0.0.
 ---
 
 # Roadmap
@@ -13,14 +13,19 @@ None of the versions to come has a date.
 | 0.3.0 | Read a response as it arrives | <a :href="$facts.repository + '/issues/2'" target="_blank" rel="noreferrer">#2</a>, released |
 | 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, released, but for what is said [below](#streaming) |
 | 0.5.0 | Typed errors, unions and defaults; the retry strategies of the SDKs, pagination and waiters; checksums and presigned URLs for Amazon S3; the endpoints of an account and endpoint discovery | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a> and <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a>, and the parts of #6 and #7 named [below](#released-0-5-0). Released |
-| 0.6.0 | What is left of Amazon S3 and of signing | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> |
-| 0.7.0 | What is left of credentials and of endpoints, and what an instant is | <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a> |
-| 0.8.0 | Every client one command away, and Windows | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a> |
+| 0.6.0 | Every feature that is left: the rest of Amazon S3 and of signing, the rest of credentials and of endpoints | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> and <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a>. Not released: most of it is on the `main` branch, see [below](#next-0-6-0) |
+| 0.7.0 | Distribution: every client one command away, the rule for versions, the CRT without building it by hand, Windows for a program of your own | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a> |
 | 1.0.0 | The promise | <a :href="$facts.repository + '/issues/9'" target="_blank" rel="noreferrer">#9</a> |
 
-The issues were written when the work of 0.5.0 was planned as four releases, 0.5.0 to 0.8.0. It
-was released as one, and what was left moved up: an issue may still carry the older number in its
-title. This page is the plan.
+The plan has fewer releases than it had. The issues were written when this work was planned as more
+versions, and what was left moved up twice: 0.5.0 was released as one version where four were
+planned, and 0.6.0 now holds what issues #6 and #7 list, where each had a version of its own. An issue
+may still carry an older number in its title. This page is the plan.
+
+The latest release is 0.5.0, and `blood pkg add` of the tag `v0.5.0` is what the guide installs. The
+`main` branch is ahead of it. Where a page of this site describes something that is on `main` and in
+no release, it says so with this mark: <Badge type="warning" text="coming in 0.6.0" />. v0.5.0 does
+not have what is marked so.
 
 ## Done so far
 
@@ -100,14 +105,15 @@ protocol; a client generated for {{ $n($t.generated_services) }} of {{ $n($t.ser
   sent `Content-MD5`. An answer that states a checksum is checked against its body: a whole one
   inside `aws.Call.Live`, where a retry layer sends the call again after a mismatch, and a streamed
   one at its end. `aws.Config.request_checksums` and `response_checksums` turn the defaults off.
-  Left: [a checksum in a trailer](#left-s3), and the default puts new headers on `PutObject`,
-  `UploadPart` and `GetObject`, which a store that speaks S3's protocol may refuse.
+  Left in 0.5.0: a checksum in a trailer, which is [done for 0.6.0](#next-0-6-0), and the default
+  puts new headers on `PutObject`, `UploadPart` and `GetObject`, which a store that speaks S3's
+  protocol may refuse.
 - **[Presigned URLs](/guide/s3#presigned), for Amazon S3.** `aws.s3.presign` has a function
   for each operation of S3 but the one that answers with events, and `aws.Call.presign` takes a
   request written by hand. The signatures are those of the example in the Amazon S3 API reference,
   of eleven `query-*` vectors of aws-c-auth and of URLs signed by botocore. The S3 example
-  fetches one presigned `GET` from AWS Emulator in CI. Left:
-  [the operations that take a presigned URL of themselves](#left-s3).
+  fetches one presigned `GET` from AWS Emulator in CI. Left in 0.5.0: the operations that take a
+  presigned URL of themselves, which is [done for 0.6.0](#next-0-6-0).
 
 ### Endpoints {#endpoints-and-credentials}
 
@@ -186,47 +192,53 @@ is still open too: a limit on
 it arrives, which takes a second patch to aws-c-http, and tests that call a generated client for the
 two forms of event streams that no checked-in client has.
 
-### What is left of Amazon S3 and of signing {#left-s3}
+### 0.6.0: the features that are left {#next-0-6-0}
 
-*0.6.0.* Amazon S3 is [the plain path](/project/limits#s3), and a request is signed with Signature
-Version 4 alone. Six parts:
+<Badge type="warning" text="coming in 0.6.0" /> Not released. 0.6.0 holds what issues #6 and #7
+list: the rest of Amazon S3 and of signing, and the rest of credentials and of endpoints. Most of it
+is done on the `main` branch, and v0.5.0 has none of it. None of it has met AWS, and
+[Limits](/project/limits#next) says what has met AWS Emulator and what has met nothing.
 
-- a checksum in a trailer behind a body that is [written piece by piece](/guide/streams#uploads)
-  (`aws-chunked`). Such an upload carries no checksum of the client's making today;
-- filling in the `PresignedUrl` of the operations that take a presigned URL of themselves: EC2
-  `CopySnapshot` and the copies of RDS across regions. `aws.Call.presign` makes such a URL, and the
-  caller still sets it;
-- SigV4A, which the CRT signs, for Multi-Region Access Points, CloudFront KeyValueStore and the global
-  endpoints of EventBridge and SES. All of them are refused before anything is sent;
-- S3 Express session authentication, which directory buckets sign with;
-- a transfer manager: an upload in parts and a download in ranges, in parallel;
-- following a redirect to the bucket's region, transfer acceleration, and the Outposts ARNs of
-  S3 Control.
+Done on the branch:
 
-Limits says what a caller sees of each today, under [signatures](/project/limits#sigv4) and
-[Amazon S3](/project/limits#s3).
+- **[A checksum in a trailer](/guide/s3#trailer-checksums)** behind a body that is
+  [written piece by piece](/guide/streams#uploads): the body goes out `aws-chunked` over TLS and
+  ends with a CRC32, or with the checksum of the algorithm the caller names.
+- **[The presigned URL of a copy from another region](/guide/calling-services#presigned-copies)**,
+  filled in for the ten operations of EC2, RDS, Neptune and DocumentDB that take a presigned URL
+  of themselves.
+- **[SigV4A](/guide/endpoints#sigv4a)**, signed by the CRT, for an endpoint that offers nothing
+  else: a Multi-Region Access Point of Amazon S3, a global endpoint of EventBridge and
+  CloudFront KeyValueStore. `aws.Signer.SigV4`, the signer in Blood, refuses such a call as
+  `NoSigV4A`.
+- **[S3 Express session authentication](/guide/s3#directory-buckets)** for directory buckets: the
+  layer `aws.Call.S3Express` asks `CreateSession`, keeps the session and signs with it, and
+  presigns with it.
+- **[The endpoint settings of Amazon S3 and of STS](/guide/endpoints#s3-settings)**: Transfer
+  Acceleration, the addressing style, the region of an ARN, a switch for Multi-Region Access
+  Points, and regional or legacy endpoints. Access points on Outposts are reached by their ARN.
+- **[SSO and `aws login` profiles](/guide/credentials#sso)** in the default chain of
+  `aws.crt.Live`, with the token of an IAM Identity Center session renewed where it can be.
+- **[A source of bearer tokens that renews them](/guide/credentials#token-provider)**:
+  `aws.TokenProvider`, and the layer `aws.Call.Bearer.WithProvider`.
+- **[A transfer manager for Amazon S3](/guide/s3#transfer-manager)**, the package
+  `aws.s3transfer`: an upload in parts and a download in ranges, several at once. Its API is
+  still under review and its names may change before the release.
 
-### What is left of credentials and of endpoints {#left-credentials}
+Still open, and each may move to a later version:
 
-*0.7.0.* Five parts:
-
-- the SSO and login credential providers. The CRT has both, but its default chain does not reach
-  them yet: the profile provider in aws-c-auth
-  {{ $facts.crt.find((l) => l.name === 'aws-c-auth').tag }} marks SSO and login profiles as not yet
-  supported;
-- a source of bearer tokens that refreshes them;
 - endpoint discovery where a model allows it and does not require it, which is 46 operations of
   DynamoDB. They go to the endpoint the rules give;
-- signing and resolving credentials without holding a worker: [below](#the-rest-of-the-waiting);
 - a decision on what an instant is. Today it is
-  [a number of nanoseconds](/project/limits#dates), which reaches from 1677 to 2262.
+  [a number of nanoseconds](/project/limits#dates), which reaches from 1677 to 2262;
+- signing and resolving credentials without holding a worker: [below](#the-rest-of-the-waiting).
+  It depends on what Blood offers, and is the likeliest of the three to move;
+- following a redirect to the region of a bucket, and the Outposts ARNs of Amazon S3 Control.
+  Issue #6 lists both, and nothing of either is on the branch.
 
-Limits says what a caller sees of each today, under [credentials](/project/limits#credentials),
-[endpoints](/project/limits#endpoints) and [endpoint discovery](/project/limits#discovery).
+### The rest of the waiting {#the-rest-of-the-waiting}
 
-### The rest of the waiting
-
-*0.7.0, as far as Blood allows it.* A request waits for its response on a descriptor, which is a wait
+*0.6.0, as far as Blood allows it.* A request waits for its response on a descriptor, which is a wait
 Blood's scheduler knows about. Signing and resolving credentials still wait inside a C call, and so
 does a request on Windows. And a task that waits is still a parked thread. Blood has no public way yet
 to say that a C call blocks
@@ -234,9 +246,9 @@ to say that a C call blocks
 complete a task without a descriptor
 ([anomalyco/blood#3776](https://github.com/anomalyco/blood/issues/3776)).
 
-### Distribution
+### 0.7.0: distribution {#distribution}
 
-*0.8.0.* Blood has no registry: a package is published by pushing a Git repository and tagging it, and
+*0.7.0.* It was planned as 0.8.0. Blood has no registry: a package is published by pushing a Git repository and tagging it, and
 it is fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub, and its
 releases are tags. Four things are open:
 
@@ -256,7 +268,7 @@ releases are tags. Four things are open:
 
 ### Windows
 
-*0.8.0.* Linux and macOS are covered, and on Windows the workspace builds and its tests pass in CI: see
+*0.7.0, with distribution.* Linux and macOS are covered, and on Windows the workspace builds and its tests pass in CI: see
 [Limits](/project/limits#platform). Two things are missing there. A program that depends on `aws.crt`
 from Git has no place to find the CRT, because Blood lets a package name directories outside itself
 only under trees that Windows has not. And a request waits for its response inside a C call, because

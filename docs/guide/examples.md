@@ -141,6 +141,8 @@ Puts, heads and reads an object and a range of it, reads it once more through a
 reads that one back [as it arrives](/guide/streams) and compares its SHA-256 with what was sent,
 writes a third of 3 MiB [as it comes](/guide/streams#uploads), a piece of 64 KiB at a time, and
 reads it back the same way, lists with pagination and deletes in a batch.
+<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch it also moves an object of 5 MiB and eleven bytes up and down with the
+[transfer manager](/guide/s3#transfer-manager), and so needs `std.tasks.Tasks`.
 
 The bucket is deleted at the end with everything in it, so the program refuses a bucket that already
 exists. Bucket names are shared by all of AWS: against the real service, give it a name that no

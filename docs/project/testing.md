@@ -11,8 +11,12 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, the C 
 |---|---:|
 | `aws` (the runtime) | {{ $n($facts.tests.aws) }} |
 | `aws.crt` (the binding) | {{ $n($facts.tests['aws.crt']) }} |
+| `aws.s3transfer` (the transfer manager) | {{ $n($facts.tests['aws.s3transfer']) }} |
 | `aws.codegen` (the generator, and the generated clients) | {{ $n($facts.tests['aws.codegen']) }} |
 | `examples` (the snippets of this site) | {{ $n($facts.tests.examples) }} |
+
+<Badge type="warning" text="coming in 0.6.0" /> These are the counts of the `main` branch. `aws.s3transfer` is not in v0.5.0, and the tests of
+what is [coming in 0.6.0](/project/limits#next) are among the others.
 
 With the other checks:
 
@@ -91,6 +95,15 @@ SHA-256 of what it read with that of what it wrote. No other `_upload` function 
 service, and none against a scripted transport: their tests go through a client declared in the
 test, in the runtime and in the binding.
 
+<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch that upload ends with [its checksum in a trailer](/guide/s3#trailer-checksums),
+since the emulator is reached over TLS, and the emulator takes it. The example also moves an object
+of 5 MiB and eleven bytes through the [transfer manager](/guide/s3#transfer-manager): up in two
+parts and back in three ranges, checked against the CRC32 S3 states for the whole object. The CI
+run of the commit that brought the transfer manager shows both. Nothing else of what is
+[coming in 0.6.0](/project/limits#next) has met the emulator: no call signed with SigV4A, no
+directory bucket, no SSO or login profile that is answered with credentials, no copy from another
+region.
+
 No call that [goes both ways](/guide/streams#duplex) and no request over HTTP/2 has met the
 emulator, or any service: no example makes one. What stands behind them is the transport against
 peers the tests play, on the loopback address and without TLS, and the clients against scripted
@@ -152,14 +165,25 @@ those of S3 Control, which have the account in their address:
 <li v-for="entry in $facts.conformance.input_needed" :key="entry.service"><code>{{ entry.service }}</code>: {{ $n(entry.operations) }} operations</li>
 </ul>
 
-And these are not reached, each for a reason the program knows. Any other service with an operation
-that reaches no endpoint fails the run:
+<template v-if="$facts.conformance.not_reached.length > 0">
+
+And these are not reached, each for a reason the program knows:
 
 <ul>
 <li v-for="entry in $facts.conformance.not_reached" :key="entry.service + entry.why"><code>{{ entry.service }}</code>, {{ $n(entry.operations) }} operations: {{ entry.why }}</li>
 </ul>
 
-See [Limits: only SigV4](/project/limits#sigv4). CI runs the program in the job that generates every
+</template>
+
+A service with an operation that reaches no endpoint fails the run.
+
+<Badge type="warning" text="coming in 0.6.0" /> The numbers of this section are those of the `main` branch, from the CI run of its last commit.
+With v0.5.0, {{ $n($facts.conformance.services_asked - 1) }} of the
+{{ $n($facts.conformance.services_asked) }} services reach an endpoint for every operation: the six
+operations of CloudFront KeyValueStore are signed with SigV4A alone, which v0.5.0 does not sign.
+See [Limits](/project/limits#sigv4).
+
+CI runs the program in the job that generates every
 client: [Contributing and CI](/project/contributing#ci).
 
 ## Not verified {#not-verified}

@@ -16,6 +16,10 @@ sets up the transport. Both are plain values given to a layer in `main`.
 
 `account_id_endpoint_mode`, `request_checksums` and `response_checksums` are new in 0.5.0.
 
+<Badge type="warning" text="coming in 0.6.0" /> The eight fields from `sigv4a_signing_region_set` to `sts_regional_endpoints` are on the `main`
+branch, and v0.5.0 has none of them. In v0.5.0 `request_checksums` is about a body that is at hand
+alone: it sends no checksum behind a body that is written piece by piece.
+
 ### From the environment
 
 `aws.Config.from_env()` reads the region from `AWS_REGION`, else from `AWS_DEFAULT_REGION`; an
@@ -31,6 +35,16 @@ And it reads `AWS_REQUEST_CHECKSUM_CALCULATION` into
 `when_supported` or `when_required`, in upper or lower case, and `when_supported` when the variable
 is not set. Any other word fails with a `Config` error, code `InvalidChecksumSetting`, whose message
 names the variable.
+<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch it reads six more: `AWS_SIGV4A_SIGNING_REGION_SET` into
+`sigv4a_signing_region_set`, `*` or region names with commas between them, where anything else
+fails as `InvalidRegion`; the switches `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` and
+`AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS`, on when the variable says `true`;
+`AWS_S3_USE_ARN_REGION`, which is unset when the variable is not set, on when it says `true` and
+off for any other word; and `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` and `AWS_STS_REGIONAL_ENDPOINTS`,
+`regional` or `legacy` in lower case, `regional` when the variable is not set, where any other
+word fails as `InvalidRegionalEndpoints`. `s3_accelerate` and `s3_addressing_style` have no
+variable in the AWS SDKs, and are set in the `aws.Config` itself.
+
 These are the variables of the AWS SDKs. With no region it fails with a `Config` error, code
 `NoRegion`. It sets no `app_id`; to add one, build the value from what it read:
 
@@ -51,8 +65,8 @@ These are the variables of the AWS SDKs. With no region it fails with a `Config`
   before anything is sent, with a `Config` error whose code is `NoEndpoint`, and so does a service
   [declared by hand](/guide/endpoints#by-hand) without endpoint rules.
 - **`endpoint_url`** replaces AWS's address for every service of the stack. It is how a program is
-  pointed at an emulator. An S3 bucket then goes in the path, and the request is signed for
-  `region_name`.
+  pointed at an emulator. An S3 bucket then goes in the path, unless `s3_addressing_style` says
+  `.Virtual`, and the request is signed for `region_name`.
 - **`account_id_endpoint_mode`** says whether DynamoDB, DynamoDB Streams, EventBridgeV2 and
   Kinesis are called at [the endpoint of the account](/guide/endpoints#account) of the credentials:
   `.Preferred`, the default, `.Disabled` or `.Required`.
@@ -62,6 +76,16 @@ These are the variables of the AWS SDKs. With no region it fails with a `Config`
   speaks the protocol of Amazon S3 and refuses the headers needs `.WhenRequired` in both. An
   operation that requires a checksum is sent a CRC32 under both settings.
   [Checksums](/guide/s3#checksum-settings) has the table.
+- <Badge type="warning" text="coming in 0.6.0" /> **`sigv4a_signing_region_set`** names the regions a
+  [Signature Version 4A](/guide/endpoints#sigv4a) holds in, for the few endpoints that take that
+  signature. Empty, such an endpoint is signed for the regions its rules name.
+- <Badge type="warning" text="coming in 0.6.0" /> **`s3_disable_express_session_auth`** signs the calls to a
+  [directory bucket](/guide/s3#directory-buckets) with the caller's own credentials.
+- <Badge type="warning" text="coming in 0.6.0" /> **`s3_accelerate`**, **`s3_addressing_style`**, **`s3_use_arn_region`**,
+  **`s3_disable_multiregion_access_points`** and **`s3_us_east_1_regional_endpoint`** say where a
+  call to Amazon S3 goes: [The settings of S3](/guide/endpoints#s3-settings).
+- <Badge type="warning" text="coming in 0.6.0" /> **`sts_regional_endpoints`** says whether STS is called in the region or at
+  `sts.amazonaws.com`: [STS](/guide/endpoints#sts-settings).
 - **`app_id`** is added to the `user-agent` header, which is otherwise
   `blood-aws/{{ $facts.library_version }}`. With `app_id: "tests"` the header is
   `blood-aws/{{ $facts.library_version }} app/tests`.

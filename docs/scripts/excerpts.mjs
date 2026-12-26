@@ -390,6 +390,37 @@ export const SOURCES = {
   'test-presign-by-hand.blood': [test('aws/presign_tests.blood', 'a call is presigned for where it would be sent, and nothing is sent')],
   'generated-presign.blood': [comment('aws/s3/presign.blood'), decl('aws/s3/presign.blood', 'fn', 'get_object')],
 
+  // What 0.6.0 adds: a checksum behind a streamed upload, S3 Express sessions, SigV4A, the
+  // endpoint settings of Amazon S3, the copies that presign themselves and bearer tokens that
+  // are asked for.
+  'test-trailer.blood': [
+    comment('aws/checksum_call_tests.blood'),
+    decl('aws/checksum_call_tests.blood', 'const', 'HELLO_WORLD_CHUNKS'),
+    () => testSource(read('aws/checksum_call_tests.blood'), 'a body that is written piece by piece ends with its checksum, in the chunks and with the headers the AWS SDKs send'),
+  ],
+  'test-s3express.blood': [
+    comment('codegen/generated_s3express_tests.blood'),
+    decl('codegen/generated_s3express_tests.blood', 'const', 'EXPRESS_BUCKET'),
+    decl('codegen/generated_s3express_tests.blood', 'const', 'EXPRESS_HOST'),
+    () => testSource(read('codegen/generated_s3express_tests.blood'), 'the first call to a directory bucket asks for a session and is signed with it, and the next call asks nothing'),
+  ],
+  'test-s3express-presign.blood': [test('codegen/generated_s3express_tests.blood', 'a URL for a directory bucket is presigned with a session, whose token it carries')],
+  'test-sigv4a.blood': [test('aws/rules_tests.blood', 'a signer without Signature Version 4A fails such a call as NoSigV4A, and the pure-Blood signer is one')],
+  'test-s3-accelerate.blood': [test('codegen/generated_endpoint_tests.blood', 'S3 Transfer Acceleration is the endpoint of the bucket, and is refused where it cannot be')],
+  'test-s3-addressing.blood': [test('codegen/generated_endpoint_tests.blood', 'the addressing style says whether an S3 bucket is in the host name or in the path')],
+  's3-settings.blood': [decl('aws/config.blood', 'enum', 'S3AddressingStyle'), decl('aws/config.blood', 'enum', 'RegionalEndpoints')],
+  'presigned-copy.blood': [decl('aws/copy.blood', 'struct', 'PresignedCopy', { doc: false })],
+  'test-presigned-copy.blood': [test('aws/presign_tests.blood', 'a copy from another region in Amazon RDS keeps the source region to the client')],
+  'test-bearer-provider.blood': [
+    comment('aws/auth_tests.blood'),
+    decl('aws/auth_tests.blood', 'layer', 'Turning'),
+    () => testSource(read('aws/auth_tests.blood'), 'Call.Bearer.WithProvider asks for the token at each call'),
+  ],
+  'token-provider.blood': [
+    decl('aws/credentials.blood', 'service', 'TokenProvider'),
+    decl('aws/credentials.blood', 'layer', 'TokenProvider.Static'),
+  ],
+
   // Authentication other than a signature.
   'unsigned-operation.blood': [comment('aws/sts/service.blood'), service('aws/sts/service.blood', ['assume_role_with_web_identity'])],
 }
@@ -486,6 +517,16 @@ export const TABLES = {
     more: [
       ['token', 'text', 'In an awsJson, awsQuery, ec2Query or rpcv2Cbor service: the key of the input member that is the idempotency token. A REST input marks the member itself, with `@aws.Http(token: true)`.'],
       ['http2', '`true`', 'On an operation of an awsJson service that answers with events: the service sends them over HTTP/2 only (`eventStreamHttp: ["h2"]` in the model), so the call asks for HTTP/2. An operation that returns an `aws.Duplex` goes over HTTP/2 without it.'],
+      [
+        'presigned_url',
+        'text',
+        'On an operation of an awsQuery or ec2Query service that copies from another region: the key of the input member that takes a presigned URL of the same operation in the source region, `presigned_url: "PreSignedUrl"`. The client fills it when the caller left it unset. See [Copies from another region](/guide/calling-services#presigned-copies).',
+      ],
+      [
+        'sends_regions',
+        '`true`',
+        'Beside `presigned_url`: the service takes the regions of the copy as `SourceRegion` and `DestinationRegion` in the call, as EC2 does. Without it the source region is a member of the client alone and is not sent.',
+      ],
       ['auth', 'text', 'How the operation is authenticated when that is not the service\'s way: `auth: "none"` for one sent without a signature. See `auth` of `@aws.api`.'],
       [
         'endpoint_params',

@@ -1,6 +1,6 @@
 ---
 title: Where a call goes
-description: How a call finds its endpoint - the endpoint rule set of each service, FIPS, dual stack, global services, S3's addressing, the endpoints of an account, endpoint discovery, and an address of your own.
+description: How a call finds its endpoint - the endpoint rule set of each service, FIPS, dual stack, global services, S3's addressing, the endpoints of an account, endpoint discovery, how an endpoint is signed, and an address of your own.
 ---
 
 <script setup>
@@ -51,6 +51,23 @@ There is a fifth, new in 0.5.0:
 |---|---|---|
 | `account_id_endpoint_mode` | `AWS_ACCOUNT_ID_ENDPOINT_MODE`: `preferred`, `disabled` or `required`, in upper or lower case | Whether a service with an endpoint for each account is called there: [The endpoint of an account](#account). `.Preferred` when nothing says otherwise. Any other word in the variable fails `from_env()` with `InvalidAccountIdEndpointMode` |
 
+<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch there are more, each the name of a setting of the AWS SDKs. v0.5.0 has
+none of them:
+
+| Field | From the environment | What the rules make of it |
+|---|---|---|
+| `sigv4a_signing_region_set` | `AWS_SIGV4A_SIGNING_REGION_SET`: `*`, or region names with commas between them and no spaces | The regions a Signature Version 4A holds in: [How an endpoint is signed](#sigv4a). Empty by default. Anything else in the variable fails `from_env()` with `InvalidRegion` |
+| `s3_disable_express_session_auth` | `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` | A directory bucket is signed for with the caller's own credentials and no session: [Directory buckets](/guide/s3#directory-buckets) |
+| `s3_accelerate` | none: the AWS SDKs read it from a configuration file only | [The settings of S3](#s3-settings) |
+| `s3_addressing_style` | none, for the same reason | [The settings of S3](#s3-settings) |
+| `s3_use_arn_region` | `AWS_S3_USE_ARN_REGION` | [The settings of S3](#s3-settings) |
+| `s3_disable_multiregion_access_points` | `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS` | [The settings of S3](#s3-settings) |
+| `s3_us_east_1_regional_endpoint` | `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT`: `regional` or `legacy`, in lower case | [The settings of S3](#s3-settings). Any other word fails `from_env()` with `InvalidRegionalEndpoints` |
+| `sts_regional_endpoints` | `AWS_STS_REGIONAL_ENDPOINTS`: `regional` or `legacy`, in lower case | [STS](#sts-settings). Any other word fails `from_env()` with `InvalidRegionalEndpoints` |
+
+The rule sets of S3, S3 Control and STS bind these, and the rule set of another service binds none
+of them.
+
 ## Seen from a test {#tested}
 
 The test below runs the real `aws.Call.Live` and the generated IAM, SQS and S3 clients over a signer
@@ -72,11 +89,88 @@ S3's rule set is the largest, because a bucket is part of the address:
   of S3's certificate.
 - **An access point** is named by its ARN where a bucket goes. It has a host name of its own, and the
   request is signed for the region of the ARN, not for the client's.
-- **With `endpoint_url`** the bucket always goes in the path, the way emulators and most proxies want
-  it. The official SDKs would put it in the host name unless told otherwise.
+- **With `endpoint_url`** the bucket goes in the path, the way emulators and most proxies want
+  it. The official SDKs would put it in the host name unless told otherwise. In v0.5.0 that is
+  fixed. <Badge type="warning" text="coming in 0.6.0" /> `s3_addressing_style: .Virtual` puts it in the host name there too.
 
 FIPS and dual stack change the host name the same way they do for any service. What S3 has and this
 client does not is listed under [Limits: Amazon S3](/project/limits#s3).
+
+### The settings of S3 {#s3-settings}
+
+<Badge type="warning" text="coming in 0.6.0" /> Not in v0.5.0. Five fields of `aws.Config` are built-ins of S3's rule set, and each is the
+setting of the same name in the AWS SDKs:
+
+<<< @/.vitepress/excerpts/s3-settings.blood
+
+| Field | Default | What it does | What is refused, as `NoEndpoint` |
+|---|---|---|---|
+| `s3_accelerate` | `false` | Transfer Acceleration: the call goes to `bucket.s3-accelerate.amazonaws.com`, or to `bucket.s3-accelerate.dualstack.amazonaws.com` with `use_dual_stack`. The bucket is in the host name whatever the addressing style says. A call that names no bucket goes to the regional endpoint | With `endpoint_url`, with `use_fips`, for a bucket whose name cannot be part of a host name, for a Multi-Region Access Point and for an access point on Outposts |
+| `s3_addressing_style` | `.Auto` | `.Path`: the bucket is in the path wherever the call goes. `.Virtual`: in the host name where its name allows it, with `endpoint_url` too, as `bucket.its-host`. `.Auto`: in the host name at the endpoints of S3, in the path with `endpoint_url` | Nothing. A bucket named by an ARN is never in the path, and an `endpoint_url` that is an IP address takes no name in front of it |
+| `s3_use_arn_region` | unset | Whether a call that names its bucket or access point by an ARN of another region goes to the region of the ARN, signed for that region. Unset, it is on for S3 and off for S3 Control, as in the AWS SDKs. Set, it holds for both | Off: an ARN whose region is not `region_name` |
+| `s3_disable_multiregion_access_points` | `false` | Nothing, until it is on | On: every call that names a [Multi-Region Access Point](/guide/s3#mrap) |
+| `s3_us_east_1_regional_endpoint` | `.Regional` | `.Legacy`: under `region_name: "us-east-1"` the call goes to `s3.amazonaws.com`, signed for `us-east-1`. Without effect in another region, and with `use_fips` or `use_dual_stack` | Nothing |
+
+Two defaults differ from an AWS SDK you may know. `s3_us_east_1_regional_endpoint` is `.Regional`
+here, as in the newer AWS SDKs and as this client always called S3. The AWS SDK for Python and the
+AWS CLI default to `legacy`. And `.Auto` with `endpoint_url` means the path here.
+
+Each address below is the one the endpoint tests of S3's model expect, and where a comment says
+so, the one botocore 1.45.8 resolves for the same setting:
+
+<<< @/.vitepress/excerpts/test-s3-accelerate.blood
+
+<<< @/.vitepress/excerpts/test-s3-addressing.blood
+
+No call has been sent to an acceleration endpoint or to `s3.amazonaws.com`.
+
+### STS {#sts-settings}
+
+<Badge type="warning" text="coming in 0.6.0" /> Not in v0.5.0. `sts_regional_endpoints: .Legacy` sends the calls of the AWS Security Token
+Service to `sts.amazonaws.com`, signed for `us-east-1`, from the regions that were served
+there before STS had regional endpoints: fifteen commercial regions of before 2019, and `aws-global`.
+From any other region, with `endpoint_url` and with `use_fips` it changes nothing. The default is
+`.Regional`, here and in the AWS SDKs.
+
+## How an endpoint is signed {#sigv4a}
+
+The rule set says how each endpoint is signed, in a list of authentication schemes. This client
+knows three of them:
+
+| Scheme | What it is | Who signs it |
+|---|---|---|
+| `sigv4` | Signature Version 4, for one region. Almost every endpoint | Every signer |
+| `sigv4a` | <Badge type="warning" text="coming in 0.6.0" /> Signature Version 4A, the signature that holds in more than one region: a Multi-Region Access Point of S3, a global endpoint of EventBridge, CloudFront KeyValueStore | `aws.crt.Live` and `aws.crt.Live.WithProvider`. `aws.Signer.SigV4` fails the call as `NoSigV4A` |
+| `sigv4-s3express` | <Badge type="warning" text="coming in 0.6.0" /> Signature Version 4 with the credentials of a session of a directory bucket | Every signer, with the session `aws.Call.S3Express` asked for: [Directory buckets](/guide/s3#directory-buckets) |
+
+v0.5.0 knows `sigv4` alone and refuses an endpoint that offers nothing else as `UnsupportedAuth`.
+
+<Badge type="warning" text="coming in 0.6.0" /> The rules of the `main` branch:
+
+- **`sigv4` is preferred where an endpoint offers both.** Of the schemes an endpoint lists, the
+  first that is `sigv4` or `sigv4-s3express` is taken, and `sigv4a` only where the endpoint offers
+  neither. The AWS SDKs take the first they know. Signature Version 4 is what every signer has, so
+  an access point on Outposts, which offers `sigv4a` first and `sigv4` second, is signed with
+  `sigv4` here.
+- **The regions of a SigV4A signature** are `aws.Config.sigv4a_signing_region_set` when it is set,
+  else the regions the endpoint names, else every region, `*`. They travel in the signed header
+  `x-amz-region-set`, so the setting is held to `*` or region names with commas between them:
+  anything else fails the call as `InvalidRegion`.
+- **The CRT derives the key.** Signature Version 4A signs with a key on an elliptic curve, which
+  aws-c-auth derives from the credentials for the one signature. Like the secret key, it does not
+  leave C with `aws.crt.Live`.
+- **A signer of your own** has `sign_v4a` and `sign_s3express` with defaults that fail, as
+  `NoSigV4A` and `NoSessionSigning`: a signer written before them compiles, and fails the calls
+  that need them.
+- **A stream of events and a presigned URL are for `sigv4` alone.** `aws.Call.begin_events` and
+  `aws.Call.presign` refuse an endpoint that is signed with `sigv4a` as `UnsupportedAuth`.
+- **A scheme this client does not know** is refused as `UnsupportedAuth` before anything is sent.
+
+<<< @/.vitepress/excerpts/test-sigv4a.blood
+
+`Ledger` is a service declared for the test, whose rules offer `sigv4a` alone for one operation. The
+signature of the CRT is checked in the tests of `aws.crt` with the public key of the SigV4A suite
+of aws-c-auth. No request signed with SigV4A has met AWS.
 
 ## Members of the request {#request}
 
@@ -241,6 +335,10 @@ Neither Timestream client is checked in: [generate](/guide/generating) the one y
 - **`Request.address` is held to the same rule.** The layer sets that field of an `aws.Request`,
   and anybody can. `aws.Call.Live` and `aws.Config.target` refuse one that is not `https://` and a
   host name, as `InvalidEndpoint`, a `Config` error, before anything is signed.
+- <Badge type="warning" text="coming in 0.6.0" /> **`Request.address` is taken of an operation with a discovered endpoint alone.** On any other
+  call an address is refused, as `InvalidEndpoint` too: such a call would be signed for its
+  service, with the caller's credentials or with a session, and sent to a host that is not the
+  service's. v0.5.0 sends it.
 
 The test below declares a service of two discovered operations and one plain one, and reads what was
 sent where. `Taped` is a transport that plays back a script and a signer that stamps what it was
@@ -264,12 +362,17 @@ A call the rules have no endpoint for fails before anything is sent, with an `aw
 |---|---|
 | `NoEndpoint` | The rules end in an error. The message is the rule set's own: `Invalid Configuration: Missing Region`, or that a service has no FIPS endpoint in a partition. Or a service [declared without rules](#by-hand) is asked for a FIPS or a dual-stack endpoint. Also a call that [must go to the endpoint of an account](#account) and has none. The constant is `aws.rules.NO_ENDPOINT` |
 | `NoEndpointDiscovery` | The operation goes to a [discovered endpoint](#discovery), and no `aws.Call.Discovery` stands in the stack. The constant is `aws.NO_DISCOVERY` |
-| `InvalidEndpoint` | The `address` of the request is not `https://` and a host name: see [Endpoint discovery](#discovery) |
-| `UnsupportedAuth` | The endpoint exists, and can only be signed in a way this client does not know: SigV4A, or the session of S3 Express. See [Limits: only SigV4](/project/limits#sigv4) |
-| `InvalidRegion` | `region_name` is not made of lower-case letters, digits and dashes, and no `endpoint_url` is set |
+| `InvalidEndpoint` | The `address` of the request is not `https://` and a host name: see [Endpoint discovery](#discovery). <Badge type="warning" text="coming in 0.6.0" /> Or the request has an `address` and its operation has no discovered endpoint. A [bearer token](/guide/credentials#bearer) for an address that is not HTTPS fails with this code too |
+| `UnsupportedAuth` | The endpoint exists, and can only be signed in a way this client does not know. In v0.5.0 that is SigV4A and the session of S3 Express: see [Limits](/project/limits#sigv4). <Badge type="warning" text="coming in 0.6.0" /> On the `main` branch both are known, and what is left is a scheme of another name, and a stream of events or a presigned URL for an endpoint that is not signed with `sigv4` |
+| `NoSigV4A` | <Badge type="warning" text="coming in 0.6.0" /> The endpoint takes SigV4A alone, and the signer in the stack does not sign it: [How an endpoint is signed](#sigv4a) |
+| `NoS3ExpressSession` | <Badge type="warning" text="coming in 0.6.0" /> The call goes to a directory bucket, and no `aws.Call.S3Express` stands in the stack. The constant is `aws.NO_S3EXPRESS_SESSION` |
+| `InvalidRegion` | `region_name` is not made of lower-case letters, digits and dashes, and no `endpoint_url` is set. <Badge type="warning" text="coming in 0.6.0" /> Or `sigv4a_signing_region_set` is not `*` or region names with commas, or the source region of a [copy from another region](/guide/calling-services#presigned-copies) is not a region name |
 | `InvalidEndpointRules` | The rule set cannot be evaluated: it is not the rules language this interpreter knows. The constant is `aws.rules.INVALID_RULES` |
 
 <<< @/../examples/guide_tests.blood#test-no-endpoint{blood}
+
+<Badge type="warning" text="coming in 0.6.0" /> The second half of that test is the one of the `main` branch. In v0.5.0 a call to a directory
+bucket fails as `UnsupportedAuth`.
 
 ## A service declared by hand {#by-hand}
 

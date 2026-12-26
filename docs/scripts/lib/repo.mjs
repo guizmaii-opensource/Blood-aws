@@ -176,6 +176,7 @@ function ciShards() {
 export function repoFacts() {
   const awsAll = files('aws', isBlood)
   const crtAll = files('aws/crt', isBlood)
+  const transferAll = exists('aws/s3transfer/package.blood') ? files('aws/s3transfer', isBlood) : []
   const codegenAll = files('codegen', isBlood)
   const conformanceAll = exists('conformance/package.blood') ? files('conformance', isBlood) : []
   const examplesAll = files('examples', isBlood)
@@ -187,6 +188,7 @@ export function repoFacts() {
   const tests = {
     aws: testsIn(awsAll),
     'aws.crt': testsIn(crtAll),
+    'aws.s3transfer': testsIn(transferAll),
     'aws.codegen': testsIn(codegenAll),
     examples: testsIn(examplesAll),
   }

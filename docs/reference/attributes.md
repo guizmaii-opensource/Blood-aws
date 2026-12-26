@@ -78,8 +78,10 @@ hash of the body it has, with the key or without. A service whose signing name i
 
 `checksum: true` says that the service refuses the request without a checksum of its body. A
 request that has none is sent a CRC32 in `x-amz-checksum-crc32`, whatever
-`aws.Config.request_checksums` says. 0.4.0 sent `Content-MD5` there. It does nothing for an upload:
-a checksum takes the whole body.
+`aws.Config.request_checksums` says. 0.4.0 sent `Content-MD5` there. In v0.5.0 it does nothing for
+an upload: a checksum takes the whole body. <Badge type="warning" text="coming in 0.6.0" /> On the `main` branch an upload is given the
+checksum [behind its last byte](/guide/s3#trailer-checksums), and refused where no trailer can
+carry one.
 
 `checksum_algorithm`, `checksum_mode` and `checksum_answers` are new in 0.5.0. They are what the
 model says in `aws.protocols#httpChecksum`, and each names headers:
@@ -98,8 +100,13 @@ model says in `aws.protocols#httpChecksum`, and each names headers:
   of an answer is checked against the first of them that the answer has a header for and the client
   computes.
 
-The generator writes none of the three on an `_upload` function: no checksum is computed of a body
-that is not at hand. [Checksums](/guide/s3#checksums) shows what travels.
+In v0.5.0 the generator writes none of the three on an `_upload` function: no checksum is computed
+of a body that is not at hand. <Badge type="warning" text="coming in 0.6.0" /> On the `main` branch it writes `checksum` and
+`checksum_algorithm` there too, and the checksum travels in a trailer.
+[Checksums](/guide/s3#checksums) shows what travels.
+
+<Badge type="warning" text="coming in 0.6.0" /> `presigned_url` and `sends_regions` are on the `main` branch and not in v0.5.0. Ten operations
+of the generated clients have the first, and EC2's `CopySnapshot` has both.
 
 `http2: true` is the one key that says how a call travels. It is for an operation of an awsJson
 service that answers with events and whose model says that the service sends its event streams over
