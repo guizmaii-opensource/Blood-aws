@@ -4,7 +4,8 @@
 # archives in lib/). Blood lets a package name directories inside itself and under
 # a few system trees, and nothing else: this is the one inside; it is not checked
 # in. scripts/install-crt.sh copies the build under /usr/local, for a program that
-# depends on aws.crt from another repository.
+# depends on aws.crt from another repository, and with --prebuilt --vendor it fills
+# aws/crt/vendor from the archive of a release instead, without this build.
 #
 #   scripts/build-crt.sh            # fetch the pinned sources, build, install
 #   CRT_JOBS=8 scripts/build-crt.sh # parallelism (default: number of CPUs)
@@ -349,6 +350,14 @@ printf '%s\n' "$$" >"$LOCK/pid"
 if [ "$takeover_mine" = yes ]; then
   rmdir "$LOCK.takeover"
   takeover_mine=no
+fi
+
+# The archive of a release, unpacked here by `scripts/install-crt.sh --prebuilt --vendor`,
+# is nothing this script built: it left no .built-NAME, so everything is built now, and the
+# archive goes first, whole, with the manifest that says where its files came from.
+if [ -f "$PREFIX/MANIFEST.txt" ]; then
+  say "$PREFIX holds the archive of a release: it makes way for this build"
+  (cd "$PREFIX" && rm -rf include lib licenses MANIFEST.txt)
 fi
 
 # libcrypto only: the CRT uses s2n for TLS and AWS-LC purely as the crypto backend. On Windows

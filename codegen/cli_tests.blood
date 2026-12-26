@@ -301,12 +301,12 @@ test "a model that is not checked against the catalog is said to be unchecked" {
 test "curl is started with these arguments, the first of which keeps its own settings file out" {
     assert curl_args("https://raw.githubusercontent.com/aws/api-models-aws/b62f/models/kinesis.json", 1234) == [
         "-q", "--fail", "--silent", "--show-error", "--globoff", "--location", "--max-redirs", "5",
-        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "600",
+        "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--max-time", "600", "--retry", "3", "--retry-delay", "2", "--retry-max-time", "900",
         "--max-filesize", "1234", "--", "https://raw.githubusercontent.com/aws/api-models-aws/b62f/models/kinesis.json",
     ]
     assert curl_args("file:///mirror/b62f/models/kinesis.json", 7) == [
         "-q", "--fail", "--silent", "--show-error", "--globoff", "--location", "--max-redirs", "5",
-        "--proto", "=file", "--proto-redir", "=file", "--connect-timeout", "30", "--max-time", "600",
+        "--proto", "=file", "--proto-redir", "=file", "--connect-timeout", "30", "--max-time", "600", "--retry", "3", "--retry-delay", "2", "--retry-max-time", "900",
         "--max-filesize", "7", "--", "file:///mirror/b62f/models/kinesis.json",
     ]
 }

@@ -35,7 +35,9 @@ runs:
         BLOOD_VERSION: ${{ steps.blood.outputs.version }}
       run: |
         # The installer of the same release; it verifies the archive against SHA256SUMS.txt.
-        curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood-install.sh" \
+        # raw.githubusercontent.com answers 503 at times, and for longer than a few seconds:
+        # seven tries, after 1, 2, 4, 8, 16 and 32 seconds, whatever went wrong.
+        curl -fsSL --retry 6 --retry-all-errors --connect-timeout 30 -o "$RUNNER_TEMP/blood-install.sh" \
           "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
         sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION"
 
@@ -52,9 +54,21 @@ runs:
         BLOOD_VERSION: ${{ steps.blood.outputs.version }}
       run: |
         # The installer of the same release; it verifies the archive against SHA256SUMS.txt.
+        # raw.githubusercontent.com answers 503 at times, and for longer than a few seconds:
+        # six tries, after 5, 10, 20, 40 and 80 seconds, whatever went wrong.
         $installer = Join-Path $env:RUNNER_TEMP 'blood-install.ps1'
-        Invoke-WebRequest -MaximumRetryCount 3 -RetryIntervalSec 5 -OutFile $installer `
-          -Uri "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1"
+        $uri = "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1"
+        for ($try = 1; ; $try++) {
+          try {
+            Invoke-WebRequest -OutFile $installer -Uri $uri
+            break
+          } catch {
+            if ($try -ge 6) { throw }
+            $wait = 5 * [Math]::Pow(2, $try - 1)
+            Write-Output "try ${try}: $($_.Exception.Message) Again in $wait seconds."
+            Start-Sleep -Seconds $wait
+          }
+        }
         $root = Join-Path $env:RUNNER_TEMP 'blood'
         & pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot $root -NoPathUpdate
         if ($LASTEXITCODE -ne 0) { throw "the installer failed ($LASTEXITCODE)" }

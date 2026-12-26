@@ -1,7 +1,9 @@
 #!/bin/sh
 # Puts the AWS Common Runtime where a program that depends on aws.crt from Git finds it: the
 # headers in /usr/local/include/blood-aws-crt, the archives in /usr/local/lib/blood-aws-crt.
-# Work on this workspace does not need it: aws/crt/package.blood names aws/crt/vendor first.
+# Work on this workspace does not need it: aws/crt/package.blood names aws/crt/vendor first,
+# which scripts/build-crt.sh fills, or --vendor below without a build. On Windows --vendor
+# is all there is: see "Windows".
 #
 # From a build of this machine, which is the way that trusts nobody but the pinned sources:
 #
@@ -11,6 +13,10 @@
 # From the archive a release carries for this system, with no compiler and no build:
 #
 #   scripts/install-crt.sh --prebuilt --version v0.7.0
+#
+# From the same archive into aws/crt/vendor of this clone, in place of scripts/build-crt.sh:
+#
+#   scripts/install-crt.sh --prebuilt --version v0.7.0 --vendor
 #
 # And away again:
 #
@@ -27,7 +33,7 @@
 #
 # What is installed belongs to root and is 0755 and 0644, whatever the umask, the modes of
 # what is copied or those an archive gives: nobody but root can change what every build on
-# the machine links. (On Windows: see below.)
+# the machine links.
 #
 # How root comes into it. Without sudo in front, everything is prepared as you, in a
 # temporary directory only you can read (mktemp -d, mode 0700), and one command is then run
@@ -95,41 +101,40 @@
 # macOS that is too old, a release without archives) it says which, installs nothing and
 # ends with status 3. The way from source above always remains.
 #
+# --vendor
+#
+# With --prebuilt: the archive, checked as above, is unpacked into aws/crt/vendor of the
+# checkout this script is in, which is where scripts/build-crt.sh would have built the same
+# libraries. Nothing leaves the clone and nothing needs sudo, CMake or a C compiler besides
+# the one Blood brings: clone, run this, and `blood build examples.list.main` links. It is
+# run as the file of that clone, not from the standard input of sh.
+#
+#   5. The archive has to be of the libraries this checkout pins: every library its
+#      manifest names is, at that tag and that commit, a line of `scripts/build-crt.sh
+#      --pins`, and its patches are the files of aws/crt/patches, byte for byte. Otherwise
+#      it is refused, and not with a warning: aws/crt/shim.c of this checkout would be
+#      compiled against the headers of other versions and linked with their libraries, and
+#      what that gives may compile, link, and be wrong. Check out the tag of the archive, or
+#      build. That shim.c itself is not the one of the tag is the usual state of a clone
+#      between two releases, and is said in one line.
+#
+# aws/crt/vendor is replaced whole, by include/, lib/, licenses/ and the MANIFEST.txt of the
+# archive. It gets none of the .built-NAME files of scripts/build-crt.sh, which say with
+# which compiler and flags this machine built a library: nothing was built. So a later
+# scripts/build-crt.sh does not take the archive for its own work: it finds MANIFEST.txt,
+# clears the directory and builds all of it. The other way round nothing is cleared: a
+# vendor directory that holds a build of this machine is refused, to be removed by hand.
+#
 # Windows
 #
-# Run it in Git Bash, as scripts/build-crt.sh is, and without sudo. Blood lets a package
-# name no directory of Windows, so aws/crt/package.blood names the same two as elsewhere,
-# and Windows reads a path that starts with a slash on the drive of the directory the
-# compiler was started in. They are therefore made on one drive, the one of the directory
-# this script is run in: C:/usr/local/include/blood-aws-crt and C:/usr/local/lib/blood-aws-crt
-# when that is C:. A project on another drive does not find them:
-# CRT_INSTALL_ROOT=D: scripts/install-crt.sh ... installs there. (Elsewhere, and on Windows
-# when it is not a bare drive, CRT_INSTALL_ROOT is a directory to install under, as DESTDIR
-# is, for a look at what would be installed: Blood does not find anything there.)
-#
-# The root of a drive is not /usr/local: as Windows sets a drive up, every user of the
-# machine may make a directory there and change what others made. So on a drive this script:
-#
-#   - takes only a local volume that keeps access rules, NTFS or ReFS: not FAT or exFAT, a
-#     network or a removable drive;
-#   - refuses when X:\usr, X:\usr\local, its include or lib, or one of the two directories
-#     of the CRT is there already and belongs to someone who is not you, Administrators or
-#     SYSTEM, or when one of the first four lets anyone else write; and refuses when it
-#     cannot read who owns one;
-#   - gives each of those it makes, X:\usr included, and the two of the CRT each time, these
-#     access rules and no inherited one: Administrators, SYSTEM and you everything, Users
-#     read.
-#
-# It asks Windows PowerShell (powershell.exe) for owners and rules, and icacls sets them,
-# started from PowerShell: nothing of that goes through the conversion Git Bash applies to
-# arguments that look like paths (MSYS_NO_PATHCONV and MSYS2_ARG_CONV_EXCL are set for the
-# one call of powershell.exe, which is given Windows paths).
-#
-# What remains. A directory planted before the install is refused here. But the build
-# itself checks nothing: on a machine with other users, a project built on a drive where
-# this script was never run links whatever X:\usr\local\lib\blood-aws-crt someone put there.
-# Run this once on every drive you build on, or do not build on a drive others can write.
-# And an administrator can always change what is installed, as root can elsewhere.
+# Run it in Git Bash, as scripts/build-crt.sh is. Only two things exist there: --prebuilt
+# with --vendor, and --provenance. Nothing is installed outside a clone, because a program
+# that depends on aws.crt from Git cannot link on Windows wherever the libraries are put:
+# Blood 0.0.23 resolves /usr/local/include/blood-aws-crt to the drive (C:/usr/local/...),
+# no longer counts it among the system directories a package may name, and stops with
+# "include directory C:/usr/local/include/blood-aws-crt resolves outside package root". So
+# on Windows a program is built in a clone of this repository, as a package of its
+# workspace, against aws/crt/vendor.
 #
 # Status: 0 installed, removed or verified, 1 refused or failed, 2 called wrongly, 3 no
 # archive fits.
@@ -148,7 +153,7 @@ MAX_ENTRIES=2000
 usage() {
   cat >&2 <<'EOF'
 usage: scripts/install-crt.sh
-       scripts/install-crt.sh --prebuilt --version vX.Y.Z [--from DIR] [--sha256 HEX]
+       scripts/install-crt.sh --prebuilt --version vX.Y.Z [--vendor] [--from DIR] [--sha256 HEX]
                               [--attestation auto|require|skip] [--source-digest COMMIT]
        scripts/install-crt.sh --provenance FILE --version vX.Y.Z [--source-digest COMMIT]
        scripts/install-crt.sh --remove
@@ -157,6 +162,7 @@ EOF
 }
 
 mode=copy
+vendor=no
 version=''
 from=''
 pin=''
@@ -167,6 +173,7 @@ while [ "$#" -gt 0 ]; do
   case $1 in
     --remove) mode=remove ;;
     --prebuilt) mode=prebuilt ;;
+    --vendor) vendor=yes ;;
     --version | --from | --sha256 | --attestation | --source-digest | --provenance)
       [ "$#" -ge 2 ] || usage
       case $1 in
@@ -188,60 +195,61 @@ while [ "$#" -gt 0 ]; do
 done
 case $mode in
   prebuilt) [ -z "$subject" ] || usage ;;
-  provenance) if [ -n "$from$pin" ] || [ "$attestation" != auto ]; then usage; fi ;;
-  *) if [ -n "$version$from$pin$source_digest" ] || [ "$attestation" != auto ]; then usage; fi ;;
+  provenance) if [ -n "$from$pin" ] || [ "$attestation" != auto ] || [ "$vendor" = yes ]; then usage; fi ;;
+  *) if [ -n "$version$from$pin$source_digest" ] || [ "$attestation" != auto ] || [ "$vendor" = yes ]; then usage; fi ;;
 esac
 
 case "$(uname -s)" in
   MINGW* | MSYS* | CYGWIN*)
-    WINDOWS=yes
-    drive=$(pwd -W 2>/dev/null | cut -c1-2)
-    case $drive in
-      [A-Za-z]:) ;;
-      *)
-        if [ -z "${CRT_INSTALL_ROOT+set}" ] && [ "$mode" != provenance ]; then
-          echo "install-crt.sh: cannot tell the drive of this directory: name one, CRT_INSTALL_ROOT=C:" >&2
-          exit 1
-        fi
-        ;;
-    esac
-    DEST=${CRT_INSTALL_ROOT-$drive}
+    if [ "$mode" != provenance ] && [ "$vendor" = no ]; then
+      echo "install-crt.sh: on Windows only --prebuilt --version vX.Y.Z --vendor exists: it unpacks the archive" \
+        "into aws/crt/vendor of this clone, for programs built in the clone." >&2
+      echo "    Nothing is installed outside a clone there, because a program that depends on aws.crt from Git" \
+        "cannot link on Windows: Blood 0.0.23 refuses a directory outside the package" \
+        "(\"include directory C:/usr/local/include/blood-aws-crt resolves outside package root\")." >&2
+      exit 1
+    fi
     ext=lib
     probe=aws-c-auth.lib
     ;;
   *)
-    WINDOWS=no
-    DEST=${CRT_INSTALL_ROOT-}
     ext=a
     probe=libaws-c-auth.a
     ;;
 esac
+# CRT_INSTALL_ROOT is a directory to install under, as DESTDIR is, for a look at what would
+# be installed and for the checks of this repository: Blood does not find anything there.
+DEST=${CRT_INSTALL_ROOT-}
 INCLUDE=$DEST/usr/local/include/blood-aws-crt
 LIB=$DEST/usr/local/lib/blood-aws-crt
 case $INCLUDE in
-  /* | [A-Za-z]:/*) ;;
+  /*) ;;
   *)
     echo "install-crt.sh: CRT_INSTALL_ROOT is '$DEST': write a full path" >&2
     exit 2
     ;;
 esac
-# A bare drive of Windows is the place Blood reads there, and gets the care of the header.
-case "$WINDOWS $DEST" in
-  "yes "[A-Za-z]:) GUARDED=yes ;;
-  *) GUARDED=no ;;
-esac
 
 work=''
 notice=''
+# --vendor: the directory that is filled, and what is beside it while it is replaced.
+VENDOR=''
+new=''
+old=''
 finish() {
   if [ -n "$work" ]; then rm -rf "$work"; fi
+  if [ -n "$new" ]; then
+    # Interrupted: what was there is back, unless the archive is in already.
+    rm -rf "$new"
+    if [ -e "$old" ] && [ ! -e "$VENDOR" ]; then mv "$old" "$VENDOR"; else rm -rf "$old"; fi
+  fi
 }
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-if [ "$WINDOWS" = yes ]; then
-  from_source="scripts/build-crt.sh && scripts/install-crt.sh"
+if [ "$vendor" = yes ]; then
+  from_source="scripts/build-crt.sh"
 else
   from_source="scripts/build-crt.sh && sudo scripts/install-crt.sh"
 fi
@@ -356,8 +364,9 @@ rm -rf "$1" "$2" "$1".new.* "$1".old.* "$2".new.* "$2".old.*
 as_owner() {
   need=no
   owner=''
-  if [ "$WINDOWS" = no ] && [ "$(id -u)" -eq 0 ]; then owner=0:0; fi
-  if [ "$WINDOWS" = no ] && [ "$(id -u)" -ne 0 ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    owner=0:0
+  else
     for place in "$INCLUDE" "$LIB"; do
       while [ ! -e "$place" ]; do place=$(dirname -- "$place"); done
       [ -w "$place" ] || need=yes
@@ -371,137 +380,6 @@ as_owner() {
   else
     /bin/sh -c "$1" sh "$2" "$3" "${4:-}" "$owner"
   fi
-}
-
-# Windows. guard ACTION PATH asks PowerShell: the text below, written into the temporary
-# directory. Its status says what it found, and what it prints says who or what.
-guard_ready=no
-guard() {
-  if [ "$guard_ready" = no ]; then
-    command -v powershell.exe >/dev/null 2>&1 ||
-      refuse "powershell.exe is not found: it reads who owns the directories on $DEST, and nothing is installed there unread"
-    command -v cygpath >/dev/null 2>&1 || refuse "cygpath is not found: run this in Git Bash"
-    cat >"$work/guard.ps1" <<'POWERSHELL'
-param([string]$Action, [string]$Path)
-$ErrorActionPreference = 'Stop'
-try {
-    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    # Administrators, SYSTEM, and whoever runs this.
-    $trusted = @('S-1-5-32-544', 'S-1-5-18', $me)
-    $sidType = [System.Security.Principal.SecurityIdentifier]
-    # Every right that changes a directory or what is in it: add file, add directory, write
-    # extended attributes, delete child, write attributes, delete, change rules, take
-    # ownership, and the generic "all" and "write" that inherited rules are written with.
-    $write = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
-
-    function Get-OwnerSid([string]$Target) {
-        return (Get-Acl -LiteralPath $Target).GetOwner($sidType).Value
-    }
-    # Who else may write, or nothing. CREATOR OWNER (S-1-3-0) is whoever makes something
-    # inside, and only those named otherwise can.
-    function Get-OtherWriter([string]$Target) {
-        $acl = Get-Acl -LiteralPath $Target
-        foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
-            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
-            $who = $rule.IdentityReference.Value
-            if (($trusted -contains $who) -or ($who -eq 'S-1-3-0')) { continue }
-            $rights = [int]$rule.FileSystemRights
-            if (($rights -band $write) -ne 0) { return ($who + ' (rights ' + $rights + ')') }
-        }
-        return ''
-    }
-    function Set-Rules([string]$Target) {
-        $grants = @('*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', ('*' + $me + ':(OI)(CI)F'), '*S-1-5-32-545:(OI)(CI)RX')
-        $said = & icacls.exe $Target /inheritance:r /grant:r $grants
-        if ($LASTEXITCODE -ne 0) { throw ('icacls could not set the rules of ' + $Target + ': ' + ($said -join ' ')) }
-    }
-    function Assert-Ours([string]$Target) {
-        $owner = Get-OwnerSid $Target
-        if ($trusted -notcontains $owner) { Write-Output $owner; exit 3 }
-    }
-    function Assert-Closed([string]$Target) {
-        $other = Get-OtherWriter $Target
-        if ($other) { Write-Output $other; exit 4 }
-    }
-
-    switch ($Action) {
-        'volume' {
-            $drive = New-Object System.IO.DriveInfo($Path.Substring(0, 1))
-            Write-Output ([string]$drive.DriveType + ' ' + [string]$drive.DriveFormat)
-            if ($drive.DriveType -ne [System.IO.DriveType]::Fixed) { exit 6 }
-            if (@('NTFS', 'ReFS') -notcontains $drive.DriveFormat) { exit 6 }
-        }
-        'parent' {
-            if (Test-Path -LiteralPath $Path) {
-                Assert-Ours $Path
-                Assert-Closed $Path
-            } else {
-                [System.IO.Directory]::CreateDirectory($Path) | Out-Null
-                Set-Rules $Path
-                # Made by someone else in the same instant, or filled before it was closed.
-                Assert-Ours $Path
-                Assert-Closed $Path
-                if (@(Get-ChildItem -LiteralPath $Path -Force).Count -ne 0) { exit 7 }
-                Write-Output 'made'
-            }
-        }
-        'leaf' {
-            if (Test-Path -LiteralPath $Path) { Assert-Ours $Path }
-        }
-        'close' {
-            Assert-Ours $Path
-            $said = & icacls.exe $Path /reset /T /C /Q
-            if ($LASTEXITCODE -ne 0) { throw ('icacls could not reset the rules under ' + $Path + ': ' + ($said -join ' ')) }
-            Set-Rules $Path
-            Assert-Closed $Path
-        }
-        default { throw ('unknown action ' + $Action) }
-    }
-    exit 0
-} catch {
-    Write-Output $_.Exception.Message
-    exit 9
-}
-POWERSHELL
-    guard_script=$(cygpath -w "$work/guard.ps1")
-    guard_ready=yes
-  fi
-  # The one call that leaves Git Bash. Its arguments are Windows paths and plain words, and
-  # Git Bash is told to convert none of them.
-  set +e
-  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive \
-    -ExecutionPolicy Bypass -File "$guard_script" "$1" "$2" </dev/null >"$work/guard.out" 2>&1
-  code=$?
-  set -e
-  said=$(tr -d '\r' <"$work/guard.out" | tr '\n' ' ' | sed 's/ *$//')
-  case $code in
-    0) ;;
-    3) refuse "$2 is there already and belongs to $said: not to you, to Administrators or to SYSTEM." \
-      "    Whoever made it decides what a build on this drive links. If it is not yours, have an" \
-      "    administrator look at it and remove it, and run this again." ;;
-    4) refuse "$2 lets someone else write: $said." \
-      "    Whoever can write there decides what a build on this drive links. To keep the directory," \
-      "    close it, in PowerShell or cmd (in Git Bash, with MSYS2_ARG_CONV_EXCL='*' in front):" \
-      "      icacls \"$2\" /inheritance:r /grant:r \"*S-1-5-32-544:(OI)(CI)F\" \"*S-1-5-18:(OI)(CI)F\" \"%USERNAME%:(OI)(CI)F\" \"*S-1-5-32-545:(OI)(CI)RX\"" \
-      "    and remove any other rule that lets someone write (icacls \"$2\" shows them)." ;;
-    6) refuse "the drive $2 is '$said': only a local NTFS or ReFS volume keeps the rules that say who may" \
-      "    change what is installed. On FAT or exFAT, a network or a removable drive, anyone can." ;;
-    7) refuse "$2 was made just now and something is in it already: someone else is writing there." ;;
-    *) refuse "cannot tell who owns $2 or who may write there (status $code): $said" \
-      "    Nothing is installed where that cannot be read." ;;
-  esac
-}
-
-# guard_places: the drive, then the four directories above the two of the CRT, outermost
-# first, then those two, as Windows names them.
-guard_places() {
-  wdest=$(printf '%s' "$DEST" | tr '[:lower:]' '[:upper:]')
-  guard volume "$wdest"
-  for place in "\\usr" "\\usr\\local" "\\usr\\local\\include" "\\usr\\local\\lib"; do
-    guard parent "$wdest$place"
-  done
-  guard leaf "$wdest\\usr\\local\\include\\blood-aws-crt"
-  guard leaf "$wdest\\usr\\local\\lib\\blood-aws-crt"
 }
 
 if [ "$mode" = remove ]; then
@@ -794,6 +672,92 @@ if [ "$mode" = provenance ]; then
   exit 0
 fi
 
+# checkout HINT: the checkout this script is in, in $ROOT. Read from the standard input of
+# sh, it is in none.
+checkout() {
+  case $0 in
+    */install-crt.sh | install-crt.sh) ;;
+    *)
+      echo "install-crt.sh: started as '$0', this script cannot tell which checkout it is of:" \
+        "run it as scripts/install-crt.sh$1" >&2
+      exit 2
+      ;;
+  esac
+  ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+}
+
+# vendor_pins: check 5 of the header. The archive that was unpacked is of the libraries this
+# checkout pins, with its patches.
+vendor_pins() {
+  sed -n 's/^library: //p' "$manifest" >"$work/theirs"
+  [ -s "$work/theirs" ] || refuse "$archive does not say which libraries it holds"
+  pins=$("$ROOT/scripts/build-crt.sh" --pins) || refuse "scripts/build-crt.sh --pins of this checkout fails"
+  # As the manifest writes a library: name, tag, commit, repository.
+  printf '%s\n' "$pins" | awk -F'|' '{ print $1, $3, $4, $2 }' >"$work/pins"
+  awk '
+    NR == FNR { pin[$1] = $0; next }
+    pin[$1] != $0 {
+      print "    the archive:   " $0
+      print "    this checkout: " (($1 in pin) ? pin[$1] : "no library " $1)
+    }' "$work/pins" "$work/theirs" >"$work/other"
+  if [ -s "$work/other" ]; then
+    refuse "$archive is not of the libraries this checkout pins (name, tag, commit, repository):" \
+      "$(head -n 8 "$work/other")" \
+      "    aws/crt/shim.c of this checkout would be compiled against the headers of other versions." \
+      "    Check out $version, or build what this checkout pins: scripts/build-crt.sh"
+  fi
+  # The names are those of this checkout's table from here on: the lines were the same.
+  sed -n 's/^patch: //p' "$manifest" | LC_ALL=C sort >"$work/patches.theirs"
+  for name in $(cut -d' ' -f1 "$work/theirs"); do
+    for patch in "$ROOT/aws/crt/patches/$name"/*.patch; do
+      [ -f "$patch" ] || continue
+      printf '%s  %s\n' "$(sha256 "$patch" | cut -d' ' -f1)" "aws/crt/patches/$name/${patch##*/}"
+    done
+  done | LC_ALL=C sort >"$work/patches.mine"
+  if ! cmp -s "$work/patches.theirs" "$work/patches.mine"; then
+    refuse "$archive was built with other patches than this checkout holds in aws/crt/patches" \
+      "    (SHA-256, file; '<' is the archive, '>' is this checkout):" \
+      "$(diff "$work/patches.theirs" "$work/patches.mine" | grep '^[<>]' | head -n 8 | sed 's/^/    /')" \
+      "    Check out $version, or build what this checkout holds: scripts/build-crt.sh"
+  fi
+  echo "== of the libraries this checkout pins ($(wc -l <"$work/theirs" | tr -d ' ')), with its patches ($(wc -l <"$work/patches.mine" | tr -d ' '))"
+  if [ "$(field shim | cut -d' ' -f1)" != "$(sha256 "$ROOT/aws/crt/shim.c" | cut -d' ' -f1)" ]; then
+    echo "== aws/crt/shim.c of this checkout is not the one of $version, as between two releases: it is compiled against these headers"
+  fi
+}
+
+if [ "$vendor" = yes ]; then
+  checkout ": --vendor fills aws/crt/vendor of a clone"
+  VENDOR=$ROOT/aws/crt/vendor
+  if [ ! -f "$ROOT/scripts/build-crt.sh" ] || [ ! -f "$ROOT/aws/crt/shim.c" ]; then
+    echo "install-crt.sh: $ROOT is not a checkout of the repository: --vendor fills aws/crt/vendor of a clone" >&2
+    exit 2
+  fi
+  if [ -n "$(find "$VENDOR" -maxdepth 1 -name '.built-*' 2>/dev/null | head -n 1)" ]; then
+    refuse "$VENDOR holds a build of this machine (scripts/build-crt.sh)." \
+      "    To take the archive in its place, remove it first: rm -rf aws/crt/vendor"
+  fi
+  check_version
+  prebuilt
+  vendor_pins
+  # Beside its place, then in: the directory is replaced whole, and holds what the archive
+  # holds and nothing else. Yours to read and write, as a build would be.
+  new=$VENDOR.new.$$
+  old=$VENDOR.old.$$
+  rm -rf "$VENDOR".new.* "$VENDOR".old.*
+  cp -R "$PREFIX" "$new"
+  find "$new" -type d -exec chmod u=rwx,go=rx {} +
+  find "$new" -type f -exec chmod u=rw,go=r {} +
+  if [ -e "$VENDOR" ] || [ -L "$VENDOR" ]; then mv "$VENDOR" "$old"; fi
+  mv "$new" "$VENDOR"
+  rm -rf "$old"
+  new=''
+  echo "unpacked into $VENDOR: programs built in this clone link against it"
+  echo "== unpacked $summary"
+  if [ -n "$notice" ]; then printf '%s\n' "$notice" >&2; fi
+  exit 0
+fi
+
 if [ "$mode" = prebuilt ]; then
   check_version
   prebuilt
@@ -801,17 +765,8 @@ else
   if [ -n "${CRT_PREFIX:-}" ]; then
     PREFIX=$CRT_PREFIX
   else
-    # The build of the checkout this script is in. Read from the standard input of sh, it
-    # is in none.
-    case $0 in
-      */install-crt.sh | install-crt.sh) ;;
-      *)
-        echo "install-crt.sh: started as '$0', this script cannot tell which checkout it is of:" \
-          "run it as scripts/install-crt.sh, or name the build with CRT_PREFIX" >&2
-        exit 2
-        ;;
-    esac
-    PREFIX=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)/aws/crt/vendor
+    checkout ", or name the build with CRT_PREFIX"
+    PREFIX=$ROOT/aws/crt/vendor
   fi
   summary=''
   if [ ! -f "$PREFIX/lib/$probe" ] || [ ! -d "$PREFIX/include/aws" ]; then
@@ -833,25 +788,8 @@ if [ -n "$(find "$work/stage" ! -type f ! -type d | head -n 1)" ]; then
     "    $(find "$work/stage" ! -type f ! -type d | head -n 1 | sed "s|^$work/stage/||")"
 fi
 
-if [ "$GUARDED" = yes ]; then
-  guard_places
-fi
 as_owner "$COMMIT" "$work/stage" "$INCLUDE" "$LIB" ||
   refuse "the copy into $INCLUDE and $LIB failed"
-if [ "$GUARDED" = yes ]; then
-  # Nothing inherited, and nobody else writes. Should that not hold, nothing stays.
-  if ! (
-    guard close "$wdest\\usr\\local\\include\\blood-aws-crt"
-    guard close "$wdest\\usr\\local\\lib\\blood-aws-crt"
-  ); then
-    as_owner "$REMOVE" "$INCLUDE" "$LIB" || :
-    echo "install-crt.sh: the access rules of what was installed could not be set, so it was removed again." >&2
-    exit 1
-  fi
-  echo "== $DEST/usr and what is under it: Administrators, SYSTEM and you may write, Users read"
-elif [ "$WINDOWS" = yes ]; then
-  echo "== $DEST is not a drive: Blood reads nothing there, and its access rules are as they were"
-fi
 echo "installed the headers into $INCLUDE and the archives into $LIB"
 if [ -n "$summary" ]; then echo "== installed $summary"; fi
 if [ -n "$notice" ]; then printf '%s\n' "$notice" >&2; fi

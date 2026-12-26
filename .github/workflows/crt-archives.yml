@@ -3,7 +3,10 @@ name: CRT archives
 # Builds the AWS Common Runtime the way a release does, packs it for each system
 # (scripts/package-crt.sh --build), and checks the archive and the installer that takes it
 # (scripts/check-prebuilt.sh --install): what must be refused is refused, and a program
-# outside the workspace links against the installed archive and runs. It publishes nothing:
+# outside the workspace links against the installed archive and runs. Then the archive is
+# unpacked into the clone (--vendor), and an example is built on it and speaks to AWS: on
+# Windows that is all an archive is for, nothing being installed outside a clone there. It
+# publishes nothing:
 # the archives end as artifacts of the run, which the caller may then attach to a release.
 #
 # Two callers. ci.yml calls it on every push, so that a release is never the first time the
@@ -16,7 +19,7 @@ name: CRT archives
 #          as an output of the job. It installs nothing and fetches nothing else: no Blood,
 #          no action of this repository, and, for a release (cache: false), no cache.
 #   check  takes the artifact on another machine and does everything else: it installs
-#          Blood, which is fetched by a tag of another repository, and builds a program.
+#          Blood, which is fetched by a tag of another repository, and builds programs.
 #
 # What is attached to a release is therefore made before, and apart from, anything that
 # runs code this repository does not pin by its hash. An artifact can be replaced by a later
@@ -180,109 +183,33 @@ jobs:
           echo "$now  $ARCHIVE" | tee SHA256SUMS
           test "${#SHA256}" -eq 64
           test "$now" = "$SHA256"
-      # --install: under /usr/local for real, through sudo, as a user's install goes.
+      # --install: under /usr/local for real, through sudo, as a user's install goes. It ends
+      # with the archive removed again. Not on Windows, where nothing is installed outside a
+      # clone: a fetched package cannot link there (see scripts/install-crt.sh, "Windows"),
+      # so only what the installer must refuse is checked.
       - name: The installer refuses what it must, installs the archive, and a program links against it
         env:
           REVISION: ${{ inputs.revision }}
         run: |
-          if [ -n "$REVISION" ]; then
+          if [ "$RUNNER_OS" = Windows ]; then
+            scripts/check-prebuilt.sh "$RUNNER_TEMP/crt" "$VERSION"
+          elif [ -n "$REVISION" ]; then
             scripts/check-prebuilt.sh --install "$RUNNER_TEMP/crt" "$VERSION" "github:$GITHUB_REPOSITORY" "$REVISION"
           else
             scripts/check-prebuilt.sh --install "$RUNNER_TEMP/crt" "$VERSION"
           fi
-
-      # Windows: who may write what the installer made. The root of a drive lets every user
-      # make directories, so the installer closes those it makes (see scripts/install-crt.sh).
-      # The check above removed its install again; this is one more, to look at.
-      - name: "Windows: install on the drive of the temporary directory"
-        if: runner.os == 'Windows'
+      # --vendor: the archive in place of scripts/build-crt.sh, in this clone, which has built
+      # no CRT and by now has none installed. On Windows this is the one use of the archive.
+      - name: The archive is unpacked into aws/crt/vendor of the clone
         run: |
-          drive=$(cd "${TMPDIR:-/tmp}" && pwd -W | cut -c1-2)
-          echo "CRT_DRIVE=$drive" >> "$GITHUB_ENV"
-          CRT_INSTALL_ROOT=$drive scripts/install-crt.sh --prebuilt --version "$VERSION" --from "$RUNNER_TEMP/crt" --attestation skip
-      - name: "Windows: only Administrators, SYSTEM and the installing user may write there"
-        if: runner.os == 'Windows'
-        shell: pwsh
+          test ! -e aws/crt/vendor
+          scripts/install-crt.sh --prebuilt --version "$VERSION" --vendor --from "$RUNNER_TEMP/crt" --attestation skip
+          test -f aws/crt/vendor/MANIFEST.txt
+          test -z "$(find aws/crt/vendor -maxdepth 1 -name '.built-*')"
+      # The one exchange over TLS that needs no account: with AWS itself.
+      - name: A program of the clone links against it and sends one request to the real Amazon SQS
+        env:
+          PROGRAM: ${{ runner.temp }}/example-list${{ runner.os == 'Windows' && '.exe' || '' }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          $trusted = @('S-1-5-32-544', 'S-1-5-18', $me)
-          $sidType = [System.Security.Principal.SecurityIdentifier]
-          # Add file, add directory, write extended attributes, delete child, write attributes,
-          # delete, change rules, take ownership, generic all, generic write.
-          $write = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
-          $root = $env:CRT_DRIVE
-          $made = @("$root\usr", "$root\usr\local", "$root\usr\local\include", "$root\usr\local\lib",
-            "$root\usr\local\include\blood-aws-crt", "$root\usr\local\lib\blood-aws-crt")
-          $inside = @("$root\usr\local\lib\blood-aws-crt\aws-c-auth.lib", "$root\usr\local\lib\blood-aws-crt\MANIFEST.txt",
-            "$root\usr\local\include\blood-aws-crt\aws\common\common.h")
-          $bad = 0
-          foreach ($path in ($made + $inside)) {
-            icacls.exe $path
-            $acl = Get-Acl -LiteralPath $path
-            $owner = $acl.GetOwner($sidType).Value
-            if ($trusted -notcontains $owner) { Write-Output "::error::$path belongs to $owner"; $bad++ }
-            $users = $false
-            foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
-              if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
-              $who = $rule.IdentityReference.Value
-              if ($who -eq 'S-1-5-32-545') { $users = $true }
-              if (($trusted -contains $who) -or ($who -eq 'S-1-3-0')) { continue }
-              if (([int]$rule.FileSystemRights -band $write) -ne 0) {
-                Write-Output "::error::$path can be written by $who (rights $([int]$rule.FileSystemRights))"
-                $bad++
-              }
-            }
-            if (-not $users) { Write-Output "::error::$path gives Users (S-1-5-32-545) nothing: they have to read it"; $bad++ }
-          }
-          foreach ($path in $made) {
-            if (-not (Get-Acl -LiteralPath $path).AreAccessRulesProtected) {
-              Write-Output "::error::$path still inherits access rules from the directory above it"
-              $bad++
-            }
-          }
-          if ($bad -ne 0) { exit 1 }
-          Write-Output "nobody but Administrators, SYSTEM and $me may write under $root\usr; Users read"
-      # A directory someone else made before the install. This job's user is an
-      # administrator, who may give a directory to another owner: Guests, here.
-      - name: "Windows: remove the install"
-        if: runner.os == 'Windows'
-        run: CRT_INSTALL_ROOT=$CRT_DRIVE scripts/install-crt.sh --remove
-      - name: "Windows: plant a directory that belongs to someone else"
-        id: planted
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $path = "$env:CRT_DRIVE\usr\local\lib\blood-aws-crt"
-          New-Item -ItemType Directory -Path $path | Out-Null
-          icacls.exe $path /setowner '*S-1-5-32-546'
-          if ($LASTEXITCODE -eq 0) {
-            'made=yes' >> $env:GITHUB_OUTPUT
-          } else {
-            Write-Output "::warning::this runner could not give $path to another owner (icacls /setowner, status $LASTEXITCODE): that the installer refuses such a directory was NOT checked in this run"
-            'made=no' >> $env:GITHUB_OUTPUT
-          }
-          exit 0
-      - name: "Windows: the installer refuses a directory that belongs to someone else"
-        if: runner.os == 'Windows' && steps.planted.outputs.made == 'yes'
-        run: |
-          status=0
-          CRT_INSTALL_ROOT=$CRT_DRIVE scripts/install-crt.sh --prebuilt --version "$VERSION" --from "$RUNNER_TEMP/crt" --attestation skip > "$RUNNER_TEMP/planted.out" 2>&1 || status=$?
-          cat "$RUNNER_TEMP/planted.out"
-          test "$status" -eq 1
-          grep -q 'is there already and belongs to S-1-5-32-546' "$RUNNER_TEMP/planted.out"
-          # And it put nothing there.
-          test -z "$(ls -A "$CRT_DRIVE/usr/local/lib/blood-aws-crt")"
-          test ! -e "$CRT_DRIVE/usr/local/include/blood-aws-crt"
-      - name: "Windows: take the planted directory away"
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $path = "$env:CRT_DRIVE\usr\local\lib\blood-aws-crt"
-          icacls.exe $path /setowner '*S-1-5-32-544'
-          Remove-Item -LiteralPath $path -Recurse -Force
-      - name: "Windows: without it the archive installs again, and is removed"
-        if: runner.os == 'Windows'
-        run: |
-          CRT_INSTALL_ROOT=$CRT_DRIVE scripts/install-crt.sh --prebuilt --version "$VERSION" --from "$RUNNER_TEMP/crt" --attestation skip
-          CRT_INSTALL_ROOT=$CRT_DRIVE scripts/install-crt.sh --remove
+          blood build examples.list.main --release -o "$PROGRAM"
+          scripts/check-real-aws.sh "$PROGRAM"

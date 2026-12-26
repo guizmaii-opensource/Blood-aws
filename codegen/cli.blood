@@ -686,7 +686,7 @@ priv fn newest_model(models: str, dir: str) -> str needs { std.sys.Fs } fails { 
 /// whatever it starts with.
 priv fn curl_args(url: str, limit: u64) -> Vec<str> {
     let scheme = if url.starts_with("file://") { "=file" } else { "=https" }
-    ["-q", "--fail", "--silent", "--show-error", "--globoff", "--location", "--max-redirs", "5", "--proto", scheme.clone(), "--proto-redir", scheme.clone(), "--connect-timeout", "30", "--max-time", "600", "--max-filesize", "${limit}", "--", url.clone()]
+    ["-q", "--fail", "--silent", "--show-error", "--globoff", "--location", "--max-redirs", "5", "--proto", scheme.clone(), "--proto-redir", scheme.clone(), "--connect-timeout", "30", "--max-time", "600", "--retry", "3", "--retry-delay", "2", "--retry-max-time", "900", "--max-filesize", "${limit}", "--", url.clone()]
 }
 
 /// Fetches `url` with `curl`, which follows the proxy settings of the environment

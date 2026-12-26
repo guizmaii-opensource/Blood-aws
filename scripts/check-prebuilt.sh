@@ -8,8 +8,9 @@
 #   scripts/check-prebuilt.sh --install OUT v0.7.0 github:OWNER/NAME COMMIT
 #
 # Without --install nothing outside a temporary directory is touched: every install goes
-# into a directory of its own (CRT_INSTALL_ROOT). That is the whole of the installer's
-# checking:
+# into a directory of its own (CRT_INSTALL_ROOT), or with --vendor into a scratch copy of
+# what the installer reads of this checkout, never into its aws/crt/vendor. That is the
+# whole of the installer's checking:
 #
 #   - what it has to refuse, and that it then leaves nothing: an archive that was changed,
 #     sums that were changed, a sum given with --sha256 that is another; an archive with a
@@ -23,19 +24,26 @@
 #     asks it and does with its answer, not GitHub. A gh that is not there (also where a
 #     real one is installed), one that is not logged in, one that finds nothing, one that
 #     verifies; and that the last line says in capitals when nothing was checked;
+#   - --vendor: aws/crt/vendor of the copy becomes what the archive holds and nothing else,
+#     over what was there; a directory with a build of the machine in it, an archive of
+#     other pins or of other patches than the checkout's, and the script on the standard
+#     input of sh are refused;
 #   - what a good install leaves: the bytes of the archive, file for file, as 0755
 #     directories and 0644 files whatever the umask and the modes in the archive; nothing of
 #     an interrupted install beside it; and --remove takes it all away;
 #   - the script read from the standard input of sh, in a directory with a program called
 #     `sh` in it, which nothing may run.
 #
-# With --install the archive is then installed for real, in the place Blood reads:
-# /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt (through sudo when that
-# is not yours to write, as the installer does it; on Windows on the drive of the temporary
-# directory). THE CRT THAT IS INSTALLED THERE IS REPLACED for the time of the check:
-# scripts/check-consumer.sh, with the arguments that follow the version, builds and runs a
-# program outside the workspace on the archive. Afterwards what was installed before is put
-# back, or, if nothing was, the archive is removed again. CI passes --install.
+# On Windows the installer has --vendor and nothing else, so every attempt above is made
+# with it, the last two points do not exist, and that anything else is refused is checked.
+#
+# With --install, which is not for Windows, the archive is then installed for real, in the
+# place Blood reads: /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt
+# (through sudo when that is not yours to write, as the installer does it). THE CRT THAT IS
+# INSTALLED THERE IS REPLACED for the time of the check: scripts/check-consumer.sh, with the
+# arguments that follow the version, builds and runs a program outside the workspace on the
+# archive. Afterwards what was installed before is put back, or, if nothing was, the archive
+# is removed again. CI passes --install.
 set -eu
 
 real=no
@@ -70,6 +78,10 @@ case $platform in
 esac
 base=blood-aws-crt-$version-$platform
 archive=$base.tar.gz
+if [ "$real" = yes ] && [ "$on_windows" = yes ]; then
+  echo "check-prebuilt.sh: --install is not for Windows: nothing is installed outside a clone there" >&2
+  exit 2
+fi
 if [ ! -f "$dir/$archive" ] || [ ! -f "$dir/SHA256SUMS" ]; then
   echo "check-prebuilt.sh: $dir holds no $archive with its SHA256SUMS: run scripts/package-crt.sh $version $dir" >&2
   exit 1
@@ -122,19 +134,38 @@ next_root() {
   root=$work/root-$count
 }
 
-# attempt STATUS TEXT WHAT -- ARGUMENTS...: the installer, into a root of its own, ends with
-# STATUS and says TEXT. With a status other than 0 it has installed nothing.
+# For --vendor: what the installer reads of a checkout, in a copy, with the installer in it.
+clone=$work/clone
+vendor=$clone/aws/crt/vendor
+mkdir -p "$clone/scripts" "$clone/aws/crt"
+cp "$install" "$ROOT/scripts/build-crt.sh" "$clone/scripts/"
+cp "$ROOT/aws/crt/shim.c" "$clone/aws/crt/"
+cp -R "$ROOT/aws/crt/patches" "$clone/aws/crt/patches"
+# into_clone ARGUMENTS...: the installer of the copy, with --prebuilt --vendor.
+into_clone() {
+  run "$clone/scripts/install-crt.sh" --prebuilt --vendor "$@"
+}
+
+# attempt STATUS TEXT WHAT -- ARGUMENTS...: the installer, into a root of its own or, on
+# Windows, into the copy of the checkout, ends with STATUS and says TEXT. With a status
+# other than 0 it has installed nothing.
 attempt() {
   status=$1 text=$2 what=$3
   shift 4
-  next_root
-  run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt "$@"
+  if [ "$on_windows" = yes ]; then
+    root=$vendor
+    into_clone "$@"
+  else
+    next_root
+    run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt "$@"
+  fi
   expect "$status" "$text" "$what"
   if [ "$status" -ne 0 ] && [ -e "$root" ]; then
     echo "check-prebuilt.sh: $what: it was refused, and yet something was installed:" >&2
     find "$root" | head -n 20 >&2
     exit 1
   fi
+  rm -rf "$vendor"
 }
 
 # sums DIRECTORY: its SHA256SUMS, written again for the archive that is in it.
@@ -339,14 +370,7 @@ mkdir "$work/other"
 echo "$good  blood-aws-crt-$version-plan9-mips.tar.gz" >"$work/other/SHA256SUMS"
 attempt 3 "there is no archive for this system" "sums that name no archive for this system" -- --version "$version" --from "$work/other" --attestation skip
 
-# 11. A directory whose name begins like an option.
-mkdir "$work/dash" "$work/dash/-r"
-cp "$dir/$archive" "$dir/SHA256SUMS" "$work/dash/-r/"
-next_root
-run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" "$3" --prebuilt --version "$4" --from -r --attestation skip' sh "$work/dash" "$root" "$install" "$version"
-expect 0 "installed the headers" "--from -r, a directory of that name"
-
-# 12. Provenance. Each `gh` below is a script that answers as said and writes down what it
+# 11. Provenance. Each `gh` below is a script that answers as said and writes down what it
 # was asked.
 gh_that() {
   mkdir -p "$work/gh-$1"
@@ -463,7 +487,87 @@ say "gh was asked the same of an install and of --provenance:$(sed -n 3p "$work/
   fi
 )
 
-# 13. What a good install leaves is what the archive holds: the same bytes, file for file,
+# 12. --vendor: aws/crt/vendor of a checkout, here of the copy, becomes what the archive
+# holds, over an older directory and what an interrupted run left beside it.
+repacked good
+tree=$work/good.tree/$base
+# unpacked WHAT: the directory is the archive's, file for file, and nothing is beside it.
+unpacked() {
+  if ! diff -r "$tree" "$vendor" >"$work/diff" 2>&1; then
+    echo "check-prebuilt.sh: $1: aws/crt/vendor is not what the archive holds:" >&2
+    head -n 20 "$work/diff" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2012
+  [ "$(ls -A "$clone/aws/crt" | tr '\n' ' ')" = "patches shim.c vendor " ] ||
+    fail "$1: something is left beside aws/crt/vendor:" "$(ls -A "$clone/aws/crt")"
+}
+mkdir -p "$vendor/include" "$clone/aws/crt/vendor.old.123"
+echo stale >"$vendor/include/gone-in-this-version.h"
+into_clone --version "$version" --from "$dir" --attestation skip
+expect 0 "unpacked into" "--vendor, over an older directory and what an interrupted run left"
+last "--vendor"
+unpacked "--vendor"
+if [ "$on_windows" = no ] &&
+  [ -n "$(find "$vendor" \( -type d ! -perm 755 \) -o \( -type f ! -perm 644 \) | head -n 1)" ]; then
+  fail "--vendor: not 0755 directories and 0644 files"
+fi
+say "--vendor: $(find "$vendor" -type f | wc -l | tr -d ' ') files, those of the archive, and none of the .built-NAME files of a build"
+# What scripts/build-crt.sh built is not replaced, and stays as it was.
+: >"$vendor/.built-aws-c-common"
+into_clone --version "$version" --from "$dir" --attestation skip
+expect 1 "holds a build of this machine" "--vendor, where a build of this machine is"
+rm "$vendor/.built-aws-c-common"
+unpacked "--vendor, where a build of this machine is"
+rm -rf "$vendor"
+# A checkout that pins another aws-c-common, one with a patch the archive was not built
+# with, and one whose shim.c is another, which is no reason to refuse.
+sed 's/^\(aws-c-common|[^|]*\)|[^|]*|/\1|v0.0.0|/' "$ROOT/scripts/build-crt.sh" >"$clone/scripts/build-crt.sh"
+into_clone --version "$version" --from "$dir" --attestation skip
+expect 1 "this checkout: aws-c-common v0.0.0 " "--vendor, in a checkout that pins another aws-c-common"
+[ ! -e "$vendor" ] || fail "--vendor, in a checkout that pins another aws-c-common: it was refused, and yet something was unpacked"
+cp "$ROOT/scripts/build-crt.sh" "$clone/scripts/build-crt.sh"
+mkdir -p "$clone/aws/crt/patches/aws-c-common"
+echo x >"$clone/aws/crt/patches/aws-c-common/another.patch"
+into_clone --version "$version" --from "$dir" --attestation skip
+expect 1 "was built with other patches" "--vendor, in a checkout with a patch the archive was not built with"
+[ ! -e "$vendor" ] || fail "--vendor, in a checkout with another patch: it was refused, and yet something was unpacked"
+rm -rf "$clone/aws/crt/patches"
+cp -R "$ROOT/aws/crt/patches" "$clone/aws/crt/patches"
+echo '/* changed */' >>"$clone/aws/crt/shim.c"
+into_clone --version "$version" --from "$dir" --attestation skip
+expect 0 "shim.c of this checkout is not the one of $version" "--vendor, in a checkout whose shim.c is another"
+unpacked "--vendor, in a checkout whose shim.c is another"
+rm -rf "$vendor"
+cp "$ROOT/aws/crt/shim.c" "$clone/aws/crt/shim.c"
+run sh -c 'cd "$1" && sh -s -- --prebuilt --vendor --version "$2" --from "$3" --attestation skip <scripts/install-crt.sh' sh "$clone" "$version" "$dir"
+expect 2 "cannot tell which checkout" "--vendor, with the script on the standard input of sh"
+run "$clone/scripts/install-crt.sh" --vendor
+expect 2 "usage:" "--vendor without --prebuilt"
+
+if [ "$on_windows" = yes ]; then
+  # Nothing but --vendor: no install from the archive, none from a build, nothing to remove.
+  run "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+  expect 1 "on Windows only --prebuilt --version vX.Y.Z --vendor exists" "--prebuilt without --vendor"
+  run "$install"
+  expect 1 "on Windows only --prebuilt --version vX.Y.Z --vendor exists" "an install from a build"
+  run "$install" --remove
+  expect 1 "on Windows only --prebuilt --version vX.Y.Z --vendor exists" "--remove"
+  say "ok: the installer refuses what it must and unpacks what the archive holds into aws/crt/vendor of a checkout."
+  say "No program was built on the archive: unpack it into this clone and build one"
+  exit 0
+fi
+
+# What follows installs under /usr/local, or under a directory in its place.
+
+# 13. A directory whose name begins like an option.
+mkdir "$work/dash" "$work/dash/-r"
+cp "$dir/$archive" "$dir/SHA256SUMS" "$work/dash/-r/"
+next_root
+run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" "$3" --prebuilt --version "$4" --from -r --attestation skip' sh "$work/dash" "$root" "$install" "$version"
+expect 0 "installed the headers" "--from -r, a directory of that name"
+
+# 14. What a good install leaves is what the archive holds: the same bytes, file for file,
 # and nothing else; and nothing of an install that was interrupted before.
 next_root
 mkdir -p "$root/usr/local/include/blood-aws-crt.new.123" "$root/usr/local/lib/blood-aws-crt.old.456" \
@@ -473,8 +577,6 @@ echo stale >"$root/usr/local/lib/blood-aws-crt.old.456/libold.a"
 run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
 expect 0 "build provenance: NOT CHECKED: --attestation skip was given" "the archive as it is, over an older install and what an interrupted one left"
 last "--attestation skip"
-repacked good
-tree=$work/good.tree/$base
 mkdir "$work/expected"
 cp -R "$tree/include" "$work/expected/include"
 mkdir "$work/expected/lib"
@@ -494,9 +596,8 @@ same() {
     exit 1
   fi
 }
-# modes ROOT WHAT: directories 0755, files 0644, nothing else. Windows keeps no such modes.
+# modes ROOT WHAT: directories 0755, files 0644, nothing else.
 modes() {
-  [ "$on_windows" = no ] || return 0
   find "$1/usr/local/include/blood-aws-crt" "$1/usr/local/lib/blood-aws-crt" \
     \( -type d ! -perm 755 \) -o \( -type f ! -perm 644 \) -o \( ! -type f ! -type d \) >"$work/modes"
   if [ -s "$work/modes" ]; then
@@ -508,30 +609,28 @@ modes() {
 }
 same "$root" "the archive as it is"
 modes "$root" "the archive as it is"
-say "$(find "$root/usr" -type f | wc -l | tr -d ' ') files installed, with the bytes the archive holds$([ "$on_windows" = yes ] || echo ', as 0755 directories and 0644 files')"
+say "$(find "$root/usr" -type f | wc -l | tr -d ' ') files installed, with the bytes the archive holds, as 0755 directories and 0644 files"
 
 # The same under the loosest umask, from an archive whose entries are 6777, and from a
 # build (the unpacked archive, taken as one) whose directories are 6777 too.
-if [ "$on_windows" = no ]; then
-  repacked loose
-  find "$work/loose.tree" -type f -exec chmod 6777 {} +
-  pack loose
-  if gzip -dc <"$work/loose/$archive" | tar -tvf - | grep -q '^-rws'; then
-    next_root
-    run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" "$2" --prebuilt --version "$3" --from "$4" --attestation skip' sh "$root" "$install" "$version" "$work/loose"
-    expect 0 "installed the headers" "umask 000 and an archive whose files are 6777"
-    same "$root" "umask 000 and an archive whose files are 6777"
-    modes "$root" "umask 000 and an archive whose files are 6777"
-  else
-    say "an archive whose files are 6777: not tried, this tar kept no such modes"
-  fi
-  find "$work/loose.tree" -exec chmod 6777 {} +
+repacked loose
+find "$work/loose.tree" -type f -exec chmod 6777 {} +
+pack loose
+if gzip -dc <"$work/loose/$archive" | tar -tvf - | grep -q '^-rws'; then
   next_root
-  run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" CRT_PREFIX="$2" "$3"' sh "$root" "$work/loose.tree/$base" "$install"
-  expect 0 "installed the headers" "umask 000 and a build whose files and directories are 6777"
-  same "$root" "umask 000 and a build whose files and directories are 6777"
-  modes "$root" "umask 000 and a build whose files and directories are 6777"
+  run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" "$2" --prebuilt --version "$3" --from "$4" --attestation skip' sh "$root" "$install" "$version" "$work/loose"
+  expect 0 "installed the headers" "umask 000 and an archive whose files are 6777"
+  same "$root" "umask 000 and an archive whose files are 6777"
+  modes "$root" "umask 000 and an archive whose files are 6777"
+else
+  say "an archive whose files are 6777: not tried, this tar kept no such modes"
 fi
+find "$work/loose.tree" -exec chmod 6777 {} +
+next_root
+run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" CRT_PREFIX="$2" "$3"' sh "$root" "$work/loose.tree/$base" "$install"
+expect 0 "installed the headers" "umask 000 and a build whose files and directories are 6777"
+same "$root" "umask 000 and a build whose files and directories are 6777"
+modes "$root" "umask 000 and a build whose files and directories are 6777"
 
 # A build with a link in it is not installed.
 repacked linked
@@ -543,7 +642,7 @@ if [ -L "$work/linked.tree/$base/include/passwd.h" ]; then
   [ ! -e "$root" ] || fail "a build with a symbolic link in it: it was refused, and yet something was installed"
 fi
 
-# 14. The script on the standard input of sh, in a directory where a program is called sh:
+# 15. The script on the standard input of sh, in a directory where a program is called sh:
 # the old installer ran "$PWD/sh" again, through sudo where /usr/local is root's.
 mkdir "$work/piped"
 {
@@ -559,7 +658,7 @@ same "$root" "the script on the standard input of sh"
 run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" sh -s <"$3"' sh "$work/piped" "$work/root-none" "$install"
 expect 2 "cannot tell which checkout" "the script on the standard input of sh, for a build of a checkout it is not in"
 
-# 15. --remove takes all of it away, with what an interrupted install left.
+# 16. --remove takes all of it away, with what an interrupted install left.
 mkdir "$root/usr/local/lib/blood-aws-crt.new.789"
 run env CRT_INSTALL_ROOT="$root" "$install" --remove
 expect 0 "removed" "--remove"
@@ -573,17 +672,8 @@ if [ "$real" = no ]; then
   exit 0
 fi
 
-# 16. For real, in the place Blood reads.
-case $platform in
-  windows-*)
-    # On the drive where scripts/check-consumer.sh makes its program, which is the one of
-    # the temporary directory: that is where the compiler will look.
-    CRT_INSTALL_ROOT=$(cd "$work" && pwd -W | cut -c1-2)
-    export CRT_INSTALL_ROOT
-    place=$CRT_INSTALL_ROOT/usr/local
-    ;;
-  *) place=/usr/local ;;
-esac
+# 17. For real, in the place Blood reads.
+place=/usr/local
 say "--install: $place/include/blood-aws-crt and $place/lib/blood-aws-crt are replaced by the archive for the time of this check"
 # What is there now, in the shape of a build, to install again afterwards.
 if [ -f "$place/lib/blood-aws-crt/$probe" ] && [ -d "$place/include/blood-aws-crt/aws" ]; then
@@ -619,19 +709,14 @@ replaced=yes
 # root's, this is the run in which the old installer handed that program to sudo.
 (cd "$work/piped" && sh -s -- --prebuilt --version "$version" --from "$dir" --attestation skip <"$install")
 [ ! -e "$work/piped/ran" ] || fail "--install: the program sh of the directory was run"
-case $platform in
-  windows-*) same "$CRT_INSTALL_ROOT" "--install" ;;
-  *)
-    same "" "--install"
-    modes "" "--install"
-    # shellcheck disable=SC2012
-    owner=$(ls -ldn /usr/local/lib/blood-aws-crt /usr/local/include/blood-aws-crt /usr/local/lib/blood-aws-crt/$probe | awk '{ print $3 }' | sort -u)
-    if [ "$(id -u)" -eq 0 ] || [ ! -w /usr/local/lib ]; then
-      [ "$owner" = 0 ] || fail "--install: what is installed does not belong to root (owner $owner)"
-      say "--install: installed, the bytes of the archive, root's, 0755 and 0644"
-    fi
-    ;;
-esac
+same "" "--install"
+modes "" "--install"
+# shellcheck disable=SC2012
+owner=$(ls -ldn /usr/local/lib/blood-aws-crt /usr/local/include/blood-aws-crt /usr/local/lib/blood-aws-crt/$probe | awk '{ print $3 }' | sort -u)
+if [ "$(id -u)" -eq 0 ] || [ ! -w /usr/local/lib ]; then
+  [ "$owner" = 0 ] || fail "--install: what is installed does not belong to root (owner $owner)"
+  say "--install: installed, the bytes of the archive, root's, 0755 and 0644"
+fi
 
 "$ROOT/scripts/check-consumer.sh" "$@"
 restore

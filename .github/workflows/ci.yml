@@ -108,9 +108,9 @@ jobs:
       # one exchange over TLS: with AWS itself, verified against this system's trust store.
       - name: One request to the real Amazon SQS, without an account
         run: scripts/check-real-aws.sh "$RUNNER_TEMP/example-list${{ matrix.exe }}"
-      # A package fetched from Git holds no CRT, and finds one under /usr/local. On Windows
-      # that is a directory of one drive, and the job "CRT archives" puts the CRT there and
-      # builds the program outside the workspace: the steps below are not for Windows.
+      # A package fetched from Git holds no CRT, and finds one under /usr/local. Not on
+      # Windows: Blood refuses that directory there, so no program outside a clone links
+      # (see scripts/install-crt.sh, "Windows"), and the steps below are not for it.
       - name: Install the CRT where a fetched package finds it
         if: runner.os != 'Windows'
         run: sudo scripts/install-crt.sh
