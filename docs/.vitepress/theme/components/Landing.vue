@@ -363,7 +363,7 @@ const mapping = [
               <b>No request accepted by AWS itself has been verified</b> with real credentials: the signatures rest on AWS's
               published test vectors and on AWS Emulator checking every request.
             </li>
-            <li><b>Linux and macOS.</b> On Windows it builds inside a clone of the repository only. The AWS Common Runtime is built from source by a script.</li>
+            <li><b>Linux and macOS.</b> On Windows it builds inside a clone of the repository only. The AWS Common Runtime is built from source by a script, or taken from the archive of a release.</li>
           </ul>
           <p class="honest-links">
             <a class="text-link" :href="withBase('/project/limits')">Every limit <span aria-hidden="true">→</span></a>

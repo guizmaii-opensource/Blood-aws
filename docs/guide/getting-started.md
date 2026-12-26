@@ -43,7 +43,7 @@ installs them into `aws/crt/vendor`, which is not checked in. That takes
 {{ $facts.measured.timings.build_crt }}. [Scripts](/reference/scripts#build-crt) lists the versions
 and the options.
 
-<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0. From v0.7.0 on, a clone at the tag of
+Since v0.7.0 a clone at the tag of
 a release can take the same libraries from the release's archive in place of this build, with no
 CMake and no C build. On Windows it is run in Git Bash:
 

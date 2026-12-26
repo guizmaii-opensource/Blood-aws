@@ -69,8 +69,9 @@ are directories of their own, because the headers of AWS-LC are named like OpenS
 otherwise be found by every other build on the machine. This is for Linux and macOS: on Windows see
 [below](#crt-windows).
 
-In v{{ $facts.library_version }} there is one way to fill them: build the CRT in a checkout of this
-repository, at the release you are going to depend on, and copy it.
+There are two ways to fill them. The first, and the default: build the CRT in a checkout of this
+repository, at the release you are going to depend on, and copy it. The second is
+[the archive of a release](#crt-archive).
 
 <div class="language-sh"><pre><code>git clone --depth 1 --branch v{{ $facts.library_version }} {{ $facts.repository }}.git
 cd {{ $facts.repository.split('/').pop() }}
@@ -83,7 +84,7 @@ sources: each library is fetched at a tag and refused when the tag is not the pi
 
 #### From the archive of a release {#crt-archive}
 
-<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0, which carries no archive. From v0.7.0 on, each release carries the CRT already built,
+*New in 0.7.0.* v0.6.0 carries no archive. Since v0.7.0 each release carries the CRT already built,
 as one archive for each system and a file of their SHA-256 sums, `SHA256SUMS`. The same script
 fetches the archive of your system, checks it and installs it. It needs no clone, no CMake and no C
 build:
@@ -106,8 +107,8 @@ tag is compiled against these headers. The script needs `curl`, `tar`, `gzip`, a
 
 | System | Archive | Needs |
 |---|---|---|
-| Linux x86-64 | `linux-x86_64` | glibc, not older than the one the archive's manifest names |
-| Linux arm64 | `linux-arm64` | The same |
+| Linux x86-64 | `linux-x86_64` | glibc, not older than the one the archive's manifest names: 2.33 in the archive of the rehearsal, `v0.7.0-rc.1` |
+| Linux arm64 | `linux-arm64` | glibc, not older than the one the archive's manifest names |
 | macOS arm64 | `macos-arm64` | macOS 15 or newer |
 | Windows x86-64 | `windows-x86_64` | A clone, and `--vendor`: see [On Windows](#crt-windows) |
 
@@ -187,7 +188,7 @@ sudo scripts/install-crt.sh --remove
 
 #### On Windows {#crt-windows}
 
-<Badge type="warning" text="coming in 0.7.0" /> On Windows the archive has one use, and it is inside
+On Windows the archive has one use, and it is inside
 a clone of this repository. In Git Bash:
 
 ```sh
@@ -259,8 +260,8 @@ with the tag.
 
 ## The client of any service {#any-service}
 
-<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0, where only the checked-in clients can
-be named from a project of your own. On the `main` branch one command generates the client of any of
+*New in 0.7.0.* In 0.6.0 only the checked-in clients could
+be named from a project of your own. Now one command generates the client of any of
 the {{ $n($t.services) }} services into your project. The generated clients are not published: the
 command is the way to get one. [Generating a service](/guide/generating#add) has every option and the
 exit statuses.
@@ -273,8 +274,6 @@ exit statuses.
   one.
 - `curl`, which fetches the model from `raw.githubusercontent.com`. It is not needed with `--model`
   or `--models`, which read a model of this machine.
-- Until 0.7.0 is released: `--branch main` in place of the tag in the two `blood pkg add` lines. The
-  generator of v0.6.0 has no `add`.
 
 ### Three ways to run it {#any-service-ways}
 
@@ -288,7 +287,7 @@ blood run aws.codegen.main -- add kinesis --project ../app
 **Without a clone**, with <SourceLink path="scripts/add-client.sh" />. Download it, read it, and run it
 in the project:
 
-<div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/main/scripts/add-client.sh
+<div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v{{ $facts.library_version }}/scripts/add-client.sh
 sh add-client.sh kinesis</code></pre></div>
 
 The script reads the address and the commit of `aws` in the project's `package.lock`, makes a scratch
@@ -303,15 +302,15 @@ services. `list` needs the project's `package.lock` too: the generator is built 
 the services it prints are those of the release the project has. The scratch project is removed
 afterwards. The same in one line, for those who pipe a script into a shell:
 
-<div class="language-sh"><pre><code>curl -fsSL {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/main/scripts/add-client.sh | sh -s -- kinesis</code></pre></div>
+<div class="language-sh"><pre><code>curl -fsSL {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v{{ $facts.library_version }}/scripts/add-client.sh | sh -s -- kinesis</code></pre></div>
 
 **Without a shell**, with a small project of your own next to the program. This is what the script
 does, by hand. The generator is a package like the others, and `aws.codegen.run` is its command line:
 
 <div class="language-sh"><pre><code>blood new generator
 cd generator
-blood pkg add {{ $facts.package_source }} --branch main --path aws     --caps Clock,Env,Random
-blood pkg add {{ $facts.package_source }} --branch main --path codegen --name aws.codegen --caps Clock,Env,Random,Fs,Stdio,Process</code></pre></div>
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws     --caps Clock,Env,Random
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path codegen --name aws.codegen --caps Clock,Env,Random,Fs,Stdio,Process</code></pre></div>
 
 ```blood
 namespace generator
@@ -327,8 +326,7 @@ blood build generator.main -o aws-codegen
 ```
 
 Take both packages at the revision the program has the runtime at, and give the generator project the
-same Blood with `blood toolchain use`. Once 0.7.0 is released that revision is its tag, written as in
-[step 2](#from-git).
+same Blood with `blood toolchain use`. The tag above is that of the latest release.
 
 ### What is written {#any-service-written}
 
@@ -435,7 +433,7 @@ writes nothing:
 
 ```text
 aws.codegen: `aws.sqs` is a package of this library already, and nothing was written. Depend on it:
-    blood pkg add github:guizmaii-opensource/blood-aws@v0.6.0 --path aws/sqs --name aws.sqs --caps Clock,Env,Random
+    blood pkg add github:guizmaii-opensource/blood-aws@v0.7.0 --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 ```
 
 ### On Windows {#any-service-windows}
@@ -448,20 +446,18 @@ workspace:
 blood run aws.codegen.main -- add kinesis
 ```
 
-This command has not been run on Windows yet.
+CI runs it on Windows for one service, KMS, in a clone.
 
 ### Limits {#any-service-limits}
 
 - **The script builds the generator on each run.** Measured on a Linux machine with 4 CPUs, with the
   packages already in Blood's cache: about 7 seconds before `list` answers, and about 13 seconds for
   `add kms` with its check. A generator built by hand, the third way, is built once.
-- **Fetching the generator from GitHub is not proven before the release.** `scripts/check-add-client.sh`
+- **Fetching the generator from GitHub is not proven.** `scripts/check-add-client.sh`
   runs the script against a copy of the checkout, committed and tagged in a scratch directory and
   named by a `file://` address. No run has fetched `codegen` from GitHub yet.
 - **A project on `v0.6.0` has to move first.** The script then stops and says that `add` is part of
   the generator since v0.7.0.
-- **The commands above name the `main` branch**, the script's address included. With 0.7.0 they name
-  its tag.
 
 ## Moving to another release {#moving}
 
@@ -492,8 +488,8 @@ error: package.lock: `aws` exceeds its package.blood edge: the ref pin
 A release is written against one Blood, and pins the libraries of the CRT. Before the two steps,
 install the Blood the release names and give the project that pin, with `blood toolchain use`, then
 run `scripts/build-crt.sh` and `scripts/install-crt.sh` again from a clone of the release. The first
-builds only what is no longer up to date. <Badge type="warning" text="coming in 0.7.0" /> From v0.7.0
-on, `scripts/install-crt.sh --prebuilt --version` with the new tag does the same
+builds only what is no longer up to date. Since v0.7.0
+`scripts/install-crt.sh --prebuilt --version` with the new tag does the same
 [from the release's archive](#crt-upgrade).
 
 ## Moving your project to Blood 0.0.23 {#blood-0-0-23}
@@ -527,13 +523,11 @@ project is not read any more and can be deleted.
 
 ## What is missing {#missing}
 
-- **Only the checked-in clients can be named.** The other services are
-  [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
-  like these.
-  <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch
-  [one command](#any-service) generates any other client into your project, and no fork is needed.
-- **A release is written against one Blood.** `v0.6.0` is written against Blood 0.0.23, and
-  pins it, as `v0.5.0` and `v0.4.0` did. `v0.3.0` and `v0.2.0` were written against Blood
+- **Only the checked-in clients can be named.** The clients of the other services are not
+  published. Since 0.7.0 [one command](#any-service) generates any of them into your project, and
+  no fork is needed.
+- **A release is written against one Blood.** `v0.7.0` is written against Blood 0.0.23, and
+  pins it, as `v0.6.0`, `v0.5.0` and `v0.4.0` did. `v0.3.0` and `v0.2.0` were written against Blood
   0.0.22. Blood 0.0.23 takes both as they are in a project of your own: with `v0.3.0` a program was
   checked, built and run there, and with `v0.2.0` it was checked. A clone of either tag pins 0.0.22,
   and Blood 0.0.23 refuses a pin older than itself until `BLOOD_TOOLCHAIN=0.0.22` names an installed
@@ -542,10 +536,10 @@ project is not read any more and can be deleted.
 - **Not on Windows.** A program that depends on `aws.crt` from Git does not link there: Blood 0.0.23
   refuses a directory outside the package on Windows. So this way of depending on the library is for
   Linux and macOS: see [step 1](#crt-windows) and [Limits](/project/limits#platform).
-- **The CRT is built from source** in v0.6.0, by the two scripts above.
-  <Badge type="warning" text="coming in 0.7.0" /> From v0.7.0 on a release carries it
-  [as an archive](#crt-archive) for Linux on glibc and for macOS 15 on arm64. Every other system
-  still builds it.
+- **The CRT is a second step.** It is built from source by the two scripts above, or since
+  v0.7.0 taken from a release, which carries it [as an archive](#crt-archive) for Linux on glibc
+  and for macOS 15 on arm64. Every other system builds it. An install from an archive was run on
+  Linux x86-64, with the pre-release `v0.7.0-rc.1`. None was run on macOS outside CI.
 
 Inside this repository none of this applies: a package next to `examples` is a member of the
 workspace, and [Getting started](/guide/getting-started#in-a-package-of-your-own) shows that way.

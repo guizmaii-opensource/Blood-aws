@@ -99,9 +99,9 @@ library.
 | `CRT_PREFIX` | `build-crt.sh`, `install-crt.sh` | Where the libraries are installed, and where `install-crt.sh` copies them from | `aws/crt/vendor` |
 | `CRT_CFLAGS` | `build-crt.sh` | Extra flags for the C compiler, such as `-fsanitize=thread` | none |
 | `CRT_BUILD_TYPE` | `build-crt.sh` | The CMake build type | `Release` |
-| `CRT_ARCHIVE_DIR` | `package-crt.sh` | <Badge type="warning" text="coming in 0.7.0" /> Where `--build` builds the CRT it packs | `~/.cache/blood-aws/crt-archive` |
-| `CRT_REPOSITORY` | `install-crt.sh` | <Badge type="warning" text="coming in 0.7.0" /> The repository whose release `--prebuilt` reads, and whose workflow has to have built the archive | `guizmaii-opensource/blood-aws` |
-| `CRT_INSTALL_ROOT` | `install-crt.sh` | <Badge type="warning" text="coming in 0.7.0" /> A directory to install under, as `DESTDIR` is. Blood finds nothing there | none |
+| `CRT_ARCHIVE_DIR` | `package-crt.sh` | Where `--build` builds the CRT it packs. New in 0.7.0 | `~/.cache/blood-aws/crt-archive` |
+| `CRT_REPOSITORY` | `install-crt.sh` | The repository whose release `--prebuilt` reads, and whose workflow has to have built the archive. New in 0.7.0 | `guizmaii-opensource/blood-aws` |
+| `CRT_INSTALL_ROOT` | `install-crt.sh` | A directory to install under, as `DESTDIR` is. Blood finds nothing there. New in 0.7.0 | none |
 | `CC` | `build-crt.sh`, `check-shim.sh` | The C compiler | the system's; `clang` in `check-shim.sh` |
 | `SHIM_CHECK_CACHE` | `check-shim.sh` | Where the sanitized copies of the CRT are kept | `~/.cache/blood-aws/sanitized` |
 | `XDG_CACHE_HOME` | `build-crt.sh`, `check-shim.sh` | The directory that stands in for `~/.cache` in the two defaults above | `~/.cache` |

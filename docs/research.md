@@ -523,7 +523,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 1,062 unit tests in 0.6.0, where 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
+- 1,133 unit tests in 0.7.0, where 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
   server, the transfer manager against a fake of the S3 client, the generator, the snippets of the website, and the twelve generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -887,12 +887,13 @@ arrive. What remains, in rough order of value:
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
     rest of the clients. Only twelve of the 459 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
-    for 1.88 million lines in Git. The CRT stays a build from source on the user's machine
-    until Blood can ship native libraries with a package.
-    **Coming in 0.7.0, not in v0.6.0:** the clients are not published generated, and that is
-    decided. On the `main` branch one command, `add` of the generator, fetches the model of
-    one service at the pinned commit, checks its SHA-256 and writes the client into the
-    project that asks for it.
+    for 1.88 million lines in Git. Done in 0.7.0, another way: the clients are not published
+    generated, and that is decided. One command, `add` of the generator, fetches the model of
+    one service at the pinned commit, checks its size and its SHA-256 and writes the client
+    into the project that asks for it. The CRT was a build from source on the user's machine.
+    Since 0.7.0 a release also carries it built, as archives for Linux x86-64 and arm64, macOS
+    arm64 and Windows x86-64, which `scripts/install-crt.sh --prebuilt` checks and installs.
+    It stays a second step until Blood can ship native libraries with a package.
 
 Smaller things known to be missing are on the [Limits](project/limits.md) page.
 

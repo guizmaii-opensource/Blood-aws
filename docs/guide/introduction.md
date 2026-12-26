@@ -27,9 +27,9 @@ once, where the program starts:
 
 <ClientList />
 
-  `aws.s3control` is new in 0.6.0. Any other client is [generated](/guide/generating) in a clone.
-  <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch [one command](/guide/your-project#any-service) generates it, in a clone or
-  in a project of your own. Not in v0.6.0.
+  `aws.s3control` is new in 0.6.0. Any other client is [generated](/guide/generating). Since
+  0.7.0 [one command](/guide/your-project#any-service) generates it, in a clone or in a project
+  of your own.
 
 - **A runtime**, in Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, retries,
   idempotency tokens, a Signature Version 4 signer, and the derivers that write a client from a
@@ -77,7 +77,7 @@ It is young, and the language under it is early pre-alpha:
   AWS's published test vectors and on AWS Emulator, which verifies every request it is sent.
 - It runs on Linux and macOS. On Windows it builds and passes its tests inside a clone of this
   repository, and a program of your own cannot depend on it yet. The CRT is built from source by a
-  script.
+  script, or since 0.7.0 taken from [the archive of a release](/guide/your-project#crt-archive).
 
 [Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) what separates it from
 an SDK you would run in production.

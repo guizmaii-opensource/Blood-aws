@@ -1,6 +1,6 @@
 ---
 title: Roadmap
-description: What 0.5.0 and 0.6.0 hold, and what is still missing for production use - distribution in 0.7.0, and what 1.0.0 takes.
+description: What 0.5.0, 0.6.0 and 0.7.0 hold, and what is still missing for production use - what waits on Blood and on aws-c-http, and what 1.0.0 takes.
 ---
 
 # Roadmap
@@ -14,7 +14,7 @@ None of the versions to come has a date.
 | 0.4.0 | Send a stream, and speak HTTP/2 | <a :href="$facts.repository + '/issues/3'" target="_blank" rel="noreferrer">#3</a>, released, but for what is said [below](#streaming) |
 | 0.5.0 | Typed errors, unions and defaults; the retry strategies of the SDKs, pagination and waiters; checksums and presigned URLs for Amazon S3; the endpoints of an account and endpoint discovery | <a :href="$facts.repository + '/issues/4'" target="_blank" rel="noreferrer">#4</a> and <a :href="$facts.repository + '/issues/5'" target="_blank" rel="noreferrer">#5</a>, and the parts of #6 and #7 named [below](#released-0-5-0). Released |
 | 0.6.0 | Every feature that is left: the rest of Amazon S3 and of signing, the rest of credentials and of endpoints | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> and <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a>, but for the two items named [below](#released-0-6-0). Released |
-| 0.7.0 | Distribution: every client one command away, the rule for versions, the CRT without building it by hand, Windows for a program of your own, aws-c-http as it is released | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a> |
+| 0.7.0 | Distribution: every client one command away, the rule for versions, the CRT without building it by hand | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a>, but for the two items named [below](#not-in-0-7-0). Released |
 | 1.0.0 | The promise | <a :href="$facts.repository + '/issues/9'" target="_blank" rel="noreferrer">#9</a> |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
@@ -22,8 +22,8 @@ versions, and what was left moved up twice: 0.5.0 was released as one version wh
 planned, and 0.6.0 holds what issues #6 and #7 list, where each had a version of its own. An issue
 may still carry an older number in its title. This page is the plan.
 
-The latest release is 0.6.0, and `blood pkg add` of the tag `v0.6.0` is what the guide installs.
-The next is 0.7.0, [distribution](#distribution), and then [1.0.0](#before-1-0-0).
+The latest release is 0.7.0, and `blood pkg add` of the tag `v0.7.0` is what the guide installs.
+The next is [1.0.0](#before-1-0-0).
 
 ## Done so far
 
@@ -31,7 +31,7 @@ Every protocol of AWS's models: the awsJson protocols, restJson1, restXml with A
 ec2Query and rpcv2Cbor; idempotency tokens; endpoint rules; bearer tokens and operations without a
 signature; answers [read as they arrive](/guide/streams), a body of any size and a stream of events;
 request bodies [written piece by piece](/guide/streams#uploads), and
-[calls that go both ways](/guide/streams#duplex) over HTTP/2; everything 0.5.0 and 0.6.0 hold,
+[calls that go both ways](/guide/streams#duplex) over HTTP/2; everything 0.5.0, 0.6.0 and 0.7.0 hold,
 [below](#released-0-5-0); CI; the runs against AWS's own emulator, where an example speaks each
 protocol; a client generated for {{ $n($t.generated_services) }} of {{ $n($t.services) }} services.
 
@@ -254,6 +254,58 @@ Two items of the two issues are not in it:
 - **Signing and resolving credentials without holding a worker** waits for Blood: see
   [The rest of the waiting](#the-rest-of-the-waiting).
 
+## Released in 0.7.0 {#distribution}
+
+0.7.0 is distribution, issue #8. It was planned as 0.8.0. Blood has no registry: a package is
+published by pushing a Git repository and tagging it, and it is fetched as source. Blood
+{{ $facts.blood_version }} fetches this repository from GitHub, and its releases are tags. Of the
+four items of the issue two are done and one is decided. The fourth and Windows are named at the
+end of this section. No change of 0.7.0 breaks source code: the runtime, the binding and the
+checked-in clients are those of 0.6.0 but for the version they carry.
+
+- **All the clients.** <span class="capitalize">{{ $word($facts.clients.length) }}</span> are
+  checked in, and [one command](/guide/your-project#any-service) generates the client of any of the
+  {{ $n($t.services) }} services into a project: `blood run aws.codegen.main -- add kms` in a clone,
+  `scripts/add-client.sh` without one. The model is fetched at the pinned commit and checked by its
+  size and its SHA-256 against a [catalog](/guide/generating#catalog). Publishing every generated
+  package, in a repository or a branch for each release, was the other way, and it is decided
+  against: {{ $n($t.generated_lines) }} lines to host and to generate again at each release, for a
+  convenience the command gives.
+- **A rule for versions.** Decided. One version number covers the runtime, the generator and the
+  checked-in clients. An update of the models alone is a patch release. A change to the public API of
+  the runtime is a minor release until 1.0.0.
+- **The CRT without building it by hand.** Each release carries the CRT as archives for Linux
+  x86-64 and arm64, macOS arm64 and Windows x86-64, with `SHA256SUMS`, built and attested by the
+  workflow `release-crt.yml`. `scripts/install-crt.sh --prebuilt --version v0.7.0`
+  [checks one and installs it](/guide/your-project#crt-archive): by its SHA-256, by its build
+  provenance through `gh` when that is there, and file by file against its manifest. With `--vendor`
+  it unpacks the archive into a clone, which is what Windows gets. Building from source stays the
+  default. It is still a second step beside `blood pkg add`: that goes when Blood has a way to ship
+  native libraries with a package, or for a package to build what it links.
+
+### What the rehearsal showed {#rehearsal-0-7-0}
+
+The way from a tag to an installed CRT was rehearsed on the pre-release `v0.7.0-rc.1`:
+
+- the release workflow built the four archives, attested them and attached them to the release
+  with `SHA256SUMS`;
+- `scripts/install-crt.sh --prebuilt --version v0.7.0-rc.1` installed the archive on Linux x86-64,
+  and a program outside the checkout linked against it;
+- `gh attestation verify`, with [the arguments the guide gives](/guide/your-project#crt-archive),
+  passed for the archives of Linux, macOS and Windows, and refused a wrong tag;
+- the manifest of the Linux x86-64 archive says it was built on glibc 2.35 and names 2.33 as the
+  oldest glibc it takes.
+
+Left: no install from an archive has been run on macOS or on Windows outside CI.
+
+### Not in 0.7.0 {#not-in-0-7-0}
+
+Two things that were planned for it are not in it, and neither is in this project's hands:
+
+- **Windows for a program of your own** waits for Blood: see [Windows](#windows).
+- **aws-c-http as it is released** waits for a release of that library: see
+  [aws-c-http](#aws-c-http).
+
 ## What remains
 
 ### The other half of streaming {#streaming}
@@ -280,45 +332,24 @@ is still open too: a limit on
 it arrives, which takes a second patch to aws-c-http, and tests that call a generated client for the
 two forms of event streams that no checked-in client has.
 
-### 0.7.0: distribution {#distribution}
+### Windows {#windows}
 
-*0.7.0, issue #8.* It was planned as 0.8.0. Blood has no registry: a package is published by pushing a Git repository and tagging it, and
-it is fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub, and its
-releases are tags. Of its four items the first and the third are done on the `main` branch, the
-second is decided, and one is open:
-
-- **All the clients.** <Badge type="warning" text="coming in 0.7.0" /> Done on the `main` branch, not in v0.6.0.
-  <span class="capitalize">{{ $word($facts.clients.length) }}</span> are checked in, and
-  [one command](/guide/your-project#any-service) generates the client of any of the
-  {{ $n($t.services) }} services into a project: `blood run aws.codegen.main -- add kms` in a clone,
-  `scripts/add-client.sh` without one. Publishing every generated package, in a repository or a branch
-  for each release, was the other way, and it is decided against: {{ $n($t.generated_lines) }} lines
-  to host and to generate again at each release, for a convenience the command gives.
-- **A rule for versions.** Decided. One version number covers the runtime, the generator and the
-  checked-in clients. An update of the models alone is a patch release. A change to the public API of
-  the runtime is a minor release until 1.0.0.
-- **The CRT without building it by hand.** <Badge type="warning" text="coming in 0.7.0" /> Done on the `main` branch, not in v0.6.0. From
-  v0.7.0 on, each release carries the CRT as archives for Linux x86-64 and arm64, macOS arm64 and
-  Windows x86-64, with `SHA256SUMS`, built and attested by the workflow `release-crt.yml`.
-  `scripts/install-crt.sh --prebuilt --version v0.7.0` [checks one and installs it](/guide/your-project#crt-archive),
-  and with `--vendor` unpacks it into a clone. Building from source stays the default. It is still a
-  second step beside `blood pkg add`: that goes when Blood has a way to ship native libraries with a
-  package, or for a package to build what it links. The first release to publish archives will be
-  the first to prove the whole way.
-- **aws-c-http as it is released.** `scripts/build-crt.sh` builds aws-c-http with
-  [one patch](/reference/shim#answered-early), one line. It goes when a release of aws-c-http has
-  that check.
-
-### Windows
-
-*0.7.0, with distribution.* Linux and macOS are covered, and on Windows the workspace builds and its tests pass in CI: see
-[Limits](/project/limits#platform). <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch a clone needs no C build there:
+*No version: when Blood allows it.* It was planned for 0.7.0. Linux and macOS are covered, and on
+Windows the workspace builds and its tests pass in CI: see [Limits](/project/limits#platform).
+Since 0.7.0 a clone needs no C build there:
 `scripts/install-crt.sh --prebuilt --version v0.7.0 --vendor` unpacks the release's archive into it.
 Two things are missing. A program outside a clone that depends on `aws.crt` from Git does not link:
 Blood 0.0.23 refuses a directory outside the package on Windows, wherever the CRT is put. CI tried
 it. And a request waits for its response inside a C call, because Blood's poller takes sockets only
 on Windows. Both wait on Blood: the first on a tree of Windows among those a package may name, or on
 a way for a package to build what it links.
+
+### aws-c-http as it is released {#aws-c-http}
+
+*No version: when a release of aws-c-http has the fix.* It was planned for 0.7.0.
+`scripts/build-crt.sh` builds aws-c-http with [one patch](/reference/shim#answered-early), one line,
+and the archives of a release are built the same way. The patch goes when a release of aws-c-http
+has that check.
 
 ### Before 1.0.0 {#before-1-0-0}
 

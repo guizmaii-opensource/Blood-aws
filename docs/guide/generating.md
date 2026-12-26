@@ -1,6 +1,6 @@
 ---
 title: Generating a service
-description: Generate the client of any supported AWS service from its Smithy model, with scripts/generate.sh in v0.6.0 and with one command in 0.7.0, and what the generator writes.
+description: Generate the client of any supported AWS service from its Smithy model, with one command since 0.7.0 or with scripts/generate.sh, and what the generator writes.
 ---
 
 # Generating a service
@@ -13,12 +13,12 @@ Blood, turns one model into one Blood package.
 {{ $facts.clients.length }} packages are checked in (`aws.s3control` is the newest, since 0.6.0). Any other service that speaks
 {{ $list($spoken) }} is two commands and one line away.
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch it is [one command](#add):
-`blood run aws.codegen.main -- add kms`. Not in v0.6.0, where the four steps below are the way.
+Since 0.7.0 it is also [one command](#add):
+`blood run aws.codegen.main -- add kms`. In 0.6.0 the four steps below were the only way.
 
 ## Add a service to the workspace
 
-These are the steps of v0.6.0. They still work on the `main` branch, and they are still how a client
+These were the steps of 0.6.0. They still work, and they are still how a client
 becomes one of the checked-in ones.
 
 1. **Fetch the models**, at the commit the checked-in packages were generated from:
@@ -60,7 +60,7 @@ packages are checked in: a program does not need the models or the generator to 
 
 ## Add a service with one command {#add}
 
-<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0. On the `main` branch the generator has
+*New in 0.7.0.* The generator has
 a command that does the fetching and the generating. In a clone of the repository:
 
 ```sh
@@ -367,7 +367,7 @@ git diff --stat aws/
 
 When it is good, change `COMMIT` in <SourceLink path="scripts/fetch-models.sh" /> in the same change.
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch the [catalog](#catalog) has to
+Since 0.7.0 the [catalog](#catalog) has to
 follow, in the same change. `scripts/index-models.sh` writes it from a whole checkout of the models at
 the new commit:
 

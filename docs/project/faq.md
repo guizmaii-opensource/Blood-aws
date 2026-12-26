@@ -88,10 +88,10 @@ Blood.
 
 ## Do I have to build the C libraries myself? {#build-c}
 
-In v0.6.0, yes: `scripts/build-crt.sh` builds them from pinned sources, in
+Up to v0.6.0, yes: `scripts/build-crt.sh` builds them from pinned sources, in
 {{ $facts.measured.timings.build_crt }}.
 
-<Badge type="warning" text="coming in 0.7.0" /> From v0.7.0 on, no, on Linux with glibc, on macOS 15 on arm64, and in a clone on Windows.
+Since v0.7.0, no, on Linux with glibc, on macOS 15 on arm64, and in a clone on Windows.
 Each release carries the CRT as an archive, and `scripts/install-crt.sh --prebuilt --version v0.7.0`
 checks it and installs it. With `--vendor` it goes into a clone in place of the build.
 [In a project of your own](/guide/your-project#crt-archive) says what is checked and whom you then
@@ -124,17 +124,17 @@ Since 0.6.0 the layers of `aws.crt` [sign SigV4A](/guide/endpoints#sigv4a). Sinc
 Yes, in two ways: [generate it](/guide/generating), or
 [declare the operations you need by hand](/guide/handwritten-service).
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch generating it is [one command](/guide/generating#add), in a clone or in
-[a project of your own](/guide/your-project#any-service). Not in v0.6.0, where a client is generated
+Since 0.7.0 generating it is [one command](/guide/generating#add), in a clone or in
+[a project of your own](/guide/your-project#any-service). In 0.6.0 a client was generated
 in a clone or a fork.
 
 ## Why are not all the clients checked in? {#why-not-all}
 
 <span class="capitalize">{{ $word($facts.clients.length) }}</span> are. All
 {{ $n($t.generated_services) }} would be {{ $n($t.generated_lines) }} lines to host and to generate
-again at each release. <Badge type="warning" text="coming in 0.7.0" /> The decision is not to publish them generated: on the `main` branch
+again at each release. The decision is not to publish them generated: since 0.7.0
 [one command](/guide/your-project#any-service) generates the one a program needs, from the model at
-the commit the release pins. Not in v0.6.0.
+the commit the release pins.
 
 ## Why is there no `async`?
 
@@ -167,7 +167,8 @@ allows, or close to it. The generator writes the same code out for them. See
 
 Blood has no registry. A package is a folder of a Git repository, `blood pkg add` fetches it as
 source at a tag or a commit, and `package.lock` pins what was fetched. So "published" means pushed and
-tagged, and nothing is distributed compiled. A release of this project is a tag of its repository,
+tagged, and no package is distributed compiled. Since 0.7.0 a release also carries the C
+libraries built, as [archives](/guide/your-project#crt-archive). A release of this project is a tag of its repository,
 `v{{ $facts.library_version }}` being the latest, and Blood {{ $facts.blood_version }} fetches it
 from GitHub: [In a project of your own](/guide/your-project) has the commands.
 

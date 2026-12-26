@@ -12,9 +12,9 @@ repository.
 | Script | What it does |
 |---|---|
 | [`build-crt.sh`](#build-crt) | Builds the AWS Common Runtime into `aws/crt/vendor` |
-| [`install-crt.sh`](#install-crt) | Copies that build to where a program outside the workspace finds it. <Badge type="warning" text="coming in 0.7.0" /> Or installs the archive of a release |
-| [`package-crt.sh`](#package-crt) | <Badge type="warning" text="coming in 0.7.0" /> Packs a built CRT into the archive a release carries |
-| [`check-prebuilt.sh`](#check-prebuilt) | <Badge type="warning" text="coming in 0.7.0" /> Checks such an archive and the installer that takes it |
+| [`install-crt.sh`](#install-crt) | Copies that build to where a program outside the workspace finds it. Since 0.7.0 it also installs the archive of a release |
+| [`package-crt.sh`](#package-crt) | Packs a built CRT into the archive a release carries. New in 0.7.0 |
+| [`check-prebuilt.sh`](#check-prebuilt) | Checks such an archive and the installer that takes it. New in 0.7.0 |
 | [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
@@ -23,9 +23,9 @@ repository.
 | [`check-shim.sh`](#check-shim) | Runs the C shim's own checks, plain and under sanitizers |
 | [`install-aws-emulator.sh`](#install-aws-emulator) | Installs AWS Emulator from AWS's Debian package |
 | [`integration.sh`](#integration) | Runs the examples end to end against AWS Emulator |
-| [`add-client.sh`](#add-client) | <Badge type="warning" text="coming in 0.7.0" /> Generates the client of one service into a project of your own, without a clone |
-| [`check-add-client.sh`](#check-add-client) | <Badge type="warning" text="coming in 0.7.0" /> Makes such a project, generates a client into it, and checks, builds and runs it |
-| [`index-models.sh`](#index-models) | <Badge type="warning" text="coming in 0.7.0" /> Writes the catalog of the services the generator's `add` reads |
+| [`add-client.sh`](#add-client) | Generates the client of one service into a project of your own, without a clone. New in 0.7.0 |
+| [`check-add-client.sh`](#check-add-client) | Makes such a project, generates a client into it, and checks, builds and runs it. New in 0.7.0 |
+| [`index-models.sh`](#index-models) | Writes the catalog of the services the generator's `add` reads. New in 0.7.0 |
 
 ## `build-crt.sh` {#build-crt}
 
@@ -87,7 +87,7 @@ CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt
 Sources and build trees go to `CRT_WORK_DIR`, `~/.cache/blood-aws/crt` by default. One build at a
 time uses that directory: a second one that is started meanwhile says so and stops.
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0:
+*New in 0.7.0:*
 
 ```sh
 scripts/build-crt.sh --pins     # print the table of what is built, and build nothing
@@ -134,7 +134,7 @@ sudo CRT_PREFIX=/tmp/crt-debug scripts/install-crt.sh
 
 ### From the archive of a release {#install-crt-prebuilt}
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0. Everything from
+*New in 0.7.0.* Everything from
 here to the end of this section is new there. Copying a build of this machine, above, stays the
 default and works as before.
 
@@ -277,7 +277,7 @@ longer counts it among the system directories a package may name, and stops with
 
 ## `package-crt.sh` {#package-crt}
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+*New in 0.7.0.*
 
 ```sh
 scripts/package-crt.sh v0.7.0 OUT            # pack aws/crt/vendor (or $CRT_PREFIX) as it is
@@ -321,7 +321,7 @@ too. `--build` needs what `build-crt.sh` needs.
 
 ## `check-prebuilt.sh` {#check-prebuilt}
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+*New in 0.7.0.*
 
 ```sh
 scripts/package-crt.sh v0.7.0 OUT
@@ -438,7 +438,7 @@ scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
 
 The first form regenerates the service packages checked into the workspace, then type-checks it. To add
 a service, add a `generate` line to the list near the end of the script: see
-[Generating a service](/guide/generating). <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch
+[Generating a service](/guide/generating). Since 0.7.0
 `blood run aws.codegen.main -- add SERVICE` [does it in one command](/guide/generating#add), and the
 line is for a client that is to be checked in.
 
@@ -560,7 +560,7 @@ What it sets for each example is what a program of your own needs to reach an em
 
 ## `add-client.sh` {#add-client}
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+*New in 0.7.0.*
 
 ```sh
 sh add-client.sh SERVICE [OPTIONS]
@@ -597,7 +597,7 @@ what it fetched in its package cache.
 
 ## `check-add-client.sh` {#check-add-client}
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+*New in 0.7.0.*
 
 ```sh
 scripts/check-add-client.sh MODELS_DIR    # the models from a checkout
@@ -647,7 +647,7 @@ machine with 4 CPUs.
 
 ## `index-models.sh` {#index-models}
 
-<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+*New in 0.7.0.*
 
 ```sh
 scripts/fetch-models.sh DIR

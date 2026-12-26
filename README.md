@@ -200,7 +200,13 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   `use_arn_region`, regional endpoints. Endpoint discovery for the operations of DynamoDB that
   allow it, when `endpoint_discovery` asks for it. A twelfth checked-in client,
   `aws.s3control`, with the Outposts ARNs of S3 Control.
-- **Tested.** 1,062 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **New in 0.7.0: distribution.** The client of any of the 459 services in one command:
+  `blood run aws.codegen.main -- add <service>` in a clone, `scripts/add-client.sh` in a project
+  of your own. The model is fetched at a pinned commit and checked by size and SHA-256 against
+  a catalog. The AWS Common Runtime built with each release, for Linux x86-64 and arm64, macOS
+  arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v0.7.0` checks an
+  archive and installs it. One rule for versions. No change of 0.7.0 breaks source code.
+- **Tested.** 1,133 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and eleven example programs against
   AWS Emulator on every push.
 
@@ -282,17 +288,17 @@ package gets no capability it was not handed: every package here asks for `.Cloc
 
 ```sh
 # The CRT, where a fetched package finds it: /usr/local/{include,lib}/blood-aws-crt
-git clone --depth 1 --branch v0.6.0 https://github.com/guizmaii-opensource/blood-aws.git
+git clone --depth 1 --branch v0.7.0 https://github.com/guizmaii-opensource/blood-aws.git
 (cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
 
 # In your project: the runtime, the binding to the CRT, and one line for each service
-REPO=github:guizmaii-opensource/blood-aws@v0.6.0
+REPO=github:guizmaii-opensource/blood-aws@v0.7.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 ```
 
-**Coming in 0.7.0, not in v0.6.0:** from v0.7.0 on each release carries the CRT built, as an
+Since 0.7.0 each release carries the CRT built, as an
 archive for Linux x86-64 and arm64 (glibc), macOS arm64 (macOS 15 or newer) and Windows x86-64,
 with a `SHA256SUMS` file and a GitHub attestation of where it was built. The same script fetches
 the archive of your system, checks it and installs it, with no CMake and no C build:
@@ -322,9 +328,8 @@ link there, because Blood 0.0.23 refuses a directory outside the package on Wind
 has the details.
 
 `scripts/check-consumer.sh` does this on every push with a program of its own, which it then
-checks, builds and runs. Only the twelve checked-in clients can be named this way: another
-service is [generated](#every-service) into a fork of yours first.
-**Coming in 0.7.0, not in v0.6.0:** on the `main` branch one command generates the client of any of the 459 services into
+checks, builds and runs. Only the twelve checked-in clients can be named this way.
+Since 0.7.0 one command generates the client of any other of the 459 services into
 your project, as the namespace `<package>.aws.<name>` of your own package. From a clone it is
 `blood run aws.codegen.main -- add kinesis --project DIR`, and without one
 `sh add-client.sh kinesis` with [scripts/add-client.sh](scripts/add-client.sh). The clients are
@@ -368,7 +373,7 @@ scripts/generate.sh --all api-models-aws/models /tmp/all-aws
 ```
 
 `scripts/generate.sh` lists the services to check in: add a line for a new one, and depend on
-its package. **Coming in 0.7.0, not in v0.6.0:** `blood run aws.codegen.main -- add kms` fetches the
+its package. Since 0.7.0 `blood run aws.codegen.main -- add kms` fetches the
 model of one service at the pinned commit, checks its size and its SHA-256, writes `aws/kms`
 and type-checks it, and `blood run aws.codegen.main -- list` prints the 459 services. The
 line in `scripts/generate.sh` is then for a client that is to be checked in.
@@ -484,8 +489,8 @@ of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.
 | End to end | `scripts/integration.sh` | The eleven examples against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. It verifies every signature itself, and has to refuse a request signed with another secret |
 | AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers over TLS, verified against the system's trust store, and refuses them |
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace fetches the packages with `blood pkg add`, is refused until it grants their capabilities, then builds and sends a signed request |
-| The client of any service | `scripts/check-add-client.sh` | **Coming in 0.7.0, not in v0.6.0:** the client of Amazon Kinesis is generated into a program outside the workspace, which then builds and runs as far as the connection, to a port nothing listens on. The refusals come with their exit statuses |
-| The CRT archives | `scripts/package-crt.sh --build`, `scripts/check-prebuilt.sh --install` | **Coming in 0.7.0, not in v0.6.0:** the CRT is built and packed as a release does it, for Linux x86-64 and arm64, macOS arm64 and Windows x86-64. The installer refuses what it must, installs the archive, and a program outside the workspace links against it. With `--vendor` the archive is unpacked into the clone, and an example built on it sends one request to the real Amazon SQS. On Windows only the refusals and the `--vendor` steps run |
+| The client of any service | `scripts/check-add-client.sh` | New in 0.7.0. The client of Amazon Kinesis is generated into a program outside the workspace, which then builds and runs as far as the connection, to a port nothing listens on. The refusals come with their exit statuses |
+| The CRT archives | `scripts/package-crt.sh --build`, `scripts/check-prebuilt.sh --install` | New in 0.7.0. The CRT is built and packed as a release does it, for Linux x86-64 and arm64, macOS arm64 and Windows x86-64. The installer refuses what it must, installs the archive, and a program outside the workspace links against it. With `--vendor` the archive is unpacked into the clone, and an example built on it sends one request to the real Amazon SQS. On Windows only the refusals and the `--vendor` steps run |
 | The website | `blood test examples` | Every snippet of the guide compiles and does what its page says |
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, on Linux
@@ -570,8 +575,9 @@ only reads, with real credentials would close that gap.
 - **rpcv2Cbor has met AWS Emulator, and not AWS**: EventBridgeV2 answers the example there, for
   seven operations. No request of this protocol has been sent to AWS itself.
 - **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
-  of your own cannot depend on the packages yet. Everywhere, the CRT is built from source by a
-  script.
+  of your own cannot depend on the packages yet: Blood 0.0.23 refuses the directory the CRT is
+  installed in. The CRT is built from source by a script, or since 0.7.0 taken from the archive
+  of a release. No install from an archive has been run on macOS or Windows outside CI.
 
 [Limits][site-limits] has every one of them in detail, and the [roadmap][site-roadmap] says
 what comes next.
