@@ -221,6 +221,7 @@ None of the ten has met AWS or the emulator. What the services make of the URL i
 ## What the generator leaves out
 
 An operation the generator cannot get right is left out, with its reason, and the rest of its
-service is generated: {{ $n($t.skipped_operations) }} {{ $t.skipped_operations === 1 ? 'operation' : 'operations' }} in {{ $word($t.services_with_skipped) }} {{ $t.services_with_skipped === 1 ? 'service' : 'services' }} today, an operation that sends
-events with a member in the headers of their message. A client's page lists the ones it lacks, and
-[Limits](/project/limits#streaming) has the reasons.
+service is generated. A client's page lists the ones it lacks.
+<template v-if="$t.skipped_operations === 0">On today's models no operation is left out.</template>
+<template v-else>Operations left out today: {{ $n($t.skipped_operations) }}. [Coverage](/services/) names them.</template>
+[Limits](/project/limits#streaming) has the forms the generator does not take.

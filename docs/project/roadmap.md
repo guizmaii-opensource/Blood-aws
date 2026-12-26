@@ -317,14 +317,11 @@ events while it is answered with one: [calls that go both ways](/guide/streams#d
 {{ $n($t.duplex_operations) }} operations whose input and output are both streams of events, and
 Kinesis `SubscribeToShard`, which only receives, over HTTP/2.
 
-What is left of it before it can be said to work:
-
-- one such call against a service or an emulator: none has been made, and over TLS, where HTTP/2
-  is asked for in the handshake, the transport has not been run at all;
-- the one operation the generator still leaves out, whose events carry a member in the headers of
-  their message:
-
-<CoverageNumbers show="skips" />
+What is left of it before it can be said to work is one such call against a service or an
+emulator: none has been made, and over TLS, where HTTP/2 is asked for in the handshake, the
+transport has not been run at all. All of the operations are generated. The last one, SageMaker
+Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`, came after 0.7.0, with
+[members of events that travel as headers](/guide/streams#event-headers).
 
 [Limits](/project/limits#streaming) has the whole list. What the reviews of 0.3.0 found and left
 is still open too: a limit on
@@ -364,6 +361,11 @@ speak nothing else. But an emulator is not AWS, and no answer of the real servic
 has been read, not even a recorded one in a test. One read-only call to EventBridgeV2 with real
 credentials would say whether AWS and the client agree as the emulator and the client do. See
 [Limits](/project/limits#protocols).
+
+One thing that was open is done. Every operation of AWS's models is generated:
+{{ $n($t.generated_operations) }} of {{ $n($t.operations) }}. The last was a call that goes both
+ways, of SageMaker Runtime HTTP/2, and it came after 0.7.0. A first such call against a service or
+an emulator is still to be made: see [the other half of streaming](#streaming).
 
 Then what a promise takes: a program that has run on it for a while, fuzzing of everything that reads
 bytes from the network, a review of the public API, and a written policy on what a version may change.

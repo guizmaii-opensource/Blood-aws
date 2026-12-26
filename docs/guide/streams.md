@@ -365,10 +365,69 @@ test vector of the CRT's own signer (aws-c-auth) come out the same in
 <SourceLink path="aws/sigv4_tests.blood" />. A call under a [bearer token](/guide/credentials#bearer),
 or one the model leaves unsigned, sends its events as they are.
 
+The signature of an event covers the whole message inside, so the
+[members that are headers](#event-headers) are signed with the payload.
+
 The events carry no key id: the service checks them with the key that signed the request. So a
 signer is told that key id with every event, and fails as `CredentialsChanged` when the credentials
 it has by then are others, instead of sending events that the service would refuse. A call that
 outlives its temporary credentials ends there, and is begun again.
+
+### Events with header members {#event-headers}
+
+A model can mark a member of an event as a header of its message (`smithy.api#eventHeader`). The
+member is then sent as a header named after it, and not in the payload. One operation of AWS's
+models has such members: SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`.
+
+The generated union and its structures look like any other. This is from
+`aws.sagemakerruntimehttp2`, without the doc comments and the `@std.Json` attributes:
+
+```text
+pub struct RequestPayloadPart {
+    pub bytes: Option<aws.Blob> = .None
+    pub data_type: Option<str> = .None
+    pub completion_state: Option<str> = .None
+    pub p: Option<str> = .None
+}
+
+pub enum RequestStreamEvent {
+    PayloadPart(RequestPayloadPart),
+    Unknown(str),
+}
+```
+
+The difference is in what writes an event into its message. `bytes` is the payload, and the three
+other members are headers:
+
+```text
+.PayloadPart(e) => {
+    let message = aws.eventstream.Message.event("PayloadPart", "application/octet-stream", aws.internal.sent_blob_opt(e.bytes))
+    aws.internal.sent_header_opt<str>(mut message, "DataType", e.data_type)
+    aws.internal.sent_header_opt<str>(mut message, "CompletionState", e.completion_state)
+    aws.internal.sent_header_opt<str>(mut message, "P", e.p)
+    message
+},
+```
+
+An event of the answer is read the same way:
+
+```text
+"PayloadPart" => .Some(.PayloadPart(ResponsePayloadPart {
+    bytes: .Some(aws.Blob.from_bytes(message.payload)),
+    data_type: aws.internal.event_header<str>(message, "DataType")?,
+    completion_state: aws.internal.event_header<str>(message, "CompletionState")?,
+    p: aws.internal.event_header<str>(message, "P")?,
+})),
+```
+
+A member that is not set sends no header, and a header that did not come leaves its member unset. A
+header can be a boolean, an integer, a string, a blob, a timestamp or an enum. A value of more than
+32,767 bytes fails the send, a timestamp has milliseconds, and a header of the wrong type fails
+that event as `MalformedEvent`. [Limits](/project/limits#streaming) has the rest.
+
+Nothing of this has run against SageMaker or an emulator. The tests of
+<SourceLink path="aws/event_headers_tests.blood" /> send and read a union written as the generator
+writes one, over transports that the tests play.
 
 ### HTTP/2 {#http2}
 
@@ -519,10 +578,9 @@ A call that goes both ways is the exception: a fake of the client answers it wit
 
 - **A call that has met a service.** Calls that go both ways, and HTTP/2, have run against
   [scripted peers only](#duplex-tested).
-- **An event to send with a member in the headers of its message.** The generator writes the events
-  a program sends as a payload alone. {{ $n($t.skipped_operations) }} operation of AWS's models needs
-  more and is left out, SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`:
-  [Limits](/project/limits#streaming) has the rest of what the generator does not take.
+- **An error with a member in the headers of its message.** An error that ends a stream is not read
+  from headers. No model has such an error. [Events with header members](#event-headers) says what
+  is read and written.
 - **Events in a request that gets a plain answer**, or in a request of a protocol other than
   restJson1. No operation of AWS's models at the pinned commit has either.
 - **Many calls on one HTTP/2 connection.** A connection carries [one exchange at a time](#http2).

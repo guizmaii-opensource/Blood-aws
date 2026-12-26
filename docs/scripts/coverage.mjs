@@ -207,7 +207,6 @@ function skipKind(shapes, opId) {
 
 const SKIP_LABELS = {
   'event-stream-input': 'an event stream in the input',
-  'event-stream-headers': 'an event to send with a member that travels as a header of its message',
   'event-stream-http2': 'an event stream the service sends over HTTP/2 only',
   'event-stream-output': 'an event stream in the output that the generator has no form for',
   stream: 'a stream the client cannot hold in memory',
@@ -216,12 +215,10 @@ const SKIP_LABELS = {
 
 /**
  * The kind of a skipped operation, from the generator's own reason where that says more than
- * the model does: an operation that is sent events while it answers is generated, but for one
- * whose events carry a member in the headers of the message; and an event stream in an output
- * is read as it arrives, but for one the generator has no HTTP/2 form for.
+ * the model does: an event stream in an output is read as it arrives, but for one the generator
+ * has no HTTP/2 form for.
  */
 function skipKindOf(shapes, opId, reason) {
-  if (/^its input event `[^`]+` has a member that travels as a header of the message /.test(reason ?? '')) return 'event-stream-headers'
   if (/ is an event stream the service sends over HTTP\/2 only /.test(reason ?? '')) return 'event-stream-http2'
   return skipKind(shapes, opId)
 }

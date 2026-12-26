@@ -129,6 +129,9 @@ const filtered = (protocol: string) => withBase(`/services/?protocol=${encodeURI
         <td class="num">{{ n(s.operations) }}</td>
         <td class="num">{{ n(s.services) }}</td>
       </tr>
+      <tr v-if="coverage.skips.length === 0">
+        <td colspan="3">No operation is skipped.</td>
+      </tr>
     </tbody>
     <tfoot>
       <tr>

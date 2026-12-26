@@ -20,7 +20,8 @@ const descending = ref(false)
 const STATUSES: { value: Status; label: string }[] = [
   { value: 'all', label: 'Every service' },
   { value: 'generated', label: 'Generated' },
-  { value: 'skipped', label: 'Generated, with skipped operations' },
+  // Offered only where a service has one.
+  ...(data.services.some((s: Service) => s.skipped.length > 0) ? [{ value: 'skipped' as Status, label: 'Generated, with skipped operations' }] : []),
   { value: 'refused', label: 'Refused' },
   { value: 'checked-in', label: 'Checked into the repository' },
 ]

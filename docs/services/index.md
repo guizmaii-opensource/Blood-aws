@@ -62,13 +62,17 @@ The generator refuses a model it cannot serve whole, and says why.
 
 ## Operations that are skipped
 
-An operation the generator cannot get right is left out, and the rest of its service is generated:
-{{ $n($t.skipped_operations) }} {{ $t.skipped_operations === 1 ? 'operation' : 'operations' }} in {{ $word($t.services_with_skipped) }} {{ $t.services_with_skipped === 1 ? 'service' : 'services' }}. The table above lists them service by service: choose
-*Generated, with skipped operations*.
+An operation the generator cannot get right is left out, and the rest of its service is generated.
+<template v-if="$t.skipped_operations === 0">On these models it skips none: {{ $n($t.generated_operations) }} of {{ $n($t.operations) }} operations are generated.</template>
+<template v-else>It skips {{ $n($t.skipped_operations) }} on these models. The table above lists them service by service: choose
+*Generated, with skipped operations*.</template>
 
-<CoverageNumbers show="skips" />
+Should a later model bring a form the generator does not take, the service file holds a comment with
+the reason where the operation would be, and the table above and the client's page name it.
 
-[Limits](/project/limits#streaming) says what is behind it.
+<CoverageNumbers v-if="$t.skipped_operations > 0" show="skips" />
+
+[Limits](/project/limits#streaming) has the forms it does not take.
 
 ## Operations that answer as they arrive {#streams}
 

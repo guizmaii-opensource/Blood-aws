@@ -145,7 +145,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 
 - **Every AWS service.** A generator written in Blood turns
   [AWS's Smithy models](https://github.com/aws/api-models-aws) into Blood packages: 459 of 459
-  services and 20,977 of 20,978 operations. Clients for S3, EC2, IAM,
+  services and 20,978 of 20,978 operations. Clients for S3, EC2, IAM,
   STS, SQS, SNS, DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler and EventBridgeV2 are
   checked in, and the others are [one command away](#every-service).
 - **All seven protocols, in pure Blood.** awsJson 1.0 and 1.1, restJson1, restXml, awsQuery,
@@ -160,14 +160,14 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   retried.
 - **Calls that go both ways, over HTTP/2.** An operation that is sent events while it answers
   with events returns an `aws.Duplex`: `send`, `end`, `answer`, `close`. Each event is signed
-  after the one before it. Generated for 9 operations in 6 services, Amazon Transcribe's
+  after the one before it. Generated for 10 operations in 7 services, Amazon Transcribe's
   `StartStreamTranscription` among them. Not yet tried against any
   service: see [Limits](#limits).
 - **Pagination and waiters, generated.** A function that gives the next page for each of the
   4,088 paginated operations of AWS's models, and one for each of their 443 waiters.
 - **Typed errors.** Every operation fails with one `aws.Error`, and `error.of(e)` of each
-  generated package tells which error of the model it is, with its members: 6,051 errors in
-  456 services. A union of a model is an `enum`.
+  generated package tells which error of the model it is, with its members: 6,057 errors in
+  457 services. A union of a model is an `enum`.
 - **Retries like the SDKs'.** `aws.Call.Retry.Standard` and `aws.Call.Retry.Adaptive`: full
   jitter, `Retry-After`, a retry quota, and a rate limit for a service that throttles. An
   error a model marks retryable is retried, and so is one Amazon S3 sends after a 200.
@@ -343,20 +343,18 @@ the models of 2026-12-22:
 
 | Protocol | Services | Operations | Among them |
 |---|---:|---:|---|
-| restJson1 | 274 | 10,754 | Lambda, API Gateway, EKS, Bedrock, IoT, EventBridge Scheduler |
+| restJson1 | 274 | 10,755 | Lambda, API Gateway, EKS, Bedrock, IoT, EventBridge Scheduler |
 | awsJson1_1 | 102 | 5,655 | KMS, ECS, Kinesis, Secrets Manager, SSM, CloudWatch Logs |
 | awsJson1_0 | 55 | 1,720 | DynamoDB, SQS, Step Functions |
 | awsQuery | 15 | 1,197 | IAM, STS, SNS, RDS, CloudFormation, Auto Scaling, ELB, SES, Redshift, ElastiCache |
 | ec2Query | 1 | 869 | EC2 |
 | restXml | 4 | 462 | S3, S3 Control, CloudFront, Route 53 |
 | rpcv2Cbor | 8 | 320 | EventBridgeV2, CloudWatch Omni, AWS Context, AWS Assurance |
-| **Generated** | **459 of 459** | **20,977 of 20,978** | 1.88 million lines of Blood |
+| **Generated** | **459 of 459** | **20,978 of 20,978** | 1.88 million lines of Blood |
 
-One operation is left out: SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`,
-whose events carry a member in the headers of their message. The 23 operations that only
-receive a stream of events are generated, Kinesis `SubscribeToShard` over HTTP/2 among them,
-and so are the 9 that send events while they receive them, and a second function for each of
-the 29 whose answer is a stream of bytes and each of the 14 whose request body is one: see
+No operation is left out. The 23 operations that only receive a stream of events are
+generated, Kinesis `SubscribeToShard` over HTTP/2 among them, and so are the 10 that send
+events while they receive them, and a second function for each of the 29 whose answer is a stream of bytes and each of the 14 whose request body is one: see
 [Streams][site-streams]. CI type-checks every generated client on every push; generated does
 not mean called. [The website][site-services] has a searchable table of every
 service.
@@ -513,14 +511,15 @@ only reads, with real credentials would close that gap.
 - **Not verified against AWS itself**, as said above.
 - **Blood is early pre-alpha** and makes no compatibility promise. A later Blood may not
   compile this.
-- **Calls that go both ways, and HTTP/2, have met no service.** The 9 operations that send
+- **Calls that go both ways, and HTTP/2, have met no service.** The 10 operations that send
   events while they are answered, and Kinesis `SubscribeToShard`, go over HTTP/2. No such call
   has been sent to AWS or to AWS Emulator. HTTP/2 has run against scripted peers on the
   loopback address, without TLS; over TLS it is asked for in the handshake (ALPN `h2`), and
   that has not been run. A connection of HTTP/2 carries one exchange at a time: nothing is
   multiplexed. The events are signed in Blood, not by the CRT, and checked against the CRT's
-  test vector. An event with a member in the headers of its message cannot be sent, which
-  leaves one operation out. Such a call is never retried.
+  test vector. A member of an event that travels as a header of its message is written and read,
+  and nothing has run against SageMaker, the one service that has such members. Such a call is
+  never retried.
 - **Events that are only read** have met AWS Emulator for one service, Amazon Bedrock
   Runtime; for the others they have met scripted servers.
 - **A body written piece by piece gets a checksum from the client in one case**: in a

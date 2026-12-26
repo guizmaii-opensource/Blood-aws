@@ -47,9 +47,9 @@ derivers write the implementation when it is compiled. See [Generating a service
 {{ $n($t.generated_services) }} of {{ $n($t.services) }}. The runtime speaks {{ $list($spoken) }},
 which is every protocol of AWS's models, and the generator writes a client for every model it can
 serve whole: on today's models, {{ $t.refused_services === 0 ? 'all of them' : 'all but ' + $n($t.refused_services) }}.
-What is left out is {{ $n($t.skipped_operations) }} operation: SageMaker Runtime HTTP/2
-`InvokeEndpointWithBidirectionalStream`, whose events carry a member in the headers of their
-message. Generated is not the same as tried: see [What is tested](/project/testing).
+<template v-if="$t.skipped_operations === 0">Of the {{ $n($t.operations) }} operations, none is left out.</template>
+<template v-else>Operations left out: {{ $n($t.skipped_operations) }}. [Coverage](/services/) names them.</template>
+Generated is not the same as tried: see [What is tested](/project/testing).
 {{ $facts.clients.length }} clients are checked into the repository, and any other can be
 [generated](/guide/generating). [Coverage](/services/) has the table.
 

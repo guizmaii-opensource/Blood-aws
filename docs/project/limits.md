@@ -166,15 +166,19 @@ The calls that go both ways and HTTP/2 came with 0.4.0. What they do not do, or 
   that, the secret key is in Blood's memory while an event is signed, where a request leaves it in C.
   And a call that goes both ways does not outlive its credentials: once they are replaced, the next
   event fails as `CredentialsChanged`.
-- **An event the program sends is a payload, and no more.** A member of an event that travels as
-  a header of its message is not written, and the generator leaves out the one operation that has
-  one, SageMaker Runtime HTTP/2 `InvokeEndpointWithBidirectionalStream`:
-
-  <CoverageNumbers show="skips" />
-
-  It is the only operation of the {{ $n($t.services) }} services that is not generated. The same
-  holds for an event that is read: none of the events the generated clients read has such a member,
-  or its operation would be skipped too.
+- **A member of an event can travel as a header of its message, with limits.** One operation of
+  AWS's models has such members, SageMaker Runtime HTTP/2
+  `InvokeEndpointWithBidirectionalStream`, and it has been run against neither SageMaker nor an
+  emulator. [Events with header members](/guide/streams#event-headers) shows what is written.
+  - A header holds at most 32,767 bytes. A longer value fails the send, and nothing goes out.
+  - A timestamp in a header is in milliseconds. What is finer is dropped when one is sent.
+  - A header of another type than its member, an integer of another width included, fails that
+    event as `MalformedEvent`.
+  - An error in a stream is not read from headers. No model has an error with such a member.
+  - The generator skips an operation, with its reason, where a header member is a float, a double,
+    a big integer, a document, a structure or a streaming blob, where a member is both a header
+    and the payload, or where members that are no headers stand beside the payload. No model has
+    any of these.
 - **Other forms the generator does not take**, each skipped with its reason should a model bring
   one: an event stream in the input of a protocol other than restJson1, outside the payload, or
   without one in the output to answer with; and an operation of a REST or rpcv2Cbor service that

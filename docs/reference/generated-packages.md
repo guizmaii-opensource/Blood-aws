@@ -147,17 +147,20 @@ operations has been sent to a service.
 
 ### Operations that are left out {#skipped}
 
-An operation the generator leaves out is a comment where it would be, with the reason:
+No generated package leaves an operation out today. If a later model brings a form the generator
+does not take, the operation is a comment where it would be, with the reason. It looks like this:
 
 ```text
-// skipped: InvokeEndpointWithBidirectionalStream: its input event `PayloadPart` has a member that travels as a header of the message (`DataType`)
+// skipped: Pass: its input event `part` has members beside its payload
 ```
 
-The other reasons it has for an event stream, none of which a model at the pinned commit gives it:
-an event stream in the input of a service that does not speak restJson1, outside the payload, or
-with no event stream in the output to answer with; an event that is no structure, or has members
-beside its payload; an error of the model among the events a program would send; and an event
-stream in the output of a REST or rpcv2Cbor service that sends it over HTTP/2 only.
+That line is from a model written for the generator's tests. The reasons it has for an event
+stream, none of which a model at the pinned commit gives it: an event stream in the input of a
+service that does not speak restJson1, outside the payload, or with no event stream in the output
+to answer with; an event that is no structure; members beside its payload that are not headers; a
+member that is both a header and the payload; a header member that is no boolean, integer, blob,
+string, timestamp or enum; an error of the model among the events a program would send; and an
+event stream in the output of a REST or rpcv2Cbor service that sends it over HTTP/2 only.
 
 ## `types.blood`
 
@@ -246,7 +249,8 @@ What reads one is written out under the `enum`, an `impl` of
 `of_event` is given the name the message carries and its payload, and answers `.None` for a name it
 does not know, which `aws.Events` passes over: an event this client does not know is not handed over
 as `Unknown`. A member that is a blob or a text is the payload as it is; a structure is read from it
-in the protocol of the service.
+in the protocol of the service. A member that the model marks as a header of the message is read
+from the headers: see [Events with header members](/guide/streams#event-headers).
 
 #### The events a program sends {#sent-events}
 
@@ -257,7 +261,8 @@ same way, and what writes one into a message is an `impl` of
 <<< @/.vitepress/excerpts/generated-event-input.blood
 
 `to_message` gives the message of the variant: its name, what its payload is, and the payload, a
-structure in JSON, or a blob or a text as it is. An `Unknown` is no event, and fails as
+structure in JSON, or a blob or a text as it is. A member that is a header is added to the headers,
+and left out of the payload. An `Unknown` is no event, and fails as
 `InvalidRequest`. A union that is both sent
 and read gets both `impl`s.
 

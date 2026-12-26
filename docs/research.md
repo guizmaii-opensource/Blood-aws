@@ -147,14 +147,14 @@ else:
 
 | Protocol | Services | Operations | Generated here |
 |---|---:|---:|---|
-| restJson1 | 274 (59.7%) | 10,755 (51.3%) | **274 services, 10,754 operations** |
+| restJson1 | 274 (59.7%) | 10,755 (51.3%) | **274 services, 10,755 operations** |
 | awsJson1_1 | 102 (22.2%) | 5,655 (27.0%) | **102 services, 5,655 operations** |
 | awsJson1_0 | 55 (12.0%) | 1,720 (8.2%) | **55 services, 1,720 operations** |
 | restXml | 4 (0.9%) | 462 (2.2%) | **4 services, 462 operations** |
 | awsQuery | 15 (3.3%) | 1,197 (5.7%) | **15 services, 1,197 operations** |
 | ec2Query | 1 (0.2%) | 869 (4.1%) | **1 service, 869 operations** |
 | rpcv2Cbor only | 8 (1.7%) | 320 (1.5%) | **8 services, 320 operations** |
-| **All** | **459** | **20,978** | **459 services, 20,977 operations (all but one)** |
+| **All** | **459** | **20,978** | **459 services, 20,978 operations (all of them)** |
 
 The two awsJson protocols are one protocol with two content types: every operation is a
 `POST /` with an `X-Amz-Target` header and a JSON body. The two REST protocols share everything
@@ -174,12 +174,11 @@ The newest is rpcv2Cbor, Smithy's own RPC protocol: a `POST` to
 header or the query string. 49 services offer it, 41 of them next to awsJson, and the eight
 that speak nothing else are new ones: EventBridgeV2, CloudWatch Omni, AWS Context.
 
-The one operation that is not generated is SageMaker Runtime HTTP/2
-`InvokeEndpointWithBidirectionalStream`: the events it is sent carry a member in the headers of
-their message, which the client does not write. A stream of events in an answer is read, in
-all of the protocols that have one, and the nine other operations that are sent events while
-they answer are generated as calls that go both ways, over HTTP/2. None of those nine has
-been sent to a service.
+Every operation is generated. The last one was SageMaker Runtime HTTP/2
+`InvokeEndpointWithBidirectionalStream`, whose events carry members in the headers of their
+message. A stream of events in an answer is read, in all of the protocols that have one, and the
+ten operations that are sent events while they answer are generated as calls that go both ways,
+over HTTP/2. None of those ten has been sent to a service.
 
 ## The design
 
@@ -599,8 +598,8 @@ Twelve clients are checked in. `scripts/generate.sh --all` generates every servi
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
-- **All 459 services generate**: 20,977 operations, 76,026 structures and unions, 12,952
-  enums and 6,051 error codes, in 1.88 million lines of Blood. Going through all 459 models,
+- **All 459 services generate**: 20,978 operations, 76,038 structures and unions, 12,952
+  enums and 6,057 error codes, in 1.88 million lines of Blood. Going through all 459 models,
   187 MB of JSON, takes a few seconds.
 - **All 459 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
@@ -614,16 +613,17 @@ above:
   SageMaker and Connect are near it. Past 6,000 operations, structures, enums and members
   together, the generator writes the `Live` layer itself: the same calls into the runtime
   the deriver would write.
-- **One operation is skipped**: SageMaker Runtime HTTP/2
-  `InvokeEndpointWithBidirectionalStream`, whose events carry a member in the headers of
-  their message.
+- **No operation is skipped.** A member of an event that travels as a header of its message is
+  written and read. One operation of the models has such members, SageMaker Runtime HTTP/2
+  `InvokeEndpointWithBidirectionalStream`.
 - **33 services answer as they arrive**: 23 operations in 14 services answer with a stream of
   events, Kinesis `SubscribeToShard` over HTTP/2, and 29 operations in 21 services have a
   second function that hands the bytes of the answer over piece by piece.
-- **9 operations in 6 services are sent events while they answer**, over HTTP/2: the four of
+- **10 operations in 7 services are sent events while they answer**, over HTTP/2: the four of
   Amazon Transcribe Streaming, Lex Runtime V2 `StartConversation`, Bedrock Runtime
   `InvokeModelWithBidirectionalStream`, Polly `StartSpeechSynthesisStream`, Connect Health
-  `StartMedicalScribeListeningSession` and Amazon Q Business `Chat`. They type-check, and
+  `StartMedicalScribeListeningSession`, Amazon Q Business `Chat` and SageMaker Runtime HTTP/2
+  `InvokeEndpointWithBidirectionalStream`. They type-check, and
   none has been called against a service.
 - **14 operations in 10 services take their body as it comes**: each has a second function
   that the bytes of the request are written to piece by piece, Amazon S3 `PutObject` and
@@ -664,11 +664,11 @@ through a trait of the runtime, `aws.JsonFloat` (`aws/json_float.blood`).
 Known gaps in what is generated, beyond the protocols:
 
 - Up to 0.4.0 a union was a structure of optional members, and nothing checked that exactly one
-  was set. Since 0.5.0 it is an `enum`: 1,369 unions in 179 services,
-  of which 32 are the events of a stream that is read and 7 of one that is sent. Blood's
+  was set. Since 0.5.0 it is an `enum`: today 1,371 unions in 180 services,
+  of which 33 are the events of a stream that is read and 8 of one that is sent. Blood's
   derivers take no enum whose variants carry values, so the generator writes the `impl` of
-  each format out, and the generated lines went from 1,675,193 to 1,728,574. The count was
-  1,360 unions in 178 services before the structures of the errors were generated: 9 unions
+  each format out, and the generated lines went from 1,675,193 to 1,728,574. In 0.5.0 the count was 1,369 unions in 179 services, and
+  1,360 in 178 services before the structures of the errors were generated: 9 unions
   are reached by an error alone. A member the
   client does not know is read as `Unknown` with its name and without its content, and
   cannot be sent back.
@@ -826,8 +826,8 @@ arrive. What remains, in rough order of value:
    streaming, Bedrock Runtime `InvokeModelWithBidirectionalStream`, and Kinesis
    `SubscribeToShard`, which only receives). What is missing is the proof: no such call has
    met a service or an emulator, and HTTP/2 has been spoken to scripted peers without TLS
-   only. One operation is still skipped, whose events carry a member in the headers of their
-   message; a connection of HTTP/2 carries one exchange at a time; and the events are signed
+   only. Every operation is generated, the members of events that travel as headers
+   included; a connection of HTTP/2 carries one exchange at a time; and the events are signed
    in Blood, where the CRT has a signer for them. A body that is written piece by piece
    carries a checksum in a trailer since 0.6.0, for S3 over HTTPS. The CRT also has `aws-c-s3`
    for parallel transfers. Since 0.6.0 there is a transfer manager written in Blood,
