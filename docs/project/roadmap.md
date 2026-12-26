@@ -284,8 +284,8 @@ two forms of event streams that no checked-in client has.
 
 *0.7.0, issue #8.* It was planned as 0.8.0. Blood has no registry: a package is published by pushing a Git repository and tagging it, and
 it is fetched as source. Blood {{ $facts.blood_version }} fetches this repository from GitHub, and its
-releases are tags. Of its four items the first is done on the `main` branch, the second is decided,
-and two are open:
+releases are tags. Of its four items the first and the third are done on the `main` branch, the
+second is decided, and one is open:
 
 - **All the clients.** <Badge type="warning" text="coming in 0.7.0" /> Done on the `main` branch, not in v0.6.0.
   <span class="capitalize">{{ $word($facts.clients.length) }}</span> are checked in, and
@@ -297,9 +297,14 @@ and two are open:
 - **A rule for versions.** Decided. One version number covers the runtime, the generator and the
   checked-in clients. An update of the models alone is a patch release. A change to the public API of
   the runtime is a minor release until 1.0.0.
-- **The CRT without building it by hand.** It stays a build from source on the user's machine until
-  Blood has a way to ship native libraries with a package, or for a package to build what it links.
-  [In a project of your own](/guide/your-project) is what works today.
+- **The CRT without building it by hand.** <Badge type="warning" text="coming in 0.7.0" /> Done on the `main` branch, not in v0.6.0. From
+  v0.7.0 on, each release carries the CRT as archives for Linux x86-64 and arm64, macOS arm64 and
+  Windows x86-64, with `SHA256SUMS`, built and attested by the workflow `release-crt.yml`.
+  `scripts/install-crt.sh --prebuilt --version v0.7.0` [checks one and installs it](/guide/your-project#crt-archive),
+  and with `--vendor` unpacks it into a clone. Building from source stays the default. It is still a
+  second step beside `blood pkg add`: that goes when Blood has a way to ship native libraries with a
+  package, or for a package to build what it links. The first release to publish archives will be
+  the first to prove the whole way.
 - **aws-c-http as it is released.** `scripts/build-crt.sh` builds aws-c-http with
   [one patch](/reference/shim#answered-early), one line. It goes when a release of aws-c-http has
   that check.
@@ -307,11 +312,13 @@ and two are open:
 ### Windows
 
 *0.7.0, with distribution.* Linux and macOS are covered, and on Windows the workspace builds and its tests pass in CI: see
-[Limits](/project/limits#platform). Two things are missing there. A program that depends on `aws.crt`
-from Git has no place to find the CRT, because Blood lets a package name directories outside itself
-only under trees that Windows has not. And a request waits for its response inside a C call, because
-Blood's poller takes sockets only on Windows. Both are Blood's to change: the first with a tree of
-Windows among those a package may name, or a way for a package to build what it links.
+[Limits](/project/limits#platform). <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch a clone needs no C build there:
+`scripts/install-crt.sh --prebuilt --version v0.7.0 --vendor` unpacks the release's archive into it.
+Two things are missing. A program outside a clone that depends on `aws.crt` from Git does not link:
+Blood 0.0.23 refuses a directory outside the package on Windows, wherever the CRT is put. CI tried
+it. And a request waits for its response inside a C call, because Blood's poller takes sockets only
+on Windows. Both wait on Blood: the first on a tree of Windows among those a package may name, or on
+a way for a package to build what it links.
 
 ### Before 1.0.0 {#before-1-0-0}
 

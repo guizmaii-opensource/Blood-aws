@@ -77,13 +77,26 @@ of its own that depends on the packages from Git.
 
 On Windows, inside a clone of this repository: CI builds the CRT there, runs the tests and sends a
 request to AWS on every push. A program of your own that depends on the packages from Git does not
-link there yet, and Blood calls its toolchain for Windows experimental.
+link there yet: Blood 0.0.23 refuses a directory outside the package on Windows. Blood calls its
+toolchain for Windows experimental.
 [Limits](/project/limits#platform) has the detail.
 
 ## Do I need Go, Perl or Rust to build it?
 
 No. `scripts/build-crt.sh` needs `git`, `cmake`, `ninja` or `make`, and a C compiler. The rest is
 Blood.
+
+## Do I have to build the C libraries myself? {#build-c}
+
+In v0.6.0, yes: `scripts/build-crt.sh` builds them from pinned sources, in
+{{ $facts.measured.timings.build_crt }}.
+
+<Badge type="warning" text="coming in 0.7.0" /> From v0.7.0 on, no, on Linux with glibc, on macOS 15 on arm64, and in a clone on Windows.
+Each release carries the CRT as an archive, and `scripts/install-crt.sh --prebuilt --version v0.7.0`
+checks it and installs it. With `--vendor` it goes into a clone in place of the build.
+[In a project of your own](/guide/your-project#crt-archive) says what is checked and whom you then
+trust. Building from source stays the default, and it is the only way on a Linux with musl, on
+another processor and on macOS on x86-64.
 
 ## Why does every program wire `aws.crt.Live` itself?
 

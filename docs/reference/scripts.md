@@ -12,7 +12,9 @@ repository.
 | Script | What it does |
 |---|---|
 | [`build-crt.sh`](#build-crt) | Builds the AWS Common Runtime into `aws/crt/vendor` |
-| [`install-crt.sh`](#install-crt) | Copies that build to where a program outside the workspace finds it |
+| [`install-crt.sh`](#install-crt) | Copies that build to where a program outside the workspace finds it. <Badge type="warning" text="coming in 0.7.0" /> Or installs the archive of a release |
+| [`package-crt.sh`](#package-crt) | <Badge type="warning" text="coming in 0.7.0" /> Packs a built CRT into the archive a release carries |
+| [`check-prebuilt.sh`](#check-prebuilt) | <Badge type="warning" text="coming in 0.7.0" /> Checks such an archive and the installer that takes it |
 | [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
@@ -85,6 +87,21 @@ CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt
 Sources and build trees go to `CRT_WORK_DIR`, `~/.cache/blood-aws/crt` by default. One build at a
 time uses that directory: a second one that is started meanwhile says so and stops.
 
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0:
+
+```sh
+scripts/build-crt.sh --pins     # print the table of what is built, and build nothing
+```
+
+`--pins` prints one line for each library, `name|repository|tag|commit`, in the order they are
+built. `package-crt.sh` writes those lines into the manifest of an archive, and
+`install-crt.sh --vendor` compares an archive with them.
+
+The build also copies the licence and notice files of each library into `licenses/NAME`, beside
+`include/` and `lib/`, with those of the code a library bundles and compiles in. When the directory
+holds a `MANIFEST.txt`, it was filled from an archive by `install-crt.sh --vendor`: the script then
+clears it and builds all of it.
+
 ## `install-crt.sh` {#install-crt}
 
 ```sh
@@ -112,6 +129,221 @@ your shell to the command it runs:
 ```sh
 sudo CRT_PREFIX=/tmp/crt-debug scripts/install-crt.sh
 ```
+
+### From the archive of a release {#install-crt-prebuilt}
+
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0. Everything from
+here to the end of this section is new there. Copying a build of this machine, above, stays the
+default and works as before.
+
+```sh
+scripts/install-crt.sh --prebuilt --version vX.Y.Z [--vendor] [--from DIR] [--sha256 HEX]
+                       [--attestation auto|require|skip] [--source-digest COMMIT]
+scripts/install-crt.sh --provenance FILE --version vX.Y.Z [--source-digest COMMIT]
+scripts/install-crt.sh --remove
+```
+
+`--prebuilt` fetches `blood-aws-crt-VERSION-PLATFORM.tar.gz` from the release `VERSION` of this
+repository, checks it, and installs it in the same two directories. `PLATFORM` is `linux-x86_64`,
+`linux-arm64`, `macos-arm64` or `windows-x86_64`. [`package-crt.sh`](#package-crt) makes the archive
+and the workflow [`release-crt.yml`](/project/contributing#release-crt) attaches it.
+[In a project of your own](/guide/your-project#crt-archive) is the page for a user. This one lists
+every option.
+
+The mode reads no other file of the repository. The script alone is enough, as a file or on the
+standard input of `sh`:
+
+```sh
+sh install-crt.sh --prebuilt --version v0.7.0
+sh -s -- --prebuilt --version v0.7.0 < install-crt.sh
+```
+
+| Option | What it does |
+|---|---|
+| `--version TAG` | The tag of the release, `v0.7.0` or `v0.7.0-rc.1`. Required, and not guessed |
+| `--attestation auto` | The default. The build provenance is checked when `gh` is installed and `gh auth status` succeeds. Otherwise the install goes ahead on the SHA-256 alone |
+| `--attestation require` | Stops when the provenance cannot be checked |
+| `--attestation skip` | Never asks GitHub |
+| `--source-digest COMMIT` | Also asks that the tag was this commit, 40 hexadecimal digits, when the archive was built. Makes the provenance check required. Refused together with `--attestation skip` |
+| `--sha256 HEX` | The SHA-256 the archive has to have, 64 hexadecimal digits. `SHA256SUMS` is then not read |
+| `--from DIR` | Takes the archive and `SHA256SUMS` from a directory of this machine in place of the release: for a machine without a network, and for the checks of this repository |
+| `--vendor` | Unpacks into `aws/crt/vendor` of the clone in place of `/usr/local`: see [below](#install-crt-vendor) |
+
+The checks, in order. Each one that fails stops the script with status 1, and nothing is installed:
+
+1. **The SHA-256.** The archive has the sum that `SHA256SUMS` of the release gives it, or the one
+   given with `--sha256`. The download is HTTPS only, with a bound on its size, and `curl` does not
+   read `~/.curlrc`.
+2. **The build provenance.** `gh attestation verify` is run with `--repo`, with `--signer-workflow`
+   naming `.github/workflows/release-crt.yml` of this repository, with
+   `--source-ref refs/tags/VERSION` and with `--deny-self-hosted-runners`, and with
+   `--source-digest` when one was given. When GitHub has no such proof the script stops.
+3. **The shape of the archive.** At most 64 MiB, at most 200 MiB unpacked, at most 2,000 entries.
+   Only plain files, under the archive's own directory, with names of letters, digits, `.`, `_`,
+   `+`, `-` and `/`. No link, no device, no name through `..`, no name twice.
+4. **The manifest.** `MANIFEST.txt` names this version and this platform. Every unpacked file is a
+   header, a library or a licence file, is listed in the manifest with its SHA-256, and has that
+   sum. The manifest lists no other file.
+5. **The system.** On Linux the libc is glibc, and not older than `glibc-min` of the manifest. On
+   macOS the system is not older than `macos-min`.
+
+When the provenance was not checked, the script says so on standard error, and the last line it
+prints starts with `BUILD PROVENANCE: NOT CHECKED`, followed by the reason and by what to do to
+check it.
+
+**How root comes into it.** Run it without `sudo` in front. Everything above happens as you, in a
+temporary directory of mode `0700`. Then one command is run through `sudo`: `/bin/sh`, with an empty
+environment, a fixed `PATH` and a text that is written in the script. It takes the prepared
+directory and the two places as arguments, copies, sets owner and modes, and moves into place. The
+script itself is never run again as root. Where both places are yours to write, or when you are
+root, `sudo` is not used. `--remove` goes the same way.
+
+What is installed belongs to root, directories `0755` and files `0644`, whatever the `umask` and
+whatever modes the archive gives. Beside the libraries, `/usr/local/lib/blood-aws-crt` now also
+holds `licenses/`, the licence and notice files of each library, and, after an install from an
+archive, `MANIFEST.txt`. A copy of a build of this machine carries `licenses/` too, and no manifest.
+
+`--provenance FILE` does check 2 alone, on any archive of that release whatever system it is for,
+and installs nothing. It needs `gh`. The release workflow asks it about each archive before it
+attaches them.
+
+`CRT_REPOSITORY` names another repository than `guizmaii-opensource/blood-aws` to take the release
+and the provenance from. `CRT_INSTALL_ROOT` is a directory to install under, as `DESTDIR` is, for a
+look at what would be installed: Blood finds nothing there.
+
+| Status | Meaning |
+|---|---|
+| 0 | Installed, removed or verified |
+| 1 | Refused or failed. Nothing was installed |
+| 2 | Called wrongly: an unknown option, no `--version`, a version that is none, a digest of the wrong length |
+| 3 | No archive fits: another system or processor, a libc that is not glibc, a glibc or a macOS that is too old, a release without archives. Build from source |
+
+Run against `v0.6.0`, which carries no archive, it ends with status 3:
+
+```text
+install-crt.sh: the release v0.6.0 of guizmaii-opensource/blood-aws has no SHA256SUMS: it carries no archives of the CRT.
+install-crt.sh: nothing was installed. Build the CRT from source instead, in a clone of the release:
+    scripts/build-crt.sh && sudo scripts/install-crt.sh
+```
+
+### Into a clone, with `--vendor` {#install-crt-vendor}
+
+```sh
+scripts/install-crt.sh --prebuilt --version v0.7.0 --vendor
+```
+
+The archive, checked as above, is unpacked into `aws/crt/vendor` of the checkout the script is in,
+in place of `scripts/build-crt.sh`. Nothing leaves the clone, and nothing needs `sudo`, CMake or a
+C build. It works on Linux, macOS and Windows, and on Windows it is the only form of `--prebuilt`.
+It is run as the file of that clone, not from the standard input of `sh`.
+
+It refuses, with status 1:
+
+- **An archive of other libraries than the checkout pins.** Every library the manifest names has to
+  be, at that tag and that commit, a line of `scripts/build-crt.sh --pins`, and the patches the
+  manifest names have to be the files of `aws/crt/patches`, byte for byte. Otherwise `aws/crt/shim.c`
+  of the checkout would be compiled against the headers of other versions. Check out the tag of the
+  archive, or build.
+- **A vendor directory that holds a build of this machine.** Remove it first:
+  `rm -rf aws/crt/vendor`.
+
+That `shim.c` of the checkout is not the one of the tag is not refused: it is the usual state of a
+clone between two releases, and the script says it in one line.
+
+`aws/crt/vendor` is replaced whole, by `include/`, `lib/`, `licenses/` and `MANIFEST.txt` of the
+archive. A later `scripts/build-crt.sh` finds the manifest, clears the directory and builds all of
+it.
+
+### On Windows {#install-crt-windows}
+
+In Git Bash, two forms exist: `--prebuilt` with `--vendor`, and `--provenance`. Every other form,
+the copy of a build and `--remove` included, is refused with status 1. Nothing is installed outside
+a clone there, because a program that depends on `aws.crt` from Git cannot link on Windows wherever
+the libraries are put. Blood 0.0.23 resolves `/usr/local/include/blood-aws-crt` to the drive, no
+longer counts it among the system directories a package may name, and stops with
+`include directory C:/usr/local/include/blood-aws-crt resolves outside package root`.
+
+## `package-crt.sh` {#package-crt}
+
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+
+```sh
+scripts/package-crt.sh v0.7.0 OUT            # pack aws/crt/vendor (or $CRT_PREFIX) as it is
+scripts/package-crt.sh --build v0.7.0 OUT    # build the way a release does, then pack
+```
+
+Packs a built CRT into the archive that `install-crt.sh --prebuilt` installs. It writes
+`OUT/blood-aws-crt-VERSION-PLATFORM.tar.gz` for the machine it runs on and, over every archive `OUT`
+then holds, `OUT/SHA256SUMS`. One archive holds, in a directory of its name:
+
+| Entry | What it is |
+|---|---|
+| `include/` | The headers, as `build-crt.sh` installed them |
+| `lib/` | The static libraries: `lib*.a`, on Windows `*.lib` |
+| `licenses/NAME/` | The licence and notice files of each library, and under their own paths those of the code it bundles. A licence that refers to a file that is not packed stops the script |
+| `MANIFEST.txt` | What the archive was built from |
+
+The manifest records the version and the platform, the commit of this repository, how it was
+packed, and in CI the workflow and the runner's image. It records the SHA-256 of
+`scripts/build-crt.sh` and of `aws/crt/shim.c`, each library with its tag, commit and repository,
+the SHA-256 of each patch, and the compiler and flags each library was built with. On Linux it
+records the glibc it was built on and `glibc-min`, the oldest glibc that has every function the
+libraries call, with the function that sets it. On macOS it records `macos-min`. Last comes the
+SHA-256 of every file.
+
+`--build` builds in a place of its own, `CRT_ARCHIVE_DIR`, `~/.cache/blood-aws/crt-archive` by
+default. It takes the directory of the build out of the file names the compiler writes into the
+objects, and on macOS it builds for macOS 15.0 unless `MACOSX_DEPLOYMENT_TARGET` says otherwise.
+
+What is the same from one run to the next:
+
+- The archive of a given build is: names in order, one date, that of the commit, and no owner.
+- Two `--build` runs on Linux with the same compiler give the same bytes. That was checked.
+- Another compiler, or another version of it or of the system's headers, gives other objects. The
+  manifest says which were used.
+- On macOS the same is meant and was not checked.
+- On Windows nothing is done for it: MSVC writes the paths and times of the build into the objects.
+
+It needs `git`, `tar`, `gzip`, and `sha256sum` or `shasum`. On Linux it needs `nm` and `objdump`
+too. `--build` needs what `build-crt.sh` needs.
+
+## `check-prebuilt.sh` {#check-prebuilt}
+
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0.
+
+```sh
+scripts/package-crt.sh v0.7.0 OUT
+scripts/check-prebuilt.sh OUT v0.7.0                # the installer, into scratch directories
+scripts/check-prebuilt.sh --install OUT v0.7.0      # and the archive under /usr/local, for real
+scripts/check-prebuilt.sh --install OUT v0.7.0 github:OWNER/NAME COMMIT
+```
+
+Checks the archive that `package-crt.sh` made for this machine, and the installer that takes it.
+Without `--install` nothing outside a temporary directory is touched: every install goes into a
+directory of its own, or with `--vendor` into a scratch copy of what the installer reads of the
+checkout.
+
+- **What the installer has to refuse**, and that it then leaves nothing: an archive or sums that
+  were changed, another sum given with `--sha256`, a file outside the archive's directory, an
+  absolute name, a name through `..`, a symbolic link, a hard link, a pipe, too many bytes or too
+  many files, a manifest that does not list a file or lists another sum, another version, a newer
+  system than this one, a directory without an archive, a version that is none.
+- **Provenance.** `gh` is played by a script. What is checked is what the installer asks it and
+  does with its answer, not GitHub: a `gh` that is not there, one that is not logged in, one that
+  finds nothing, one that verifies, and the last line in capitals when nothing was checked.
+- **`--vendor`.** The directory becomes what the archive holds and nothing else. A directory with a
+  build of the machine, an archive of other pins or other patches, and the script on the standard
+  input of `sh` are refused.
+- **What a good install leaves.** The bytes of the archive, file for file, as `0755` directories and
+  `0644` files. Nothing of an interrupted install beside it. `--remove` takes it all away.
+
+On Windows the installer has `--vendor` and nothing else, so every attempt is made with it.
+
+With `--install`, which is not for Windows, the archive is then installed for real under
+`/usr/local`, through `sudo` where needed. The CRT that is installed there is replaced for the time
+of the check. [`check-consumer.sh`](#check-consumer), with the arguments that follow the version,
+builds and runs a program outside the workspace on the archive. Afterwards what was installed
+before is put back, or the archive is removed again. CI passes `--install`.
 
 ## `check-consumer.sh` {#check-consumer}
 

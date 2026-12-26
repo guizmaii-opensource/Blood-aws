@@ -206,7 +206,8 @@ aws.codegen: kms-2014-11-01.json was not checked against the catalog: the size a
 The download is `curl`'s, so the proxy and certificate settings of the environment apply
 (`HTTPS_PROXY`, `NO_PROXY`). `curl` is started so that it does not read `~/.curlrc` and does not
 expand braces or brackets in the address. Only the scheme of the address is spoken, through
-redirects too, and at most five redirects are followed.
+redirects too, and at most five redirects are followed. A download that fails with a
+timeout or with an answer such as 503 is tried again, up to three times (`--retry 3`).
 
 ### A model that is not checked {#unchecked}
 

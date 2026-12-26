@@ -84,6 +84,8 @@ every generated client in parallel shards, and one final job to require.
 |---|---|
 | Check, test, lint | `blood check`, `blood test`, `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program |
 | macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64. <Badge type="warning" text="coming in 0.7.0" /> On the `main` branch macOS and Linux also run `scripts/check-add-client.sh`, with the model fetched from GitHub, and Windows runs `blood run aws.codegen.main -- add kms` in the checkout |
+| CRT archives / Build and pack (<Badge type="warning" text="coming in 0.7.0" /> on the `main` branch) | For Linux x86-64, Linux arm64 and Windows x86-64: `scripts/package-crt.sh --build`, the CRT built the way a release builds it and packed. The job runs nothing else, hands the archive over as an artifact and gives its SHA-256. The Linux archives are built on Ubuntu 22.04, the oldest system GitHub runs. The archive for macOS is built and checked by steps of the macOS job above |
+| CRT archives / Install and link (<Badge type="warning" text="coming in 0.7.0" /> on the `main` branch) | On another machine, the artifact is compared with that SHA-256. Then `scripts/check-prebuilt.sh --install`: the installer refuses what it must, installs the archive under `/usr/local`, and `scripts/check-consumer.sh` links a program outside the workspace against it. Then `scripts/install-crt.sh --prebuilt --vendor` unpacks the archive into the clone, an example is built on it and `scripts/check-real-aws.sh` runs it. On Windows `check-prebuilt.sh` runs without `--install`, and the `--vendor` steps are the whole use of the archive. |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages |
@@ -91,6 +93,25 @@ every generated client in parallel shards, and one final job to require.
 | CI | Succeeds when every job above did: the one check to require on a branch |
 
 A run takes {{ $facts.measured.timings.ci }}.
+
+### The release workflow {#release-crt}
+
+<Badge type="warning" text="coming in 0.7.0" /> On the `main` branch, not in v0.6.0. No release has run it yet: v0.7.0 will be the first.
+
+<SourceLink path=".github/workflows/release-crt.yml" /> runs when a release is published, a
+pre-release too, and for its tag. It can be started again by hand for a tag that has a release:
+`gh workflow run release-crt.yml --ref v0.7.0`. A run started on a branch stops at its first job.
+
+| Job | What it does |
+|---|---|
+| The run is for a tag | The ref is a version tag, and the tag has a release |
+| Archives | The two jobs of <SourceLink path=".github/workflows/crt-archives.yml" /> above, for the four systems, macOS included, without any cache |
+| Sign where the archives were built | Compares each archive with the SHA-256 its build job gave, writes `SHA256SUMS`, and stores a GitHub artifact attestation for each archive. It runs no code of the repository |
+| Attach the archives to the release | Asks about each archive what an install asks, with `scripts/install-crt.sh --provenance` and the commit of the tag, and makes one whole `--prebuilt` install into a scratch directory with `--attestation require`. Then it attaches the four archives and `SHA256SUMS`. An asset that is already attached is left alone when it is the same file, and stops the run when it is another |
+
+The workflow, the scripts and the pins are those of the tag, never those of a branch. So a mistake
+found in them after a tag cannot be corrected for that tag: the way out is the next version. The
+comment at the top of the workflow says to rehearse on a pre-release such as `v0.7.0-rc.1` first.
 
 How it is put together:
 

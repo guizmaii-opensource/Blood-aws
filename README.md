@@ -292,6 +292,35 @@ blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allo
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 ```
 
+**Coming in 0.7.0, not in v0.6.0:** from v0.7.0 on each release carries the CRT built, as an
+archive for Linux x86-64 and arm64 (glibc), macOS arm64 (macOS 15 or newer) and Windows x86-64,
+with a `SHA256SUMS` file and a GitHub attestation of where it was built. The same script fetches
+the archive of your system, checks it and installs it, with no CMake and no C build:
+
+```sh
+# Linux, macOS. No sudo in front: the script asks for it once, for the copy.
+scripts/install-crt.sh --prebuilt --version v0.7.0
+scripts/install-crt.sh --prebuilt --version v0.7.0 --attestation require   # stop if the provenance cannot be checked
+sudo scripts/install-crt.sh --remove
+
+# Linux, macOS, Windows (Git Bash): into aws/crt/vendor of a clone, in place of scripts/build-crt.sh
+scripts/install-crt.sh --prebuilt --version v0.7.0 --vendor
+```
+
+The archive's SHA-256 has to be the one in the release's `SHA256SUMS`, and every file inside has
+to match the archive's manifest. When GitHub's CLI `gh` is installed and logged in, GitHub also
+has to confirm that the file was built by this repository's release workflow, on GitHub's
+runners, from that tag. Without `gh` the install goes ahead on the SHA-256 alone, which says the
+file is the release's and not who built it, and the last line says
+`BUILD PROVENANCE: NOT CHECKED`. `--source-digest COMMIT` also pins the commit of the tag, and
+`--sha256 HEX` a sum you recorded. When no archive fits the system (musl, an older glibc, another
+processor, macOS on x86-64) the script installs nothing and exits with status 3. Building from
+source stays the default and trusts only the pinned sources. On Windows the archive has one use,
+`--vendor` in a clone: a program outside the clone that depends on `aws.crt` from Git does not
+link there, because Blood 0.0.23 refuses a directory outside the package on Windows.
+[In a project of your own](https://guizmaii-opensource.github.io/blood-aws/guide/your-project)
+has the details.
+
 `scripts/check-consumer.sh` does this on every push with a program of its own, which it then
 checks, builds and runs. Only the twelve checked-in clients can be named this way: another
 service is [generated](#every-service) into a fork of yours first.
@@ -456,6 +485,7 @@ of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.
 | AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers over TLS, verified against the system's trust store, and refuses them |
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace fetches the packages with `blood pkg add`, is refused until it grants their capabilities, then builds and sends a signed request |
 | The client of any service | `scripts/check-add-client.sh` | **Coming in 0.7.0, not in v0.6.0:** the client of Amazon Kinesis is generated into a program outside the workspace, which then builds and runs as far as the connection, to a port nothing listens on. The refusals come with their exit statuses |
+| The CRT archives | `scripts/package-crt.sh --build`, `scripts/check-prebuilt.sh --install` | **Coming in 0.7.0, not in v0.6.0:** the CRT is built and packed as a release does it, for Linux x86-64 and arm64, macOS arm64 and Windows x86-64. The installer refuses what it must, installs the archive, and a program outside the workspace links against it. With `--vendor` the archive is unpacked into the clone, and an example built on it sends one request to the real Amazon SQS. On Windows only the refusals and the `--vendor` steps run |
 | The website | `blood test examples` | Every snippet of the guide compiles and does what its page says |
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, on Linux

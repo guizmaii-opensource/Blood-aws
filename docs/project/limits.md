@@ -757,9 +757,15 @@ workspace, runs the tests, builds the examples and sends [one request to the rea
 SQS](/project/testing#not-verified). Three things are different there:
 
 - **A program of your own does not link.** A package that is fetched from Git holds no CRT, and finds
-  one under `/usr/local` on Linux and macOS. The directories outside itself that Blood lets a package
-  name are six trees of those two systems, and Windows has none of them. A package inside a clone of
-  this repository links: the clone has `aws/crt/vendor`.
+  one under `/usr/local` on Linux and macOS. On Windows Blood 0.0.23 resolves
+  `/usr/local/include/blood-aws-crt` to the drive, does not count it among the directories a package
+  may name, and stops with `include directory C:/usr/local/include/blood-aws-crt resolves outside
+  package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
+  down. So no place the CRT is put makes a program outside a clone link there. A package inside a
+  clone of this repository links: the clone has `aws/crt/vendor`.
+  <Badge type="warning" text="coming in 0.7.0" /> From v0.7.0 on, `scripts/install-crt.sh --prebuilt --version v0.7.0 --vendor` fills
+  that directory from the release's archive, in Git Bash, without CMake or a C build. That is the
+  one use of the archive on Windows.
 - **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
   and AWS-LC. What this site says about s2n, such as [a failed handshake that is reported
   late](/reference/shim#tls-failure), was not looked at there.
@@ -770,6 +776,19 @@ Three checks do not run on Windows: the shim's own, under sanitizers, the exampl
 Emulator, and the program outside the workspace.
 
 The CRT is built from source by a script, into the repository's own directory.
+
+<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0. From v0.7.0 on, each release carries the CRT built, as
+[archives](/guide/your-project#crt-archive) for four systems. Where there is none, the CRT is still
+built from source:
+
+| System | Archive from v0.7.0 on |
+|---|---|
+| Linux x86-64 and arm64, glibc | Yes. The archive's manifest names the oldest glibc it takes, and the installer refuses an older one. The archives are built on Ubuntu 22.04, which has glibc 2.35 |
+| Linux with musl or another libc | No |
+| macOS arm64 | Yes, for macOS 15 or newer |
+| macOS x86-64 | No. Blood has no toolchain for it |
+| Windows x86-64 | Yes, for `--vendor` in a clone only |
+| Any other processor or system | No |
 
 ## Proxies {#proxies}
 
@@ -827,9 +846,9 @@ does not start while `AWS_PROXY_NO_VERIFY_PEER` is set: see [Proxies](/guide/con
 
 Blood has no registry: a library is a Git repository, fetched as source, and a release is a tag of
 it. Blood {{ $facts.blood_version }} fetches this one from GitHub, and on every push a program
-outside the workspace does so, and is checked, built and run. Two things remain: of the generated
-clients only the checked-in ones can be named, and the CRT has to be built and installed on the
-machine first. [In a project of your own](/guide/your-project#missing) has the details.
+outside the workspace does so, and is checked, built and run. Two things remain in v0.6.0: of the
+generated clients only the checked-in ones can be named, and the CRT has to be built and installed on
+the machine first. [In a project of your own](/guide/your-project#missing) has the details.
 
 <Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0. On the `main` branch the first of the two is answered:
 [one command](/guide/your-project#any-service) generates the client of any service into a project of
@@ -838,6 +857,25 @@ decided: see the [roadmap](/project/roadmap#distribution). What the command leav
 [listed with it](/guide/your-project#any-service-limits): the script builds the generator on each
 run, fetching the generator from GitHub is not proven before the release, and the command has not
 been run on Windows.
+
+<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0. The second is answered in part. From v0.7.0 on, each release carries the CRT
+as archives for Linux x86-64 and arm64, macOS arm64 and Windows x86-64, with their `SHA256SUMS` and a
+GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
+[checks one and installs it](/guide/your-project#crt-archive). What stays open:
+
+- **No archive** for a Linux with musl, for a glibc older than the archive's manifest names, for
+  another processor, or for macOS on x86-64. There the CRT is built from source.
+- **Windows outside a clone.** The archive of Windows goes into a clone with `--vendor` and nowhere
+  else. A program that depends on `aws.crt` from Git does not link there: see [Platform](#platform).
+- **The archive is not part of the package.** `blood pkg add` does not fetch it. It is a second step,
+  and it has to be run again with the new tag when the project moves to another release.
+- **Without `gh`, only the SHA-256 is checked.** The sum says the file is the release's, not who
+  built it. The installer then says `BUILD PROVENANCE: NOT CHECKED` in its last line.
+- **Not proven before the release.** CI builds, packs, installs and links the archives on every
+  push, under the version `v0.0.0`. No release has published archives yet, so no install has
+  fetched one from a release, and `gh attestation verify` has not answered for one.
+- **Only the Linux archives were checked to be reproducible.** Two builds gave the same bytes. For
+  macOS the same is meant and was not checked. The archive of Windows is not reproducible.
 
 ## Very large services {#large}
 

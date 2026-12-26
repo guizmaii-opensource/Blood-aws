@@ -60,21 +60,153 @@ lets in, and it is the grant that counts. C code runs with everything the proces
 
 ## Depending on them from Git {#from-git}
 
-### 1. Put the CRT where a fetched package finds it
+### 1. Put the CRT where a fetched package finds it {#crt}
 
 A fetched package holds what its repository holds, so it cannot carry libraries built on the spot.
-Build them in a checkout of this repository, at the release you are going to depend on, and copy them
-to the two directories `aws/crt/package.blood` names:
+`aws/crt/package.blood` names two directories outside itself, and the CRT has to be in them: the
+headers in `/usr/local/include/blood-aws-crt`, the archives in `/usr/local/lib/blood-aws-crt`. They
+are directories of their own, because the headers of AWS-LC are named like OpenSSL's and would
+otherwise be found by every other build on the machine. This is for Linux and macOS: on Windows see
+[below](#crt-windows).
+
+In v{{ $facts.library_version }} there is one way to fill them: build the CRT in a checkout of this
+repository, at the release you are going to depend on, and copy it.
 
 <div class="language-sh"><pre><code>git clone --depth 1 --branch v{{ $facts.library_version }} {{ $facts.repository }}.git
 cd {{ $facts.repository.split('/').pop() }}
 scripts/build-crt.sh
 sudo scripts/install-crt.sh</code></pre></div>
 
-The headers go to `/usr/local/include/blood-aws-crt` and the archives to
-`/usr/local/lib/blood-aws-crt`: directories of their own, because the headers of AWS-LC are named like
-OpenSSL's and would otherwise be found by every other build on the machine.
+It needs `git`, `cmake`, `ninja` or `make`, and a C compiler. Nothing is trusted but the pinned
+sources: each library is fetched at a tag and refused when the tag is not the pinned commit.
 [Scripts](/reference/scripts#install-crt) has the details.
+
+#### From the archive of a release {#crt-archive}
+
+<Badge type="warning" text="coming in 0.7.0" /> Not in v0.6.0, which carries no archive. From v0.7.0 on, each release carries the CRT already built,
+as one archive for each system and a file of their SHA-256 sums, `SHA256SUMS`. The same script
+fetches the archive of your system, checks it and installs it. It needs no clone, no CMake and no C
+build:
+
+<div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v0.7.0/scripts/install-crt.sh
+sh install-crt.sh --prebuilt --version v0.7.0</code></pre></div>
+
+In a clone it is `scripts/install-crt.sh --prebuilt --version v0.7.0`. Write no `sudo` in front. The
+script prepares everything as you, in a temporary directory only you can read, and asks for `sudo`
+once, for one fixed command that copies the checked files into place and makes them root's. Where
+the two directories are yours to write, it does not ask.
+
+`--version` is the tag your project depends on. It is not guessed: the C file of `aws.crt` at that
+tag is compiled against these headers. The script needs `curl`, `tar`, `gzip`, and `sha256sum` or
+`shasum`.
+
+**Which systems.**
+
+| System | Archive | Needs |
+|---|---|---|
+| Linux x86-64 | `linux-x86_64` | glibc, not older than the one the archive's manifest names |
+| Linux arm64 | `linux-arm64` | The same |
+| macOS arm64 | `macos-arm64` | macOS 15 or newer |
+| Windows x86-64 | `windows-x86_64` | A clone, and `--vendor`: see [On Windows](#crt-windows) |
+
+There is no archive for a Linux whose libc is musl, for another processor or for macOS on x86-64.
+When no archive fits, the script says which case it is, installs nothing and ends with status 3. The
+build from source above remains.
+
+**What is checked.** Each check that fails stops the install, and nothing is installed:
+
+1. The SHA-256 of the archive is the one in the release's `SHA256SUMS`. That says the file is the
+   one the release holds. It does not say who put it there: whoever can change the assets of a
+   release can change both files.
+2. When GitHub's CLI, `gh`, is installed and logged in, the script runs `gh attestation verify`.
+   GitHub has to confirm that this file was built by the workflow `release-crt.yml` of this
+   repository, on GitHub's own runners, from that tag. Somebody who can only edit a release cannot
+   make that proof.
+3. The archive holds only plain files under its own directory, at most 2,000 of them and at most
+   200 MiB unpacked.
+4. The archive's `MANIFEST.txt` names this version and this system and lists every file with its
+   SHA-256, and each unpacked file matches. This system is not older than the one the archive was
+   built for.
+
+Without `gh`, or with a `gh` that is not logged in, the second check is left out and the install
+goes ahead on the SHA-256 alone. The last line the script prints then starts with
+`BUILD PROVENANCE: NOT CHECKED`. Three options change that:
+
+```sh
+scripts/install-crt.sh --prebuilt --version v0.7.0 --attestation require
+scripts/install-crt.sh --prebuilt --version v0.7.0 --source-digest <the 40 digits of the tag's commit>
+scripts/install-crt.sh --prebuilt --version v0.7.0 --sha256 <a sum you recorded>
+```
+
+- `--attestation require` stops when the provenance cannot be checked.
+- `--source-digest` asks in addition that the tag was that commit when the archive was built. A tag
+  can be moved, a commit cannot. It makes the provenance check required.
+- `--sha256` takes the sum from you, and `SHA256SUMS` is not read. A sum written down at an earlier
+  install is not the release's to change.
+
+The same question can be asked of GitHub by hand, about a downloaded archive:
+
+<div class="language-sh"><pre><code>gh attestation verify blood-aws-crt-v0.7.0-linux-x86_64.tar.gz \
+  --repo {{ $facts.package_source.replace('github:', '') }} \
+  --signer-workflow {{ $facts.package_source.replace('github:', '') }}/.github/workflows/release-crt.yml \
+  --source-ref refs/tags/v0.7.0</code></pre></div>
+
+The script adds `--deny-self-hosted-runners`, and `--source-digest` when you gave one.
+
+**What you trust.** With the archive: this repository's release workflow and GitHub, which built
+and signed it, and the script that checks. Take the script from the tag you install, and read it if
+you have doubts. With the build from source: the pinned sources and your own compiler, and nobody
+else. The build from source stays the default of `scripts/install-crt.sh`, and nothing that worked
+before changed.
+
+The archives of Linux are reproducible: two builds of the same sources with the same compiler gave
+the same bytes. For macOS the same is meant and was not checked. The archive of Windows is not
+reproducible.
+
+**What is installed.** The headers, the static libraries, the licence and notice files of each
+library in `/usr/local/lib/blood-aws-crt/licenses`, and the manifest in
+`/usr/local/lib/blood-aws-crt/MANIFEST.txt`. The manifest records the version and the system, the
+commit of this repository, each library with its tag and commit, the patches, the compiler and
+flags, the oldest glibc or macOS the libraries run on, and the SHA-256 of every file. Everything
+belongs to root, directories `0755` and files `0644`.
+
+#### Upgrading and removing {#crt-upgrade}
+
+To move to another release, run the same command with the new tag. The two directories are replaced
+whole, so nothing of the older version stays behind. A run that is interrupted leaves the install
+that was there.
+
+To remove the CRT, whichever way it was installed:
+
+```sh
+sudo scripts/install-crt.sh --remove
+```
+
+#### On Windows {#crt-windows}
+
+<Badge type="warning" text="coming in 0.7.0" /> On Windows the archive has one use, and it is inside
+a clone of this repository. In Git Bash:
+
+```sh
+scripts/install-crt.sh --prebuilt --version v0.7.0 --vendor
+```
+
+That unpacks the checked archive into `aws/crt/vendor` of the clone, where `scripts/build-crt.sh`
+would have built the same libraries. Programs built in that clone then link without CMake and
+without a C build. `--vendor` works the same on Linux and macOS: see
+[Scripts](/reference/scripts#install-crt-vendor) for what it refuses.
+
+Nothing is installed outside a clone on Windows, and the script refuses to try. A program outside
+the clone that depends on `aws.crt` from Git cannot link there, wherever the libraries are put:
+Blood 0.0.23 resolves `/usr/local/include/blood-aws-crt` to the drive, no longer counts it among the
+directories a package may name, and stops with
+
+```text
+include directory C:/usr/local/include/blood-aws-crt resolves outside package root
+```
+
+So on Windows a program is built in a clone, as a package of its workspace: see
+[Getting started](/guide/getting-started#in-a-package-of-your-own).
 
 ### 2. Add the packages
 
@@ -305,8 +437,9 @@ aws.codegen: `aws.sqs` is a package of this library already, and nothing was wri
 
 ### On Windows {#any-service-windows}
 
-A program that fetches `aws.crt` from Git does not build on Windows: see [below](#missing). There the
-program lives in a clone of this repository, and so does the client, as a package of the workspace:
+A program that fetches `aws.crt` from Git does not link on Windows: see [step 1](#crt-windows). There
+the program lives in a clone of this repository, and so does the client, as a package of the
+workspace:
 
 ```sh
 blood run aws.codegen.main -- add kinesis
@@ -356,7 +489,9 @@ error: package.lock: `aws` exceeds its package.blood edge: the ref pin
 A release is written against one Blood, and pins the libraries of the CRT. Before the two steps,
 install the Blood the release names and give the project that pin, with `blood toolchain use`, then
 run `scripts/build-crt.sh` and `scripts/install-crt.sh` again from a clone of the release. The first
-builds only what is no longer up to date.
+builds only what is no longer up to date. <Badge type="warning" text="coming in 0.7.0" /> From v0.7.0
+on, `scripts/install-crt.sh --prebuilt --version` with the new tag does the same
+[from the release's archive](#crt-upgrade).
 
 ## Moving your project to Blood 0.0.23 {#blood-0-0-23}
 
@@ -401,9 +536,13 @@ project is not read any more and can be deleted.
   and Blood 0.0.23 refuses a pin older than itself until `BLOOD_TOOLCHAIN=0.0.22` names an installed
   0.0.22. `v0.1.0` was written against 0.0.19: neither 0.0.22 nor
   0.0.23 compiles it, and it links on Linux only.
-- **Not on Windows.** A package that is fetched has no place to find the CRT there, so this way of
-  depending on the library is for Linux and macOS: see [Limits](/project/limits#platform).
-- **The CRT is built from source**, by the two scripts above.
+- **Not on Windows.** A program that depends on `aws.crt` from Git does not link there: Blood 0.0.23
+  refuses a directory outside the package on Windows. So this way of depending on the library is for
+  Linux and macOS: see [step 1](#crt-windows) and [Limits](/project/limits#platform).
+- **The CRT is built from source** in v0.6.0, by the two scripts above.
+  <Badge type="warning" text="coming in 0.7.0" /> From v0.7.0 on a release carries it
+  [as an archive](#crt-archive) for Linux on glibc and for macOS 15 on arm64. Every other system
+  still builds it.
 
 Inside this repository none of this applies: a package next to `examples` is a member of the
 workspace, and [Getting started](/guide/getting-started#in-a-package-of-your-own) shows that way.
