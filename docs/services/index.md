@@ -41,8 +41,7 @@ name in [aws/api-models-aws](https://github.com/aws/api-models-aws), which is wh
 
 <ClientList />
 
-<Badge type="warning" text="coming in 0.6.0" /> `aws.s3control`, the client of Amazon S3 Control, is checked in on the `main` branch and
-not in v0.5.0, which has the other eleven. [S3 Control](/guide/endpoints#s3-control) says where
+`aws.s3control`, the client of Amazon S3 Control, is new in 0.6.0. [S3 Control](/guide/endpoints#s3-control) says where
 its calls go.
 
 ## By protocol

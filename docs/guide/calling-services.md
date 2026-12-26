@@ -171,7 +171,7 @@ is provided, is sent once.
 
 ## Copies from another region {#presigned-copies}
 
-<Badge type="warning" text="coming in 0.6.0" /> Not in v0.5.0, where such a call is sent as the input says it and the caller makes the URL.
+*New in 0.6.0.* In 0.5.0 such a call was sent as the input says it, and the caller made the URL.
 
 Ten operations copy something from another region and take, in a member of their input, a
 presigned URL of the same operation in the region of the source. The service of the region the
@@ -197,7 +197,7 @@ caller may read the source. No model says so. The AWS SDKs fill the member by ha
   botocore presigns that one too.
 - **A URL the input states is left alone**, and so is a call under settings that name no region.
 - **A signer that presigns nothing** answers `NoPresigning`, as a signer of your own does that
-  only signs requests. The call then goes out without the URL, as it did in v0.5.0. Any other
+  only signs requests. The call then goes out without the URL, as it did in 0.5.0. Any other
   failure of the presigning fails the call, and nothing is sent: a source region that is not a
   region name fails as `InvalidRegion`.
 - **With `endpoint_url`** the URL is for that address and its signature for the source region.

@@ -26,7 +26,7 @@ each can be replaced without the others noticing.
 |---|---|---|---:|
 | `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, an interpreter of the endpoint rules, retries, idempotency tokens, a SigV4 signer, and the derivers | {{ $n($facts.lines.runtime) }} |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `crt.blood` and `shim.c` | {{ $n($facts.lines.crt_binding) }} of Blood, {{ $n($facts.lines.shim) }} of C |
-| `aws/s3transfer/` | `aws.s3transfer` | <Badge type="warning" text="coming in 0.6.0" /> A [transfer manager](/guide/s3#transfer-manager) for Amazon S3, written by hand over the generated client. Not in v0.5.0 | |
+| `aws/s3transfer/` | `aws.s3transfer` | A [transfer manager](/guide/s3#transfer-manager) for Amazon S3, written by hand over the generated client. New in 0.6.0 | |
 | `aws/s3/`, `aws/ec2/`, ... | `aws.s3`, ... | {{ $facts.clients.length }} generated clients. Do not edit | {{ $n($facts.lines.clients) }} |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out | {{ $n($facts.lines.generator) }} |
 | `conformance/` | `aws.conformance` | A program that runs the endpoint tests the models carry, on the models and on the generated packages | {{ $n($facts.lines.conformance) }} |
@@ -139,7 +139,7 @@ provides all three from the CRT, and nothing above it knows that.
 <<< @/.vitepress/excerpts/transport.blood
 
 There is a second signer, `aws.Signer.SigV4`, in pure Blood. The tests sign the same requests with both
-and require identical output. <Badge type="warning" text="coming in 0.6.0" /> On the `main` branch the CRT's signer also signs
+and require identical output. Since 0.6.0 the CRT's signer also signs
 [Signature Version 4A](/guide/endpoints#sigv4a), which the one in Blood does not. It also makes a stack with no C in it, which is how the runtime's own
 tests and the tests of this site's snippets run.
 

@@ -15,9 +15,8 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, the C 
 | `aws.codegen` (the generator, and the generated clients) | {{ $n($facts.tests['aws.codegen']) }} |
 | `examples` (the snippets of this site) | {{ $n($facts.tests.examples) }} |
 
-<Badge type="warning" text="coming in 0.6.0" /> These are the counts of the `main` branch. `aws.s3transfer` is not in v0.5.0, and the tests of
-what is [coming in 0.6.0](/project/limits#next) are among the others. v0.5.0 has 856 tests and
-eleven checked-in clients: `aws.s3control` is the twelfth, on `main`.
+0.5.0 had 856 tests and eleven checked-in clients. `aws.s3transfer` and `aws.s3control`, the
+twelfth client, are new in 0.6.0.
 
 With the other checks:
 
@@ -96,12 +95,12 @@ SHA-256 of what it read with that of what it wrote. No other `_upload` function 
 service, and none against a scripted transport: their tests go through a client declared in the
 test, in the runtime and in the binding.
 
-<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch that upload ends with [its checksum in a trailer](/guide/s3#trailer-checksums),
+Since 0.6.0 that upload ends with [its checksum in a trailer](/guide/s3#trailer-checksums),
 since the emulator is reached over TLS, and the emulator takes it. The example also moves an object
 of 5 MiB and eleven bytes through the [transfer manager](/guide/s3#transfer-manager): up in two
 parts and back in three ranges, checked against the CRC32 S3 states for the whole object. The CI
 run of the commit that brought the transfer manager shows both. Nothing else of what is
-[coming in 0.6.0](/project/limits#next) has met the emulator: no call signed with SigV4A, no
+[new in 0.6.0](/project/limits#met) has met the emulator: no call signed with SigV4A, no
 directory bucket, no bucket in another region, no optional endpoint discovery, no call of
 `aws.s3control`, no SSO or login profile that is answered with credentials, no copy from another
 region.
@@ -179,10 +178,10 @@ And these are not reached, each for a reason the program knows:
 
 A service with an operation that reaches no endpoint fails the run.
 
-<Badge type="warning" text="coming in 0.6.0" /> The numbers of this section are those of the `main` branch, from the CI run of its last commit.
-With v0.5.0, {{ $n($facts.conformance.services_asked - 1) }} of the
-{{ $n($facts.conformance.services_asked) }} services reach an endpoint for every operation: the six
-operations of CloudFront KeyValueStore are signed with SigV4A alone, which v0.5.0 does not sign.
+The numbers of this section are from a CI run of the `main` branch before 0.6.0 was tagged.
+With 0.5.0, {{ $n($facts.conformance.services_asked - 1) }} of the
+{{ $n($facts.conformance.services_asked) }} services reached an endpoint for every operation: the six
+operations of CloudFront KeyValueStore are signed with SigV4A alone, which 0.5.0 did not sign.
 See [Limits](/project/limits#sigv4).
 
 CI runs the program in the job that generates every

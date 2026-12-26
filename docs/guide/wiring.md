@@ -41,17 +41,17 @@ Without it `aws.Call.Live` refuses such an operation before anything is sent:
 endpoint rule sets it has parsed for as long as it is provided:
 [What it costs](/guide/endpoints#cost).
 
-<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch the same layer also serves the 46 operations of Amazon DynamoDB that can
+Since 0.6.0 the same layer also serves the 46 operations of Amazon DynamoDB that can
 go to a discovered address, where `aws.Config.endpoint_discovery` is `.Enabled`. It is `.Auto`
 unless a program or `AWS_ENDPOINT_DISCOVERY_ENABLED` says otherwise, and those calls then pass
 untouched: [Where a model allows it](/guide/endpoints#discovery-settings).
 
-<Badge type="warning" text="coming in 0.6.0" /> Four more things are on the `main` branch, and not in v0.5.0:
+Four more are new in 0.6.0:
 
 | Layer | Provides | Needs | What it does |
 |---|---|---|---|
 | `aws.Call.S3Express(config)` | `aws.Call` | `aws.Call`, `aws.Signer`, `std.sys.Clock` | Asks `CreateSession` for the session a call to a [directory bucket](/guide/s3#directory-buckets) is signed with, keeps it for the bucket and the caller, and renews it. Every other call passes untouched |
-| `aws.Call.S3Redirect(config)` | `aws.Call` | `aws.Call` | Sends a call that Amazon S3 refuses because its bucket is in another region once more, to that region and signed for it, and remembers the region for the bucket: [A bucket in another region](/guide/s3#region-redirect). Every other call passes untouched. Without it nothing is followed |
+| `aws.Call.S3Redirect(config)` | `aws.Call` | `aws.Call` | Sends a call that Amazon S3 refuses because its bucket is in another region once more, to that region and signed for it, when the region is one of the partition of the settings, and remembers the region for the bucket once Amazon S3 has answered there: [A bucket in another region](/guide/s3#region-redirect). Every other call passes untouched. Without it nothing is followed |
 | `aws.Call.Bearer.WithProvider(signing_name)` | `aws.Call` | `aws.Call`, `aws.TokenProvider` | Gives the calls of one service a bearer token it asks for at each call: [A token that is asked for](/guide/credentials#token-provider) |
 | `aws.TokenProvider.Static(token)` | `aws.TokenProvider` | | A token that does not change, for a test |
 
@@ -62,9 +62,12 @@ the token of the IAM Identity Center session of the profile.
 `aws.Call.Live(config)`, with the same `config`, and before a retry layer, so that a try that
 finds its session refused is made again with a new one. A stack that needs both has both there, in
 either order: each passes on the calls that are not its own. `aws.Call.S3Redirect(config)` stands
-after `aws.Call.Live(config)` too, with the same `config`, and goes with the other layers in any
-order: beneath a retry layer every try passes through it, and above one the call it sends again
-is tried again there. `aws.Call.Bearer.WithProvider` stands
+after `aws.Call.Live(config)` too, with the same `config`. Put a retry layer in the stack with it:
+when the `HeadBucket` that looks for the region fails with a retryable error, the call fails with
+that error, and the layer does not send it again itself. A retry layer provided after
+`aws.Call.S3Redirect` tries the whole call again, the lookup included, and a try after the first
+finds the region remembered. A retry layer between `aws.Call.Live` and `aws.Call.S3Redirect`
+retries each request the layer sends by itself, the `HeadBucket` too. Either place works. `aws.Call.Bearer.WithProvider` stands
 where `aws.Call.Bearer` does: after `aws.Call.Live`, and after what provides `aws.TokenProvider`.
 
 ```blood
@@ -175,9 +178,9 @@ run. [Testing your code](/guide/testing) shows the layers to swap.
 
 <<< @/.vitepress/excerpts/transport.blood
 
-<Badge type="warning" text="coming in 0.6.0" /> `aws.Signer.SigV4` does not sign Signature Version 4A: a call to one of the few
+Since 0.6.0 there is Signature Version 4A, which `aws.Signer.SigV4` does not sign: a call to one of the few
 [endpoints that take nothing else](/guide/endpoints#sigv4a) fails as `NoSigV4A` in a stack without
-`aws.crt`. It signs for a directory bucket.
+`aws.crt`. `aws.Signer.SigV4` does sign for a directory bucket.
 
 `presign`, `account_id` and `key_id` of `aws.Signer` are new in 0.5.0. Each has a body, so a signer
 of your own that only signs requests compiles unchanged: `presign` fails as `NoPresigning`, and

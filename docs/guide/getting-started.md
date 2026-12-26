@@ -128,9 +128,8 @@ AWS_REGION=eu-west-1 blood run examples.list.main
 `examples.list.main` only reads: it lists SQS queues and DynamoDB tables. The other examples create
 and delete resources; [The example programs](/guide/examples) says what each one writes.
 
-[Credentials](/guide/credentials) has the details. In v0.5.0 the chain does not read an IAM
-Identity Center (SSO) profile, and that page has the workaround. <Badge type="warning" text="coming in 0.6.0" /> The `main` branch reads
-[SSO and `aws login` profiles](/guide/credentials#sso).
+[Credentials](/guide/credentials) has the details. Since 0.6.0 the chain reads
+[IAM Identity Center (SSO) and `aws login` profiles](/guide/credentials#sso).
 
 ::: tip If this works for you
 A signed request accepted by AWS itself is the one thing this project has not been able to verify: it

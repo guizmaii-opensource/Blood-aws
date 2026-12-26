@@ -176,7 +176,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   checksum is checked. `aws.s3.presign` has a function for each of 114 operations.
 - **AWS's C runtime underneath.** HTTP, TLS, Signature Version 4 and the default credential
   chain are the AWS Common Runtime, the code under most official AWS SDKs. The whole boundary
-  is one C file, with 32 functions for Blood to call.
+  is one C file, with 35 functions for Blood to call.
 - **Clients made of declarations.** A generated package holds types and a `service`. The
   `aws.Client` deriver writes the client from them at compile time, and does the same for a
   service you declare by hand.
@@ -187,19 +187,20 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket, the endpoints of an account for DynamoDB and three
   other services.
-- **Coming in 0.6.0, not in v0.5.0:** on the `main` branch, and marked on the [website][site] wherever it is described.
-  Signature Version 4A through the CRT, for S3 Multi-Region Access Points and the few other
-  endpoints that take nothing else. S3 directory buckets, with a layer that asks for their
-  sessions. A checksum in a trailer behind a body that is written piece by piece to S3. The
-  presigned URL that EC2 `CopySnapshot` and nine operations of RDS, Neptune and DocumentDB take
-  for a copy from another region. The S3 and STS endpoint settings of the AWS SDKs:
-  acceleration, addressing style, `use_arn_region`, regional endpoints. Profiles that sign in
-  through IAM Identity Center (SSO) or `aws login`, and a bearer token from an IAM Identity
-  Center session. A transfer manager for S3, `aws.s3transfer`. A layer that follows an S3
-  bucket to the region it is in, `aws.Call.S3Redirect`. Endpoint discovery for the operations
-  of DynamoDB that allow it, when `endpoint_discovery` asks for it. A twelfth checked-in
-  client, `aws.s3control`, with the Outposts ARNs of S3 Control. 1,042 tests.
-- **Tested.** 856 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **New in 0.6.0: the rest of S3 and of signing.** Signature Version 4A through the CRT, for S3
+  Multi-Region Access Points and the few other endpoints that take nothing else. S3 directory
+  buckets, with a layer that asks for their sessions. A checksum in a trailer behind a body
+  that is written piece by piece to S3. A transfer manager for S3, `aws.s3transfer`. A layer
+  that follows an S3 bucket to the region it is in, `aws.Call.S3Redirect`. The presigned URL
+  that EC2 `CopySnapshot` and nine operations of RDS, Neptune and DocumentDB take for a copy
+  from another region.
+- **New in 0.6.0: the rest of credentials and of endpoints.** Profiles that sign in through IAM
+  Identity Center (SSO) or `aws login`, and a bearer token from an IAM Identity Center
+  session. The S3 and STS endpoint settings of the AWS SDKs: acceleration, addressing style,
+  `use_arn_region`, regional endpoints. Endpoint discovery for the operations of DynamoDB that
+  allow it, when `endpoint_discovery` asks for it. A twelfth checked-in client,
+  `aws.s3control`, with the Outposts ARNs of S3 Control.
+- **Tested.** 1,062 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, the C code under sanitizers, and eleven example programs against
   AWS Emulator on every push.
 
@@ -241,16 +242,15 @@ default chain looks: the `AWS_*` environment variables, a profile in `~/.aws` (s
 AWS_REGION=eu-west-1 blood run examples.list.main
 ```
 
-IAM Identity Center (SSO) profiles are not in that chain as of aws-c-auth 1.2.1. With v0.5.0,
-hand the session's credentials over through the environment:
+Since 0.6.0 the chain reads a profile that signs in through IAM Identity Center (SSO) or
+`aws login`, and renews the token of an `sso-session`. No such profile has been answered with
+credentials in a test. A role assumed over such a profile (`role_arn` with a `source_profile`
+that signs in through IAM Identity Center) is not resolved. For that one, hand the credentials
+over through the environment:
 
 ```sh
-eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
+eval "$(aws configure export-credentials --profile my-profile --format env)"
 ```
-
-**Coming in 0.6.0, not in v0.5.0:** the `main` branch reads a profile that signs in through IAM Identity Center or
-`aws login`, and renews the token of an `sso-session`. No such profile has been answered with
-credentials in a test.
 
 <details>
 <summary><b>The eleven examples, and what each one writes to an account</b></summary>
@@ -264,7 +264,7 @@ credentials in a test.
 | `examples.sqs.main` | Sends, sends three more in parallel, receives, deletes, matches an error by its code | Creates and deletes the queue `blood-aws-example` |
 | `examples.dynamodb.main` | Puts and reads an item, has a conditional put refused and reads the item that was there from the error, with `error.of` | Creates and deletes the table `blood-aws-example` |
 | `examples.scheduler.main` | Creates, reads, updates, lists, tags and deletes a schedule | Creates and deletes the schedule group `blood-aws-example`. Needs an IAM role of that name that EventBridge Scheduler may assume |
-| `examples.s3.main` | Puts, heads and reads an object, a range of it, the object once more through a presigned URL, tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete. **Coming in 0.6.0, not in v0.5.0:** an object of 5 MiB moved up and down with the transfer manager | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
+| `examples.s3.main` | Puts, heads and reads an object, a range of it, the object once more through a presigned URL, tags, a copy, a two-part multipart upload read back as it arrives, an object written as it comes and read back, a paged listing, a batch delete, and an object of 5 MiB moved up and down with the transfer manager | Creates and deletes a bucket: name one of your own with `BLOOD_AWS_EXAMPLE_BUCKET` |
 | `examples.iam.main` | Asks STS who is calling; creates, reads, tags, lists and assumes a role, gives it an inline policy, has a second role of that name refused | Creates and deletes the role `/blood-aws/blood-aws-example-role` |
 | `examples.sns.main` | Subscribes a queue to a topic, publishes with message attributes, receives the message from the queue, lists the subscription | Creates and deletes a topic and a queue named `blood-aws-example-fanout` |
 | `examples.ec2.main` | Lists regions and zones; creates a VPC, a subnet and a security group with two ingress rules, finds them by tag and filter | Creates and deletes them. Starts no instance |
@@ -282,20 +282,19 @@ package gets no capability it was not handed: every package here asks for `.Cloc
 
 ```sh
 # The CRT, where a fetched package finds it: /usr/local/{include,lib}/blood-aws-crt
-git clone --depth 1 --branch v0.5.0 https://github.com/guizmaii-opensource/blood-aws.git
+git clone --depth 1 --branch v0.6.0 https://github.com/guizmaii-opensource/blood-aws.git
 (cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
 
 # In your project: the runtime, the binding to the CRT, and one line for each service
-REPO=github:guizmaii-opensource/blood-aws@v0.5.0
+REPO=github:guizmaii-opensource/blood-aws@v0.6.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 ```
 
 `scripts/check-consumer.sh` does this on every push with a program of its own, which it then
-checks, builds and runs. Only the eleven checked-in clients can be named this way: another
+checks, builds and runs. Only the twelve checked-in clients can be named this way: another
 service is [generated](#every-service) into a fork of yours first.
-**Coming in 0.6.0, not in v0.5.0:** a twelfth, `aws/s3control` as `aws.s3control`.
 [In a project of your own][site-your-project] explains each step.
 
 ## Every service
@@ -382,8 +381,8 @@ pub shareable service Scheduler {
 |---|---|---|
 | `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, pagination and waiters, checksums, idempotency tokens, a SigV4 signer that also presigns, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
-| `aws/s3transfer/` | `aws.s3transfer` | **Coming in 0.6.0, not in v0.5.0:** a transfer manager for Amazon S3, written by hand over the generated client |
-| `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The eleven checked-in clients. Generated: do not edit. **Coming in 0.6.0, not in v0.5.0:** `aws/s3control/` is the twelfth |
+| `aws/s3transfer/` | `aws.s3transfer` | A transfer manager for Amazon S3, written by hand over the generated client. New in 0.6.0 |
+| `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The twelve checked-in clients. Generated: do not edit. `aws/s3control/` is new in 0.6.0 |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |
 | `examples/` | `examples` | Eleven runnable programs, and the snippets the website shows |
@@ -424,12 +423,13 @@ credentials name one: `account_id_endpoint_mode: .Disabled` keeps it on the regi
 endpoint. The 32 operations of Amazon Timestream that go to a discovered endpoint need the
 layer `aws.Call.Discovery`.
 
-**Coming in 0.6.0, not in v0.5.0:** `endpoint_discovery: .Enabled`, or
+Since 0.6.0 `endpoint_discovery: .Enabled`, or
 `AWS_ENDPOINT_DISCOVERY_ENABLED=true`, has that layer discover an endpoint for the 46
 operations of DynamoDB that allow it too, and a discovered address then stands in for the
 endpoint of the account. It is off by default, as in the AWS SDKs. The layer
 `aws.Call.S3Redirect` sends a call that S3 refuses because its bucket is in another region
-once more, to that region, and nothing is followed without it. `aws.s3control` sends the ARN
+once more, to that region when it is in the partition of the settings, and remembers the
+region once S3 has answered there. Nothing is followed without it. `aws.s3control` sends the ARN
 of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.com`.
 
 ## What is tested
@@ -439,7 +439,7 @@ of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.
 | The runtime | `blood test aws` | The protocols, against Smithy's own protocol tests for awsQuery, ec2Query and rpcv2Cbor; the CBOR reader on the examples of RFC 8949; the event-stream codec on the test vectors the AWS SDKs share; the rules engine on Smithy's tests of its functions; retries, tokens, errors, configuration, answers read as they arrive, bodies written piece by piece, calls that send events while they are answered. All against a scripted transport, with no network |
 | SigV4 | `blood test aws`, `blood test aws/crt` | The signer in Blood and the CRT's both reproduce AWS's published signatures, the Amazon S3 examples included, and agree with each other. The signatures of the events of a stream, computed in Blood, are those of the test vector of the CRT's signer. A presigned URL has the signature of the example in the Amazon S3 API reference and of eleven `query-*` vectors of aws-c-auth |
 | The binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input, responses read while the server is still sending, and HTTP/2 without TLS against a peer the test plays |
-| The generator | `blood test codegen` | Reading models, naming, rendering, and the eleven generated clients called against a fake `aws.Call`, most of them with the requests and responses of their API references. **Coming in 0.6.0, not in v0.5.0:** twelve, with `aws.s3control` |
+| The generator | `blood test codegen` | Reading models, naming, rendering, and the twelve generated clients called against a fake `aws.Call`, most of them with the requests and responses of their API references |
 | The C shim | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, through responses read as they arrive and through HTTP/2 without TLS, under ASan + UBSan and under TSan. No reports |
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 459 generated services type-check together with the runtime |
 | Endpoints | `blood run aws.conformance.main` | The 14,917 endpoint tests AWS's models carry pass on the models, and again on the rule sets the generated packages carry |
@@ -478,22 +478,24 @@ only reads, with real credentials would close that gap.
   leaves one operation out. Such a call is never retried.
 - **Events that are only read** have met AWS Emulator for one service, Amazon Bedrock
   Runtime; for the others they have met scripted servers.
-- **A body written piece by piece gets no checksum from the client**, in a trailer or
-  otherwise, and is never retried. **Coming in 0.6.0, not in v0.5.0:** a checksum in a trailer, for S3 over HTTPS. Amazon S3 wants its length first; a service that signs the
+- **A body written piece by piece gets a checksum from the client in one case**: in a
+  trailer, for S3 over HTTPS, since 0.6.0. It is never retried. Amazon S3 wants its length first; a service that signs the
   body, as Glacier and Lambda do, wants its SHA-256 first.
-- **Only SigV4**, and bearer tokens you bring. No SigV4A, so no S3 Multi-Region Access Points.
-  **Coming in 0.6.0, not in v0.5.0:** SigV4A, with the layers of `aws.crt` and not with the signer written in Blood, and a
-  bearer token read from an IAM Identity Center session.
+- **SigV4A needs the CRT.** Since 0.6.0 the layers of `aws.crt` sign SigV4A, for S3
+  Multi-Region Access Points and the few other endpoints that take nothing else. The signer
+  written in Blood refuses such a call. A bearer token is one you bring, or one read from an
+  IAM Identity Center session.
 - **Presigned URLs for Amazon S3 only**, new in 0.5.0. `aws.s3.presign` has a function for
   each of 114 operations, and `aws.Call.presign` takes a request written by hand. The
   signatures are those of the example in the Amazon S3 API reference, of eleven vectors of
   aws-c-auth and of URLs signed by botocore. One presigned `GET` has met AWS Emulator; none
-  has met AWS. The operations of other services that take a presigned URL of themselves, EC2
-  `CopySnapshot` among them, are not given one. **Coming in 0.6.0, not in v0.5.0:** ten of them are.
-- **S3 is the plain path**: no directory buckets, no transfer manager. **Coming in 0.6.0, not in v0.5.0:** both, and the
-  endpoint settings of the AWS SDKs. A redirect to the region of a bucket is followed with
-  the layer `aws.Call.S3Redirect` and not without it, and never for a body written piece by
-  piece. The transfer manager resumes nothing, copies no directory and reports no progress.
+  has met AWS. Ten operations of EC2, RDS, Neptune and DocumentDB that take a presigned URL of
+  themselves, EC2 `CopySnapshot` among them, are given one since 0.6.0.
+- **S3 has layers you add.** Directory buckets need the layer `aws.Call.S3Express`. A
+  redirect to the region of a bucket is followed with the layer `aws.Call.S3Redirect` and
+  not without it, to a region of the same partition alone, and never for a body written
+  piece by piece. The transfer manager, `aws.s3transfer`, resumes nothing, copies no
+  directory and reports no progress. All of these are new in 0.6.0.
   Since 0.5.0 a request
   whose body is at hand carries a CRC32, or the checksum of the algorithm it names, and an
   answer that states a checksum is checked against its body. That puts new headers on
@@ -509,10 +511,10 @@ only reads, with real credentials would close that gap.
   the constants of the adaptive rate limiter were written from memory of how the SDKs behave.
 - **The endpoints of an account and endpoint discovery have met no service**, AWS or
   emulator. Timestream needs the layer `aws.Call.Discovery`, and without it its 32 discovered
-  operations are refused. **Coming in 0.6.0, not in v0.5.0:** discovery for the 46 operations of DynamoDB that allow
-  it, off unless `endpoint_discovery` is `.Enabled`. It needs the permission
+  operations are refused. Since 0.6.0 there is discovery for the 46 operations of DynamoDB that
+  allow it, off unless `endpoint_discovery` is `.Enabled`. It needs the permission
   `dynamodb:DescribeEndpoints`.
-- **Coming in 0.6.0, not in v0.5.0:** **none of it has met AWS.** The trailer and the transfer manager have met AWS Emulator,
+- **Nothing of what 0.6.0 added has met AWS.** The trailer and the transfer manager have met AWS Emulator,
   through the S3 example in CI. SigV4A, directory buckets, the SSO and login profiles where
   they are answered with credentials, the presigned URL of a copy, the redirect to the
   region of a bucket, optional endpoint discovery and `aws.s3control` have met nothing but

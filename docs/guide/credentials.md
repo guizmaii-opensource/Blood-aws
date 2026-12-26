@@ -21,8 +21,7 @@ Runtime. It looks at:
   `AWS_SESSION_TOKEN`. The account that `AWS_ACCOUNT_ID`
   names is taken with them: [The account of the credentials](#account);
 - a profile in `~/.aws`: static keys, `role_arn`, `credential_process`;
-- <Badge type="warning" text="coming in 0.6.0" /> a profile that signs in through [IAM Identity Center or `aws login`](#sso), which v0.5.0 does
-  not read;
+- a profile that signs in through [IAM Identity Center or `aws login`](#sso), since 0.6.0;
 - a web identity token;
 - a container role, or the role of the instance.
 
@@ -43,7 +42,7 @@ addresses of IP version 6.
 
 ### IAM Identity Center (SSO) and `aws login` profiles {#sso}
 
-<Badge type="warning" text="coming in 0.6.0" /> Not in v0.5.0: see [With v0.5.0](#sso-v050) for what works there.
+*New in 0.6.0.* 0.5.0 did not read such a profile.
 
 A profile that signs in through IAM Identity Center, or through `aws login`, gives credentials
 through `aws.crt.Live` like any other profile. Nothing changes in the program. The profile is the
@@ -143,7 +142,7 @@ there. `AWS_ENDPOINT_URL` and the `endpoint_url` of a profile are not read for i
   profile provider, which takes such a source for a profile without keys: the call fails with
   `NoCredentials`, and neither IAM Identity Center nor STS is asked. The AWS CLI signs in to the
   source profile and assumes the role with what it gets. Use the profile of the session itself, or
-  the [export below](#sso-v050).
+  the [export below](#sso-export).
 - **Signing in.** Nothing here opens a browser: `aws sso login` and `aws login` do that.
 
 #### What has been tested, and what has not {#sso-tested}
@@ -156,10 +155,10 @@ order in a profile, and which host each kind of profile connects to. They do not
 `signin` set out and refuse it. Whether credentials come back from either service has not been
 seen, from AWS or from an emulator.
 
-#### With v0.5.0 {#sso-v050}
+#### Credentials from the AWS CLI {#sso-export}
 
-SSO and login profiles are not in the chain of v0.5.0. There, let the AWS CLI resolve the session
-and hand its credentials over through the environment:
+For a profile the chain does not resolve, let the AWS CLI resolve it and hand its credentials over
+through the environment:
 
 ```sh
 eval "$(aws configure export-credentials --profile my-sso-profile --format env)"
@@ -289,7 +288,7 @@ after `aws.Call.Live`. The test below declares a service by hand the way the gen
 
 ### A token that is asked for {#token-provider}
 
-<Badge type="warning" text="coming in 0.6.0" /> Not in v0.5.0, where `aws.Call.Bearer` and a token the program finds itself are all there is.
+*New in 0.6.0.* 0.5.0 had `aws.Call.Bearer` and a token the program finds itself, and nothing else.
 
 `aws.Call.Bearer` sends the token it was given for as long as it is provided. A token that expires
 needs a source that is asked at each call, and that is `aws.TokenProvider`:
@@ -342,9 +341,6 @@ read it through the default chain, with `AWS_SHARED_CREDENTIALS_FILE` and `AWS_C
 the emulator's files: see <SourceLink path="scripts/integration.sh" />.
 
 ## What is not there
-
-<Badge type="warning" text="coming in 0.6.0" /> This list is that of the `main` branch. v0.5.0 also lacks SSO and login profiles in the default
-chain, a bearer token that is renewed, and SigV4A, which it refuses as `UnsupportedAuth`.
 
 - **A role assumed over an SSO profile**: `role_arn` with a `source_profile` that signs in through
   IAM Identity Center. See [above](#sso-not-supported).

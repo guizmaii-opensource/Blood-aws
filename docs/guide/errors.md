@@ -90,7 +90,7 @@ The kind says which stage failed, and so who has to act:
 |---|---|
 | `Service` | AWS answered, with a status that is not 2xx. `code`, `message`, `status` and `request_id` are the service's |
 | `Transport` | No answer: the connection could not be opened, broke, or ran out of time. Also an answer whose body does not have [the checksum it states](/guide/s3#checksums): `ChecksumMismatch` |
-| `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none. <Badge type="warning" text="coming in 0.6.0" /> Also credentials that cannot be written into a header: `InvalidCredentials` |
+| `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none. Since 0.6.0 also credentials that cannot be written into a header: `InvalidCredentials` |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
 | `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors), a task that calls after [its layer has ended](/guide/pagination-concurrency#tasks-and-layers) |
@@ -103,10 +103,10 @@ read from the sources when this site is built:
 
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
 
-<Badge type="warning" text="coming in 0.6.0" /> The table is read from the `main` branch. These codes are not in v0.5.0: `ConcurrentWrite`,
+These codes are new in 0.6.0: `ConcurrentWrite`,
 `EndpointDiscoveryRequired`, `InvalidBucketRegion`, `InvalidCredentials`,
 `InvalidEndpointDiscovery`, `InvalidRegionalEndpoints`, `NoS3ExpressSession`, `NoSessionSigning`,
-`NoSigV4A` and `S3ExpressSessionFailed`. And these are made in more places than in v0.5.0:
+`NoSigV4A` and `S3ExpressSessionFailed`. And these are made in more places than in 0.5.0:
 `InvalidEndpoint`, `InvalidRegion`, `InvalidRequest`, `NoToken` and `UnsupportedAuth`.
 
 Some of them, in more words:
@@ -120,60 +120,67 @@ Some of them, in more words:
 - `InvalidChecksumSetting`: `AWS_REQUEST_CHECKSUM_CALCULATION` or `AWS_RESPONSE_CHECKSUM_VALIDATION`
   holds a word that is neither `when_supported` nor `when_required`. `aws.Config.from_env()` fails
   with it, and the message names the variable.
-- `InvalidEndpoint`: the `address` of an `aws.Request` is not `https://` and a host name. See
-  [Endpoint discovery](/guide/endpoints#discovery). <Badge type="warning" text="coming in 0.6.0" /> Also an `address` on a call whose operation
-  has no discovered endpoint: no other call is sent anywhere but where its rules say.
-- `NoSigV4A`: <Badge type="warning" text="coming in 0.6.0" /> the endpoint of the call takes Signature Version 4A alone, and the signer in the
+- `InvalidEndpoint`: a request carries a discovered address (`Request.address`) that
+  `aws.Call.Live` does not take: one that was discovered for another service, one on a call whose
+  operation has no discovered endpoint, or one that is not `https://` and a host name. No other
+  call is sent anywhere but where its rules say. Only `aws.Call.Discovery` makes such an address.
+  See [Endpoint discovery](/guide/endpoints#discovery).
+- `NoSigV4A`: the endpoint of the call takes Signature Version 4A alone, and the signer in the
   stack signs Signature Version 4 alone, as `aws.Signer.SigV4` does. The layers of `aws.crt` sign
   both. See [How an endpoint is signed](/guide/endpoints#sigv4a).
-- `NoS3ExpressSession`: <Badge type="warning" text="coming in 0.6.0" /> the call goes to a directory bucket, whose calls are signed with a
+- `NoS3ExpressSession`: the call goes to a directory bucket, whose calls are signed with a
   session, and no `aws.Call.S3Express` is in the stack. The message names the layer and the setting
-  that turns sessions off. Also a request that carries the session of another bucket.
-- `S3ExpressSessionFailed`: <Badge type="warning" text="coming in 0.6.0" /> the answer to `CreateSession` holds no credentials, or credentials
+  that turns sessions off. Also a request that carries the session of another bucket. And a call
+  whose `Api`, written by hand, gives the endpoint rules a `Bucket` of its own beside the bucket of
+  the request: it is not signed with a session.
+- `S3ExpressSessionFailed`: the answer to `CreateSession` holds no credentials, or credentials
   with a control character in them. A `CreateSession` that S3 refuses fails the call with S3's own
   error instead. See [Directory buckets](/guide/s3#directory-buckets).
-- `NoSessionSigning`: <Badge type="warning" text="coming in 0.6.0" /> a signer of your own that does not implement `sign_s3express` was asked to
+- `NoSessionSigning`: a signer of your own that does not implement `sign_s3express` was asked to
   sign for a directory bucket.
-- `InvalidCredentials`: <Badge type="warning" text="coming in 0.6.0" /> the access key id or the session token holds a control character, a
+- `InvalidCredentials`: the access key id or the session token holds a control character, a
   line break for one. Both are written into headers as they are, so nothing is signed with them.
   The message names the member and not what it holds. Made by the signer written in Blood.
-- `ConcurrentWrite`: <Badge type="warning" text="coming in 0.6.0" /> a `write`, a `finish` or an `end` came for an upload while another task was
+- `ConcurrentWrite`: a `write`, a `finish` or an `end` came for an upload while another task was
   writing a piece of it, and the upload ends with a checksum of its pieces in order. The upload
   goes on undisturbed. See [A checksum behind a streamed upload](/guide/s3#trailer-checksums).
-- `InvalidRequest`, from an upload: <Badge type="warning" text="coming in 0.6.0" /> the upload names a checksum algorithm, or goes to an
+- `InvalidRequest`, from an upload: the upload names a checksum algorithm, or goes to an
   operation that requires a checksum, and no trailer can carry the checksum: the call goes over
   plain HTTP, or its options give a SHA-256, or it carries a token in place of a signature. Nothing
   is sent. The message says to state the checksum in the input or to send the body whole.
-- `InvalidRegionalEndpoints`: <Badge type="warning" text="coming in 0.6.0" /> `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` or
+- `InvalidRegionalEndpoints`: `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` or
   `AWS_STS_REGIONAL_ENDPOINTS` holds a word that is neither `regional` nor `legacy`.
   `aws.Config.from_env()` fails with it, and the message names the variable.
-- `InvalidRegion`: <Badge type="warning" text="coming in 0.6.0" /> also `AWS_SIGV4A_SIGNING_REGION_SET` or `sigv4a_signing_region_set` that is
+- `InvalidRegion`: also `AWS_SIGV4A_SIGNING_REGION_SET` or `sigv4a_signing_region_set` that is
   not `*` or region names with commas between them, and a `source_region` of a
   [copy from another region](/guide/calling-services#presigned-copies) that is not a region name.
-- `NoToken`: <Badge type="warning" text="coming in 0.6.0" /> also what `aws.crt.Live` answers as an `aws.TokenProvider` when the IAM Identity
+- `NoToken`: also what `aws.crt.Live` answers as an `aws.TokenProvider` when the IAM Identity
   Center session of the profile has no token that holds: the message says to run `aws sso login`.
   See [A token that is asked for](/guide/credentials#token-provider).
-- `NoCredentials`: <Badge type="warning" text="coming in 0.6.0" /> also a profile whose IAM Identity Center or `aws login` session gives no
+- `NoCredentials`: also a profile whose IAM Identity Center or `aws login` session gives no
   credentials. See [what you see when a session has ended](/guide/credentials#sso).
-- `UnsupportedAuth`: <Badge type="warning" text="coming in 0.6.0" /> no longer what a Multi-Region Access Point or a directory bucket fails
+- `UnsupportedAuth`: no longer what a Multi-Region Access Point or a directory bucket fails
   with. It is a way of signing this client does not know, a stream of events or a presigned URL
   for an endpoint that is not signed with `sigv4`, and a copy from another region whose endpoint
   is not signed with `sigv4`.
 - `NoEndpointDiscovery` and `EndpointDiscoveryFailed`: see
   [Where a call goes](/guide/endpoints#errors).
-- `EndpointDiscoveryRequired`: <Badge type="warning" text="coming in 0.6.0" /> the operation goes to a discovered endpoint and nowhere
+- `EndpointDiscoveryRequired`: the operation goes to a discovered endpoint and nowhere
   else, and `aws.Config.endpoint_discovery` is `.Disabled`. Nothing is sent. The constant is
   `aws.DISCOVERY_REQUIRED`. See [Endpoint discovery](/guide/endpoints#discovery-settings).
-- `InvalidEndpointDiscovery`: <Badge type="warning" text="coming in 0.6.0" /> `AWS_ENDPOINT_DISCOVERY_ENABLED` holds a word that is not
+- `InvalidEndpointDiscovery`: `AWS_ENDPOINT_DISCOVERY_ENABLED` holds a word that is not
   `true`, `false` or `auto`. `aws.Config.from_env()` fails with it, and the message names the
   variable.
-- `InvalidBucketRegion`: <Badge type="warning" text="coming in 0.6.0" /> a request carries a region for its bucket (`Request.bucket_region`)
-  and is not a call of Amazon S3 to that same bucket by its name, or the settings have an
-  `endpoint_url`. Nothing is sent. Only `aws.Call.S3Redirect` makes such a request, so a program
-  sees this where that layer and `aws.Call.Live` were given different settings. The constant is
+- `InvalidBucketRegion`: a request carries a region for its bucket (`Request.bucket_region`)
+  and is not a call of Amazon S3 to that same bucket by its name, or the region is not one of the
+  partition of the settings, or the `Api` of the call gives the endpoint rules a `Bucket` of its
+  own, or the settings have an `endpoint_url`. Nothing is sent. Only `aws.Call.S3Redirect` makes
+  such a value, and a program can put one it took from a request onto another call. A program
+  sees this where that layer and `aws.Call.Live` were given different settings, or where it
+  handed the value on to a call that does not take it. The constant is
   `aws.BUCKET_REGION_REFUSED`. See [A bucket in another region](/guide/s3#region-redirect).
 
-<Badge type="warning" text="coming in 0.6.0" /> The [transfer manager](/guide/s3#transfer-manager), `aws.s3transfer`, makes codes of its own,
+The [transfer manager](/guide/s3#transfer-manager), `aws.s3transfer`, makes codes of its own,
 which the table above does not list: it is another package. `InvalidOptions`, `InvalidRequest`,
 `NotARegularFile` and `ObjectTooLarge` are `Config` errors, made before anything is sent or, for
 the last, once the length is known. `IncompleteBody` and `TooManyParts` are `Serialization`

@@ -64,7 +64,7 @@ This is the client the runtime's tests declare for it:
 `retryable` and `throttling` are new in 0.5.0, as are `discovery` and `discovered`. All may be left out:
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
-<Badge type="warning" text="coming in 0.6.0" /> `discoverable` is on the `main` branch and not in v0.5.0. It lists the operations that
+`discoverable` is new in 0.6.0. It lists the operations that
 can go to an address the operation `discovery` returns and that the regional endpoint handles
 too, with a space between them. The generator writes it for the 46 such operations of Amazon
 DynamoDB, and `aws.Call.Discovery` reads it where `aws.Config.endpoint_discovery` is `.Enabled`:
@@ -85,8 +85,8 @@ hash of the body it has, with the key or without. A service whose signing name i
 
 `checksum: true` says that the service refuses the request without a checksum of its body. A
 request that has none is sent a CRC32 in `x-amz-checksum-crc32`, whatever
-`aws.Config.request_checksums` says. 0.4.0 sent `Content-MD5` there. In v0.5.0 it does nothing for
-an upload: a checksum takes the whole body. <Badge type="warning" text="coming in 0.6.0" /> On the `main` branch an upload is given the
+`aws.Config.request_checksums` says. 0.4.0 sent `Content-MD5` there. In 0.5.0 it did nothing for
+an upload. Since 0.6.0 an upload is given the
 checksum [behind its last byte](/guide/s3#trailer-checksums), and refused where no trailer can
 carry one.
 
@@ -107,12 +107,11 @@ model says in `aws.protocols#httpChecksum`, and each names headers:
   of an answer is checked against the first of them that the answer has a header for and the client
   computes.
 
-In v0.5.0 the generator writes none of the three on an `_upload` function: no checksum is computed
-of a body that is not at hand. <Badge type="warning" text="coming in 0.6.0" /> On the `main` branch it writes `checksum` and
-`checksum_algorithm` there too, and the checksum travels in a trailer.
+Since 0.6.0 the generator writes `checksum` and `checksum_algorithm` on an `_upload` function too,
+and the checksum travels in a trailer. In 0.5.0 it wrote none of the three there.
 [Checksums](/guide/s3#checksums) shows what travels.
 
-<Badge type="warning" text="coming in 0.6.0" /> `presigned_url` and `sends_regions` are on the `main` branch and not in v0.5.0. Ten operations
+`presigned_url` and `sends_regions` are new in 0.6.0. Ten operations
 of the generated clients have the first, and EC2's `CopySnapshot` has both.
 
 `http2: true` is the one key that says how a call travels. It is for an operation of an awsJson

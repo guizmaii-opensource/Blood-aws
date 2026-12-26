@@ -22,7 +22,7 @@ wiring. CI builds all of them and runs them against AWS Emulator on every push.
 | [`examples.bedrock.main`](#bedrock) | Answers read as a stream of events: a model on Amazon Bedrock | No. Against AWS itself its two calls to a model are paid for |
 | [`examples.eventbridgev2.main`](#eventbridgev2) | An rpcv2Cbor service: the operation in the path, CBOR in the body | Creates and deletes the event bus `blood-aws-example` |
 
-::: warning The sources are those of 0.5.0
+::: warning A union is an `enum` since 0.5.0
 In the sources quoted on this page a union is an `enum`: `.S(value)` in the DynamoDB program, and
 `match event { .ContentBlockDelta(block) => ... }` in the Bedrock one. In 0.4.0 a union was a
 structure of optional members: `AttributeValue { s: .Some(value) }` and
@@ -141,7 +141,7 @@ Puts, heads and reads an object and a range of it, reads it once more through a
 reads that one back [as it arrives](/guide/streams) and compares its SHA-256 with what was sent,
 writes a third of 3 MiB [as it comes](/guide/streams#uploads), a piece of 64 KiB at a time, and
 reads it back the same way, lists with pagination and deletes in a batch.
-<Badge type="warning" text="coming in 0.6.0" /> On the `main` branch it also moves an object of 5 MiB and eleven bytes up and down with the
+Since 0.6.0 it also moves an object of 5 MiB and eleven bytes up and down with the
 [transfer manager](/guide/s3#transfer-manager), and so needs `std.tasks.Tasks`.
 
 The bucket is deleted at the end with everything in it, so the program refuses a bucket that already

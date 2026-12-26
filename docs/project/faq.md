@@ -102,8 +102,8 @@ for AWS Emulator. See [Testing your code](/guide/testing#against-aws-emulator).
 Yes. A client carries the endpoint rule set of its service, so IAM is called at `iam.amazonaws.com`
 and signed for `us-east-1` from every commercial region, and FIPS and dual-stack endpoints are
 settings of `aws.Config`. [Where a call goes](/guide/endpoints) shows it, and Limits what is missing:
-[endpoints that only accept SigV4A](/project/limits#sigv4) in v0.5.0.
-<Badge type="warning" text="coming in 0.6.0" /> The `main` branch [signs SigV4A](/guide/endpoints#sigv4a) with the layers of `aws.crt`. Since 0.5.0
+[endpoints that only accept SigV4A](/project/limits#sigv4) need the signer of `aws.crt`.
+Since 0.6.0 the layers of `aws.crt` [sign SigV4A](/guide/endpoints#sigv4a). Since 0.5.0
 [DynamoDB's endpoints per account](/guide/endpoints#account) are reached too.
 
 ## Can I call a service that has no checked-in client?

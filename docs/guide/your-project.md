@@ -187,8 +187,8 @@ project is not read any more and can be deleted.
 - **Only the checked-in clients can be named.** The other services are
   [generated](/guide/generating) into the repository first, in a fork of yours, and then depended on
   like these.
-- **A release is written against one Blood.** `v0.5.0` is written against Blood 0.0.23, and
-  pins it, as `v0.4.0` did. `v0.3.0` and `v0.2.0` were written against Blood
+- **A release is written against one Blood.** `v0.6.0` is written against Blood 0.0.23, and
+  pins it, as `v0.5.0` and `v0.4.0` did. `v0.3.0` and `v0.2.0` were written against Blood
   0.0.22. Blood 0.0.23 takes both as they are in a project of your own: with `v0.3.0` a program was
   checked, built and run there, and with `v0.2.0` it was checked. A clone of either tag pins 0.0.22,
   and Blood 0.0.23 refuses a pin older than itself until `BLOOD_TOOLCHAIN=0.0.22` names an installed

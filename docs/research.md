@@ -321,7 +321,7 @@ Bedrock does with its API keys. A token is only sent over HTTPS.
   `Content-MD5` for those. Since 0.5.0 it sends a CRC32, as the AWS SDKs do, also with a request
   of an operation that takes a checksum and does not require one; it sends the checksum of the
   algorithm a request names, and checks the body of an answer against the checksum the answer
-  states. **Coming in 0.6.0, not in v0.5.0:** a body that is written piece by piece to S3 over HTTPS ends with its checksum in a
+  states. Since 0.6.0 a body that is written piece by piece to S3 over HTTPS ends with its checksum in a
   trailer (`aws-chunked`).
 - S3 answers some calls, `CompleteMultipartUpload` among them, with 200 and then an error
   document. That is the failure of the call, not its result. Up to 0.4.0 `Call.Retry` did not
@@ -371,15 +371,15 @@ evaluates them:
   client that did both would send to `account.account.s3-control...`; botocore removes the
   prefix for the same reason.
 - **An endpoint the client cannot sign for is refused.** The rules offer ways of signing in
-  their order of preference, and the client takes the first SigV4 one. When there is none
-  (SigV4A for a Multi-Region Access Point, a session for S3 Express) the call fails with
-  `UnsupportedAuth` before anything is sent. **Coming in 0.6.0, not in v0.5.0:** the client knows `sigv4`, `sigv4a` and
+  their order of preference. Since 0.6.0 the client knows `sigv4`, `sigv4a` and
   `sigv4-s3express`. It takes `sigv4` where an endpoint offers it, the CRT signs SigV4A, and a
-  layer, `aws.Call.S3Express`, asks for the session of a directory bucket.
+  layer, `aws.Call.S3Express`, asks for the session of a directory bucket. A way of signing of
+  another name fails the call with `UnsupportedAuth` before anything is sent. Up to 0.5.0 that
+  was what a Multi-Region Access Point and a directory bucket failed with.
 
 Two choices differ from the SDKs. With `endpoint_url` an S3 bucket always goes in the path,
 because an emulator or a proxy seldom answers under `bucket.its-host`; the SDKs would need
-`forcePathStyle` for that. (**Coming in 0.6.0, not in v0.5.0:** `s3_addressing_style: .Virtual` puts it in the host name.) And up to 0.4.0 the rules never got the account of the credentials
+`forcePathStyle` for that. (Since 0.6.0 `s3_addressing_style: .Virtual` puts it in the host name.) And up to 0.4.0 the rules never got the account of the credentials
 or an account endpoint mode, so DynamoDB and EventBridgeV2 stayed on their regional endpoints.
 Since 0.5.0 they get both, and a call to DynamoDB, DynamoDB Streams,
 EventBridgeV2 or Kinesis goes to the endpoint of the account when the credentials name one:
@@ -523,8 +523,8 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](project/testing.md) lists the commands. In summary:
 
-- 856 unit tests in v0.5.0 (**Coming in 0.6.0, not in v0.5.0:** 1,042 on the `main` branch, where `aws.s3control` is a twelfth generated client): the runtime against a scripted transport, the binding against an in-test
-  server, the generator, the snippets of the website, and the eleven generated clients against a
+- 1,062 unit tests in 0.6.0, where 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
+  server, the transfer manager against a fake of the S3 client, the generator, the snippets of the website, and the twelve generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
   from its model. The awsQuery, ec2Query and rpcv2Cbor tests of the runtime are Smithy's own
@@ -535,11 +535,12 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
   packages carry. A copy of two models with six expectations changed by hand fails in exactly
   those six.
 - Every operation of every generated service asked where it goes, the way `aws.Call.Live`
-  asks, with a region and nothing else: 458 of 459 services reach an endpoint for every
-  operation. 94 operations of S3 Control and S3 Tables do so only with the member of their
-  input the rules ask for, with the values the models' tests use. The one service that
-  reaches nothing is CloudFront KeyValueStore, whose endpoints are signed with SigV4A.
-  **Coming in 0.6.0, not in v0.5.0:** 459 of 459 on the `main` branch, where SigV4A is signed.
+  asks, with a region and nothing else: 459 of 459 services reach an endpoint for every
+  operation, in a CI run of the `main` branch before 0.6.0 was tagged. 100 operations of
+  CloudFront KeyValueStore, S3 Control and S3 Tables do so only with the member of their
+  input the rules ask for, with the values the models' tests use. With 0.5.0 it was 458 of
+  459: the endpoints of CloudFront KeyValueStore are signed with SigV4A, which 0.5.0 did not
+  sign.
 - AWS's published SigV4 test vectors and S3 examples, on both signers.
 - The shim driven from C under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer, linked against CRT builds instrumented the same way. ThreadSanitizer is what
@@ -594,7 +595,7 @@ part of the runs.
 
 ## How far the generator carries
 
-Eleven clients are checked in. **Coming in 0.6.0, not in v0.5.0:** twelve, with `aws.s3control`. `scripts/generate.sh --all` generates every service into a
+Twelve clients are checked in. `scripts/generate.sh --all` generates every service into a
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
@@ -828,20 +829,19 @@ arrive. What remains, in rough order of value:
    only. One operation is still skipped, whose events carry a member in the headers of their
    message; a connection of HTTP/2 carries one exchange at a time; and the events are signed
    in Blood, where the CRT has a signer for them. A body that is written piece by piece
-   carries no checksum in a trailer yet. The CRT also has `aws-c-s3` for parallel transfers.
-   **Coming in 0.6.0, not in v0.5.0:** the trailer, for S3 over HTTPS, and a transfer manager written in Blood, `aws.s3transfer`,
-   which does not use `aws-c-s3`.
-3. **The rest of endpoint resolution.** SigV4A, which the CRT signs, for Multi-Region
-   Access Points, CloudFront KeyValueStore and the global endpoints of EventBridge and SES;
-   S3 Express session authentication; and the Outposts ARNs of S3 Control. **Coming in 0.6.0, not in v0.5.0:** SigV4A and the
-   sessions of S3 Express, the settings of S3's and STS's endpoints, and the Outposts ARNs of S3
-   Control, with `aws.s3control` checked in to test them. A layer, `aws.Call.S3Redirect`, follows
-   a bucket of S3 to its region. Three more were
+   carries a checksum in a trailer since 0.6.0, for S3 over HTTPS. The CRT also has `aws-c-s3`
+   for parallel transfers. Since 0.6.0 there is a transfer manager written in Blood,
+   `aws.s3transfer`, which does not use `aws-c-s3`.
+3. **The rest of endpoint resolution.** Done in 0.6.0: SigV4A, which the CRT signs, for
+   Multi-Region Access Points, CloudFront KeyValueStore and the global endpoints of EventBridge
+   and SES; S3 Express session authentication; the settings of S3's and STS's endpoints; and the
+   Outposts ARNs of S3 Control, with `aws.s3control` checked in to test them. A layer,
+   `aws.Call.S3Redirect`, follows a bucket of S3 to its region. Three more were
    done in 0.5.0: the account of the credentials as a parameter
    of the rules, for the endpoints per account of DynamoDB and three other services;
    `smithy.rules#operationContextParams`; and a cache, so that a rule set is parsed once.
    And a layer, `aws.Call.Discovery`, asks `DescribeEndpoints` for the 32
-   operations of Amazon Timestream that go to a discovered endpoint. **Coming in 0.6.0, not in v0.5.0:** and for the 46
+   operations of Amazon Timestream that go to a discovered endpoint, and since 0.6.0 for the 46
    of DynamoDB that can, where `endpoint_discovery` asks for it. None of it has met AWS.
 4. **Typed errors.** Each operation lists its errors in the model. Up to 0.4.0 an operation
    failed with one `aws.Error`, matched by code, and that was all. Since 0.5.0 each
@@ -866,10 +866,10 @@ arrive. What remains, in rough order of value:
    taken from the CRT: the checksums are computed
    in `aws.checksum`, without the CRT's aws-checksums, which this project does not build, and
    a URL is presigned by `aws.sigv4.presign`, whose signatures are those of eleven `query-*`
-   vectors of aws-c-auth. A body written piece by piece carries no checksum (**Coming in 0.6.0, not in v0.5.0:** it carries one in a trailer, for S3 over HTTPS), and only Amazon
+   vectors of aws-c-auth. A body written piece by piece carries a checksum in a trailer since 0.6.0, for S3 over HTTPS, and only Amazon
    S3 has generated functions that presign. Neither has met AWS. The CRT has both providers, but its default chain does not reach
    them yet: the profile provider in aws-c-auth 1.2.1 marks SSO and login profiles "not yet
-   supported". **Coming in 0.6.0, not in v0.5.0:** the shim reads such a profile itself and hands the CRT's SSO and login
+   supported". Since 0.6.0 the shim reads such a profile itself and hands the CRT's SSO and login
    providers what they need. No such profile has been answered with credentials in a test. The
    standard and adaptive retry strategies with retry quotas were on this
    list. Since 0.5.0 they are layers
@@ -877,16 +877,15 @@ arrive. What remains, in rough order of value:
    `aws-c-io` for the quota and the backoff. The constants of the adaptive rate limiter were
    written from memory, not checked against the source of an SDK, and nothing of it has met
    AWS.
-8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Reading
-   one from an IAM Identity Center session, and refreshing it, is not there. **Coming in 0.6.0, not in v0.5.0:** a service
-   `aws.TokenProvider`, which `aws.crt.Live` provides from the IAM Identity Center session of
-   the profile, and the layer `aws.Call.Bearer.WithProvider`.
+8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Done in
+   0.6.0: a service `aws.TokenProvider`, which `aws.crt.Live` provides from the IAM Identity
+   Center session of the profile and renews, and the layer `aws.Call.Bearer.WithProvider`.
 9. **Windows for a program of your own.** The workspace builds there. A package fetched
    from Git has no place to find the CRT, and a request waits inside a C call: Blood's
    poller takes sockets only on Windows.
 10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` was
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
-    rest of the clients. Only eleven of the 459 are checked in (**Coming in 0.6.0, not in v0.5.0:** twelve): a repository or a branch
+    rest of the clients. Only twelve of the 459 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
     for 1.88 million lines in Git. The CRT stays a build from source on the user's machine
     until Blood can ship native libraries with a package.
@@ -894,7 +893,7 @@ arrive. What remains, in rough order of value:
 Smaller things known to be missing are on the [Limits](project/limits.md) page.
 
 The main risk is Blood itself: pre-alpha, with an FFI and capability model that may change.
-The split used here limits the exposure. The FFI surface is 32 C functions (**Coming in 0.6.0, not in v0.5.0:** 35), the generated
+The split used here limits the exposure. The FFI surface is 35 C functions, the generated
 packages contain no logic, and the generator's output format is the only contract between
 them.
 
