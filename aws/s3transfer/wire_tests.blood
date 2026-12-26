@@ -1,0 +1,162 @@
+/// Uploads under the real client `aws.s3.S3.Live`, with a fake of `aws.Call` beneath it: what
+/// goes over the wire, and what a retry layer makes of a part that fails.
+namespace aws.s3transfer
+
+priv shareable service WireSent {
+    fn requests() -> Vec<aws.Request>
+}
+
+priv struct WireScript {
+    answers: Vec<Result<aws.HttpResponse, aws.Error>>
+    requests: Vec<aws.Request>
+}
+
+priv fn new_wire(answers: Vec<Result<aws.HttpResponse, aws.Error>>) -> std.sync.Mutex<WireScript> {
+    std.sync.Mutex.new(WireScript { answers: answers.clone(), requests: [] })
+}
+
+priv fn wire_answer(mut script: WireScript, req: aws.Request) -> Result<aws.HttpResponse, aws.Error> {
+    let at = script.requests.len()
+    script.requests.push(req.clone())
+    if at >= script.answers.len() {
+        return .Err(aws.Error { kind: .Config, code: "NoAnswer", message: "the script holds no answer for request ${at + 1}, ${req.operation}" })
+    }
+    script.answers[at].clone()
+}
+
+/// Stands in for AWS under the real client. It gives `answers` in order, fails a request
+/// there is no answer for, and keeps the requests it was sent.
+priv layer Wire(answers: Vec<Result<aws.HttpResponse, aws.Error>>): aws.Call, WireSent {
+    let script: std.sync.Mutex<WireScript> = new_wire(answers)
+
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let answer = script.with { mut s => wire_answer(mut s, req) }
+        match answer {
+            .Ok(response) => response,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
+
+    fn requests() -> Vec<aws.Request> {
+        script.with { mut s => s.requests.clone() }
+    }
+}
+
+priv fn answered(body: str) -> Result<aws.HttpResponse, aws.Error> {
+    .Ok(aws.HttpResponse { status: 200, body: std.bytes.of_str(body) })
+}
+
+/// The answer to a part: its ETag, and the CRC32 S3 says the part has.
+priv fn stored_as(e_tag: str, crc32: str) -> Result<aws.HttpResponse, aws.Error> {
+    .Ok(aws.HttpResponse {
+        status: 200,
+        headers: [aws.Header { name: "ETag", value: e_tag.clone() }, aws.Header { name: "x-amz-checksum-crc32", value: crc32.clone() }],
+        body: [],
+    })
+}
+
+priv fn unavailable() -> Result<aws.HttpResponse, aws.Error> {
+    .Err(aws.Error { kind: .Service, code: "ServiceUnavailable", message: "refused by the test", status: 503, request_id: "req-1", retryable: true })
+}
+
+priv fn created() -> Result<aws.HttpResponse, aws.Error> {
+    answered("<InitiateMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>bucket</Bucket><Key>big.bin</Key><UploadId>u-9</UploadId></InitiateMultipartUploadResult>")
+}
+
+/// The method and the path of each request, one line each.
+priv fn lines(requests: Vec<aws.Request>) -> Vec<str> {
+    let out: Vec<str> = []
+    for req in requests {
+        out.push("${req.method} ${req.path}")
+    }
+    out
+}
+
+test "a part that fails is sent again by the retry layer, by itself" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        // Sleeping moves this clock's reading and returns at once.
+        std.sys.Clock.Test,
+        Wire([
+            created(),
+            stored_as("\"p1\"", "crc-1"),
+            unavailable(),
+            stored_as("\"p2\"", "crc-2"),
+            stored_as("\"p3\"", "crc-3"),
+            answered("<CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>bucket</Bucket><Key>big.bin</Key><ETag>\"whole-3\"</ETag></CompleteMultipartUploadResult>"),
+        ]),
+        aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+        aws.s3.S3.Live,
+    } {
+        let body = letters(10)
+        let stored = send(small(4, 1), to("big.bin"), body)?
+        assert stored.e_tag == .Some("\"whole-3\"") && stored.parts == 3 && stored.size == 10
+
+        let sent = WireSent.requests()
+        // Part 2 went twice, and nothing else did.
+        assert lines(sent) == [
+            "POST /big.bin?uploads",
+            "PUT /big.bin?x-id=UploadPart&partNumber=1&uploadId=u-9",
+            "PUT /big.bin?x-id=UploadPart&partNumber=2&uploadId=u-9",
+            "PUT /big.bin?x-id=UploadPart&partNumber=2&uploadId=u-9",
+            "PUT /big.bin?x-id=UploadPart&partNumber=3&uploadId=u-9",
+            "POST /big.bin?uploadId=u-9",
+        ]
+        // The second try of the part has the bytes of the first.
+        assert sent[2].body == body[4..8].to_vec() && sent[3].body == body[4..8].to_vec()
+        assert sent[4].body == body[8..10].to_vec()
+
+        // The upload is created for a CRC32 of the whole object, each part names CRC32 for
+        // `aws.Call.Live` to compute, and the completion states the checksum and the size.
+        assert (aws.find_header(sent[0].headers, "x-amz-checksum-algorithm") ?? "") == "CRC32"
+        assert (aws.find_header(sent[0].headers, "x-amz-checksum-type") ?? "") == "FULL_OBJECT"
+        assert (aws.find_header(sent[1].headers, "x-amz-sdk-checksum-algorithm") ?? "") == "CRC32"
+        let whole = aws.checksum.of(aws.checksum.CRC32, body) ?? ""
+        assert (aws.find_header(sent[5].headers, "x-amz-checksum-crc32") ?? "") == whole
+        assert (aws.find_header(sent[5].headers, "x-amz-checksum-type") ?? "") == "FULL_OBJECT"
+        assert (aws.find_header(sent[5].headers, "x-amz-mp-object-size") ?? "") == "10"
+        // The parts are listed in their order, each with the ETag and the checksum S3
+        // answered it with.
+        let listed = std.text.from_utf8_lossy(sent[5].body)
+        let wanted = "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+        wanted.push("<Part><ETag>\"p1\"</ETag><ChecksumCRC32>crc-1</ChecksumCRC32><PartNumber>1</PartNumber></Part>")
+        wanted.push("<Part><ETag>\"p2\"</ETag><ChecksumCRC32>crc-2</ChecksumCRC32><PartNumber>2</PartNumber></Part>")
+        wanted.push("<Part><ETag>\"p3\"</ETag><ChecksumCRC32>crc-3</ChecksumCRC32><PartNumber>3</PartNumber></Part>")
+        wanted.push("</CompleteMultipartUpload>")
+        assert listed == wanted
+    }
+}
+
+test "a part that keeps failing ends the upload, which is aborted, and nothing else is sent" {
+    provide {
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Test,
+        Wire([
+            created(),
+            stored_as("\"p1\"", "crc-1"),
+            unavailable(),
+            unavailable(),
+            unavailable(),
+            .Ok(aws.HttpResponse { status: 204, body: [] }),
+        ]),
+        aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+        aws.s3.S3.Live,
+    } {
+        let e = failure_of(try send(small(4, 1), to("big.bin"), letters(20)))
+        assert e.code == "ServiceUnavailable" && e.status == 503
+        // Part 2 went three times, which is all the policy allows. Then the abort, and that
+        // is all: no part 3, 4 or 5, and no completion.
+        assert lines(WireSent.requests()) == [
+            "POST /big.bin?uploads",
+            "PUT /big.bin?x-id=UploadPart&partNumber=1&uploadId=u-9",
+            "PUT /big.bin?x-id=UploadPart&partNumber=2&uploadId=u-9",
+            "PUT /big.bin?x-id=UploadPart&partNumber=2&uploadId=u-9",
+            "PUT /big.bin?x-id=UploadPart&partNumber=2&uploadId=u-9",
+            "DELETE /big.bin?x-id=AbortMultipartUpload&uploadId=u-9",
+        ]
+    }
+}

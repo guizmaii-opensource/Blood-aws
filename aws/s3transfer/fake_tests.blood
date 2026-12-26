@@ -1,0 +1,317 @@
+/// An Amazon S3 for the tests of this package: a layer of `aws.s3.S3` that keeps what it was
+/// asked, answers as a test tells it to, and reaches nothing.
+namespace aws.s3transfer
+
+/// How the fake behaves. What is left as it is behaves as S3 does on a good day.
+priv struct Spec {
+    /// This part of an upload fails, every time it is sent.
+    fail_part: i32 = 0
+    /// `CompleteMultipartUpload` fails.
+    fail_complete: bool = false
+    /// `AbortMultipartUpload` fails.
+    fail_abort: bool = false
+    /// This part is answered only after the part with the next number was.
+    late_part: i32 = 0
+    /// Not 0: a part is answered only when this many parts are under way at once, or when
+    /// part `last_part` has come, after which nothing is held.
+    hold: u64 = 0
+    last_part: u64 = 0
+    /// The object that is there to be read, its ETag, and the checksum S3 states of it.
+    object: Vec<u8> = []
+    e_tag: str = "\"v1\""
+    checksum_crc32: str = ""
+    checksum_type: str = ""
+    /// Not 0: after this many `GetObject` the object has another ETag.
+    changes_after: u64 = 0
+    /// Not 0: the range that starts at byte 0 is answered only after this many others were.
+    late_first: u64 = 0
+    /// The byte at this place comes damaged. Past the end: none does.
+    damaged_at: u64 = std.u64.MAX
+    /// `GetObject` answers the whole object whatever range it is asked for.
+    ignores_range: bool = false
+    /// `HeadObject` answers without an ETag.
+    no_e_tag: bool = false
+    /// The length `HeadObject` states, where it is not that of `object`.
+    stated_length: Option<i64> = .None
+}
+
+/// What the fake was asked, for a test to look at afterwards.
+priv struct Seen {
+    /// One word for each request, in the order they came: `put`, `create`, `part 2`,
+    /// `complete`, `abort`, `head`, `get bytes=0-3`.
+    events: Vec<str> = []
+    puts: Vec<aws.s3.PutObjectRequest> = []
+    creates: Vec<aws.s3.CreateMultipartUploadRequest> = []
+    parts: Vec<aws.s3.UploadPartRequest> = []
+    completes: Vec<aws.s3.CompleteMultipartUploadRequest> = []
+    aborts: Vec<aws.s3.AbortMultipartUploadRequest> = []
+    heads: Vec<aws.s3.HeadObjectRequest> = []
+    gets: Vec<aws.s3.GetObjectRequest> = []
+    /// How many parts, or ranges, are under way, and the most that ever were.
+    under_way: u64 = 0
+    most_under_way: u64 = 0
+    /// How many parts were answered.
+    answered: u64 = 0
+    /// How many ranges were asked for when the range that starts at byte 0 was answered.
+    asked_when_first_answered: u64 = 0
+    /// A request waited for something that never came.
+    stalled: bool = false
+    /// The abort was made in a scope whose cancellation it could see.
+    abort_saw_cancellation: bool = false
+}
+
+/// The fake itself: the operations of S3 that a transfer uses, and what a test asks it
+/// afterwards. `FakeS3` puts it under `aws.s3.S3`.
+priv shareable service Fake {
+    fn put_object(input: aws.s3.PutObjectRequest) -> aws.s3.PutObjectOutput fails { aws.Error }
+    fn create_multipart_upload(input: aws.s3.CreateMultipartUploadRequest) -> aws.s3.CreateMultipartUploadOutput fails { aws.Error }
+    fn upload_part(input: aws.s3.UploadPartRequest) -> aws.s3.UploadPartOutput fails { aws.Error }
+    fn complete_multipart_upload(input: aws.s3.CompleteMultipartUploadRequest) -> aws.s3.CompleteMultipartUploadOutput fails { aws.Error }
+    fn abort_multipart_upload(input: aws.s3.AbortMultipartUploadRequest) -> aws.s3.AbortMultipartUploadOutput fails { aws.Error }
+    fn head_object(input: aws.s3.HeadObjectRequest) -> aws.s3.HeadObjectOutput fails { aws.Error }
+    fn get_object(input: aws.s3.GetObjectRequest) -> aws.s3.GetObjectOutput fails { aws.Error }
+    fn seen() -> Seen
+    /// How many parts were answered so far.
+    fn answered() -> u64
+}
+
+priv fn new_seen() -> std.sync.Mutex<Seen> {
+    std.sync.Mutex.new(Seen {})
+}
+
+priv fn new_turnstile() -> std.sync.Semaphore {
+    std.sync.Semaphore.new(0)
+}
+
+priv fn new_latch() -> std.sync.Latch {
+    std.sync.Latch.new(1)
+}
+
+/// A latch that opens after as many answers as the range at byte 0 waits for.
+priv fn new_countdown(spec: Spec) -> std.sync.Latch {
+    std.sync.Latch.new(spec.late_first)
+}
+
+priv fn refused(status: u16, code: str) -> aws.Error {
+    aws.Error { kind: .Service, code: code.clone(), message: "refused by the test", status, request_id: "req-1", retryable: status >= 500 }
+}
+
+/// The first and the last byte a `Range` header asks for: `bytes=4-7`.
+priv fn range_of(header: str) -> (u64, u64) fails { aws.Error } {
+    let bad = aws.Error { kind: .Config, code: "BadTest", message: "the fake reads `bytes=a-b` and was asked for `${header}`" }
+    if !header.starts_with("bytes=") { fail bad }
+    let rest: str = header[6..].clone()
+    let ends = rest.split("-")
+    if ends.len() != 2 { fail bad }
+    let first = (try std.num.parse_u64(ends[0])).ok()
+    let last = (try std.num.parse_u64(ends[1])).ok()
+    let .Some(a) = first else { fail bad }
+    let .Some(b) = last else { fail bad }
+    (a, b)
+}
+
+priv layer FakeWorld(spec: Spec): Fake {
+    let world: std.sync.Mutex<Seen> = new_seen()
+    /// A part takes a permit to be answered, where parts are held.
+    let turnstile: std.sync.Semaphore = new_turnstile()
+    let next_part_answered: std.sync.Latch = new_latch()
+    let others_answered: std.sync.Latch = new_countdown(spec)
+
+    fn put_object(input: aws.s3.PutObjectRequest) -> aws.s3.PutObjectOutput fails { aws.Error } {
+        world.with { mut s =>
+            s.events.push("put")
+            s.puts.push(input.clone())
+        }
+        aws.s3.PutObjectOutput { e_tag: .Some("\"whole\""), version_id: .Some("v-1") }
+    }
+
+    fn create_multipart_upload(input: aws.s3.CreateMultipartUploadRequest) -> aws.s3.CreateMultipartUploadOutput fails { aws.Error } {
+        world.with { mut s =>
+            s.events.push("create")
+            s.creates.push(input.clone())
+        }
+        aws.s3.CreateMultipartUploadOutput { upload_id: .Some("u-1") }
+    }
+
+    fn upload_part(input: aws.s3.UploadPartRequest) -> aws.s3.UploadPartOutput fails { aws.Error } {
+        let number = input.part_number
+        let under_way = world.with { mut s =>
+            s.events.push("part ${number}")
+            s.parts.push(input.clone())
+            s.under_way += 1
+            if s.under_way > s.most_under_way { s.most_under_way = s.under_way }
+            s.under_way
+        }
+        if spec.hold > 0 {
+            // Each part that makes the count full lets one part go, and the last part lets
+            // every part go.
+            if number.to_u64() == spec.last_part {
+                turnstile.release(spec.last_part)
+            } else if under_way >= spec.hold {
+                turnstile.release(1)
+            }
+            if !turnstile.acquire_timeout(1, std.time.seconds(20)) {
+                world.with { mut s => s.stalled = true }
+            }
+        }
+        if spec.late_part == number && !next_part_answered.wait_timeout(std.time.seconds(20)) {
+            world.with { mut s => s.stalled = true }
+        }
+        world.with { mut s =>
+            s.under_way -= 1
+            s.answered += 1
+        }
+        if spec.late_part != 0 && spec.late_part + 1 == number { next_part_answered.count_down() }
+        if spec.fail_part == number { fail refused(500, "InternalError") }
+        let stored = aws.s3.UploadPartOutput { e_tag: .Some("\"p${number}\"") }
+        // S3 answers a part with the checksum the part was sent with. Here it is the name of
+        // the algorithm and the number of the part, which is enough to follow it.
+        if input.checksum_algorithm is .Some(named) {
+            if named.value == "CRC32" { stored.checksum_crc32 = .Some("crc32-of-${number}") }
+            if named.value == "SHA256" { stored.checksum_sha256 = .Some("sha256-of-${number}") }
+        }
+        stored
+    }
+
+    fn complete_multipart_upload(input: aws.s3.CompleteMultipartUploadRequest) -> aws.s3.CompleteMultipartUploadOutput fails { aws.Error } {
+        world.with { mut s =>
+            s.events.push("complete")
+            s.completes.push(input.clone())
+        }
+        if spec.fail_complete { fail refused(400, "InvalidPart") }
+        aws.s3.CompleteMultipartUploadOutput { e_tag: .Some("\"whole-2\""), version_id: .Some("v-2") }
+    }
+
+    fn abort_multipart_upload(input: aws.s3.AbortMultipartUploadRequest) -> aws.s3.AbortMultipartUploadOutput fails { aws.Error } {
+        // What `aws.crt` asks before it sends anything.
+        let cancelled = std.tasks.scope_cancelled()
+        world.with { mut s =>
+            s.events.push("abort")
+            s.aborts.push(input.clone())
+            if cancelled { s.abort_saw_cancellation = true }
+        }
+        if cancelled { fail aws.Error { kind: .Transport, code: "Cancelled", message: "the abort was cancelled" } }
+        if spec.fail_abort { fail refused(403, "AccessDenied") }
+        aws.s3.AbortMultipartUploadOutput {}
+    }
+
+    fn head_object(input: aws.s3.HeadObjectRequest) -> aws.s3.HeadObjectOutput fails { aws.Error } {
+        world.with { mut s =>
+            s.events.push("head")
+            s.heads.push(input.clone())
+        }
+        let head = aws.s3.HeadObjectOutput {
+            content_length: .Some(spec.stated_length ?? spec.object.len().to_i64()),
+            content_type: .Some("text/plain"),
+        }
+        if !spec.no_e_tag { head.e_tag = .Some(spec.e_tag.clone()) }
+        // As S3, the fake states a checksum only where it is asked for one.
+        if input.checksum_mode is .Some(_) {
+            if !spec.checksum_crc32.is_empty() { head.checksum_crc32 = .Some(spec.checksum_crc32.clone()) }
+            if !spec.checksum_type.is_empty() { head.checksum_type = .Some(aws.s3.ChecksumType { value: spec.checksum_type.clone() }) }
+        }
+        head
+    }
+
+    fn get_object(input: aws.s3.GetObjectRequest) -> aws.s3.GetObjectOutput fails { aws.Error } {
+        let size = spec.object.len()
+        let whole: (u64, u64) = (0, size - 1)
+        let (first, last) = if input.range is .Some(header) && !spec.ignores_range { range_of(header)? } else { whole }
+        let nth = world.with { mut s =>
+            s.events.push("get ${input.range ?? "all"}")
+            s.gets.push(input.clone())
+            s.under_way += 1
+            if s.under_way > s.most_under_way { s.most_under_way = s.under_way }
+            s.gets.len()
+        }
+        if spec.late_first > 0 && first == 0 && input.range.is_some() {
+            if !others_answered.wait_timeout(std.time.seconds(20)) {
+                world.with { mut s => s.stalled = true }
+            }
+            world.with { mut s => s.asked_when_first_answered = s.gets.len() }
+        }
+        world.with { mut s => s.under_way -= 1 }
+        if spec.late_first > 0 && first != 0 { others_answered.count_down() }
+        let current = if spec.changes_after > 0 && nth > spec.changes_after { "\"v2\"" } else { spec.e_tag.clone() }
+        if input.if_match is .Some(wanted) && wanted != current {
+            fail refused(412, "PreconditionFailed")
+        }
+        let bytes = spec.object[first..last + 1].to_vec()
+        if spec.damaged_at >= first && spec.damaged_at <= last {
+            bytes[spec.damaged_at - first] = bytes[spec.damaged_at - first] ^ 1
+        }
+        aws.s3.GetObjectOutput {
+            body: .Some(aws.Blob { bytes }),
+            e_tag: .Some(current),
+            content_range: if input.range.is_some() { .Some("bytes ${first}-${last}/${size}") } else { .None },
+        }
+    }
+
+    fn seen() -> Seen {
+        world.with { mut s => s.clone() }
+    }
+
+    fn answered() -> u64 {
+        world.with { mut s => s.answered }
+    }
+}
+
+/// `aws.s3.S3` answered by the fake. Every operation the fake does not have goes on to the
+/// layer below, which in these tests is `aws.Call.Offline` and fails.
+priv layer FakeS3(): aws.s3.S3 needs { aws.s3.S3, Fake } {
+    fn put_object(input: aws.s3.PutObjectRequest) -> aws.s3.PutObjectOutput fails { aws.Error } {
+        Fake.put_object(input)?
+    }
+
+    fn create_multipart_upload(input: aws.s3.CreateMultipartUploadRequest) -> aws.s3.CreateMultipartUploadOutput fails { aws.Error } {
+        Fake.create_multipart_upload(input)?
+    }
+
+    fn upload_part(input: aws.s3.UploadPartRequest) -> aws.s3.UploadPartOutput fails { aws.Error } {
+        Fake.upload_part(input)?
+    }
+
+    fn complete_multipart_upload(input: aws.s3.CompleteMultipartUploadRequest) -> aws.s3.CompleteMultipartUploadOutput fails { aws.Error } {
+        Fake.complete_multipart_upload(input)?
+    }
+
+    fn abort_multipart_upload(input: aws.s3.AbortMultipartUploadRequest) -> aws.s3.AbortMultipartUploadOutput fails { aws.Error } {
+        Fake.abort_multipart_upload(input)?
+    }
+
+    fn head_object(input: aws.s3.HeadObjectRequest) -> aws.s3.HeadObjectOutput fails { aws.Error } {
+        Fake.head_object(input)?
+    }
+
+    fn get_object(input: aws.s3.GetObjectRequest) -> aws.s3.GetObjectOutput fails { aws.Error } {
+        Fake.get_object(input)?
+    }
+    ..
+}
+
+/// `size` bytes that differ from place to place: `abc...z` again and again.
+priv fn letters(size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(size)
+    for i in 0..size {
+        out.push((97 + i % 26).to_u8())
+    }
+    out
+}
+
+/// Limits under which a body of a few bytes has parts.
+priv fn tiny() -> Limits {
+    Limits { min_part: 1, max_part: 1000, max_parts: 10_000 }
+}
+
+/// Options for a body of a few bytes: parts of `part_size`, from `part_size` bytes on.
+priv fn small(part_size: u64, concurrency: u64) -> Options {
+    Options { multipart_threshold: part_size, part_size, concurrency }
+}
+
+/// What `upload_within` is given for a source: the bytes of `body`, `most` at a time.
+priv fn give(body: [u8], mut at: u64, most: u64) -> Result<Vec<u8>, aws.Error> {
+    let end = if body.len() - at > most { at + most } else { body.len() }
+    let piece = body[at..end].to_vec()
+    at = end
+    .Ok(piece)
+}

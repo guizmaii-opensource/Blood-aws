@@ -21,6 +21,11 @@ priv const WRITTEN: str = "big/written as it came.bin"
 /// What `write_as_it_comes` uploads, and the size of the pieces it writes.
 priv const WRITTEN_SIZE: u64 = 3 * 1024 * 1024 + 17
 priv const WRITTEN_PIECE: u64 = 64 * 1024
+priv const MANAGED: str = "big/through the transfer manager.bin"
+/// What `transfer` uploads: one part of 5 MiB and eleven bytes, so that it goes in two parts.
+priv const MANAGED_SIZE: u64 = PART_SIZE + 11
+/// The size of the ranges `transfer` reads it back in, which makes three of them.
+priv const MANAGED_RANGE: u64 = 2 * 1024 * 1024
 
 priv fn text_of(body: Option<aws.Blob>) -> str {
     let .Some(blob) = body else { return "" }
@@ -226,6 +231,45 @@ priv fn write_as_it_comes(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdi
 }
 
 /// Every key of the bucket: follows `NextContinuationToken` until the last page.
+// #region s3-transfer
+/// An object through the transfer manager, `aws.s3transfer`: it decides how the body goes. This
+/// one is over the threshold, so it goes as a multipart upload whose parts are sent at once,
+/// and it comes back in ranges that are asked for at once and handed over in their order.
+priv fn transfer(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let body: Vec<u8> = Vec.with_capacity(MANAGED_SIZE)
+    for i in 0..MANAGED_SIZE {
+        body.push((i % 251).to_u8())
+    }
+    let sent = std.enc.hex_32(std.crypto.sha256(body))
+
+    // The least S3 takes as a part is 5 MiB. The defaults are 8 MiB, ten requests at a time.
+    let options = aws.s3transfer.Options { multipart_threshold: PART_SIZE, part_size: PART_SIZE, concurrency: 4 }
+    let stored = aws.s3transfer.upload_bytes(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: MANAGED, content_type: .Some("application/octet-stream") },
+        options,
+        body,
+    )?
+    examples.say("transferred `${MANAGED}`: ${stored.size} bytes in ${stored.parts} parts, ETag ${stored.e_tag ?? "?"}")
+
+    // The pieces come in the order of the object, whichever range was answered first.
+    let read = std.crypto.Sha256.new()
+    let done = aws.s3transfer.download(
+        aws.s3.GetObjectRequest { bucket: bucket.clone(), key: MANAGED },
+        aws.s3transfer.Options { part_size: MANAGED_RANGE, concurrency: 4 },
+        { piece =>
+            read.update(piece)
+            .Ok(())
+        },
+    )?
+    if std.enc.hex_32(read.finish()) != sent {
+        fail examples.unexpected("what was downloaded is not what was uploaded")
+    }
+    // S3 states a checksum of the whole object for this upload, and the download holds the
+    // bytes against it. A store that states none leaves them unchecked.
+    examples.say("read it back in ${done.requests} requests: ${done.size} bytes, as they were sent, checked against ${done.checked ?? "no checksum"}")
+}
+// #endregion s3-transfer
+
 priv fn keys(bucket: str) -> Vec<str> needs { aws.s3.S3 } fails { aws.Error } {
     let all: Vec<str> = []
     loop (token: Option<str> = .None) {
@@ -257,13 +301,14 @@ priv fn empty(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error 
     }
 }
 
-priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, aws.Transport, std.sys.Stdio } fails { aws.Error } {
+priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, aws.Transport, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
     put_and_read(bucket)?
     read_by_url(bucket)?
     tag_and_copy(bucket)?
     let sent = upload_in_parts(bucket)?
     read_as_it_arrives(bucket, sent)?
     write_as_it_comes(bucket)?
+    transfer(bucket)?
     empty(bucket)?
 
     // A failure is a value: match it by the error codes the generator took from the model.
@@ -288,7 +333,7 @@ priv fn run(bucket: str) needs { aws.s3.S3, aws.Call, aws.Transport, std.sys.Std
     }
 }
 
-priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, aws.Call, aws.Transport, std.sys.Stdio } fails { aws.Error } {
+priv fn with_bucket(bucket: str, region_name: str) needs { aws.s3.S3, aws.Call, aws.Transport, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
     // What follows deletes the bucket and everything in it, so the bucket has to be this
     // run's own. CreateBucket alone does not say: in us-east-1 it answers 200 for a bucket the
     // caller already has.
@@ -321,6 +366,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let config = aws.Config.from_env()?
         let bucket = std.sys.Env.var_non_empty("BLOOD_AWS_EXAMPLE_BUCKET") ?? DEFAULT_BUCKET
         provide {
+            // The transfer manager sends parts on tasks of their own.
+            std.tasks.PoolTasks,
             aws.crt.Native,
             aws.crt.Live(aws.crt.Options.from_env()),
             aws.Call.Live(config),

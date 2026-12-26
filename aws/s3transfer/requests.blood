@@ -1,0 +1,387 @@
+/// The requests a transfer makes from the one its caller wrote.
+///
+/// Each function here takes the caller's request apart member by member, with a pattern that
+/// names every member, so where each one goes is written down in one place. Blood does not
+/// refuse a pattern that leaves a member out, so `requests_tests.blood` holds the members of
+/// every request that is read or made here against the generated `aws/s3/types.blood`: a
+/// member the model adds fails that test until someone decides where it goes.
+///
+/// Where the members of an upload go was held against s3transfer 0.19.5, which names them in
+/// `UploadSubmissionTask` (`upload.py`): `UPLOAD_PART_ARGS`, `COMPLETE_MULTIPART_ARGS` and
+/// `CREATE_MULTIPART_BLOCKLIST`. The model has members s3transfer does not pass on, `IfMatch`
+/// and `IfNoneMatch` among them: they go where the model has a member for them.
+namespace aws.s3transfer
+
+/// The checksum of a multipart upload.
+priv struct Plan {
+    /// The algorithm of the parts' checksums, as the model writes it. Empty: none is named.
+    algorithm: str = ""
+    /// The upload is created with `ChecksumType: FULL_OBJECT`, and completed with the checksum
+    /// of the whole body.
+    full_object: bool = false
+    /// The checksum of the whole body that the caller stated, of `algorithm`. Empty: none.
+    stated: str = ""
+}
+
+/// The requests of one multipart upload, before the upload has an id: `part` has no body and
+/// no number yet, and `complete` no parts.
+priv struct Requests {
+    create: aws.s3.CreateMultipartUploadRequest
+    part: aws.s3.UploadPartRequest
+    complete: aws.s3.CompleteMultipartUploadRequest
+    abort: aws.s3.AbortMultipartUploadRequest
+}
+
+/// A member of `PutObjectRequest` that a multipart upload has no place for.
+priv fn no_place(member: str, why: str) -> aws.Error {
+    refuse("InvalidRequest", "the body is uploaded in parts, and `${member}` ${why}: leave it unset, or raise `multipart_threshold` above the length of the body")
+}
+
+/// The one checksum of the whole body that `input` states, as its algorithm and its value.
+priv fn stated_checksum(input: aws.s3.PutObjectRequest) -> Option<(str, str)> fails { aws.Error } {
+    let found: Vec<(str, str)> = []
+    if input.checksum_crc32 is .Some(v) { found.push((aws.checksum.CRC32, v.clone())) }
+    if input.checksum_crc32_c is .Some(v) { found.push((aws.checksum.CRC32C, v.clone())) }
+    if input.checksum_crc64_nvme is .Some(v) { found.push((aws.checksum.CRC64NVME, v.clone())) }
+    if input.checksum_sha1 is .Some(v) { found.push((aws.checksum.SHA1, v.clone())) }
+    if input.checksum_sha256 is .Some(v) { found.push((aws.checksum.SHA256, v.clone())) }
+    if input.checksum_sha512 is .Some(v) { found.push((aws.checksum.SHA512, v.clone())) }
+    if input.checksum_md5 is .Some(v) { found.push(("MD5", v.clone())) }
+    if input.checksum_xxhash64 is .Some(v) { found.push(("XXHASH64", v.clone())) }
+    if input.checksum_xxhash3 is .Some(v) { found.push(("XXHASH3", v.clone())) }
+    if input.checksum_xxhash128 is .Some(v) { found.push(("XXHASH128", v.clone())) }
+    if found.len() > 1 {
+        fail no_place("checksum_*", "is set for ${found[0].0} and for ${found[1].0}, of which a multipart upload takes one")
+    }
+    if found.is_empty() { return .None }
+    .Some((found[0].0.clone(), found[0].1.clone()))
+}
+
+/// The checksum of the multipart upload of `input`, or why there is none to be had.
+priv fn plan_for(input: aws.s3.PutObjectRequest, checksums: Checksums) -> Plan fails { aws.Error } {
+    let stated = stated_checksum(input)?
+    let named = if input.checksum_algorithm is .Some(a) { std.text.ascii_upper_str(a.value) } else { "" }
+    if stated is .Some((of, _)) && !named.is_empty() && named != of {
+        fail refuse("InvalidRequest", "the request names the checksum algorithm ${named} and states a checksum of ${of}")
+    }
+    let algorithm = if stated is .Some((of, _)) { of.clone() } else { named }
+    match checksums {
+        .Off => {
+            // A request that names an algorithm under `.Off` was refused before this.
+            if stated is .Some((of, _)) {
+                fail no_place("checksum_*", "states a ${of} of the whole body, which `Checksums.Off` asks S3 for no checksum of")
+            }
+            Plan {}
+        },
+        .FullObject => {
+            let algorithm = if algorithm.is_empty() { aws.checksum.CRC32 } else { algorithm }
+            if !sums_whole(algorithm) {
+                fail refuse("InvalidRequest", "the body is uploaded in parts, and Amazon S3 has no ${algorithm} of the whole of an object that was: name CRC32, CRC32C or CRC64NVME, or ask for `Checksums.Composite`")
+            }
+            Plan { algorithm, full_object: true, stated: if stated is .Some((_, value)) { value.clone() } else { "" } }
+        },
+        .Composite => {
+            if stated is .Some((of, _)) {
+                fail no_place("checksum_*", "states a ${of} of the whole body, which `Checksums.Composite` does not send: `Checksums.FullObject` does, for a CRC")
+            }
+            let algorithm = if algorithm.is_empty() { aws.checksum.CRC32 } else { algorithm }
+            if algorithm == aws.checksum.CRC64NVME {
+                fail refuse("InvalidRequest", "the body is uploaded in parts, and CRC64NVME is always a checksum of the whole object: ask for `Checksums.FullObject`, or name another algorithm")
+            }
+            if !aws.checksum.known(algorithm) {
+                fail refuse("InvalidRequest", "the body is uploaded in parts, and this client does not compute the ${algorithm} of a part: name CRC32, CRC32C, SHA1, SHA256 or SHA512")
+            }
+            Plan { algorithm }
+        },
+    }
+}
+
+priv fn algorithm_of(plan: Plan) -> Option<aws.s3.ChecksumAlgorithm> {
+    if plan.algorithm.is_empty() { return .None }
+    .Some(aws.s3.ChecksumAlgorithm { value: plan.algorithm.clone() })
+}
+
+/// The requests of the multipart upload that stores what `input` would have put.
+///
+/// Where each member of `PutObjectRequest` goes:
+///
+/// - `bucket` and `key`: every request.
+/// - What describes the object goes to `CreateMultipartUpload`, which is where S3 takes it:
+///   `acl` and the four `grant_*`, `cache_control`, `content_disposition`, `content_encoding`,
+///   `content_language`, `content_type`, `expires`, `metadata`, `server_side_encryption`,
+///   `storage_class`, `website_redirect_location`, `ssekms_key_id`,
+///   `ssekms_encryption_context`, `bucket_key_enabled`, `tagging` and the six `object_lock_*`.
+/// - `sse_customer_algorithm`, `sse_customer_key` and `sse_customer_key_md5`: the creation,
+///   each part and the completion, which S3 all wants the key of.
+/// - `request_payer` and `expected_bucket_owner`: all four requests, the abort included.
+/// - `if_match` and `if_none_match`: the completion, which is the request that writes the
+///   object.
+/// - `checksum_algorithm` and the ten `checksum_*`: the `Plan`.
+/// - `content_length`: read before this, as the length of the body (`stated_length`).
+/// - `body`: refused before this. The body is what the source gives.
+/// - `content_md5` and `write_offset_bytes`: refused here. The first is the MD5 of the whole
+///   body, which no request of a multipart upload carries, and the second appends to an
+///   object, which a multipart upload cannot.
+priv fn multipart_requests(input: aws.s3.PutObjectRequest, plan: Plan) -> Requests fails { aws.Error } {
+    let aws.s3.PutObjectRequest {
+        acl,
+        body: _,
+        bucket,
+        cache_control,
+        content_disposition,
+        content_encoding,
+        content_language,
+        content_length: _,
+        content_md5,
+        content_type,
+        checksum_algorithm: _,
+        checksum_crc32: _,
+        checksum_crc32_c: _,
+        checksum_crc64_nvme: _,
+        checksum_sha1: _,
+        checksum_sha256: _,
+        checksum_sha512: _,
+        checksum_md5: _,
+        checksum_xxhash64: _,
+        checksum_xxhash3: _,
+        checksum_xxhash128: _,
+        expires,
+        if_match,
+        if_none_match,
+        grant_full_control,
+        grant_read,
+        grant_read_acp,
+        grant_write_acp,
+        key,
+        write_offset_bytes,
+        metadata,
+        server_side_encryption,
+        storage_class,
+        website_redirect_location,
+        sse_customer_algorithm,
+        sse_customer_key,
+        sse_customer_key_md5,
+        ssekms_key_id,
+        ssekms_encryption_context,
+        bucket_key_enabled,
+        request_payer,
+        tagging,
+        object_lock_mode,
+        object_lock_retain_until_date,
+        object_lock_legal_hold_status,
+        object_lock_event_hold,
+        object_lock_event_hold_duration_days,
+        object_lock_event_hold_duration_years,
+        expected_bucket_owner,
+    } = input.clone()
+    if content_md5.is_some() {
+        fail no_place("content_md5", "is the MD5 of the whole body, which no request of a multipart upload carries")
+    }
+    if write_offset_bytes.is_some() {
+        fail no_place("write_offset_bytes", "appends to an object, which a multipart upload cannot")
+    }
+    let full_object: Option<aws.s3.ChecksumType> = if plan.full_object {
+        .Some(aws.s3.ChecksumType.FULL_OBJECT)
+    } else if plan.algorithm.is_empty() {
+        .None
+    } else {
+        .Some(aws.s3.ChecksumType.COMPOSITE)
+    }
+    let create = aws.s3.CreateMultipartUploadRequest {
+        acl,
+        bucket: bucket.clone(),
+        cache_control,
+        content_disposition,
+        content_encoding,
+        content_language,
+        content_type,
+        expires,
+        grant_full_control,
+        grant_read,
+        grant_read_acp,
+        grant_write_acp,
+        key: key.clone(),
+        metadata,
+        server_side_encryption,
+        storage_class,
+        website_redirect_location,
+        sse_customer_algorithm: sse_customer_algorithm.clone(),
+        sse_customer_key: sse_customer_key.clone(),
+        sse_customer_key_md5: sse_customer_key_md5.clone(),
+        ssekms_key_id,
+        ssekms_encryption_context,
+        bucket_key_enabled,
+        request_payer: request_payer.clone(),
+        tagging,
+        object_lock_mode,
+        object_lock_retain_until_date,
+        object_lock_legal_hold_status,
+        object_lock_event_hold,
+        object_lock_event_hold_duration_days,
+        object_lock_event_hold_duration_years,
+        expected_bucket_owner: expected_bucket_owner.clone(),
+        checksum_algorithm: algorithm_of(plan),
+        checksum_type: full_object.clone(),
+    }
+    let part = aws.s3.UploadPartRequest {
+        bucket: bucket.clone(),
+        checksum_algorithm: algorithm_of(plan),
+        key: key.clone(),
+        part_number: 0,
+        upload_id: "",
+        sse_customer_algorithm: sse_customer_algorithm.clone(),
+        sse_customer_key: sse_customer_key.clone(),
+        sse_customer_key_md5: sse_customer_key_md5.clone(),
+        request_payer: request_payer.clone(),
+        expected_bucket_owner: expected_bucket_owner.clone(),
+    }
+    let complete = aws.s3.CompleteMultipartUploadRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        upload_id: "",
+        checksum_type: full_object,
+        request_payer: request_payer.clone(),
+        expected_bucket_owner: expected_bucket_owner.clone(),
+        if_match,
+        if_none_match,
+        sse_customer_algorithm,
+        sse_customer_key,
+        sse_customer_key_md5,
+    }
+    let abort = aws.s3.AbortMultipartUploadRequest { bucket, key, upload_id: "", request_payer, expected_bucket_owner }
+    Requests { create, part, complete, abort }
+}
+
+/// `complete` with the checksum `value` of the whole object, in the member of `algorithm`.
+priv fn with_object_checksum(mut complete: aws.s3.CompleteMultipartUploadRequest, algorithm: str, value: str) {
+    if algorithm == aws.checksum.CRC32 {
+        complete.checksum_crc32 = .Some(value.clone())
+    } else if algorithm == aws.checksum.CRC32C {
+        complete.checksum_crc32_c = .Some(value.clone())
+    } else if algorithm == aws.checksum.CRC64NVME {
+        complete.checksum_crc64_nvme = .Some(value.clone())
+    }
+}
+
+/// What the completion says of one part: its number, the ETag S3 answered the part with, and
+/// the checksum of `algorithm` that it answered with, where it did.
+priv fn completed_part(number: u64, algorithm: str, stored: aws.s3.UploadPartOutput) -> aws.s3.CompletedPart fails { aws.Error } {
+    let .Some(e_tag) = stored.e_tag else {
+        fail aws.Error { kind: .Serialization, code: "NoETag", message: "Amazon S3 answered UploadPart for part ${number} without an ETag, and the upload cannot be completed without it" }
+    }
+    let part = aws.s3.CompletedPart { e_tag: .Some(e_tag.clone()), part_number: .Some(number.to_i32()) }
+    if algorithm == aws.checksum.CRC32 {
+        part.checksum_crc32 = stored.checksum_crc32.clone()
+    } else if algorithm == aws.checksum.CRC32C {
+        part.checksum_crc32_c = stored.checksum_crc32_c.clone()
+    } else if algorithm == aws.checksum.CRC64NVME {
+        part.checksum_crc64_nvme = stored.checksum_crc64_nvme.clone()
+    } else if algorithm == aws.checksum.SHA1 {
+        part.checksum_sha1 = stored.checksum_sha1.clone()
+    } else if algorithm == aws.checksum.SHA256 {
+        part.checksum_sha256 = stored.checksum_sha256.clone()
+    } else if algorithm == aws.checksum.SHA512 {
+        part.checksum_sha512 = stored.checksum_sha512.clone()
+    }
+    part
+}
+
+/// The requests of a download, made from the `GetObjectRequest` its caller wrote: the
+/// `HeadObject` that says what there is, and the `GetObject` every range is asked with, which
+/// has no range yet and no ETag to match.
+priv struct Reads {
+    head: aws.s3.HeadObjectRequest
+    get: aws.s3.GetObjectRequest
+}
+
+/// Where each member of `GetObjectRequest` goes:
+///
+/// - `bucket`, `key`, `version_id`, the three `sse_customer_*`, `request_payer` and
+///   `expected_bucket_owner`: the `HeadObject` and every `GetObject`.
+/// - `if_match`, `if_none_match`, `if_modified_since` and `if_unmodified_since`: the
+///   `HeadObject`, which fails as a `GetObject` would where the object is not the one asked
+///   for. Every `GetObject` then matches the ETag the `HeadObject` answered with, and carries
+///   no other condition: the object that passed is the one that is read.
+/// - The six `response_*`, which name headers for S3 to answer with: both, so that the
+///   `HeadObject` answers what a `GetObject` would.
+/// - `checksum_mode`: the `HeadObject`, which is asked for the checksum of the object unless
+///   the caller turned checksums off. A `GetObject` of the whole object is left to the client,
+///   which asks by itself, and one of a range asks for none: the client checks no range.
+/// - `range` and `part_number`: refused. A download is of the whole object.
+priv fn reads(input: aws.s3.GetObjectRequest, checksums: Checksums) -> Reads fails { aws.Error } {
+    let aws.s3.GetObjectRequest {
+        bucket,
+        if_match,
+        if_modified_since,
+        if_none_match,
+        if_unmodified_since,
+        key,
+        range,
+        response_cache_control,
+        response_content_disposition,
+        response_content_encoding,
+        response_content_language,
+        response_content_type,
+        response_expires,
+        version_id,
+        sse_customer_algorithm,
+        sse_customer_key,
+        sse_customer_key_md5,
+        request_payer,
+        part_number,
+        expected_bucket_owner,
+        checksum_mode,
+    } = input.clone()
+    if range.is_some() {
+        fail refuse("InvalidRequest", "a download is of the whole object, and the request names a `range`: `aws.s3.S3.get_object` reads a range")
+    }
+    if part_number.is_some() {
+        fail refuse("InvalidRequest", "a download is of the whole object, and the request names a `part_number`: `aws.s3.S3.get_object` reads a part")
+    }
+    let asked: Option<aws.s3.ChecksumMode> = if checksum_mode.is_some() {
+        checksum_mode.clone()
+    } else if checksums == .Off {
+        .None
+    } else {
+        .Some(aws.s3.ChecksumMode.ENABLED)
+    }
+    let head = aws.s3.HeadObjectRequest {
+        bucket: bucket.clone(),
+        if_match,
+        if_modified_since,
+        if_none_match,
+        if_unmodified_since,
+        key: key.clone(),
+        response_cache_control: response_cache_control.clone(),
+        response_content_disposition: response_content_disposition.clone(),
+        response_content_encoding: response_content_encoding.clone(),
+        response_content_language: response_content_language.clone(),
+        response_content_type: response_content_type.clone(),
+        response_expires,
+        version_id: version_id.clone(),
+        sse_customer_algorithm: sse_customer_algorithm.clone(),
+        sse_customer_key: sse_customer_key.clone(),
+        sse_customer_key_md5: sse_customer_key_md5.clone(),
+        request_payer: request_payer.clone(),
+        expected_bucket_owner: expected_bucket_owner.clone(),
+        checksum_mode: asked,
+    }
+    let get = aws.s3.GetObjectRequest {
+        bucket,
+        key,
+        response_cache_control,
+        response_content_disposition,
+        response_content_encoding,
+        response_content_language,
+        response_content_type,
+        response_expires,
+        version_id,
+        sse_customer_algorithm,
+        sse_customer_key,
+        sse_customer_key_md5,
+        request_payer,
+        expected_bucket_owner,
+        checksum_mode,
+    }
+    Reads { head, get }
+}
